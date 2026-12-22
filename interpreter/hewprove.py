@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hewast import parse, ParseError, LexError                     # noqa: E402
 from hewrun import Checker                                          # noqa: E402
+import hewcache
 import hewvc                                                        # noqa: E402
 
 MARK = {"PROVED": "proved", "REFUTED": "REFUTED", "UNKNOWN": "unknown",
@@ -32,8 +33,19 @@ def main(argv):
     if len(argv) < 2:
         print(__doc__)
         return 2
-    path = argv[1]
-    only = set(argv[2:]) or None
+    args = [a for a in argv[1:] if not a.startswith("--")]
+    flags = {a for a in argv[1:] if a.startswith("--")}
+    path = args[0]
+    only = set(args[1:]) or None
+
+    # A proof snapshot, unless refused. The digest covers every
+    # assertion, so a hit is this exact proof and not a near one.
+    snap = None
+    if "--no-cache" not in flags:
+        snap = hewcache.Snapshot(os.path.join(os.path.dirname(
+            os.path.dirname(os.path.abspath(path))), "proofs.lock"),
+            rlimit=hewvc.RLIMIT)
+        hewvc.SNAPSHOT = snap
     try:
         decls = parse(open(path, encoding="utf-8").read(), path)
     except (ParseError, LexError) as e:
@@ -49,6 +61,8 @@ def main(argv):
         return 1
 
     obs = hewvc.verify(c, only)
+    if snap is not None:
+        snap.save()
     tally = {}
     print(f"{path}: {len(obs)} obligations\n")
     for o in obs:

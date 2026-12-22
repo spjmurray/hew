@@ -1361,7 +1361,7 @@ does not fall was a *refusal* rather than a *refutation*, which is
 weaker and hid everything else in the body. `loop.hew`'s deliberate
 `broken` is now correctly refuted with a witness.
 
-**Result.** 243 proved, 43 refuted, 48 unknown, 0 unmodelled.
+**Result.** 249 proved, 59 refuted, 26 unknown, 0 unmodelled.
 
 That first read as 284 proved and 29 refuted, and that figure was
 wrong — inflated by a soundness bug in the `the` encoding, described in
@@ -1421,6 +1421,46 @@ large enough to finish the rest exhausts memory first.
 **The standing lesson**, now twice: a verifier that suddenly proves much
 more has usually become less sound, not more capable. Both times the
 jump was visible in the numbers before the cause was understood.
+
+### §12e. Making the proofs affordable
+
+Two separate problems wearing the same clothes.
+
+**The encoding was dear.** Guarding the `the` axiom by the path
+condition (§12d) was sound but expensive: a path can be any formula,
+quantifiers included, so the axiom became a quantified implication whose
+antecedent grew with the context, and e-matching fell apart.
+
+The fix is the Skolem form. If something in the collection satisfies the
+predicate, then what `the` names is such a thing; otherwise the axiom
+says nothing. That is the smallest antecedent that still blocks the
+contradiction, and — the part that matters — it does not depend on where
+the term appears, so the same `the` yields the same axiom everywhere.
+`dpll` went from 40 UNKNOWN to 19, and most of what resolved resolved to
+REFUTED: those obligations were false, and the solver could not get far
+enough to say so.
+
+**The proofs were being rediscovered.** A discharged query is an
+artefact. Its SMT-LIB form is hashed, the solver is pinned and seeded,
+and the digest is bit-identical across runs — so re-deriving a proof
+that nothing has invalidated buys nothing but minutes, and a check that
+costs minutes is a check people skip.
+
+`proofs.lock` records the verdict against the digest. The digest covers
+every assertion — axioms, hypotheses, negated goal — so any change to
+the program, its contracts or the generator changes it, and a stale
+entry cannot be hit by accident. An entry from a different solver
+version is ignored.
+
+UNKNOWN is recorded too, which took some arguing with. It is not a
+result, and the first version refused to record it on exactly that
+ground — but the unknowns are the slow ones, so refusing left the cache
+saving 20%. "This query did not finish within N steps" is as
+reproducible as a proof, provided reuse requires the same N. Raise the
+budget and every unknown is retried, which is when you would want it
+retried. It is still not a pass and is still counted against.
+
+Corpus, 14 files: **52 s cold, 15 s warm, identical verdicts.**
 
 ## 13. Evidence
 
@@ -1817,17 +1857,14 @@ In order of how much damage a wrong answer does. All five findings from the
 adversarial review are closed; what follows is the project, not a defect list.
 
 1. ~~**A third of the obligations are not proved.**~~ **CLOSED: no
-   obligation in the corpus is UNMODELLED.** 243 proved, 43 refuted,
-   48 unknown, 0 unmodelled, from 50/79 with 27 unmodelled. See §12c.
+   obligation in the corpus is UNMODELLED.** 249 proved, 59 refuted,
+   26 unknown, 0 unmodelled, from 50/79 with 27 unmodelled. See §12c.
    Only `count` still needs cardinality, and nothing in the corpus uses
    it. `match` and `try` remain unmodelled in principle but no corpus
    obligation reaches them.
 
-   What replaces it is **cost**: 48 obligations now exceed the solver's
-   resource limit, almost all in `dpll`. Guarding a quantified axiom by
-   a quantified path condition is expensive, and raising the limit far
-   enough to finish them exhausts memory before it exhausts the budget.
-   This is the live problem — see §12d.
+   What replaces it is **cost**, now largely paid: see §12e. 26
+   obligations still exceed the resource limit, nearly all in `dpll`.
 2. ~~**hew's arithmetic semantics is undefined.**~~ **DECIDED: checked,
    with the solver discharging the check wherever it can prove no
    overflow.** See §12b. The profiling says the check is not the cost

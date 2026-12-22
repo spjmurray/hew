@@ -52,6 +52,10 @@ from hewast import (Lit, Name, Bin, Un, Call, FieldGet, Index, RecordLit,
 RLIMIT = 2_000_000
 SEED = 0
 
+# A proof snapshot, when one is in use (hewcache.Snapshot). Set by the
+# driver; None means every query is run.
+SNAPSHOT = None
+
 
 class Unmodelled(Exception):
     """This obligation cannot be expressed. It is NOT proved."""
@@ -604,9 +608,22 @@ class Terms:
             "`the` names one thing", n.line,
             "at most one member satisfies the predicate",
             tuple(self.assume)))
-        known = z3.And(mem(w, src), at_w)
-        self.e.axioms.append(z3.Implies(z3.And(*self.assume), known)
-                             if self.assume else known)
+        # The defining axiom of a definite description, Skolem-style:
+        # IF something in the collection satisfies the predicate, THEN
+        # what `the` names is such a thing. Otherwise it says nothing,
+        # which is what stops a guarded `the` from asserting a
+        # contradiction on the branch reached because nothing matches.
+        #
+        # Guarding by the path condition instead was sound but dear:
+        # the path can be any formula, quantifiers included, so the
+        # axiom became a quantified implication whose antecedent grew
+        # with the context, and e-matching fell apart. The existence
+        # formula is the smallest antecedent that does the job, and it
+        # does not depend on where the term appears — so the same `the`
+        # yields the same axiom wherever it is used.
+        exists = z3.Exists([v], z3.And(mem(v, src), body))
+        self.e.axioms.append(
+            z3.Implies(exists, z3.And(mem(w, src), at_w)))
         return w
 
 
@@ -1181,16 +1198,35 @@ def discharge(enc, hyps, goal):
         s.add(h)
     s.add(z3.Not(goal))
     query = "\n".join(sorted(str(h) for h in s.assertions()))
+
+    # The query is fully determined by its assertions, and the solver is
+    # pinned and seeded, so the digest is stable across runs and
+    # machines. A recorded verdict for this exact digest is this exact
+    # proof; re-deriving it buys nothing but minutes.
+    digest = hashlib.sha256(query.encode()).hexdigest()[:16]
+    if SNAPSHOT is not None:
+        hit = SNAPSHOT.get(digest)
+        if hit is not None:
+            verdict, cost = hit[0], hit[1]
+            return Result(verdict, "from snapshot" if verdict == "PROVED"
+                          else "refuted previously; re-run with --no-cache "
+                               "for the counterexample",
+                          query, int(cost))
+
     r = s.check()
     try:
         cost = int(s.statistics().get_key_value("rlimit count"))
     except Exception:
         cost = -1
     if r == z3.unsat:
-        return Result("PROVED", "", query, cost)
-    if r == z3.sat:
-        return Result("REFUTED", str(s.model())[:160], query, cost)
-    return Result("UNKNOWN", str(s.reason_unknown())[:80], query, cost)
+        out = Result("PROVED", "", query, cost)
+    elif r == z3.sat:
+        out = Result("REFUTED", str(s.model())[:160], query, cost)
+    else:
+        out = Result("UNKNOWN", str(s.reason_unknown())[:80], query, cost)
+    if SNAPSHOT is not None:
+        SNAPSHOT.put(digest, out.kind, cost)
+    return out
 
 
 def satisfiable(enc, hyps):
