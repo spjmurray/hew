@@ -1,0 +1,18 @@
+// Copy to go.mod. The benchmark compares an observer-graph CDCL (go-sat 0.4.1)
+// against a trail-shaped one (trail.go) on identical instances.
+//
+// Point the replace directives at local checkouts of go-sat and go-util.
+// go-sat's go.mod pins go 1.23.2; that is a hard floor, not a preference —
+// Go 1.23.1 miscompiles its range-over-func loops.
+
+module satbench
+
+go 1.23
+
+require (
+	github.com/spjmurray/go-sat v0.4.1
+	github.com/spjmurray/go-util v0.1.3
+)
+
+replace github.com/spjmurray/go-sat => ../../../go-sat
+replace github.com/spjmurray/go-util => ../../../go-util

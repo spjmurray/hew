@@ -1,0 +1,54 @@
+// Error rows: propagation with ?, narrowing with else, and the boundary.
+
+type Request = { org: string, size: u32 }
+
+fn parse(raw: u32) -> Request
+    fails { Malformed { at: u32 } when raw > 1000 }
+{
+    if raw > 1000 { raise Malformed { at: raw } } else { Request { org: "O", size: raw } }
+}
+
+fn reserve(r: Request, free: u32) -> u32
+    fails { Exhausted { need: u32 } when r.size > free }
+{
+    if r.size > free { raise Exhausted { need: r.size } } else { free - r.size }
+}
+
+// Every call is row-checked, marked or not: both variants reach this
+// function, so both must be in its row. `?` used to mark the two calls
+// below and said nothing the calls did not already say.
+fn handle_propagating(raw: u32, free: u32) -> u32
+    fails { Malformed { at: u32 } when raw > 1000,
+            Exhausted { need: u32 } when raw > free }
+{
+    let r = parse(raw);
+    reserve(r, free)
+}
+
+// Handling narrows: Malformed is absorbed, Exhausted still propagates.
+fn handle_narrowing(raw: u32, free: u32) -> u32
+    fails { Exhausted { need: u32 } when raw > free }
+{
+    let r = parse(raw) else {
+        Malformed { at } => Request { org: "O", size: 0 }
+    };
+    reserve(r, free)
+}
+
+// The boundary: empty row, every failure becomes a response.
+fn boundary(raw: u32, free: u32) -> u32
+    fails { }
+{
+    let r = parse(raw) else {
+        Malformed { at } => Request { org: "O", size: 0 }
+    };
+    reserve(r, free) else { Exhausted { need } => 0 }
+}
+
+// Leaks Exhausted: propagates it without declaring it.
+fn leaky(raw: u32, free: u32) -> u32
+    fails { Malformed { at: u32 } when raw > 1000 }
+{
+    let r = parse(raw);
+    reserve(r, free)
+}

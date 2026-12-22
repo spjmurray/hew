@@ -1,0 +1,178 @@
+// hew — syntax model 02: the open questions, closed
+//
+// Answers to what corpus 04 left open: parameter sigils, module and import
+// form, body grammar, and declaration forms. Decided through the lens the
+// project actually has — a language whose author is a model and whose reader
+// is a reviewer checking claims.
+
+
+// ══════════════════════════════════════════════ 1. one sigil, not two
+
+// Corpus 01–04 used `<L>` to bind a level and `@L` to use one, plus `Region@A`
+// for regions. Two sigils for one idea. The assumption worth dropping is that
+// levels and regions are special: they are type parameters, and hew already
+// has those.
+//
+// DELETED: `@`. Everything is a generic parameter.
+
+fn worker<L: Level, A: Arena>(ep: Lease<L>, mem: &mut A) -> ()
+    requires  true
+    ensures   true
+    uses      { alloc(A), block(L) }
+    fails     { Exhausted { need: u32 } when A.free() < need }
+    budget    30_000
+    lemmas    { }
+
+// Kinds are written because everything is written: `L: Level`, `A: Arena`,
+// `E: Effects`, `F: Fails`, `T: Type`. No kind inference, so a signature can
+// be read without knowing what the names mean elsewhere.
+
+
+// ══════════════════════════════════════ 2. names in source, hashes in a lock
+
+// Content addressing makes imports a real question. Three options were on the
+// table: hashes inline (honest, unreadable), names resolved globally (needs a
+// registry and reintroduces drift), or names in source with a checked-in map
+// to hashes.
+//
+// The third. Source contains names only; `hew.lock` maps every imported name
+// to the hash it resolved to. A rename is a lockfile edit with an empty source
+// diff, which is the whole point of names being a local view.
+
+use cdcl.{ Clause, Trail, Lit }
+use core.collections.{ Vec, Sorted }
+
+// The lock is generated, never hand-edited, and is the artefact a reviewer
+// diffs to see what actually changed underneath a name:
+//
+//     cdcl.Clause  = blake3:7f3a9c21…   (was blake3:0b41ee08…)
+//
+// Imports are explicit and per-name. No globs, no implicit prelude — a model
+// pays nothing for typing them, and a reviewer should never have to ask where
+// a name came from.
+
+
+// ══════════════════════════════════════ 3. bodies are Rust-shaped, minus the
+
+// A deliberate decision rather than a default, and it cuts against the rest of
+// the design: familiarity beats elegance, because a model's fluency comes from
+// a corpus and hew will never have one. Braces, `let`, `match`, `?`.
+//
+// Rule 4 then deletes every redundancy Rust carries for human comfort:
+//
+//   DELETED  `if let`            — it is a `match` with one arm
+//   DELETED  `while let`         — likewise
+//   DELETED  `loop`              — it is `while true`
+//   DELETED  `return` mid-body   — the tail expression is the result; early
+//                                  exit is `?` or an explicit `break` value
+//   DELETED  method-call sugar   — `f(x, y)`, never `x.f(y)`, so a call site
+//                                  names the function that content addressing
+//                                  will pin
+//   DELETED  operator overloading — an operator is a function with a fixed
+//                                  meaning, or it is not an operator
+//   KEPT     `match`, `while`, `if/else`, `let`, `?`, `else { arms }`
+
+fn propagate<A: Arena>(s: &mut Solver, mem: &mut A) -> ()
+    requires  s.level >= 0
+    ensures   no_unit(s.formula, s.trail)
+    uses      { alloc(A), order() }
+    fails     { Conflict { clause: ClauseId } when all l in lits(clause) . falsified(s.trail, l) }
+    budget    18_000
+    lemmas    { trail_ascending }
+{
+    while any c in s.formula . unit(c, s.trail)
+        invariant ascending(level, s.trail),
+                  distinct(var, s.trail)
+        decreases count v: Var . unassigned(s.trail, v)
+    {
+        let c = pick_unit(s, mem)?;
+        match status(c, s.trail) {
+            Conflict => raise Conflict { clause: c },
+            Unit(l)  => push(s, l, Some(c)),
+            Sat      => skip(s, c),
+        }
+    }
+}
+
+
+// ══════════════════════════════════════════════ 4. declaration forms
+
+// One form per kind of thing, each with the same `where` position.
+
+type Cidr = { base: u32, prefix: u8 }
+    where prefix <= 32,
+          base & netmask(prefix) == base
+
+type Status = | Sat | Unit(LitId) | Conflict
+
+type Sorted<T, by: Fn(T, T) -> bool> = Vec<T>
+    where all i in 0..len-1 . by(this[i], this[i+1])
+
+effect alloc<A: Arena> {
+    take(n: u32) -> Ptr
+        fails { Exhausted { need: u32 } when A.free() < need }
+}
+
+session Lease<L: Level> {
+    send Request,
+    recv | Grant(Grant) | Expired,
+    close,
+}
+
+// Note `recv | A | B` reuses the sum-type bar rather than inventing a second
+// alternation syntax. Same reason `fails` reuses record syntax for payloads.
+
+
+// ═══════════════════════════════════ 5. the one thing added for the author
+
+// A model guesses. The design's whole claim is that its guesses are checked —
+// but there are places where a guess is unavoidable: an FFI contract, a peer's
+// assertion, a physical assumption. Today those are silent, indistinguishable
+// from proved facts.
+//
+// `assume` makes a guess a declaration. It takes a predicate and a mandatory
+// justification, it is counted per build, and it is subject to the variance
+// law: an assumption may be removed, never added, without a contract change.
+
+fn parse_tls<A: Arena>(buf: Raw<Record>, mem: &mut A) -> Record
+    requires  true
+    ensures   wellformed(result)
+    uses      { alloc(A) }
+    fails     { Malformed { at: u32 } when !wellformed(buf) }
+    budget    9_000
+    lemmas    { }
+{
+    assume buf.len() <= 16_384
+        because "TLS record layer caps plaintext at 2^14 octets (RFC 8446 §5.1); \
+                 the transport rejects longer frames before this call";
+    ...
+}
+
+// The build reports `assumptions: 14` next to `unproved obligations: 0`. That
+// number is the honest measure of how much of a program is actually proved,
+// and unlike a proof count it cannot be inflated by adding more `ensures` to
+// code that was already fine.
+//
+// This is the only construct in hew that exists because the author is a
+// machine rather than despite it.
+
+
+// ═════════════════════════════════════════════════════════════ decisions
+//
+//   sigils      `@` deleted; levels, regions and effects are type parameters
+//               with written kinds. One idea, one syntax.
+//   modules     names in source, `hew.lock` maps name → hash. Explicit
+//               per-name imports; no globs, no prelude.
+//   bodies      Rust-shaped for corpus fluency — a decision against the
+//               project's own aesthetic, taken because a model's fluency is
+//               worth more than elegance. Rule 4 then deletes `if let`,
+//               `while let`, `loop`, mid-body `return`, method-call sugar and
+//               operator overloading.
+//   decls       `type` for records and sums, `effect`, `session`; `where`
+//               always in the same position; sum bar reused for `recv`.
+//   new         `assume <pred> because <string>` — a declared guess, counted
+//               per build, removable but not addable under the variance law.
+//
+// Still open: the canonical printer's exact layout rules (source is normalised
+// on write, so formatting is not a choice), and whether `lemmas` should name
+// lemmas or be inferred from the obligations that need them.

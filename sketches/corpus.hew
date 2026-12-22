@@ -1,0 +1,220 @@
+// hew — syntax corpus 01
+//
+// One request path: parse an untrusted allocation request, take a lease over a
+// channel, allocate a CIDR block, index the result.
+//
+// Written to force every signature component onto the page:
+//   refinements · requires/ensures · uses row · fails row · per-variant
+//   postconditions · level variables · session types · space · budget · lemmas
+//
+// Counts at the bottom. The experiment is whether a stranger can answer
+// questions about this path from signatures alone.
+
+
+// ─────────────────────────────────────────────────────────────── types
+
+type Cidr = {
+    base:   u32,
+    prefix: u8,
+}
+where
+    prefix <= 32,
+    base & netmask(prefix) == base
+
+
+type Request = {
+    pool: Cidr,
+    want: u8,
+}
+where
+    pool.prefix <= want,
+    want <= 32
+
+
+// A refinement over a collection. Unary, so it can be a type.
+type Pool = Sorted<Vec<Cidr>> by ascending(base)
+
+
+// ─────────────────────────────────────────────────── pure, total helpers
+
+fn netmask(p: u8) -> u32
+    requires p <= 32
+    ensures  ones(result) == p
+{
+    if p == 0 { 0 } else { ~0u32 << (32 - p) }
+}
+
+
+fn covers(outer: Cidr, inner: Cidr) -> bool
+    ensures result == (inner.prefix >= outer.prefix
+                       && inner.base & netmask(outer.prefix) == outer.base)
+{
+    inner.prefix >= outer.prefix
+        && inner.base & netmask(outer.prefix) == outer.base
+}
+
+
+fn disjoint(a: Cidr, b: Cidr) -> bool
+    ensures result == (!covers(a, b) && !covers(b, a))
+{
+    !covers(a, b) && !covers(b, a)
+}
+
+// NOTE: pure and total is the default. Absence of `uses`, `fails`, `space` and
+// `budget` means the empty row, the empty row, zero, and the default budget.
+// This is a fixed meaning, not inference from the body — the body is still
+// checked against it. Writing them out explicitly is legal and identical;
+// rule 3 says pick one, and the corpus picks omission.
+
+
+// ───────────────────────────────────────────────────── the trust boundary
+
+// `Raw<T>` is a buffer that has arrived and has not been checked.
+// Validation is one linear scan; after it, the bytes are the value.
+// peak 0 / retained 0 because the received buffer IS the arena.
+
+fn parse_request(buf: Raw<Request>) -> Request
+    fails  { Malformed { offset: u32, why: Reason } }
+      on Malformed: !wellformed(buf)
+    budget 8_000
+{
+    let r = buf.view()?;
+    check r.pool.prefix <= r.want else Malformed { offset: 4, why: PrefixOrder };
+    check r.want <= 32              else Malformed { offset: 5, why: PrefixRange };
+    r.assume_checked()
+}
+
+
+// ──────────────────────────────────────────────────────── the session
+
+session Lease {
+    send Request,
+    recv Grant | Expired,
+    close,
+}
+
+// `@L` binds the endpoint's level variable. `blocks below L` is the deadlock
+// rule, stated locally: everything else this function holds outranks L.
+// Deadline is a branch of the protocol, so Expired arrives as a value.
+
+fn take_lease<L>(ep: Lease@L, req: Request) -> Grant
+    uses        { chan.block(L) }
+    blocks below L
+    fails       { Expired }
+      on Expired: deadline_passed()
+    space       { retained: size_of<Grant>() }
+    budget      5_000
+{
+    ep.send(req);
+    match ep.recv() {
+        Grant(g)  => { ep.close(); g }
+        Expired   => { ep.close(); raise Expired }
+    }
+}
+
+
+// ─────────────────────────────────────────────────────── the allocator
+
+// The centrepiece. Note the per-variant postcondition on Exhausted: the thing
+// that cannot be said in a type system without refinements, and cannot be
+// tested at all.
+
+fn allocate(
+    pool:  Cidr,
+    taken: Pool   where all(t in taken: covers(pool, t)),
+    want:  u8     where pool.prefix <= want && want <= 32,
+    arena: &mut Region,
+) -> Cidr
+    ensures covers(pool, result),
+            result.prefix == want,
+            all(t in taken: disjoint(result, t))
+    uses    { mem.alloc(arena) }
+    fails   { Exhausted }
+      on Exhausted: no c: Cidr . covers(pool, c)
+                                 && c.prefix == want
+                                 && all(t in taken: disjoint(c, t))
+    space   { retained: size_of<Cidr>() }
+    budget  20_000
+    lemmas  { sweep_alignment }
+{
+    let size   = 1u32 << (32 - want);
+    let mut at = pool.base;
+    let end    = pool.base + (1u32 << (32 - pool.prefix));
+
+    while at < end
+        invariant at == pool.base + k * size for some k: u32,
+                  all(c in swept(pool, at): !free(pool, taken, want, c))
+        decreases end - at
+    {
+        let c = Cidr { base: at, prefix: want };
+        if all(t in taken: disjoint(c, t)) { return c; }
+        at = at + size;
+    }
+    raise Exhausted
+}
+
+
+// ──────────────────────────────── where `space` cannot be stated (open)
+
+// Peak here depends on how many distinct prefixes appear in `cidrs`, which is
+// a property of the data and not of its length. A worst-case bound charges
+// every call for 33 buckets. This is the unresolved case from the review:
+// state-dependent allocation, arriving from the standard library.
+//
+// Under the failable-allocation design, `space` is simply omitted and
+// Exhausted rides on mem.alloc. The bound is dynamic; rejection happens
+// partway through rather than at admission.
+
+fn index_by_prefix(cidrs: &Pool, arena: &mut Region) -> Map<u8, Vec<Cidr>>
+    ensures all(c in cidrs: c in result[c.prefix])
+    uses    { mem.alloc(arena) }
+    fails   { Exhausted }
+      on Exhausted: arena.remaining() < size_of<Cidr>()
+    budget  12_000
+{
+    let mut m = Map::empty(arena);
+    for c in cidrs { m.entry(c.prefix, arena)?.push(c, arena)?; }
+    m
+}
+
+
+// ───────────────────────────────────────────────────────── the entry point
+
+// The whole path. Note the fails row: three variants, none of them absorbed,
+// because this IS the layer that turns them into a response. Narrowing
+// happened nowhere below because nothing below could interpret them.
+
+fn handle(buf: Raw<Request>, ep: Lease@0, arena: &mut Region) -> Response
+    uses   { mem.alloc(arena), chan.block(0) }
+    budget 30_000
+{
+    let req = match parse_request(buf) {
+        Ok(r)                   => r,
+        Malformed { offset, .. } => return Response::BadRequest(offset),
+    };
+
+    let grant = match take_lease(ep, req) {
+        Ok(g)   => g,
+        Expired => return Response::Timeout,
+    };
+
+    match allocate(req.pool, grant.taken, req.want, arena) {
+        Ok(c)     => Response::Allocated(c),
+        Exhausted => Response::NoCapacity,
+    }
+}
+
+
+// ─────────────────────────────────────────────────────────────── counts
+//
+//   function            signature lines   body lines   ratio
+//   netmask                           2            1    2.0
+//   covers                            3            2    1.5
+//   disjoint                          2            1    2.0
+//   parse_request                     3            6    0.5
+//   take_lease                        6            6    1.0
+//   allocate                         12           16    0.75
+//   index_by_prefix                   5            3    1.7
+//   handle                            2           14    0.14
+//
+//   totals                           35           49    0.71

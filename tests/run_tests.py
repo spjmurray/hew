@@ -1,0 +1,1630 @@
+#!/usr/bin/env python3
+"""hew interpreter test suite.
+
+Every example in examples/ has expected static errors and expected dynamic
+behaviour. This is the regression baseline: anything that changes these
+results is either a fix (update the expectation deliberately) or a bug.
+
+    python3 tests/run_tests.py            run everything
+    python3 tests/run_tests.py -v         show each case
+
+Host prelude: the DPLL example calls four helper functions (lookup,
+first_unit, first_unassigned, unassigned_lit) implemented in Python below.
+They exist because the interpreter has no standard library for list search
+yet. They are a known gap, not part of the language.
+"""
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "interpreter"))
+
+import hewrun                                                      # noqa: E402
+from hewast import parse                                           # noqa: E402
+from hewrun import Checker, Interp, HewError, Raised, Record, Variant  # noqa: E402
+from hewast import Lit                                                 # noqa: E402
+from hewrun import Interrupted                                          # noqa: E402
+
+VERBOSE = "-v" in sys.argv
+results = []
+
+
+def ex(name):
+    return os.path.join(ROOT, "examples", name)
+
+
+def load(name):
+    p = ex(name)
+    decls = parse(open(p, encoding="utf-8").read(), p)
+    return decls, Checker(decls, p).check(), p
+
+
+def acc_mix(lo, hi):
+    a = 0
+    for i in range(lo, hi + 1):
+        a = (a + i) % 1000003
+    return a
+
+
+def case(label, ok, detail=""):
+    results.append((label, ok, detail))
+    if VERBOSE or not ok:
+        print(f"  {'PASS' if ok else 'FAIL'}  {label}" + (f"\n        {detail}" if detail and not ok else ""))
+
+
+def expect_static(name, fragments):
+    """Exactly these static errors, in any order. Each entry is a substring,
+       or a tuple of substrings that must all appear in the same error."""
+    _, errs, _ = load(name)
+    case(f"{name}: {len(fragments)} static error(s)", len(errs) == len(fragments),
+         f"got {len(errs)}: {errs}")
+    for frag in fragments:
+        parts = frag if isinstance(frag, tuple) else (frag,)
+        case(f"{name}: error mentions {' + '.join(parts)!r}",
+             any(all(p in e for p in parts) for e in errs),
+             f"errors were: {errs}")
+
+
+def _parse_fails(src, frag):
+    from hewast import ParseError
+    try:
+        parse(src, "<p>")
+        return False
+    except ParseError as e:
+        return frag in str(e)
+
+
+def call(interp, fn, args):
+    try:
+        return ("ok", interp.call(fn, args))
+    except Raised as r:
+        return ("raised", r.variant)
+    except Interrupted as e:
+        return ("interrupted", str(e))
+    except HewError as e:
+        return ("error", str(e))
+
+
+# ───────────────────────────────────────────────────────────── cidr
+
+print("cidr.hew")
+expect_static("cidr.hew", [])
+d, _, p = load("cidr.hew")
+it = Interp(d, p)
+
+
+def cidr(b, pre):
+    return it.check_refinement("Cidr", Record("Cidr", {"base": b, "prefix": pre}), 0)
+
+
+pool = cidr(0x0A000000, 8)
+k, v = call(it, "allocate", [pool, [cidr(0x0A000000, 24), cidr(0x0A000100, 24)], 24])
+case("allocate returns 10.0.2.0/24",
+     k == "ok" and v.fields["base"] == 0x0A000200 and v.fields["prefix"] == 24, f"{k} {v}")
+k, v = call(it, "allocate", [pool, [cidr(0x0A000000, 8)], 8])
+case("exhausted pool raises Exhausted", (k, v) == ("raised", "Exhausted"), f"{k} {v}")
+try:
+    cidr(0x0A000001, 8)
+    case("un-normalised Cidr rejected by refinement", False, "accepted")
+except HewError as e:
+    case("un-normalised Cidr rejected by refinement", "refinement violated" in str(e))
+k, v = call(it, "allocate", [pool, [], 4])
+case("want < pool.prefix rejected by precondition",
+     k == "error" and "precondition failed" in v, f"{k} {v}")
+
+# ───────────────────────────────────────────────────────────── identity
+
+print("identity.hew")
+expect_static("identity.hew", [
+    "unsatisfied effect obligation for authority.store in bulk_attach_roles",
+    "sneaky calls create_group",
+    "`requires false` in vacuous",
+    "Forbidden in unreachable_arm is unreachable",
+])
+d, _, p = load("identity.hew")
+it = Interp(d, p)
+it.install("authority.store", lambda acl, g: True)
+it.install("kube.write", lambda what: True)
+org_admin = Record("Acl", {"org": {("O", "identity:groups")}, "proj": set()})
+proj_admin = Record("Acl", {"org": set(), "proj": {("O", "P", "identity:groups")}})
+k, v = call(it, "create_group", [org_admin, "O", "identity:groups"])
+case("create_group allowed for an org admin", (k, v) == ("ok", True), f"{k} {v}")
+k, v = call(it, "create_group", [proj_admin, "O", "identity:groups"])
+case("create_group refused for a project-only admin",
+     k == "error" and "precondition failed" in v, f"{k} {v}")
+
+# ───────────────────────────────────────────────────────────── errors
+
+print("errors.hew")
+expect_static("errors.hew", [("leaky calls reserve, which can raise ['Exhausted']",
+                              "neither declares them nor handles them")])
+d, _, p = load("errors.hew")
+it = Interp(d, p)
+for fn, args, want in [
+    ("handle_propagating", [10, 100], ("ok", 90)),
+    ("handle_propagating", [2000, 100], ("raised", "Malformed")),
+    ("handle_propagating", [500, 100], ("raised", "Exhausted")),
+    ("handle_narrowing", [2000, 100], ("ok", 100)),
+    ("handle_narrowing", [500, 100], ("raised", "Exhausted")),
+    ("boundary", [2000, 100], ("ok", 100)),
+    ("boundary", [500, 100], ("ok", 0)),
+]:
+    got = call(it, fn, args)
+    case(f"{fn}{tuple(args)} -> {want}", got == want, f"got {got}")
+
+# ───────────────────────────────────────────────────────────── loops
+
+print("loop.hew")
+expect_static("loop.hew", [])
+d, _, p = load("loop.hew")
+it = Interp(d, p)
+for n in (0, 1, 10, 100):
+    got = call(it, "sum_to", [n])
+    case(f"sum_to({n})", got == ("ok", n * (n + 1) // 2), f"got {got}")
+case("search stops at found", call(it, "search", [0, 50, 7]) == ("ok", 7))
+case("search stops at budget", call(it, "search", [0, 50, 999]) == ("ok", 50))
+k, v = call(it, "broken", [5])
+case("non-falling decreases rejected", k == "error" and "did not fall" in v, f"{k} {v}")
+
+# ───────────────────────────────────────────────────────────── match
+
+print("match.hew")
+expect_static("match.hew", [("non-exhaustive match in partial", "GaveUp")])
+d, _, p = load("match.hew")
+it = Interp(d, p)
+for var, want in [(Variant("Sat", {}), 100), (Variant("Unit", {"_0": 7}), 7),
+                  (Variant("Conflict", {}), 0)]:
+    case(f"describe({var.name})", call(it, "describe", [var]) == ("ok", want))
+
+# ───────────────────────────────────────────────────────────── cdcl fragment
+
+print("cdcl.hew")
+expect_static("cdcl.hew", [])
+
+# ───────────────────────────────────────────────────────────── dpll
+
+print("dpll.hew")
+expect_static("dpll.hew", [])
+d, _, p = load("dpll.hew")
+it = Interp(d, p)
+
+NONE = 4294967295
+
+
+def _lookup(trail, v):
+    for code in trail:
+        if code // 2 == v:
+            return 0 if code % 2 else 1
+    return 2
+
+
+def _lv(trail, v, neg):
+    a = _lookup(trail, v)
+    return 2 if a == 2 else (1 - a if neg else a)
+
+
+def _first_unit(s):
+    for c in s.fields["clauses"]:
+        vals = [_lv(s.fields["trail"], x.fields["v"], x.fields["neg"]) for x in c]
+        if 1 in vals:
+            continue
+        if vals.count(2) == 1:
+            x = c[vals.index(2)]
+            return x.fields["v"] * 2 + (1 if x.fields["neg"] else 0)
+    return NONE
+
+
+def _first_unassigned(s):
+    for v in range(s.fields["nvars"]):
+        if _lookup(s.fields["trail"], v) == 2:
+            return v
+    return NONE
+
+
+# Two of the original four are gone: `lookup` and `unassigned_lit` are now
+# written in hew (dpll.hew, `assigned` and `clause_status`), because `the`
+# can name the witness that `one` asserts. The two that remain are
+# order-dependent — "the first such" is not a property, it is a traversal —
+# and stay host code until hew can take a list apart.
+HOST = {"first_unit": _first_unit, "first_unassigned": _first_unassigned}
+for _n, _f in HOST.items():
+    it.provide(_n, _f)
+case("host prelude is down to two helpers from four, and is declared "
+     "in the source rather than injected as builtins",
+     set(HOST) == {"first_unit", "first_unassigned"}
+     and not (set(HOST) & set(hewrun.BUILTINS)))
+
+
+def L(v, neg):
+    return Record("Lit", {"v": v, "neg": neg})
+
+
+def solver(n, cs, limit=50):
+    return it.check_refinement("Solver", Record("Solver", {
+        "nvars": n, "clauses": cs, "trail": [], "decisions": 0, "limit": limit}), 0)
+
+
+def brute(n, cs):
+    for m in range(1 << n):
+        if all(any(((m >> x.fields["v"]) & 1) != x.fields["neg"] for x in c) for c in cs):
+            return True
+    return False
+
+
+for label, n, cs in [
+    ("unit propagation only", 2, [[L(0, False)], [L(0, True), L(1, False)]]),
+    ("immediate conflict", 1, [[L(0, False)], [L(0, True)]]),
+    ("needs a decision", 2, [[L(0, False), L(1, False)], [L(0, True), L(1, False)]]),
+]:
+    s = solver(n, cs)
+    k, _ = call(it, "solve", [s])
+    got_sat = k == "ok"
+    case(f"dpll: {label} agrees with brute force", got_sat == brute(n, cs),
+         f"hew said {'SAT' if got_sat else 'UNSAT'}")
+
+# ───────────────────────────────────────────────── linearity (inline source)
+
+print("linearity")
+src = """
+linear type Socket = { fd: u32 } discharged_by close
+type Box = { n: u32 }
+fn close(s: Socket) -> u32 { s.fd }
+fn peek(b: Box) -> u32 { b.n }
+fn double_close(s: Socket) -> u32 { close(s) + close(s) }
+fn double_peek(b: Box) -> u32 { peek(b) + peek(b) }
+"""
+it = Interp(parse(src, "<linear>"), "<linear>")
+k, v = call(it, "double_close", [Record("Socket", {"fd": 3})])
+case("linear value used twice is rejected", k == "error" and "moved" in v, f"{k} {v}")
+case("plain value used twice is copied", call(it, "double_peek", [Record("Box", {"n": 21})]) == ("ok", 42))
+
+
+# ───────────────────────────────────────────────── preemption (preempt.hew)
+
+print("preempt.hew")
+expect_static("preempt.hew", [("undeclared can reach a back-edge", "clock.deadline")])
+d, _, p = load("preempt.hew")
+
+import time as _time
+
+it = Interp(d, p)
+case("grind runs to completion with no deadline",
+     call(it, "grind", [4000]) == ("ok", acc_mix(1, 4000)))
+case("the loop hit safepoints", it.safepoints > 4000, f"{it.safepoints}")
+
+it2 = Interp(d, p)
+it2.deadline = _time.monotonic() + 0.020
+t0 = _time.monotonic()
+k, v = call(it2, "grind", [10_000_000])
+dt = _time.monotonic() - t0
+case("compute-bound loop is interrupted at a safepoint", k == "interrupted", f"{k} {v}")
+case("interruption is prompt (< 500 ms for a 20 ms deadline)", dt < 0.5, f"{dt*1000:.0f} ms")
+case("an interruption needs no `fails` entry: it is not an error variant",
+     not any("grind" in e for e in Checker(d, p).check()),
+     "grind declares no `fails` row yet is interrupted")
+
+it3 = Interp(d, p)
+it3.deadline = _time.monotonic() - 1.0      # already expired
+case("empty-row function ignores the deadline: it cannot loop",
+     call(it3, "combine", [2, 3]) == ("ok", 8))
+case("empty-row function reaches no safepoint", it3.safepoints == 0, f"{it3.safepoints}")
+
+
+# ──────────────────────────────────── linear discharge (discharge.hew)
+
+print("discharge.hew")
+# `forgets` deliberately never consumes its socket. That used to be a
+# runtime error; ownership is static now, so it is caught before it runs.
+expect_static("discharge.hew", [
+    ("forgets returns without consuming the linear Socket", "on the normal exit path")])
+d, _, p = load("discharge.hew")
+import time as _t2
+
+it = Interp(d, p)
+it.deadline = _t2.monotonic() + 0.020
+k, v = call(it, "serve", [Record("Socket", {"fd": 3}), 10_000_000])
+case("deadline mid-loop interrupts", k == "interrupted", f"{k} {v}")
+case("the live socket is discharged on the failure path",
+     it.discharged == [("Socket", "s", "Interrupted")], f"{it.discharged}")
+
+it2 = Interp(d, p)
+case("normal completion consumes it in the tail",
+     call(it2, "serve", [Record("Socket", {"fd": 3}), 100]) == ("ok", True))
+case("no double discharge when the tail consumed it", it2.discharged == [], f"{it2.discharged}")
+
+it3 = Interp(d, p)
+k, v = call(it3, "forgets", [Record("Socket", {"fd": 3}), 1])
+case("...and the runtime still refuses it, as the backstop",
+     k == "error" and "does not consume" in v, f"{k} {v}")
+
+bad = parse("linear type Leaky = { fd: u32 }\nfn f(x: u32) -> u32 { x }", "<b>")
+case("a linear type naming no discharge is rejected",
+     any("names no discharge" in e for e in Checker(bad, "<b>").check()))
+
+bad2 = parse("linear type S = { fd: u32 } discharged_by shut\n"
+             "fn shut(s: S) -> bool fails { Nope when true } { true }", "<b2>")
+case("a discharge MAY declare a `fails` row: a checkpoint write can fail",
+     Checker(bad2, "<b2>").check() == [], f"{Checker(bad2, chr(60)+chr(98)+chr(50)+chr(62)).check()}")
+
+# ────────────────────────────────── specification position (fact.hew)
+
+print("fact.hew")
+expect_static("fact.hew", [
+    # the two exploits the adversarial review reproduced against running code
+    ("a `requires` on exploit_effect_in_requires", "performs the effect"),
+    ("a `requires` on exploit_mutation_in_requires", "calls `fn bump`"),
+    # a fact body is specification position too
+    ("the body of fact calls_a_fn", "calls `fn bump`"),
+    ("the body of fact assigns", "read-only"),
+    ("fact takes_mut takes c by `&mut`",),
+    ("the body of fact performs_an_effect", "performs the effect"),
+    ("the body of fact divides", "not a non-zero literal"),
+    ("the body of fact indexes", "indexes with `[]`"),
+    ("a specification is part of a cycle", "ping -> pong -> ping"),
+    ("the body of fact loops", "`while` loop"),
+    ("the body of fact raises", "A specification is total"),
+])
+
+# The clauses a fact may not declare are refused at the parse, with the
+# reason. A parse error is the right place: there is no such declaration.
+from hewast import ParseError                                      # noqa: E402
+
+for clause, frag in [("requires x > 0", "would make it partial"),
+                     ("uses { kube.write }", "performs no effects"),
+                     ("fails { Nope when true }", "cannot fail"),
+                     ("budget 10", "no run time of its own")]:
+    try:
+        parse(f"fact f(x: u32) -> bool {clause} {{ true }}", "<c>")
+        case(f"fact declaring `{clause.split()[0]}` is refused", False, "parsed")
+    except ParseError as e:
+        case(f"fact declaring `{clause.split()[0]}` is refused",
+             "declares `ensures` and nothing else" in str(e) and frag in str(e),
+             str(e))
+
+try:
+    parse("fact f(x: u32) -> bool", "<c>")
+    case("a fact with no body is refused", False, "parsed")
+except ParseError as e:
+    case("a fact with no body is refused", "is a definition, not a declaration" in str(e))
+
+case("a fact shadowing a builtin is refused",
+     any("shadows a builtin" in e for e in
+         Checker(parse("fact len(x: u32) -> u32 { x }", "<s>"), "<s>").check()))
+
+# ── the same rules, reached indirectly. fact.hew has the direct forms;
+#    a rule like this leaks through indirection, not through the obvious case.
+for label, frag, src in [
+    ("effect inside a quantifier predicate in a requires", "performs the effect",
+     'effect kube { write(w: string) -> bool }\ntype T = { xs: list<u32> }\n'
+     'fn f(t: T) -> bool requires all x in t.xs :: kube.write("q") uses { } { true }'),
+    ("effect inside a type `where`", "the `where` on type T performs the effect",
+     'effect kube { write(w: string) -> bool }\ntype T = { n: u32 } where kube.write("w")\n'
+     'fn f(t: T) -> u32 { t.n }'),
+    ("fact -> fact -> fn, one hop of indirection", "the body of fact mid calls `fn bump`",
+     'type C = { n: u32 }\nfn bump(c: &mut C) -> bool { c.n = c.n + 1; true }\n'
+     'fact mid(c: C) -> bool { bump(c) }\nfact outer(c: C) -> bool { mid(c) }\n'
+     'fn g(c: C) -> u32 requires outer(c) { c.n }'),
+    ("fact cycle hidden inside a quantifier predicate", "a specification is part of a cycle: a -> b -> a",
+     'fact a(xs: list<u32>) -> bool { all x in xs :: b(xs) }\nfact b(xs: list<u32>) -> bool { a(xs) }'),
+    ("effect in a loop `decreases`", "a loop `decreases` in f performs the effect",
+     'effect kube { write(w: string) -> u32 }\n'
+     'fn f(n: u32) -> u32 uses { clock.deadline, kube.write }\n'
+     '{ let i = 0; while i < n decreases kube.write("d") { i = i + 1 }; i }'),
+    ("a mutating builtin in a fact", "calls push, which is neither a fact",
+     'fact grow(xs: list<u32>) -> bool { push(xs, 1) }'),
+    ("effect in an effect operation's own requires", "the `requires` on db.put performs the effect",
+     'effect kube { write(w: string) -> bool }\n'
+     'effect db { put(k: string) -> bool requires kube.write(k) }'),
+    ("assignment through an index target in a fact", "assigns. A specification is read-only",
+     'fact poke(xs: list<u32>) -> bool { xs[0] = 1; true }'),
+]:
+    errs = Checker(parse(src, "<x>"), "<x>").check()
+    case(f"rejected: {label}", any(frag in e for e in errs), f"{errs}")
+
+# ── `the`: the elimination form for `one`
+src = """
+fact only_even(xs: list<u32>) -> u32 { the x in xs :: x % 2 == 0 }
+fn pick(xs: list<u32>) -> u32 ensures result == only_even(xs) { only_even(xs) }
+"""
+d = parse(src, "<the>")
+case("`the` parses and a fn may call a fact",
+     [e for e in Checker(d, "<the>").check() if "back-edge" not in e] == [],
+     f"{Checker(d, chr(60)+chr(116)+chr(104)+chr(101)+chr(62)).check()}")
+it = Interp(d, "<the>")
+case("`the` names the unique witness", call(it, "pick", [[1, 4, 7]]) == ("ok", 4))
+k, v = call(it, "pick", [[1, 4, 6]])
+case("`the` with two witnesses is a well-definedness failure",
+     k == "error" and "not well defined" in v and "2 of 3" in v, f"{k} {v}")
+k, v = call(it, "pick", [[1, 3]])
+case("`the` with no witness is a well-definedness failure",
+     k == "error" and "0 of 2" in v, f"{k} {v}")
+
+# ── a fact observes a linear value without consuming it
+src = """
+linear type Socket = { fd: u32 } discharged_by close
+fact is_open(s: Socket) -> bool { s.fd > 0 }
+fn close(s: Socket) -> u32 { s.fd }
+fn use_twice(s: Socket) -> u32 requires is_open(s) ensures is_open(s) { close(s) }
+"""
+d = parse(src, "<lin>")
+case("a fact over a linear value passes the checker",
+     Checker(d, "<lin>").check() == [])
+case("stating a property about a linear value does not consume it",
+     call(Interp(d, "<lin>"), "use_twice", [Record("Socket", {"fd": 3})]) == ("ok", 3))
+
+# ── A6: a quantifier is the only loop a specification can contain, so one
+#    poll bounds every specification in the language.
+
+src = """
+fact pairwise(xs: list<u32>) -> bool { all x in xs :: all y in xs :: x + y >= x }
+fn admit(xs: list<u32>) -> bool requires pairwise(xs) { true }
+"""
+d = parse(src, "<a6>")
+# a quantifier is a loop, so the function evaluating it must now say so
+case("a nested quantifier in a `requires` demands clock.deadline",
+     any("can reach a back-edge" in e for e in Checker(d, "<a6>").check()))
+it = Interp(d, "<a6>")
+big = list(range(1500))
+t0 = _time.monotonic()
+case("attacker-shaped specification completes with no deadline",
+     call(it, "admit", [list(range(200))]) == ("ok", True))
+
+it2 = Interp(d, "<a6>")
+it2.deadline = _time.monotonic() + 0.020
+t0 = _time.monotonic()
+try:
+    it2.call("admit", [big])
+    case("a specification past the deadline is rejected", False, "completed")
+except Interrupted as e:
+    dt = _time.monotonic() - t0
+    case("a specification past the deadline is rejected", True)
+    case("rejection is prompt (< 500 ms for a 20 ms deadline)", dt < 0.5,
+         f"{dt*1000:.0f} ms")
+    # the inner quantifier is the one that trips, which is the useful one
+    # to name: it says where the time went, not where it started
+    case("the rejection says what it gave up on",
+         "all y in xs :: x + y >= x" in str(e) and "1500 items" in str(e), str(e))
+
+case("an interruption is not an error variant; no `fails` row can name it",
+     not issubclass(Interrupted, Raised))
+
+# a live linear value is still discharged when the runtime gives up
+src = """
+linear type Socket = { fd: u32 } discharged_by close
+fact pairwise(xs: list<u32>) -> bool { all x in xs :: all y in xs :: x + y >= x }
+fn close(s: Socket) -> u32 { s.fd }
+fn serve(s: Socket, xs: list) -> u32 requires pairwise(xs) { close(s) }
+"""
+d = parse(src, "<sb>")
+it3 = Interp(d, "<sb>")
+it3.deadline = _time.monotonic() - 1.0
+try:
+    it3.call("serve", [Record("Socket", {"fd": 3}), big])
+    case("a rejected specification still discharges the live socket", False, "completed")
+except Interrupted:
+    case("a rejected specification still discharges the live socket",
+         it3.discharged == [("Socket", "s", "Interrupted")], f"{it3.discharged}")
+
+# ─────────────────────────── signature termination (recurse.hew)
+
+print("recurse.hew")
+expect_static("recurse.hew", [
+    ("spin_a is recursive (mutually, with spin_b)", "declares no `decreases`"),
+    ("spin_a can reach a back-edge", "clock.deadline"),
+    ("spin_b is recursive (mutually, with spin_a)", "declares no `decreases`"),
+    ("spin_b can reach a back-edge", "clock.deadline"),
+    ("countdown is recursive", "declares no `decreases`"),
+    ("quiet can reach a back-edge", "clock.deadline"),
+    ("straight declares `decreases` but has no back-edge",),
+    ("a `decreases` on impure calls `fn side`",),
+])
+
+# The tree-walker recurses on the host stack, so a deep hew recursion needs
+# headroom CPython does not give by default. An interpreter artefact, not a
+# language one — see DESIGN §13.
+sys.setrecursionlimit(100_000)
+
+d, _, p = load("recurse.hew")
+it = Interp(d, p)
+case("sum_down(100)", call(it, "sum_down", [100]) == ("ok", 5050))
+case("a recursive call is a safepoint", it.safepoints == 101, f"{it.safepoints}")
+case("mutual recursion runs with a shared measure",
+     call(it, "even_down", [10]) == ("ok", 1) and call(it, "odd_down", [10]) == ("ok", 0))
+k, v = call(it, "stuck", [5])
+case("a measure that does not fall is rejected",
+     k == "error" and "did not fall on the recursive call stuck -> stuck" in v,
+     f"{k} {v}")
+
+it2 = Interp(d, p)
+it2.deadline = _time.monotonic() - 1.0
+k, v = call(it2, "sum_down", [10])
+case("an expired deadline trips on the first back-edge",
+     k == "interrupted" and it2.safepoints == 1,
+     f"{k} {v} safepoints={it2.safepoints}")
+
+# The review's exploit, verbatim: "ran 6 ms past a 200 ms deadline with zero
+# safepoints, then died by host stack overflow."
+it3 = Interp(d, p)
+it3.deadline = _time.monotonic() + 0.020
+t0 = _time.monotonic()
+k, v = call(it3, "sum_down", [10_000_000])
+dt = _time.monotonic() - t0
+case("deep recursion is interrupted, not stack-overflowed",
+     k == "interrupted", f"{k} {v}")
+case("it reached safepoints where the review measured zero",
+     it3.safepoints > 100, f"{it3.safepoints}")
+case("interruption is prompt (< 500 ms for a 20 ms deadline)", dt < 0.5,
+     f"{dt*1000:.0f} ms")
+
+# a back-edge is a back-edge however it is spelled
+for label, frag, src in [
+    ("a 3-cycle where only one member declares a measure",
+     "b is recursive (mutually, with a, c) but declares no `decreases`",
+     'fn a(n: u32) -> u32 decreases n uses { clock.deadline } { b(n) }\n'
+     'fn b(n: u32) -> u32 { c(n) }\nfn c(n: u32) -> u32 { a(n) }'),
+    ("a self-call hidden inside a quantifier predicate", "f is recursive",
+     'fn f(xs: list<u32>, n: u32) -> bool { any x in xs :: f(xs, n) }'),
+    ("a self-call with no marker at all", "f is recursive",
+     'fn f(n: u32) -> u32 fails { Bad when true } { f(n) }'),
+    ("a self-call only in an `else` handler arm", "f is recursive",
+     'fn g(n: u32) -> u32 fails { Bad when true } { raise Bad }\n'
+     'fn f(n: u32) -> u32 fails { Bad when true } '
+     '{ let r = g(n) else { Bad => f(n) }; r }'),
+    ("recursion laundered through a fact", "the body of fact m calls `fn f`",
+     'fact m(n: u32) -> u32 { f(n) }\n'
+     'fn f(n: u32) -> u32 decreases m(n) uses { clock.deadline } { f(n) }'),
+]:
+    errs = Checker(parse(src, "<x>"), "<x>").check()
+    case(f"rejected: {label}", any(frag in e for e in errs), f"{errs}")
+
+# ...and the check is syntactic, so an unreachable back-edge still owes a
+# measure. Conservative in the sound direction: it demands more than it
+# strictly must, never less.
+case("a measure for a back-edge in a dead branch is accepted",
+     Checker(parse('fn f(n: u32) -> u32 decreases n uses { clock.deadline } '
+                   '{ if false { f(n) } else { 0 } }', "<d>"), "<d>").check() == [])
+
+# ──────────────────── the inherited deadline vs your own (deadline.hew)
+
+print("deadline.hew")
+expect_static("deadline.hew", [])
+d, _, p = load("deadline.hew")
+
+it = Interp(d, p)
+case("a fast body returns the real answer",
+     call(it, "speculate", [100]) == ("ok", acc_mix(1, 100)))
+t0 = _time.monotonic()
+k, v = call(it, "speculate", [10_000_000])
+dt = _time.monotonic() - t0
+case("a slow body falls back when the scoped budget elapses", (k, v) == ("ok", 0), f"{k} {v}")
+case("the scoped budget was what elapsed", it.within_elapsed == 1, f"{it.within_elapsed}")
+case("it fell back promptly (< 500 ms for a 20 ms budget)", dt < 0.5, f"{dt*1000:.0f} ms")
+
+# the distinction the whole construct exists for
+it2 = Interp(d, p)
+it2.deadline = _time.monotonic() - 1.0
+k, v = call(it2, "speculate", [10_000_000])
+case("the INHERITED deadline is not caught by a `within` else", k == "interrupted", f"{k} {v}")
+case("and no scoped budget was credited with it", it2.within_elapsed == 0, f"{it2.within_elapsed}")
+
+it3 = Interp(d, p)
+t0 = _time.monotonic()
+k, v = call(it3, "nested", [10_000_000])
+case("nesting tightens: the inner 10 ms budget fires, not the outer 50 ms",
+     (k, v) == ("ok", 1), f"{k} {v}")
+case("and it tightened in time", _time.monotonic() - t0 < 0.5)
+
+# ── the row is now literal
+for label, frag, src in [
+    ("a `raise` not in a written empty row", "not in its `fails` row {}",
+     'fn f(n: u32) -> u32 uses { clock.deadline } fails { } '
+     '{ let i = 0; while i < n decreases n - i { i = i + 1 }; raise Boom }'),
+    ("a handler arm for a variant the callee cannot raise",
+     "handles Expired from g, which cannot raise it",
+     'fn g(n: u32) -> u32 uses { clock.deadline } '
+     '{ let i = 0; while i < n decreases n - i { i = i + 1 }; i }\n'
+     'fn f(n: u32) -> u32 uses { clock.deadline } '
+     '{ let r = g(n) else { Expired => 0 }; r }'),
+    ("a `within` without clock.deadline in the row",
+     "can reach a back-edge",
+     'fn f(n: u32) -> u32 { within 5 { n } else { 0 } }'),
+    ("a `within` in specification position", "A specification is timeless",
+     'fn f(n: u32) -> u32 requires within 5 { true } else { false } '
+     'uses { clock.deadline } { n }'),
+]:
+    errs = Checker(parse(src, "<x>"), "<x>").check()
+    case(f"rejected: {label}", any(frag in e for e in errs), f"{errs}")
+
+# A budget can only tighten. Two ways an author might try to loosen one.
+src = """
+fn grind(n: u32) -> u32 uses { clock.deadline }
+{ let i = 1; let a = 0; while i <= n decreases n + 1 - i { a = a + i; i = i + 1 }; a }
+fn loosen(n: u32) -> u32 uses { clock.deadline }
+{ within 100000 { grind(n) } else { 0 } }
+fn ratchet(n: u32, k: u32) -> u32 uses { clock.deadline }
+{ let i = 0; let a = 0;
+  while i < k decreases k - i { a = within 30 { grind(n) } else { 0 }; i = i + 1 };
+  a }
+"""
+d = parse(src, "<w>")
+case("the budget cases pass the checker", Checker(d, "<w>").check() == [])
+it = Interp(d, "<w>")
+it.deadline = _time.monotonic() + 0.020
+t0 = _time.monotonic()
+k, v = call(it, "loosen", [10_000_000])
+case("a 100 s `within` cannot loosen a 20 ms inherited deadline",
+     k == "interrupted" and _time.monotonic() - t0 < 0.5, f"{k} {v}")
+
+it = Interp(d, "<w>")
+it.deadline = _time.monotonic() + 0.050
+t0 = _time.monotonic()
+k, v = call(it, "ratchet", [10_000_000, 20])
+case("a fresh budget per iteration does not escape the inherited deadline",
+     k == "interrupted" and _time.monotonic() - t0 < 0.5, f"{k} {v}")
+
+case("there are no implied variants left in the checker",
+     not hasattr(hewrun, "EFFECT_VARIANTS") and not hasattr(hewrun, "implied_variants"))
+
+# ───────────────────── adversarial review 2 (docs/history/review-02.md)
+#
+# Eleven findings, two reviewers, one root cause: every decision in the old
+# checker failed open. These are the exact reproductions, now rejected.
+
+print("review 2")
+for label, frag, src in [
+    ("R1  a fact cycle through `ensures`", "a specification is part of a cycle",
+     'fact ping(n: u32) -> u32 ensures pong(n) == pong(n) { n }\n'
+     'fact pong(n: u32) -> u32 ensures ping(n) == ping(n) { n }\n'
+     'fn main(n: u32) -> u32 { ping(n) }'),
+    ("R2  a cycle through a type `where`", "a specification is part of a cycle",
+     'type T = { a: u32 } where ok(this)\n'
+     'fact ok(x: T) -> bool { T { a: 1 }.a == 1 }\n'
+     'fn make(v: u32) -> T { T { a: v } }'),
+
+    ("R5  an empty row evaluating a quantifier", "can reach a back-edge",
+     'fn probe(xs: list<u32>) -> bool requires all a in xs :: all b in xs :: '
+     'a + b >= 0 uses { } fails { } { true }'),
+    ("R7  a fallible call with no marker at all",
+     "neither declares them nor handles them",
+     'fn parse(r: u32) -> u32 fails { Bad when r > 1000 } '
+     '{ if r > 1000 { raise Bad } else { r } }\n'
+     'fn outer(r: u32) -> u32 uses { } fails { } { parse(r) }'),
+    ("R8  `xs[3]` in specification position", "indexes with `[]`",
+     'fact third(xs: list<u32>) -> u32 { xs[3] }'),
+    ("R9  a match arm from an unrelated type", "mixes variants of",
+     'type S = | Sat | Unsat | Unknown\ntype C = | Red | Green\n'
+     'fn evasive(s: S) -> u32 { match s { Sat => 1, Red => 2 } }'),
+    ("R9b a match arm naming no variant at all", "is not a variant of any type",
+     'type S = | Sat | Unsat\nfn f(s: S) -> u32 { match s { Nonesuch => 1 } }'),
+    ("R10 `min` over a list is partial; only the 2-arity form is total",
+     "it takes exactly 2, which is the form that is total",
+     'fn f(xs: list<u32>) -> u32 requires min(xs) >= 0 { 1 }'),
+    ("R11 a `when` reading the body's locals", "is not in scope there",
+     'fn sneaky(x: u32) -> u32 fails { Boom when hidden > 100 } '
+     '{ let hidden = x * 1000; raise Boom }'),
+    ("R11b an undefined name in a `requires`", "is not in scope there",
+     'fn f(n: u32) -> u32 requires nosuchthing > 0 { n }'),
+    ("    a match inside a fact is exhaustiveness-checked",
+     "non-exhaustive match",
+     'type S = | Sat | Unsat\nfact classify(s: S) -> u32 { match s { Sat => 1 } }'),
+    ("    a fact calling another with the wrong arity", "arguments; it takes",
+     'fact g(a: u32, b: u32) -> u32 { a + b }\nfact f(a: u32) -> u32 { g(a) }'),
+]:
+    errs = Checker(parse(src, "<r>"), "<r>").check()
+    case(f"rejected: {label}", any(frag in e for e in errs), f"{errs}")
+
+# R3. Ownership follows the value. `owned` was built from parameters only,
+# so every function that ACQUIRES a resource — the actual shape of resource
+# code — was outside both the must-consume check and the discharge.
+src = """
+linear type Socket = { fd: u32 } discharged_by close
+fn close(s: Socket) -> bool { true }
+fn leaks(fd: u32) -> u32 { let s = Socket { fd: fd }; fd }
+fn serves(n: u32) -> u32 uses { clock.deadline }
+{ let s = Socket { fd: 3 }; let i = 0;
+  while i < n invariant i <= n decreases n - i { i = i + 1 };
+  let ok = close(s); i }
+"""
+d = parse(src, "<r3>")
+case("R3  the created-resource cases pass the checker",
+     Checker(d, "<r3>").check() == [])
+it = Interp(d, "<r3>")
+k, v = call(it, "leaks", [7])
+case("R3  a linear value a function CREATES is must-consume checked",
+     k == "error" and "does not consume" in v, f"{k} {v}")
+it = Interp(d, "<r3>")
+it.deadline = _time.monotonic() + 0.010
+k, v = call(it, "serves", [10_000_000])
+case("R3  ...and is discharged when the deadline interrupts it",
+     k == "interrupted" and it.discharged == [("Socket", "<created>", "Interrupted")],
+     f"{k} {it.discharged}")
+
+# R6. The host stack is a resource. `decreases` bounds the measure's value;
+# nothing bounded the frame count, so a correct recursion killed the process.
+src = ("fn down(n: u32) -> u32 decreases n uses { clock.deadline } "
+       "{ if n == 0 { 0 } else { n + down(n - 1) } }")
+d = parse(src, "<r6>")
+case("R6  the deep-recursion case passes the checker", Checker(d, "<r6>").check() == [])
+_lim = sys.getrecursionlimit()
+sys.setrecursionlimit(1000)                      # stock CPython
+it = Interp(d, "<r6>")
+it.deadline = _time.monotonic() + 5.0            # a budget time will not reach
+k, v = call(it, "down", [100_000])
+case("R6  running out of host stack is a rejection, not a dead process",
+     k == "interrupted" and "depth" in v, f"{k} {v}")
+case("R6  both bounds are derived from the host's own limit, not guessed",
+     it.max_depth == max(16, 1000 // 15) and it.max_edepth == max(32, 1000 // 10),
+     f"{it.max_depth}/{it.max_edepth}")
+
+# ...and the interpreter's own recursion is bounded too. Frames-per-call
+# is not a constant: it grows with expression nesting, so a call-depth cap
+# alone was evadable with ten parentheses.
+src = ("fn f(k: u32) -> u32 decreases k uses { clock.deadline }\n"
+       "{ if k == 0 { 0 } else { (1 + (1 + (1 + (1 + (1 + (1 + (1 + (1 + "
+       "(1 + (1 + f(k - 1))))))))))) } }")
+d = parse(src, "<r6b>")
+case("R6b nested expressions cannot outrun the depth bound",
+     Checker(d, "<r6b>").check() == [] and
+     call(Interp(d, "<r6b>"), "f", [1_000_000_000])[0] == "interrupted")
+
+# a `within` owns a span of time, not the interpreter's stack
+src = ("fn deep(n: u32) -> u32 decreases n uses { clock.deadline } "
+       "{ if n == 0 { 0 } else { deep(n - 1) } }\n"
+       "fn recover(n: u32) -> u32 uses { clock.deadline } "
+       "{ within 60000 { deep(n) } else { 111 } }")
+d = parse(src, "<r8>")
+k2, v2 = call(Interp(d, "<r8>"), "recover", [100_000])
+case("R8  `within` does not swallow depth exhaustion as a budget expiry",
+     k2 == "interrupted", f"{k2} {v2}")
+sys.setrecursionlimit(_lim)
+
+# The mechanisms that make the above stay fixed, rather than the fixes.
+print("fail-closed mechanisms")
+case("`?` is gone: every call is row-checked, marked or not",
+     _parse_fails("fn f(n: u32) -> u32 { g(n)? }", "`?` was deleted"))
+case("a list is a value: no in-place mutators",
+     all(b not in hewrun.BUILTINS for b in ("push", "pop", "set_at", "truncate", "at")))
+case("assigning through `[]` is refused",
+     "cannot assign through" in call(
+         Interp(parse("type B = { xs: list<u32> }\n"
+                      "fn f(b: B) -> bool { b.xs[0] = 1; true }", "<ix>"), "<ix>"),
+         "f", [Record("B", {"xs": [9]})])[1])
+
+# specification position is an ALLOW-list: an unrecognised construct is
+# refused rather than permitted by omission. This is what stopped `Index`.
+from hewrun import SPEC_ALLOWED, SPEC_KINDS, Region                # noqa: E402
+import hewast                                                      # noqa: E402
+ast_nodes = {n for n in vars(hewast).values()
+             if isinstance(n, type) and hasattr(n, "__dataclass_fields__")
+             and "line" in getattr(n, "__dataclass_fields__", {})
+             and n.__name__ not in ("TypeRef", "TypeDecl", "FnDecl", "EffectDecl",
+                                    "FailVariant", "Tok", "UseDecl")}
+refused = {n.__name__ for n in ast_nodes if not issubclass(n, SPEC_ALLOWED)}
+case("every node type is either allowed in a specification or refused",
+     refused == {"Assign", "While", "Raise", "Try", "Within"}, f"{sorted(refused)}")
+
+# and the region enumeration refuses to run if a clause it does not
+# classify could hold code — which is what stopped `decreases` becoming a
+# silent eighth specification position when it was added.
+d = parse("fn f(n: u32) -> u32 { n }", "<drift>")
+d[0].surprise = parse("fn g(n: u32) -> u32 { n }", "<x>")[0].body
+c = Checker(d, "<drift>")
+case("a new clause holding code fails the checker until it is classified",
+     any("does not classify" in e for e in c.check()), f"{c.errors}")
+
+# ────────────────── adversarial review 3 — attacking the rebuild
+#
+# "One enumeration, one graph" closed the declaration-shaped holes and
+# left the statement-shaped ones: a field write re-runs a `where`, a
+# nested field holds a resource, and the recursion safepoint ran before
+# the frame's failure handler existed.
+
+print("review 3")
+
+# S1. The recursion safepoint sat outside the frame's `except`, so the
+# safepoint added FOR recursion was the one place a resource leaked.
+src = """
+linear type Socket = { fd: u32 } discharged_by close
+fn close(s: Socket) -> u32 { s.fd }
+fn serve(s: Socket, k: u32) -> u32 decreases k uses { clock.deadline }
+{ if k == 0 { close(s) } else { serve(s, k - 1) } }
+"""
+d = parse(src, "<s1>")
+case("S1  the recursive-discharge case passes the checker",
+     Checker(d, "<s1>").check() == [])
+it = Interp(d, "<s1>")
+it.deadline = _time.monotonic() - 1.0
+k, v = call(it, "serve", [Record("Socket", {"fd": 3}), 4])
+case("S1  an interrupt at a RECURSIVE call discharges the live resource",
+     k == "interrupted" and it.discharged == [("Socket", "s", "Interrupted")],
+     f"{k} {it.discharged}")
+
+# S4 + S10. A returned linear value has left the frame; a CONSUMED one
+# must not be laundered back to unconsumed by being returned.
+src = """
+linear type Socket = { fd: u32 } discharged_by close
+fn close(s: Socket) -> u32 { s.fd }
+fn open_socket(fd: u32) -> Socket { Socket { fd: fd } }
+fn launder(s: Socket) -> Socket { let n = close(s); s }
+fn twice(s: Socket) -> u32 { let t = launder(s); close(t) }
+"""
+d = parse(src, "<s4>")
+it = Interp(d, "<s4>")
+case("S10 a function that ACQUIRES a resource can be written",
+     call(it, "open_socket", [3])[0] == "ok", f"{call(it, 'open_socket', [3])}")
+k, v = call(Interp(d, "<s4>"), "twice", [Record("Socket", {"fd": 7})])
+case("S4  returning a consumed value does not resurrect it",
+     k == "error" and "moved" in v, f"{k} {v}")
+
+# S6. Ownership follows the value into fields: a Socket inside a Conn is
+# still a Socket, and used to be owned by nobody.
+src = """
+linear type Socket = { fd: u32 } discharged_by close
+type Conn = { s: Socket, id: u32 }
+fn close(s: Socket) -> u32 { s.fd }
+fn serve(c: Conn, k: u32) -> u32 uses { clock.deadline }
+{ let i = 0; while i < k invariant i <= k decreases k - i { i = i + 1 }; c.id }
+"""
+d = parse(src, "<s6>")
+it = Interp(d, "<s6>")
+it.deadline = _time.monotonic() + 0.010
+k, v = call(it, "serve", [Record("Conn", {"s": Record("Socket", {"fd": 1}), "id": 9}),
+                          10_000_000])
+case("S6  a linear value behind a non-linear field is still discharged",
+     k == "interrupted" and it.discharged == [("Socket", "c.s", "Interrupted")],
+     f"{k} {it.discharged}")
+
+# S7. Only records were refined, so `where false` on a sum admitted
+# every value in silence.
+d = parse("type Res = | Ok(u32) | Err(u32) where false\n"
+          "fn f(v: u32) -> Res { Ok(v) }", "<s7>")
+k, v = call(Interp(d, "<s7>"), "f", [5])
+case("S7  a sum type's `where` is evaluated too",
+     k == "error" and "refinement violated" in v, f"{k} {v}")
+
+# S3 + S5. A field write re-runs the record's `where`. The graph had no
+# edge for it, so a quantified refinement was reachable from a function
+# declaring `uses { }` — and from a discharge, which then re-entered
+# itself.
+for label, frag, src in [
+    ("S5  a field write reaching a quantified `where`", "can reach a back-edge",
+     'type Buf = { n: u32, xs: list<u32> } where all i in xs :: all j in xs :: i + j >= 0\n'
+     'fn bump(b: &mut Buf, v: u32) -> u32 uses { } { b.n = v }'),
+
+    ("S9  a match arm naming another arm's binder", "is not in scope there",
+     'type Res = | Ok(u32) | Err(u32)\n'
+     'fact pick(r: Res) -> u32 { match r { Ok(a) => a, Err(b) => a } }\n'
+     'fn use_it(r: Res) -> u32 requires pick(r) > 0 { 1 }'),
+]:
+    errs = Checker(parse(src, "<s>"), "<s>").check()
+    case(f"rejected: {label}", any(frag in e for e in errs), f"{errs}")
+
+# the anti-drift assertion now looks inside tuples and covers effects
+from hewast import TypeDecl as _TD                                 # noqa: E402
+d = parse("type T = { a: u32 }", "<t>")
+d[0].sneaky = [("A", Lit(1, 3))]
+c = Checker(d, "<t>")
+case("code hidden in a tuple is still caught by the drift assertion",
+     any("does not classify" in e for e in c.check()), f"{c.errors}")
+
+# ───────────────────── batch and long-running work (batch.hew)
+#
+# Nothing about the deadline assumes low latency. A batch run sets none,
+# and the safepoint costs 0.9x a bare loop. What it buys at batch scale is
+# what SLURM's `--time` SIGKILL does not: a job that reaches its wall
+# limit having written a checkpoint.
+
+print("batch.hew")
+expect_static("batch.hew", [])
+d, _, p_ = load("batch.hew")
+
+it = Interp(d, p_)
+written = []
+it.install("store.put", lambda k, i: (written.append((k, i)), True)[1])
+case("with no deadline a long run completes",
+     call(it, "simulate", [Record("Run", {"id": 1, "iteration": 0}), 2000]) == ("ok", True))
+case("...and checkpoints at the end", written == [("run", 2000)], f"{written}")
+case("...having never been discharged on a failure path", it.discharged == [])
+
+it = Interp(d, p_)
+written = []
+it.install("store.put", lambda k, i: (written.append((k, i)), True)[1])
+it.deadline = _time.monotonic() + 0.020
+k, v = call(it, "simulate", [Record("Run", {"id": 1, "iteration": 0}), 50_000_000])
+case("a run that outlives its wall clock is interrupted", k == "interrupted", f"{k} {v}")
+case("...and the checkpoint is still written, mid-run",
+     len(written) == 1 and written[0][0] == "run" and written[0][1] > 0, f"{written}")
+case("...exactly once", it.discharged == [("Run", "r", "Interrupted")], f"{it.discharged}")
+case("...with no failure recorded", it.discharge_failures == [], f"{it.discharge_failures}")
+
+# the discharge gets a budget of its own, so it can do work the expired
+# deadline would have forbidden; if it fails, that is recorded, not raised
+it = Interp(d, p_)
+it.install("store.put", lambda k, i: False)
+it.deadline = _time.monotonic() + 0.020
+k, v = call(it, "simulate", [Record("Run", {"id": 1, "iteration": 0}), 50_000_000])
+case("a checkpoint that fails is recorded, not propagated",
+     k == "interrupted" and it.discharge_failures == [("Run", "r", "Unwritable")],
+     f"{k} {it.discharge_failures}")
+case("...and the resource is released anyway",
+     it.discharged == [("Run", "r", "Interrupted")], f"{it.discharged}")
+
+# what used to happen instead: the discharge inherited the expired
+# deadline and re-entered itself. Once only, now, however it unwinds.
+src = """
+linear type S = { fd: u32 } discharged_by close
+fn close(s: S) -> bool uses { clock.deadline }
+{ let j = 3; while j > 0 invariant j <= 3 decreases j { j = j - 1 }; true }
+fn hold(s: S, n: u32) -> bool uses { clock.deadline }
+{ let i = 0; while i < n invariant i <= n decreases n - i { i = i + 1 }; close(s) }
+"""
+d2 = parse(src, "<g>")
+case("an interruptible discharge now passes the checker",
+     Checker(d2, "<g>").check() == [], f"{Checker(d2, chr(60)+chr(103)+chr(62)).check()}")
+it = Interp(d2, "<g>")
+it.deadline = _time.monotonic() + 0.010
+k, v = call(it, "hold", [Record("S", {"fd": 1}), 10_000_000])
+case("an interrupted discharge runs once under the grace budget, not 49,994 times",
+     k == "interrupted" and len(it.discharged) == 1, f"{k} {len(it.discharged)}")
+
+# ── the two lexer/checker defects the batch question surfaced
+case("a `while` with no `decreases` is refused: a loop is a back-edge",
+     any("declares no `decreases`" in e for e in Checker(
+         parse("fn f(x: u32) -> u32 uses { clock.deadline } "
+               "{ let r = x; while r > 1 { r = r / 2 }; r }", "<w>"), "<w>").check()))
+case("a bounded convergence loop is accepted",
+     Checker(parse("fn f(x: u32, k: u32) -> u32 uses { clock.deadline } "
+                   "{ let r = x; let n = k; while r > 1 && n > 0 invariant n <= k "
+                   "decreases n { r = r / 2; n = n - 1 }; r }", "<w2>"), "<w2>").check() == [])
+case("`0.5` is refused, not silently read as a field access",
+     _parse_fails("fn f() -> u32 { 0.5 }", "hew has no float type"))
+case("`x.5` is refused as a field name",
+     _parse_fails("fn f(x: u32) -> u32 { x.5 }", "is not a field name"))
+
+# ─────────────────────────────────────────────── the type checker
+#
+# Parameter and field types were parsed and ignored. Everything hew
+# checked was checked syntactically over NAMES, which blocked the static
+# half of a specification, verification conditions, and two compromises
+# the reviews forced.
+
+print("types")
+for label, frag, src in [
+    ("a bare `list` is a hole", "needs its element type written",
+     'fn f(xs: list) -> u32 { len(xs) }'),
+    ("a missing return type", "declares no return type",
+     'fn f(n: u32) { n }'),
+    ("an unknown type name", "no such type 'Widget'",
+     'fn f(w: Widget) -> u32 { 1 }'),
+    ("a bool where an integer is wanted", "`+` wants integers, not bool",
+     'fn f(a: u32, b: bool) -> u32 { a + b }'),
+    ("comparing a string with an integer", "cannot compare",
+     'fn f(s: string, n: u32) -> bool { s == n }'),
+    ("narrowing without a cast", "expected u8",
+     'fn g(x: u8) -> u8 { x }\nfn f(n: u32) -> u8 { g(n) }'),
+    ("a field that does not exist", "has no field",
+     'type T = { a: u32 }\nfn f(t: T) -> u32 { t.b }'),
+    ("a record built short of its fields", "is built without",
+     'type T = { a: u32, b: u32 }\nfn f() -> T { T { a: 1 } }'),
+    ("a body whose type is not the return type", "but its body has type",
+     'fn f(n: u32) -> bool { n }'),
+    ("indexing something that is not a list", "cannot be indexed",
+     'fn f(n: u32) -> u32 { n[0] }'),
+    ("quantifying over a non-collection", "quantifies over a list or set",
+     'fn f(n: u32) -> bool uses { clock.deadline } { all x in n :: x > 0 }'),
+    ("`in` against a non-collection", "wants a list or set",
+     'fn f(a: u32, b: u32) -> bool { a in b }'),
+    ("an `if` whose branches disagree", "do not agree",
+     'fn f(c: bool) -> u32 { if c { 1 } else { true } }'),
+    ("a `requires` that is not a bool", "must be bool",
+     'fn f(n: u32) -> u32 requires n { n }'),
+    ("an undeclared call: the trusted surface must be in the source",
+     "is not declared", 'fn f(n: u32) -> u32 { mystery(n) }'),
+    ("a wrong-arity call", "argument(s), given",
+     'fn g(a: u32, b: u32) -> u32 { a }\nfn f(n: u32) -> u32 { g(n) }'),
+    ("a variant constructed without its payload", "must be constructed with one",
+     'type S = | Ok(u32) | No\nfn f() -> S { Ok }'),
+    ("moving out of a borrow of a linear type", "expected",
+     'linear type L = { n: u32 } discharged_by drop\n'
+     'fn drop(l: L) -> bool { true }\n'
+     'fn take(l: L) -> bool { drop(l) }\n'
+     'fn f(l: &mut L) -> bool { take(l) }'),
+    ("a tuple written with one element", "at least two element types",
+     'fn f(s: set<tuple<u32>>) -> u32 { 1 }'),
+]:
+    errs = Checker(parse(src, "<ty>"), "<ty>").check()
+    case(f"rejected: {label}", any(frag in e for e in errs), f"{errs}")
+
+for label, src in [
+    ("integer widening is implicit",
+     'fn g(x: u32) -> u32 { x }\nfn f(n: u8) -> u32 { g(n) }'),
+    ("an integer literal takes the width it is used at",
+     'fn f(p: u8) -> bool { p <= 32 }'),
+    ("lending something you own",
+     'type T = { a: u32 }\nfn g(t: &mut T) -> u32 { t.a = 1 }\n'
+     'fn f(t: T) -> u32 { g(t) }'),
+    ("an alias stands for its base",
+     'type Port = u32\nfn g(x: u32) -> u32 { x }\nfn f(p: Port) -> u32 { g(p) }'),
+    ("`the` has the element type, not bool",
+     'fact only(xs: list<u32>) -> u32 { the x in xs :: x > 0 }'),
+    ("a host function declared with a signature and no body",
+     'type S = { n: u32 }\nfn probe(s: S) -> u32\n'
+     'fn f(s: S) -> u32 { probe(s) }'),
+]:
+    case(f"accepted: {label}",
+         Checker(parse(src, "<ty>"), "<ty>").check() == [],
+         f"{Checker(parse(src, chr(60)+chr(116)+chr(121)+chr(62))).check() if False else Checker(parse(src, 2*chr(60))).check()}")
+
+# What types bought, beyond catching mistakes: the two compromises the
+# adversarial reviews forced because the target's type was unknowable.
+src = """
+type Hot = { n: u32, xs: list<u32> } where all i in xs :: all j in xs :: i + j >= 0
+type Cold = { m: u32 } where m <= 10
+fn touch_cold(c: &mut Cold, v: u32) -> u32 uses { } { c.m = v }
+fn touch_hot(h: &mut Hot, v: u32) -> u32 uses { clock.deadline } { h.n = v }
+"""
+c = Checker(parse(src, "<edge>"), "<edge>")
+case("a field write edges to the one type it re-checks", c.check() == [], f"{c.errors}")
+g = c.graph()
+case("...not to every refined type in the program",
+     sorted(g["touch_cold"]) == ["type Cold"] and sorted(g["touch_hot"]) == ["type Hot"],
+     f"{sorted(g['touch_cold'])} {sorted(g['touch_hot'])}")
+case("...so a write to an unquantified type needs no deadline",
+     c.reaches_backedge()["touch_cold"] is False and
+     c.reaches_backedge()["touch_hot"] is True)
+
+src = """
+linear type Socket = { fd: u32 } discharged_by close
+type Conn = { s: Socket, id: u32 }
+type Pool = { c: Conn, n: u32 }
+fn close(s: Socket) -> bool uses { store.put } { true }
+fn serve(p: Pool) -> u32 uses { } { p.n }
+"""
+c = Checker(parse(src, "<nest>"), "<nest>")
+errs = c.check()
+case("a linear value two fields deep is found statically",
+     "Socket" in c.linear_types_owned_by(c.fns["serve"]),
+     f"{c.linear_types_owned_by(c.fns['serve'])}")
+case("...and its discharge's effects land in the owner's row",
+     any("owns a Socket, whose discharge close uses" in e for e in errs), f"{errs}")
+
+# ───────────────────────── the grammar document matches the parser
+#
+# A grammar nobody checks is prose. These assert that docs/GRAMMAR.md and
+# the parser agree on the alphabet, so the document cannot drift.
+
+print("grammar")
+import re                                                          # noqa: E402
+G = open(os.path.join(ROOT, "docs", "GRAMMAR.md"), encoding="utf-8").read()
+
+kw_block = G.split("### Keywords")[1].split("```")[1]
+documented_kw = set(kw_block.split())
+case("every keyword the lexer knows is in the grammar document",
+     hewast.KEYWORDS <= documented_kw,
+     f"undocumented: {sorted(hewast.KEYWORDS - documented_kw)}")
+case("the document invents no keyword the lexer lacks",
+     documented_kw <= hewast.KEYWORDS,
+     f"not in the lexer: {sorted(documented_kw - hewast.KEYWORDS)}")
+
+doc_ops = set()
+for row in G.split("loosest to tightest")[1].split("Prefix")[0].split("\n"):
+    for m in re.finditer(r"`([^`]+)`", row):
+        doc_ops.add(m.group(1).replace("\\", ""))
+parser_ops = {o for ops, _ in hewast.BINPREC for o in ops}
+case("every binary operator is documented at its precedence",
+     parser_ops <= doc_ops, f"undocumented: {sorted(parser_ops - doc_ops)}")
+case("the operator table has one row per distinct precedence level",
+     len([r for r in G.split("loosest to tightest")[1].split("Prefix")[0].split("\n")
+          if r.startswith("| ") and "---" not in r and "level" not in r])
+     == len({lvl for _, lvl in hewast.BINPREC}),
+     f"{len({lvl for _, lvl in hewast.BINPREC})} distinct levels")
+
+# the grammar's production names should cover the parser's methods
+prods = {m.group(1) for m in re.finditer(r"^([a-z][a-z-]*)\s*=", G, re.M)}
+case("the grammar has productions for the declaration forms",
+     {"program", "decl", "type-decl", "fn-decl", "effect-decl", "block",
+      "stmt", "expr", "primary", "quantifier", "type-ref"} <= prods,
+     f"{sorted(prods)}")
+
+# and the refusals it documents are real
+case("the grammar's `?` claim is true", _parse_fails(
+     "fn f(n: u32) -> u32 { g(n)? }", "`?` was deleted"))
+case("the grammar's float claim is true", _parse_fails(
+     "fn f() -> u32 { 0.5 }", "no float type"))
+case("the grammar's clause-order claim is true", _parse_fails(
+     "fn f(n: u32) -> u32 uses { } requires n > 0 { n }", "out of order"))
+case("the grammar's record-literal-in-condition claim is true",
+     Checker(parse("type S = | A | B\nfn f(s: S) -> u32 "
+                   "{ if s == A { 1 } else { 2 } }", "<rl>"), "<rl>").check() == [])
+
+# ───────────────── the keystone: can the row drive lowering? (chan.hew)
+#
+# DESIGN section 11 claims coroutine lowering is driven by the effect
+# row, and says that if it cannot be, the execution model is back to Go's
+# growable stacks. tools/lowering.py answers it against running code.
+
+print("chan.hew — the lowering keystone")
+expect_static("chan.hew", [])
+sys.path.insert(0, os.path.join(ROOT, "tools"))
+import lowering                                                    # noqa: E402
+
+a = lowering.analyse(ex("chan.hew"))
+case("H1 the row never under-approximates: everything that can suspend is coloured",
+     a["reaches"] - a["coloured"] == set(), f"{sorted(a['reaches'] - a['coloured'])}")
+case("H2 and it does not over-approximate here either",
+     a["coloured"] - a["reaches"] == set(), f"{sorted(a['coloured'] - a['reaches'])}")
+case("H3 a recursive suspendable function has no static frame bound",
+     a["unsized"] == {"drain"}, f"{sorted(a['unsized'])}")
+case("H4 the row beats a body-only analysis: `refuse` suspends at a point "
+     "its body never names",
+     a["reaches"] - a["syn_reaches"] == {"refuse"},
+     f"{sorted(a['reaches'] - a['syn_reaches'])}")
+# H5 is now a decision, not a gap (DESIGN section 14): a monomorphic call
+# graph is what makes every check exact, and row polymorphism would put
+# approximation back into the one property that tested positive.
+case("there is no arrow type, by decision: the call graph stays monomorphic",
+     "FAILS" in lowering.h5())
+for src in ["fn apply(f: fn(u32) -> u32, x: u32) -> u32 { f(x) }",
+            "fn hof(f: fn() -> bool) -> bool { f() }"]:
+    case("a function type is refused at the parse",
+         _parse_fails(src, "expected") or _parse_fails(src, "unexpected"),
+         f"{src}")
+
+# over the corpus, not just the purpose-written file
+import glob                                                        # noqa: E402
+rs = [lowering.analyse(p) for p in sorted(glob.glob(os.path.join(ROOT, "examples", "*.hew")))
+      if os.path.basename(p) not in ("fact.hew", "recurse.hew")]
+case("H1 holds across the whole corpus",
+     all(r["reaches"] <= r["coloured"] for r in rs),
+     f"{[(r['path'], sorted(r['reaches'] - r['coloured'])) for r in rs if r['reaches'] - r['coloured']]}")
+case("the corpus is 60+ functions, so that is not a one-file result",
+     sum(len(r["fns"]) for r in rs) >= 60, f"{sum(len(r['fns']) for r in rs)}")
+
+# ──────────────────────── refinement types are enforced (the discipline)
+#
+# `type Prefix = u8 where this <= 32` used to accept 200. Three separate
+# causes, each of which is pinned here: `unalias` resolved the
+# declaration away so `assignable(u8, Prefix)` was true; a scalar has no
+# literal, so nothing checked it at construction; and the prover treated
+# a refinement cast as the identity, so a cast could never be refuted.
+#
+# The rule the language settled on: a refinement is checked where a
+# value of that type is CONSTRUCTED, and nowhere else — the same place a
+# record's `where` is checked, which is its literal.
+
+print("refinements")
+
+REFINE = """
+type Prefix = u8 where this <= 32
+
+fn raw_in(x: u8) -> Prefix
+    uses { }
+{
+    x
+}
+"""
+d = parse(REFINE, "<refine>")
+case("a raw value may not acquire a refinement implicitly",
+     any("Prefix" in e and "u8" in e for e in Checker(d, "<refine>").check()))
+
+REFINE_OUT = """
+type Prefix = u8 where this <= 32
+
+fn forget(p: Prefix) -> u8
+    uses { }
+{
+    p
+}
+"""
+d = parse(REFINE_OUT, "<refine2>")
+case("forgetting a refinement stays implicit — a Prefix IS a u8",
+     Checker(d, "<refine2>").check() == [])
+
+REFINE_CTOR = """
+type Prefix = u8 where this <= 32
+
+fn mk(x: u8) -> Prefix
+    uses { }
+{
+    Prefix(x)
+}
+"""
+d = parse(REFINE_CTOR, "<refine3>")
+case("construction is the way in, and it checks",
+     Checker(d, "<refine3>").check() == [])
+it = Interp(d, "<refine3>")
+case("construction refuses a value outside the refinement",
+     call(it, "mk", [200])[0] == "error"
+     and call(it, "mk", [32]) == ("ok", 32))
+
+c3 = Checker(d, "<refine3>")
+c3.check()
+case("construction is an edge in the call graph, not an invisible check",
+     "type Prefix" in c3.graph().get("mk", set()))
+
+# ───────────────────────────────── static ownership (hewborrow.py)
+#
+# Linearity was tracked at run time: a flag on the record and a check at
+# frame exit. For a language whose author may be adversarial, that is a
+# test away from being missed. hew makes the static version far smaller
+# than Rust's problem: there are no reference VALUES, so a borrow lives
+# exactly one call and there are no lifetimes to infer.
+
+print("ownership")
+_P = ("linear type Socket = { fd: u32 } discharged_by close\n"
+      "fn close(s: Socket) -> u32 { s.fd }\n")
+_C = "type C = { n: u32 }\n"
+
+for label, src in [
+    ("a double move", _P + "fn f(s: Socket) -> u32 { close(s) + close(s) }"),
+    ("a use after move", _P + "fn f(s: Socket) -> u32 { let n = close(s); s.fd }"),
+    ("a linear value never consumed", _P + "fn f(s: Socket, n: u32) -> u32 { n }"),
+    ("consumed on one branch only",
+     _P + "fn f(s: Socket, c: bool) -> u32 { if c { close(s) } else { 0 } }"),
+    ("two `&mut` to the same place in one call",
+     _C + "fn g(a: &mut C, b: &mut C) -> u32 { a.n }\nfn f(c: C) -> u32 { g(c, c) }"),
+    ("a move and a `&mut` of the same place in one call",
+     _C + "fn g(a: C, b: &mut C) -> u32 { b.n }\nfn f(c: C) -> u32 { g(c, c) }"),
+    ("returning a reference, with no lifetimes to scope it",
+     _C + "fn f(c: &mut C) -> &mut C { c }"),
+    ("moving out of a loop body",
+     _P + "fn f(s: Socket, n: u32) -> u32 uses { clock.deadline } "
+          "{ let i = 0; let r = 0; while i < n invariant i <= n "
+          "decreases n - i { r = close(s); i = i + 1 }; r }"),
+    ("a double move through a field path",
+     _P + "type Conn = { s: Socket, id: u32 }\n"
+          "fn f(k: Conn) -> u32 { close(k.s) + close(k.s) }"),
+    ("use after being stored into a record",
+     _P + "type Conn = { s: Socket, id: u32 }\n"
+          "fn f(s: Socket) -> u32 { let k = Conn { s: s, id: 1 }; s.fd }"),
+]:
+    errs = Checker(parse(src, "<bw>"), "<bw>").check()
+    case(f"rejected: {label}", bool(errs), "accepted")
+
+for label, src in [
+    ("consumed exactly once", _P + "fn f(s: Socket) -> u32 { close(s) }"),
+    ("the discharge itself, which owes nobody anything further", _P),
+    ("two `&mut` to disjoint fields",
+     "type C = { a: u32, b: u32 }\ntype D = { x: C, y: C }\n"
+     "fn g(p: &mut C, q: &mut C) -> u32 { p.a }\nfn f(d: D) -> u32 { g(d.x, d.y) }"),
+    ("consumed on every branch",
+     _P + "fn f(s: Socket, c: bool) -> u32 { if c { close(s) } else { close(s) } }"),
+    ("handed on by being returned", _P + "fn f(s: Socket) -> Socket { s }"),
+    ("returned from a branch",
+     _P + "fn f(s: Socket, c: bool) -> Socket { if c { s } else { s } }"),
+    ("two shared borrows of the same place",
+     _C + "fn g(a: &C, b: &C) -> u32 { a.n }\nfn f(c: C) -> u32 { g(c, c) }"),
+    ("a body that raises: there is no normal exit to have consumed on",
+     _P + "fn f(s: Socket) -> u32 fails { No when true } { raise No }"),
+]:
+    errs = Checker(parse(src, "<bw>"), "<bw>").check()
+    case(f"accepted: {label}", errs == [], f"{errs}")
+
+# the three-state lattice: `maybe` exists because the two rules want
+# opposite answers at a join, and collapsing it either way loses an error
+import hewborrow                                                   # noqa: E402
+case("`maybe` is its own state",
+     hewborrow.BorrowChecker(Checker(parse(_P, "<l>"), "<l>")).join(
+         [{("s",): "live"}, {("s",): "moved"}]) == {("s",): "maybe"})
+case("a diverged branch is dropped from the join, not merged",
+     hewborrow.BorrowChecker(Checker(parse(_P, "<l>"), "<l>")).join(
+         [{("s",): "live"}, {("s",): "moved", hewborrow.DIVERGED: True}])
+     == {("s",): "live"})
+
+# ───────────────────────────────── verification conditions (hewvc.py)
+#
+# Nothing was proved before this. Every obligation was a dynamic
+# assertion or a syntactic match. The property that matters most is that
+# the GENERATOR fails closed: an obligation it cannot express is
+# UNMODELLED, never proved.
+
+print("proofs")
+try:
+    import z3                                                      # noqa: F401
+    import hewvc                                                   # noqa: E402
+    HAVE_Z3 = True
+except ImportError:
+    HAVE_Z3 = False
+    case("z3 available (pip install z3-solver)", False, "skipping proofs")
+
+if HAVE_Z3:
+    import collections, glob                                       # noqa: E402
+
+    tally = collections.Counter()
+    refuted = []
+    for _p in sorted(glob.glob(os.path.join(ROOT, "examples", "*.hew"))):
+        _d = parse(open(_p, encoding="utf-8").read(), _p)
+        _c = Checker(_d, _p)
+        if _c.check():
+            continue                       # the rejection suites
+        for o in hewvc.verify(_c):
+            tally[o.result.kind] += 1
+            if o.result.kind == "REFUTED":
+                refuted.append((os.path.basename(_p), o.owner, o.kind))
+
+    case("every example that checks also has no REFUTED obligation",
+         not refuted, f"{refuted}")
+    case("and the corpus states enough to be worth proving",
+         sum(tally.values()) >= 70, f"{sum(tally.values())} obligations")
+    case("most obligations are proved",
+         tally["PROVED"] * 2 > sum(tally.values()),
+         f"{tally['PROVED']}/{sum(tally.values())}")
+
+    # THE property: what the generator cannot express, it refuses to tick.
+    _src = ("effect io { put(x: u32) -> bool }\n"
+            "fn f(n: u32) -> u32 requires io.put(n) uses { io.put } { n }")
+    _c = Checker(parse(_src, "<vc>"), "<vc>")
+    _c.check()
+    _obs = hewvc.verify(_c)
+    case("an obligation the generator cannot express is UNMODELLED",
+         any(o.result.kind == "UNMODELLED" for o in _obs), f"{_obs}")
+    case("...and never PROVED",
+         not any(o.result.kind == "PROVED" and "precondition" in o.kind
+                 for o in _obs))
+
+    # The bounds the solver forced are load-bearing: take one away and the
+    # claim becomes refutable again. The Gauss-sum identity is false in
+    # modular arithmetic, and no test could find that — the interpreter's
+    # integers do not wrap.
+    _unbounded = """
+fn sum_to(n: u32) -> u32
+    requires n >= 0
+    ensures  result == n * (n + 1) / 2
+    uses     { clock.deadline }
+{
+    let total = 0;
+    let i = 0;
+    while i < n invariant total == i * (i + 1) / 2, i <= n decreases n - i
+    { i = i + 1; total = total + i; };
+    total
+}
+"""
+    _c = Checker(parse(_unbounded, "<gauss>"), "<gauss>")
+    _c.check()
+    case("without its bound, the Gauss-sum invariant is REFUTED with a witness",
+         any(o.result.kind == "REFUTED" for o in hewvc.verify(_c)))
+
+    # determinism, per the rule rig 1b established: pinned seed, step
+    # bound, and the SMT-LIB form hashed so a proof is re-checkable
+    _c = Checker(parse(open(ex("cidr.hew"), encoding="utf-8").read(),
+                       ex("cidr.hew")), ex("cidr.hew"))
+    _c.check()
+    _h1 = [o.result.digest for o in hewvc.verify(_c)]
+    _c2 = Checker(parse(open(ex("cidr.hew"), encoding="utf-8").read(),
+                        ex("cidr.hew")), ex("cidr.hew"))
+    _c2.check()
+    _h2 = [o.result.digest for o in hewvc.verify(_c2)]
+    case("the same program produces the same queries, hash for hash",
+         _h1 == _h2 and any(_h1), f"{_h1[:3]} vs {_h2[:3]}")
+
+    # a refined type's `where` is a free hypothesis about its values
+    _src = ("type B = { n: u32 } where n <= 10\n"
+            "fn f(b: B) -> bool ensures result == true { b.n <= 10 }")
+    _c = Checker(parse(_src, "<ref>"), "<ref>")
+    _c.check()
+    case("a refinement is assumed of every value of its type",
+         all(o.result.kind == "PROVED" for o in hewvc.verify(_c)),
+         f"{[(o.kind, o.result.kind) for o in hewvc.verify(_c)]}")
+
+# ─────────────────────────── modules and the variance law (hewmod.py)
+#
+# A language without a way to collaborate is a toy, and one that lets a
+# collaborator break you silently is worse. The lockfile records the
+# PROMISE, not just a hash: a hash says something changed, the recorded
+# signature says whether the change was allowed.
+
+print("modules")
+import hewmod                                                      # noqa: E402
+import tempfile, shutil                                            # noqa: E402
+
+MOD = os.path.join(ROOT, "examples", "mod")
+_d = hewmod.load(os.path.join(MOD, "service.hew"))
+_names = {getattr(x, "name", None) for x in _d}
+case("`use` resolves a module into one flat namespace",
+     {"Quota", "room", "fits", "reserve", "admit"} <= _names, f"{_names}")
+case("and the result checks as one program",
+     Checker(_d, "service").check() == [], f"{Checker(_d, 'service').check()}")
+
+
+def _mod(files):
+    """A throwaway module tree."""
+    d = tempfile.mkdtemp()
+    for n, src in files.items():
+        open(os.path.join(d, n), "w", encoding="utf-8").write(src)
+    return d
+
+
+BASE = """
+type Q = { used: u32, cap: u32 } where used <= cap
+fact fits(q: Q, want: u32) -> bool { want <= q.cap - q.used }
+fact room(q: Q) -> u32 { q.cap - q.used }
+fn take(q: Q, want: u32) -> u32
+    requires fits(q, want)
+    ensures  result <= q.cap
+    fails    { Over when want > q.cap }
+{ q.used + want }
+"""
+
+
+def _commit_then(revision, base=BASE):
+    """Commit `base`, revise it, and return the variance findings."""
+    d = _mod({"m.hew": base})
+    decls = hewmod.load(os.path.join(d, "m.hew"))
+    c = Checker(decls, "m")
+    assert c.check() == [], c.errors
+    lock = hewmod.write_lock(os.path.join(d, "hew.lock"), decls, c.sccs())
+    open(os.path.join(d, "m.hew"), "w", encoding="utf-8").write(revision)
+    decls2 = hewmod.load(os.path.join(d, "m.hew"))
+    c2 = Checker(decls2, "m")
+    errs = c2.check()
+    out = hewmod.variance(c2, decls2, lock) if not errs else [("STATIC", "", str(errs))]
+    shutil.rmtree(d, ignore_errors=True)
+    return out
+
+
+def _breaking(findings):
+    return [f for f in findings if f[0] != "ok"]
+
+
+case("an unchanged revision reports nothing", _commit_then(BASE) == [])
+
+for label, frag, rev in [
+    ("a strengthened precondition", "precondition STRENGTHENED",
+     BASE.replace("requires fits(q, want)", "requires fits(q, want), want > 0")),
+    ("a weakened postcondition", "postcondition WEAKENED",
+     BASE.replace("ensures  result <= q.cap", "ensures  result <= q.cap + 1")),
+    ("a grown `fails` row", "`fails` row grew",
+     BASE.replace("{ Over when want > q.cap }",
+                  "{ Over when want > q.cap, Denied when true }")),
+    ("a grown `uses` row", "`uses` row grew",
+     BASE.replace("    fails    { Over when want > q.cap }",
+                  "    uses     { clock.deadline }\n    fails    { Over when want > q.cap }")),
+    # `room` is not called from specification position in this module, so
+    # this compiles locally and breaks only the consumers the author
+    # cannot see. That is the case the lockfile exists for.
+    ("a fact becoming a fn", "fact became fn",
+     BASE.replace("fact room", "fn room")),
+    ("a removal", "removed",
+     BASE.replace("""fn take(q: Q, want: u32) -> u32
+    requires fits(q, want)
+    ensures  result <= q.cap
+    fails    { Over when want > q.cap }
+{ q.used + want }""", "")),
+    ("a type becoming linear", "became `linear`",
+     "linear " + BASE.replace("where used <= cap", "where used <= cap")
+     .replace("type Q = { used: u32, cap: u32 }",
+              "type Q = { used: u32, cap: u32 } discharged_by drop")
+     .replace("fact fits", "fn drop(q: Q) -> bool { true }\nfact fits")
+     .replace("{ q.used + want }", "{ let n = drop(q); n }")
+     .replace("ensures  result <= q.cap", "")
+     .replace("-> u32\n    requires fits(q, want)\n    \n",
+              "-> bool\n    requires fits(q, want)\n")),
+    ("a changed refinement", "refinement changed",
+     BASE.replace("where used <= cap", "where used <= cap, cap > 0")),
+    ("losing a body to the host", "trusted set may only shrink",
+     BASE.replace("{ q.used + want }", "")),
+]:
+    f = _commit_then(rev)
+    case(f"BREAKING: {label}",
+         any(frag in m for sev, _, m in f if sev == "BREAKING"),
+         f"{f}")
+
+for label, frag, rev in [
+    ("a weakened precondition", "precondition weakened",
+     BASE.replace("requires fits(q, want)", "requires want <= q.cap - q.used")),
+    ("a strengthened postcondition", "postcondition strengthened",
+     BASE.replace("ensures  result <= q.cap",
+                  "ensures  result <= q.cap, result >= q.used")),
+    ("a shrunk `fails` row", "`fails` row shrank",
+     BASE.replace("    fails    { Over when want > q.cap }", "")),
+    ("a fn becoming a fact", "fn became fact",
+     BASE.replace("""fn take(q: Q, want: u32) -> u32
+    requires fits(q, want)
+    ensures  result <= q.cap
+    fails    { Over when want > q.cap }""",
+                  """fact take(q: Q, want: u32) -> u32
+    ensures  result <= q.cap""")),
+]:
+    f = _commit_then(rev)
+    case(f"allowed: {label}",
+         any(frag in m for _, _, m in f) and not _breaking(f), f"{f}")
+
+# the lock is a promise, so it must be byte-identical for the same source
+_d1 = _mod({"m.hew": BASE})
+_x = hewmod.load(os.path.join(_d1, "m.hew"))
+_c = Checker(_x, "m"); _c.check()
+_a = hewmod.snapshot(_x, _c.sccs())
+_b = hewmod.snapshot(hewmod.load(os.path.join(_d1, "m.hew")), _c.sccs())
+case("the lockfile is deterministic for identical source", _a == _b)
+case("and it records the promise, not only a digest",
+     all("signature" in v and "requires" in v["signature"]
+         for k, v in _a.items() if k == "take"), f"{_a.get('take')}")
+shutil.rmtree(_d1, ignore_errors=True)
+
+# rig 11: a measure is private only inside a singleton component
+_rec = """
+fn a(n: u32) -> u32 decreases n uses { clock.deadline }
+{ if n == 0 { 0 } else { b(n - 1) } }
+fn b(n: u32) -> u32 decreases n uses { clock.deadline }
+{ if n == 0 { 0 } else { a(n - 1) } }
+"""
+_f = _commit_then(_rec.replace("fn a(n: u32) -> u32 decreases n",
+                               "fn a(n: u32) -> u32 decreases n + 0"), _rec)
+case("BREAKING: a measure changed inside a multi-member component",
+     any("multi-member component" in m for sev, _, m in _f if sev == "BREAKING"),
+     f"{_f}")
+
+_single = """
+fn down(n: u32) -> u32 decreases n uses { clock.deadline }
+{ if n == 0 { 0 } else { down(n - 1) } }
+"""
+_f = _commit_then(_single.replace("decreases n\n", "decreases n + 0\n"), _single)
+case("allowed: a measure changed inside a singleton component",
+     not _breaking(_f), f"{_f}")
+
+# ── names are a local view, which is what makes an ecosystem possible
+ALPHA = ("type Budget = { left: u32 }\n"
+         "fact fits(b: Budget, want: u32) -> bool { want <= b.left }\n")
+BETA = ("type Slot = { free: u32 }\n"
+        "fact fits(s: Slot, want: u32) -> bool { want <= s.free }\n")
+APP = ("use alpha { Budget, fits as fits_budget }\n"
+       "use beta  { Slot,   fits as fits_slot }\n"
+       "fn both(b: Budget, s: Slot, want: u32) -> bool\n"
+       "    requires fits_budget(b, want), fits_slot(s, want)\n"
+       "{ fits_budget(b, want) && fits_slot(s, want) }\n")
+
+d = _mod({"alpha.hew": ALPHA, "beta.hew": BETA, "app.hew": APP})
+_x = hewmod.load(os.path.join(d, "app.hew"))
+_n = sorted(getattr(y, "name", "") for y in _x)
+case("two libraries exporting the same name are both usable",
+     Checker(_x, "app").check() == [], f"{Checker(_x, 'app').check()}")
+case("...disambiguated canonically, and only where they clash",
+     "alpha$fits" in _n and "beta$fits" in _n and "Budget" in _n, f"{_n}")
+
+# THE property: a dependency adding a declaration must not break a
+# consumer. With a wildcard import it would, which is the argument
+# against wildcards — the variance law says additions are safe.
+open(os.path.join(d, "alpha.hew"), "a", encoding="utf-8").write(
+    "\nfact both(b: Budget) -> bool { b.left > 0 }\n")
+_x2 = hewmod.load(os.path.join(d, "app.hew"))
+case("a dependency adding a name the consumer already uses is NOT breaking",
+     Checker(_x2, "app").check() == [], f"{Checker(_x2, 'app').check()}")
+
+for label, frag, files in [
+    ("importing two clashing names without renaming", "already bound here",
+     {"alpha.hew": ALPHA, "beta.hew": BETA,
+      "b.hew": "use alpha { fits }\nuse beta { fits }\n"
+               "fn f(n: u32) -> u32 { n }\n"}),
+    ("importing something the dependency does not export", "declares no",
+     {"alpha.hew": ALPHA,
+      "b.hew": "use alpha { nosuch }\nfn f(n: u32) -> u32 { n }\n"}),
+    ("a module that does not exist", "no module",
+     {"b.hew": "use nowhere { f }\nfn f(n: u32) -> u32 { n }\n"}),
+]:
+    dd = _mod(files)
+    try:
+        hewmod.load(os.path.join(dd, "b.hew"))
+        case(f"rejected: {label}", False, "accepted")
+    except hewmod.ModuleError as e:
+        case(f"rejected: {label}", frag in str(e), str(e))
+    shutil.rmtree(dd, ignore_errors=True)
+
+case("an empty import list is refused at the parse",
+     _parse_fails("use alpha { }", "imports nothing"))
+
+# the lock records what you depend on, so a revision's blast radius is
+# computable rather than "everything that said `use`"
+_lk = hewmod.write_lock(os.path.join(d, "hew.lock"),
+                        hewmod.load(os.path.join(d, "app.hew")),
+                        None, os.path.join(d, "app.hew"))
+case("the lockfile records the dependency edges by name",
+     _lk["imports"]["app"]["alpha"] == ["Budget", "fits"]
+     and _lk["imports"]["app"]["beta"] == ["Slot", "fits"],
+     f"{_lk.get('imports')}")
+shutil.rmtree(d, ignore_errors=True)
+
+# ───────────────────────────────────────────────────────────── summary
+
+passed = sum(1 for _, ok, _ in results if ok)
+print(f"\n{passed}/{len(results)} passed")
+sys.exit(0 if passed == len(results) else 1)

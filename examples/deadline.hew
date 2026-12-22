@@ -1,0 +1,73 @@
+// Two kinds of budget, and only one of them is yours.
+//
+// The inherited deadline is uncatchable. A callee that can catch it and
+// continue makes it advisory, and an advisory deadline is a denial of
+// service: deadlines descend with the call and the scheduler depends on
+// them. So interruption left the error system entirely — there is no
+// `Expired` variant, and a written `fails { }` means the function raises
+// nothing.
+//
+// A budget you open yourself is different. It can only ever be tighter
+// than what you inherited, so catching it cannot extend anything. `within`
+// is the construct, and it is a block: Go needs `WithTimeout` plus a
+// remembered `defer cancel()`, which is two things to get right at every
+// site. Here the release is leaving the block.
+
+fn grind(n: u32) -> u32
+    // Two bounds, and each one is doing work.
+    //
+    // Without the first, `i = i + 1` wraps to 0 at the top of the range
+    // and the invariant below is false. The solver found it; no test
+    // could, because the interpreter's integers did not wrap.
+    //
+    // The first also pays for `acc + i`: with `acc` held under 1000003
+    // by the invariant, the sum is at most 4001000001, inside u32. This
+    // loop used to accumulate `i * i`, which overflows u32 at n = 2344
+    // and so was a bug in every run past that — silent, because the
+    // interpreter computed it in bignums and the test asserted the
+    // bignum answer. Checked arithmetic surfaced it on the first run.
+    requires n < 4000000000
+    uses     { clock.deadline }
+{
+    let i = 1;
+    let acc = 0;
+    while i <= n
+        invariant i >= 1
+        invariant acc < 1000003
+        decreases n + 1 - i
+    {
+        acc = (acc + i) % 1000003;
+        i = i + 1
+    };
+    acc
+}
+
+// The speculative pattern: try for the good answer, fall back to the cheap
+// one. This is what an uncatchable deadline would otherwise cost you.
+fn speculate(n: u32) -> u32
+    uses { clock.deadline }
+{
+    within 20 { grind(n) } else { 0 }
+}
+
+// A `within` can be nested, and each level can only tighten. There is no
+// spelling that loosens one.
+fn nested(n: u32) -> u32
+    uses { clock.deadline }
+{
+    within 50 {
+        within 10 { grind(n) } else { 1 }
+    } else {
+        2
+    }
+}
+
+// An empty row still means what it says. This function loops, so it can be
+// interrupted, and the row does not mention it — because an interruption is
+// not something this function raises.
+fn quiet_loop(n: u32) -> u32
+    uses  { clock.deadline }
+    fails { }
+{
+    grind(n)
+}

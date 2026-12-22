@@ -1,0 +1,21 @@
+type Status = | Sat | Unit(u32) | Conflict
+
+type Outcome = | Model(u32) | Refuted | GaveUp(u32)
+
+fn describe(s: Status) -> u32
+{
+    match s {
+        Sat         => 100,
+        Unit(l)     => l,
+        Conflict    => 0,
+    }
+}
+
+// Non-exhaustive: GaveUp not covered.
+fn partial(o: Outcome) -> u32
+{
+    match o {
+        Model(n) => n,
+        Refuted  => 0,
+    }
+}

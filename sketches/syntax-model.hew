@@ -1,0 +1,209 @@
+// hew — syntax model, derived from the CDCL port
+//
+// Corpus 01–03 sketched signatures inconsistently: quantifiers appeared four
+// ways, refinements lived in two places, error postconditions lived in a
+// clause separate from the variant they described. This file fixes the
+// grammar and then writes real bodies against it.
+//
+// Rule 3 (one way to write things) does the deciding throughout: where two
+// forms existed, one is deleted rather than both kept.
+
+
+// ═══════════════════════════════════════════════════ 1. signature grammar
+
+// Clauses are keyword-led, one per line, in a FIXED order. Fixed order makes
+// the form canonical, which is what content addressing needs — two signatures
+// with the same meaning must produce the same hash.
+//
+//     fn name<generics>(params) -> Type
+//         requires  <predicate>, ...
+//         ensures   <predicate>, ...
+//         uses      { <effect>, ... }
+//         fails     { <variant> when <predicate>, ... }
+//         budget    <steps>
+//         lemmas    { <name>, ... }
+//
+// Every clause is optional. Absence means: no precondition, no postcondition,
+// the empty effect row, the empty error row, the default budget, no lemmas.
+// That is a fixed meaning, not inference — the body is checked against it.
+
+// DELETED: `blocks below L`. The level constraint is implied by `chan.block(L)`
+// appearing in the effect row; stating it twice was two ways to say one thing.
+
+// DELETED: inline `where` on parameters. A unary invariant is a type; a
+// relation is a `requires`. Allowing both spellings invited the wrong one.
+
+
+// ══════════════════════════════════════════════════════ 2. one quantifier
+
+// Four spellings became one binder:
+//
+//     all   x in xs . P(x)         every element
+//     any   x in xs . P(x)         at least one
+//     one   x in xs . P(x)         exactly one
+//     count x in xs . P(x)         how many (an expression, not a predicate)
+//
+// Over a type rather than a collection, `in xs` becomes `: T`:
+//
+//     !any c: Cidr . free(pool, taken, want, c)
+//
+// DELETED: `no x . P`. It is `!any`, and two spellings of a negation is
+// exactly the kind of choice a machine author should not have to make.
+
+
+// ═════════════════════════════════════════════ 3. errors carry their proof
+
+// An error variant's condition is written on the variant, not in a separate
+// clause. `when` is both the obligation to raise and the guarantee to the
+// caller — the same predicate viewed from each side — so it belongs in one
+// place and is checked in both directions.
+
+type Refutation = Vec<Vec<Lit>> where
+    all i in 0..len . resolvent_of(this[i], clauses ++ this[0..i]),
+    last().empty()
+
+fn solve<A>(f: Formula, arena: &mut Region@A) -> Model
+    ensures  satisfies(result, f)
+    uses     { mem.alloc(A), decide.pick, iter.order }
+    fails    { Unsat { proof: Refutation }  when refutes(proof, f),
+               Exhausted { need: u32 }      when arena.free() < need,
+               Budget                       when conflicts >= f.limit }
+    budget   40_000
+    lemmas   { trail_ascending, resolvent_implied }
+
+
+// ════════════════════════════════════════ 4. handling, and how it narrows
+
+// The happy path stays unindented. `else` takes error arms; what they handle
+// leaves the row, what they do not is propagated by `?`.
+//
+//     let x = f()?;                     propagate everything
+//     let x = f() else { A => ... };    handle A, propagate the rest
+//
+// DELETED: Go's `if err != nil`, Rust's `match` on a two-arm Result. Neither
+// is needed when the row is closed and narrowing is in the type.
+
+fn handle<A>(buf: Raw<Request>, ep: Lease@L, arena: &mut Region@A) -> Response
+    uses   { mem.alloc(A), chan.block(L), decide.pick, iter.order }
+    budget 30_000
+{
+    let req = parse(buf) else {
+        Malformed { offset, .. } => return Response::BadRequest(offset),
+    };
+
+    let grant = take_lease(ep, req) else {
+        Expired => return Response::Timeout,
+    };
+
+    solve(grant.formula, arena) else {
+        Unsat { proof }     => Response::Unsatisfiable(proof),
+        Exhausted { .. }    => Response::Overloaded,
+        Budget              => Response::GaveUp,
+    }
+}
+// The row is empty here, which is what makes this the boundary: every failure
+// below has been turned into a response. Nothing propagates, so no `fails`
+// clause appears, and that absence is the reviewable fact.
+
+
+// ═════════════════════════════════════════ 5. loops carry their own proof
+
+// The invariant lives in the body, because it is about the body. This is the
+// one place a reviewer cannot skip the implementation — noted as a genuine
+// cost, not argued away.
+//
+// `decreases` over the conflict budget is what makes CDCL declarable at all:
+// the classical termination argument (no learned clause repeats, over
+// 2^(2^n) possibilities) is not arithmetic and rule 5 puts it out of reach.
+// Bounding by budget converts termination into a countdown, and the price is
+// one more error variant.
+
+fn search<A>(s: &mut Solver, arena: &mut Region@A) -> Model
+    ensures satisfies(result, s.formula)
+    uses    { mem.alloc(A), decide.pick, iter.order }
+    fails   { Unsat { proof: Refutation } when refutes(proof, s.formula),
+              Exhausted { need: u32 }     when arena.free() < need,
+              Budget                      when s.conflicts >= s.limit }
+    budget  35_000
+{
+    loop
+        invariant implied_by(s.learned, s.formula),
+                  ascending(level in s.trail),
+                  all v: Var . assigned(s.trail, v) => !conflicting(s, v)
+        decreases s.limit - s.conflicts
+    {
+        propagate(s) else {
+            // A conflict at level 0 means the formula is refuted, and the
+            // trail's reason chain IS the resolution proof. The certificate
+            // is a by-product of analysis rather than extra machinery.
+            Conflict { clause } if s.level == 0 =>
+                raise Unsat { proof: extract_proof(s, clause) },
+
+            Conflict { clause } => {
+                let (learned, backjump_to) = analyse(s, clause);
+                backjump(s, backjump_to);
+                s.learned.push(learn(s, learned, arena)?);
+                s.conflicts += 1;
+                continue;
+            }
+        };
+
+        if complete(s.trail, s.formula) { return model_of(s.trail); }
+
+        let (v, val) = decide.pick(unassigned(s));
+        s.level += 1;
+        s.trail.push(Step { var: v, value: val, level: s.level, reason: None });
+    }
+}
+
+
+// ══════════════════════════════════════════ 6. degradation is a real branch
+
+// The payoff for failable allocation, on the program that motivated it.
+// A learned clause is implied by the formula, so discarding one costs speed
+// and nothing else: the solver degrades to DPLL, slower, sound, complete.
+// Clause-database reduction already does this for the same reason.
+//
+// The Go original cannot express the branch — allocation failure there is a
+// runtime abort — so its only response to memory pressure is death.
+
+fn learn_or_forget<A>(s: &mut Solver, lits: Vec<Lit>, arena: &mut Region@A) -> ()
+    requires lits.len() > 0, implied_by(lits, s.formula)
+    ensures  implied_by(s.learned, s.formula)        // holds either way
+    uses     { mem.alloc(A) }
+    budget   7_000
+{
+    learn(s, lits, arena) else {
+        Exhausted { .. } => {
+            reduce_database(s);                       // drop low-activity clauses
+            learn(s, lits, arena) else {
+                Exhausted { .. } => return,           // proceed without it
+            };
+        }
+    };
+}
+
+
+// ════════════════════════════════════════════════════════════ 7. decisions
+//
+//  Grammar:
+//    · clauses keyword-led, one per line, fixed order (canonical → hashable)
+//    · every clause optional; absence has a fixed meaning, not an inferred one
+//    · one quantifier binder: all / any / one / count, `in xs` or `: T`
+//    · an error variant carries its own `when` — the raise obligation and the
+//      caller's guarantee are the same predicate, written once
+//    · `?` propagates, `else { arms }` handles and narrows
+//    · unary invariant → a type; relation → a `requires`. No third option.
+//
+//  Deleted because they were second spellings: `blocks below L`, inline
+//  `where` on parameters, `no x . P`, a separate `on <Variant>:` clause.
+//
+//  Derived from CDCL specifically:
+//    · `decreases` over a declared budget is how a program whose real
+//      termination argument is non-arithmetic stays declarable. No new
+//      keyword; the price is one error variant.
+//    · The refutation certificate falls out of the trail's reason chain, so
+//      the Unsat postcondition costs a function, not a subsystem.
+//    · Graceful degradation is a branch with a postcondition that holds on
+//      both paths — the clearest statement so far of what failable
+//      allocation buys.

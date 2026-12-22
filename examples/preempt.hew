@@ -1,0 +1,56 @@
+// Preemption without signals.
+//
+// `decreases` is evaluated on every loop back-edge because termination
+// demands it. The deadline check rides on that same point, so there is no
+// un-preemptable loop and no need for Go-style asynchronous preemption.
+//
+// The rule: a back-edge — a loop or a recursive call — implies
+// `uses { clock.deadline }`. It implies no error variant: an interruption
+// is not something this function decides to raise, so no `fails` row
+// mentions it. An empty effect row therefore means the function CANNOT
+// loop and CANNOT recurse — bounded straight-line work, nothing to stop.
+
+// Compute-bound. No I/O, no allocation, no channel operation — nothing a
+// conventional runtime could use as a yield point. Still interruptible.
+fn grind(n: u32) -> u32
+    // `requires n >= 0` was vacuous — every u32 satisfies it. The real
+    // bound is the one that makes the accumulation total.
+    requires n < 4000000000
+    uses     { clock.deadline }
+{
+    let acc = 0;
+    let i = 0;
+    while i < n
+        invariant i <= n
+        invariant acc < 1000003
+        decreases n - i
+    {
+        i = i + 1;
+        acc = (acc + i) % 1000003;
+    };
+    acc
+}
+
+// Empty row. Cannot loop, so it runs to completion in bounded time whatever
+// the deadline says. This is also a denial-of-service property: a function
+// with no effects provably cannot spin.
+fn combine(a: u32, b: u32) -> u32
+    ensures result >= a
+    uses    { }
+    fails   { }
+{
+    a + b * 2
+}
+
+// A loop that does not declare what can interrupt it. Rejected.
+fn undeclared(n: u32) -> u32
+{
+    let i = 0;
+    while i < n
+        invariant i <= n
+        decreases n - i
+    {
+        i = i + 1;
+    };
+    i
+}

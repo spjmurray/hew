@@ -1,0 +1,232 @@
+// hew — corpus 06: the RBAC effective-authority engine
+//
+// Source: uni-identity 1.20.0-rc1, pkg/rbac (7,285 lines Go) with an
+// independent Lean 4 model in formal/ (927 lines, axiom-free).
+//
+// This is the first example where the target already has machine-checked
+// proofs. The question is therefore not "can hew verify this" but "what does
+// hew change", and the answer is mixed. Findings at the bottom, including the
+// two places Lean is strictly better.
+
+
+// ════════════════════════════════════ 1. the model IS the implementation
+
+// The Lean development exists beside the Go, not inside it. Keeping the two in
+// step needs a generated-oracle pipeline: Exec.lean produces Bool twins proved
+// equal to the Prop spec, Vectors.lean emits model_vectors.json, a Go test
+// replays it, and a CI job fails on drift.
+//
+// That pipeline is drift detection, which is the exact problem hew's founding
+// rule names: a description you can trust is derived mechanically from the
+// thing that runs. Here it is a transcription kept honest by testing.
+//
+// In hew the ACL algebra is the running code and its properties are on it.
+
+type Op = | Create | Read | Update | Delete
+
+type Perm = Set<(Endpoint, Op)>
+
+type Acl = {
+    global: Perm,
+    org:    Map<OrgId, Perm>,
+    proj:   Map<(OrgId, ProjectId), Perm>,
+}
+
+fn grants_global(a: Acl, e: Endpoint, o: Op) -> bool
+    requires  true
+    ensures   result == ((e, o) in a.global)
+    uses      { }
+    fails     { }
+    budget    2_000
+    lemmas    { }
+
+fn grants_org(a: Acl, org: OrgId, e: Endpoint, o: Op) -> bool
+    requires  true
+    ensures   result == (grants_global(a, e, o) || (e, o) in a.org[org])
+    uses      { }
+    fails     { }
+    budget    3_000
+    lemmas    { }
+
+fn grants_proj(a: Acl, org: OrgId, proj: ProjectId, e: Endpoint, o: Op) -> bool
+    requires  true
+    ensures   result == (grants_org(a, org, e, o) || (e, o) in a.proj[(org, proj)])
+    uses      { }
+    fails     { }
+    budget    3_000
+    lemmas    { }
+
+// Downward scope flow is then a postcondition rather than a separate theorem —
+// `global_grants_everywhere` and `org_grants_project` are consequences of the
+// two `ensures` above, discharged at every call site for free.
+
+
+// ═══════════════════════════════ 2. confused-deputy intersection
+
+// inter_sound and inter_no_escalation in Lean. Both are statable directly,
+// and both stay inside what a solver does well because they are set algebra
+// over a bounded universe once endpoints are an enumeration.
+
+fn intersect(principal: Acl, service: Acl) -> Acl
+    requires  true
+    ensures   all e: Endpoint, o: Op .
+                  (e, o) in result.global ==
+                  ((e, o) in principal.global && (e, o) in service.global),
+              all org: OrgId, e: Endpoint, o: Op .
+                  (e, o) in result.org[org] ==>
+                  ((e, o) in principal.org[org] && (e, o) in service.global),
+              subset(result, principal),          // inter_no_escalation
+              subset(result, lift(service.global))
+    uses      { }
+    fails     { }
+    budget    18_000
+    lemmas    { set_inter_subset }
+
+// Note the second clause: the service's GLOBAL set gates every user scope.
+// That asymmetry is the confused-deputy invariant, and writing it as an
+// `ensures` puts it in the signature a reviewer reads rather than in a
+// theorem in another language in another directory.
+
+
+// ══════════════════════ 3. where the prose invariant becomes checkable
+
+// allowGrantProjectScope carries a 40-line doc comment. Its core is a trust
+// assumption with a hand-maintained list:
+//
+//     "accepting a permission held in *any* one of the caller's projects is
+//      only safe because a granted role cannot take effect in a project the
+//      caller does not already administer. The authority-conferring routes
+//      are: [four bullets]. A new caller only has to be weighed against it
+//      if it stores authority."
+//
+// A human-maintained enumeration of call sites, checked by nobody. Lean makes
+// its falsity precise (project_grant_not_locally_subset) but cannot repair it,
+// because the invariant is about the rest of the program.
+//
+// My earlier proposal was `assume ... because ...`. That is WRONG here, and
+// the corpus shows why: these are not facts about the outside world, they are
+// preconditions of sibling functions. An assumption would make them visible;
+// an effect makes them checked.
+
+effect authority {
+    // Storing authority is an observable action, so it is in the row. Any
+    // function that persists a role grant must declare it — including one
+    // written next year by someone who never read the doc comment.
+    store(grant: RoleGrant)
+        requires grants_org(caller_acl(), grant.org, "identity:groups", Update)
+}
+
+// The four routes now carry the obligation in their signatures. The list stops
+// being prose: it is every function whose row contains `authority.store`, which
+// the compiler can enumerate and a reviewer can grep.
+
+fn create_group(req: GroupCreate, acl: Acl) -> Group
+    requires  grants_org(acl, req.org, "identity:groups", Update)
+    ensures   all r in result.roles . allow_role(acl, r, req.org)
+    uses      { authority.store, kube.write }
+    fails     { Forbidden { endpoint: Endpoint, op: Op }
+                    when !grants_org(acl, req.org, "identity:groups", Update) }
+    budget    22_000
+    lemmas    { }
+
+fn link_group_to_project(g: GroupId, p: ProjectId, acl: Acl) -> ()
+    requires  grants_proj(acl, org_of(p), p, "identity:projects", Update)
+    ensures   true
+    uses      { authority.store, kube.write }
+    fails     { Forbidden { endpoint: Endpoint, op: Op }
+                    when !grants_proj(acl, org_of(p), p, "identity:projects", Update) }
+    budget    14_000
+    lemmas    { }
+
+// The doc comment's closing warning —
+//
+//     "If a role ever grants identity:groups, identity:users or
+//      identity:serviceaccounts write at project scope, or project-group
+//      linking is relaxed to organization scope, this 'any project'
+//      acceptance would become a cross-project escalation."
+//
+// — is now a variance violation rather than a comment. Weakening
+// link_group_to_project's `requires` from project scope to organization scope
+// is a precondition change in the direction the variance law permits, which is
+// exactly why it is dangerous: it widens the callable set. The check that
+// catches it is different — the effect's own `requires` is a postcondition
+// obligation on every holder of the row, and relaxing one holder breaks it.
+
+
+// ═════════════════════════ 4. the conditional theorem, stated
+
+// The Lean README calls this the natural next step: encode the two external
+// invariants as hypotheses and prove conditional project-scope soundness.
+// In hew it is one signature, because the hypotheses are the effect's
+// `requires` and are already checked at every holder.
+
+fn allow_grant_project_scope(acl: Acl, org: OrgId, e: Endpoint, o: Op) -> bool
+    requires  true
+    ensures   result == (grants_org(acl, org, e, o)
+                         || any p: ProjectId . (e, o) in acl.proj[(org, p)]),
+              // conditional soundness: given the effect obligation above,
+              // a grant permitted here cannot confer authority in a project
+              // the caller does not administer
+              result && stored_via(authority.store)
+                  ==> all p: ProjectId . confers(o, e, p)
+                      ==> grants_proj(acl, org, p, e, o)
+    uses      { }
+    fails     { }
+    budget    30_000
+    lemmas    { scope_flow_monotone, grant_subset_org }
+
+
+// ═══════════════════════════════════════════════════════ findings
+//
+//  WHAT HEW WINS
+//
+//  1. The oracle pipeline disappears. Exec.lean's Bool twins, the vector
+//     generator, model_vectors.json, grant_model_test.go and the CI drift job
+//     all exist because the model and the code are different artefacts. When
+//     the properties are on the functions, there is nothing to keep in step.
+//     That is ~400 lines of Lean plus a build step plus a CI workflow.
+//
+//  2. The prose trust assumption becomes an effect obligation. The four
+//     authority-conferring routes stop being a hand-maintained list in a doc
+//     comment and become "every function whose row contains authority.store".
+//     A new route written by someone who never read the comment still carries
+//     the obligation, because the effect is in its signature.
+//
+//  3. Downward scope flow stops being a theorem. global_grants_everywhere and
+//     org_grants_project fall out of two `ensures` clauses and are discharged
+//     at call sites, not proved once in a separate development.
+//
+//  WHAT LEAN DOES BETTER, AND HEW CANNOT
+//
+//  4. Perm as `String → Op → Prop` is higher-order: union is ∨, intersection
+//     is ∧, membership is application. hew's rule 5 keeps obligations inside
+//     linear arithmetic, bitvectors, uninterpreted functions and bounded
+//     quantification. Modelling Perm as a finite Set over an enumerated
+//     Endpoint recovers most of it, but it is a weaker model — it cannot
+//     quantify over arbitrary predicates, so accumulate_monotone as a general
+//     statement about union is not expressible.
+//
+//  5. allowRole's project clause is ∀e∀o. P → (Q ∨ ∃p. R) — a ∀∃ alternation
+//     over an unbounded domain. Lean proves it constructively. An SMT solver
+//     will not close it reliably, so in hew it is a hand-written lemma, which
+//     means the Lean file does not go away. hew removes the *pipeline*, not
+//     the proof effort.
+//
+//  6. project_grant_not_locally_subset is a counterexample theorem — a proof
+//     that a desirable property is FALSE, built by exhibiting a witness world.
+//     hew has no construct for this. The nearest equivalent is a refuted
+//     obligation in a build log, which is a failure rather than an artefact,
+//     and it is not something you can commit, name and cite from a doc comment.
+//     This is the sharpest gap: the single most valuable result in the Lean
+//     development is the one hew cannot express.
+//
+//  REVISION FORCED
+//
+//  7. `assume ... because ...` was proposed for exactly this situation and is
+//     wrong for it. These invariants are preconditions of sibling functions,
+//     not facts about the outside world. The right mechanism is an effect with
+//     a `requires`, which is checked rather than merely visible. `assume`
+//     survives for genuine externals — clock monotonicity, an OIDC provider's
+//     key rotation, a kernel guarantee — and the distinction is now sharp:
+//     if the fact is about code you compile, it is a contract; only if it is
+//     about the world is it an assumption.

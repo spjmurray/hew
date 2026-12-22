@@ -1,0 +1,77 @@
+// The worked example, in the real language.
+
+// The bound is the type, not a `where` conjunct. It used to be written
+// `prefix: u8 where prefix <= 32`, which left `netmask`'s own `32 - p`
+// unbounded in `netmask`'s frame — a fact is checked against its own
+// contract, and a caller's sibling conjunct is not part of it. Stating
+// the bound once, here, discharges it at construction and everywhere
+// downstream.
+type Prefix = u8 where this <= 32
+
+type Cidr = { base: u32, prefix: Prefix }
+    where base & netmask(prefix) == base
+
+// A fact, because the `where` on Cidr calls it: a specification may call
+// a fact and never a fn. With the domain in `Prefix` the postcondition
+// no longer has to carry it as an implication — `32 - p` is total
+// because the type says so.
+fact netmask(p: Prefix) -> u32
+    ensures popcount(result) == p
+{
+    if p == 0 { 0 } else { shl(4294967295, 32 - p) & 4294967295 }
+}
+
+fact covers(outer: Cidr, inner: Cidr) -> bool
+    ensures result == (inner.prefix >= outer.prefix
+                       && (inner.base & netmask(outer.prefix)) == outer.base)
+{
+    inner.prefix >= outer.prefix
+        && (inner.base & netmask(outer.prefix)) == outer.base
+}
+
+fact disjoint(a: Cidr, b: Cidr) -> bool
+    ensures result == (!covers(a, b) && !covers(b, a))
+{
+    !covers(a, b) && !covers(b, a)
+}
+
+fn allocate(pool: Cidr, taken: list<Cidr>, want: Prefix) -> Cidr
+    // `want <= 32` used to be a precondition repeated at every
+    // call inward. As a type it is discharged once, where the
+    // caller constructs the Prefix.
+    requires want >= pool.prefix
+    ensures  covers(pool, result),
+             result.prefix == want,
+             all t in taken :: disjoint(result, t)
+    uses     { clock.deadline }
+    fails    { Exhausted when true }
+    budget   20_000
+{
+    let size = shl(1, 32 - want);
+    let end = pool.base + shl(1, 32 - pool.prefix);
+    sweep(pool, taken, want, pool.base, end, size)
+}
+
+// The only recursive function in the corpus, and it used to carry an empty
+// row: nothing checked that it stopped, and nothing could interrupt it. A
+// recursive call is a back-edge exactly as a loop is, so it owes the same
+// two things — a measure, and what can interrupt it.
+fn sweep(pool: Cidr, taken: list<Cidr>, want: Prefix, at: u32, end: u32, size: u32) -> Cidr
+    requires  size > 0
+    ensures   covers(pool, result),
+              result.prefix == want
+    decreases max(end - at, 0)
+    uses      { clock.deadline }
+    fails     { Exhausted when true }
+{
+    if at >= end {
+        raise Exhausted
+    } else {
+        let c = Cidr { base: at, prefix: want };
+        if all t in taken :: disjoint(c, t) {
+            c
+        } else {
+            sweep(pool, taken, want, at + size, end, size)
+        }
+    }
+}

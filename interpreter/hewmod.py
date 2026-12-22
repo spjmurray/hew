@@ -1,0 +1,504 @@
+"""hew — modules, content addressing, and the variance law.
+
+A language without a way to collaborate is a toy, and a language that
+lets a collaborator break you silently is worse than a toy. This is the
+mechanism.
+
+**The lockfile records the promise, not just a hash.** A hash tells you
+something changed; the recorded signature tells you whether the change
+was *allowed*. So `hew.lock` holds each declaration's canonical
+signature text alongside its digest, and the variance checker reads the
+promise and decides. It is also auditable: a human can read the lock and
+see what was committed to, which a tree of hashes does not give you.
+
+**The variance law**, from `docs/DESIGN.md` §12 — a revised signature may
+only permit a subset of what the previous one permitted:
+
+| clause | may only | checked by |
+|---|---|---|
+| `requires` | weaken | the solver: old ⇒ new |
+| `ensures` | strengthen | the solver: new ⇒ old |
+| `uses` | shrink | set containment |
+| `fails` | shrink | set containment |
+| parameter and return types | stay | equality |
+| category | move toward `fact` | never back |
+| a body | appear, never vanish | the trusted set only shrinks |
+| `linear` | be dropped, never added | callers do not consume what was plain |
+| a measure | change only inside a singleton SCC | rig 11 |
+
+Preconditions and postconditions are the two that need a solver, which
+is why this comes after verification conditions and not before. They
+were the whole reason the law could not be enforced.
+"""
+from __future__ import annotations
+import hashlib
+import json
+import os
+
+from hewast import (parse, UseDecl, FnDecl, TypeDecl, EffectDecl,
+                    ParseError, LexError)
+
+LOCK = "hew.lock"
+
+
+# ── canonical forms ─────────────────────────────────────────────────────
+
+def canon_expr(n):
+    """A deterministic rendering, so the digest depends on the claim and
+       not on whitespace or comments."""
+    from hewrun import show
+    return show(n)
+
+
+def canon_fn(fn: FnDecl) -> str:
+    bits = [f"{fn.kind} {fn.name}("
+            + ", ".join(f"{p.name}: {ty_s(p.ty)}" for p in fn.params)
+            + f") -> {ty_s(fn.ret) if fn.ret else '?'}"]
+    for r in fn.requires:
+        bits.append(f"  requires {canon_expr(r)}")
+    for e in fn.ensures:
+        bits.append(f"  ensures {canon_expr(e)}")
+    if fn.decreases is not None:
+        bits.append(f"  decreases {canon_expr(fn.decreases)}")
+    if fn.uses:
+        bits.append("  uses { " + ", ".join(sorted(fn.uses)) + " }")
+    if fn.fails:
+        bits.append("  fails { " + ", ".join(
+            f"{v.name}" + (" when " + canon_expr(v.when) if v.when else "")
+            for v in sorted(fn.fails, key=lambda v: v.name)) + " }")
+    bits.append(f"  body {'yes' if fn.body is not None else 'HOST'}")
+    return "\n".join(bits)
+
+
+def canon_type(t: TypeDecl) -> str:
+    head = ("linear " if t.linear else "") + f"type {t.name} = "
+    if t.kind == "record":
+        head += "{ " + ", ".join(f"{f.name}: {ty_s(f.ty)}" for f in t.fields) + " }"
+    elif t.kind == "sum":
+        head += " | ".join(
+            vn + ("(" + ", ".join(ty_s(p.ty) for p in pay) + ")" if pay else "")
+            for vn, pay in t.variants)
+    else:
+        head += ty_s(t.base) if t.base else "?"
+    if t.discharge:
+        head += f" discharged_by {t.discharge}"
+    out = [head]
+    for w in t.where:
+        out.append(f"  where {canon_expr(w)}")
+    return "\n".join(out)
+
+
+def canon_effect(e: EffectDecl) -> str:
+    out = [f"effect {e.name}"]
+    for op in e.ops:
+        line = (f"  {op.name}("
+                + ", ".join(f"{p.name}: {ty_s(p.ty)}" for p in op.params)
+                + ")" + (f" -> {ty_s(op.ret)}" if op.ret else ""))
+        for r in op.requires:
+            line += f" requires {canon_expr(r)}"
+        out.append(line)
+    return "\n".join(out)
+
+
+def ty_s(t):
+    if t is None:
+        return "?"
+    return t.name + ("<" + ", ".join(ty_s(a) for a in t.args) + ">"
+                     if t.args else "")
+
+
+def digest(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()[:24]
+
+
+# ── modules ─────────────────────────────────────────────────────────────
+
+class ModuleError(Exception):
+    pass
+
+
+def read_module(path):
+    try:
+        return parse(open(path, encoding="utf-8").read(), path)
+    except (ParseError, LexError) as e:
+        raise ModuleError(str(e))
+
+
+def collect(path, root=None, mods=None, order=None):
+    """Read a module and everything it uses, keeping them separate."""
+    root = root or os.path.dirname(os.path.abspath(path))
+    mods = mods if mods is not None else {}
+    order = order if order is not None else []
+    key = os.path.splitext(os.path.basename(path))[0]
+    if key in mods:
+        return mods, order, key
+    decls = read_module(path)
+    mods[key] = decls
+    order.append(key)
+    for d in decls:
+        if isinstance(d, UseDecl):
+            dep = os.path.join(root, d.module + ".hew")
+            if not os.path.exists(dep):
+                raise ModuleError(f"{path}:{d.line}: no module "
+                                  f"{d.module!r} (looked for {dep})")
+            collect(dep, root, mods, order)
+    return mods, order, key
+
+
+def declared(decls):
+    return {d.name: d for d in decls if hasattr(d, "name")
+            and not isinstance(d, UseDecl)}
+
+
+def load(path):
+    """Resolve a module and its dependencies into one checkable program.
+
+    A name is a LOCAL VIEW. Each module resolves its own names through
+    its own map — its declarations plus what it imported, under whatever
+    local names it chose. A canonical name is the bare name when only one
+    module declares it, and `module$name` when two do, so clashing
+    dependencies are both usable and the common case stays readable.
+
+    The root module keeps its names as written, because its errors are
+    the ones a person reads."""
+    mods, order, rootkey = collect(path)
+
+    # which bare names more than one module declares
+    owners = {}
+    for m in order:
+        for n in declared(mods[m]):
+            owners.setdefault(n, []).append(m)
+    canon = {}
+    for m in order:
+        for n in declared(mods[m]):
+            canon[(m, n)] = n if (len(owners[n]) == 1 or m == rootkey) \
+                else f"{m}${n}"
+    # a root name still wins over a dependency's, so a dependency that
+    # clashes with the root gets prefixed
+    for n, ms in owners.items():
+        if rootkey in ms and len(ms) > 1:
+            for m in ms:
+                if m != rootkey:
+                    canon[(m, n)] = f"{m}${n}"
+
+    out = []
+    for m in order:
+        view = {n: canon[(m, n)] for n in declared(mods[m])}
+        for d in mods[m]:
+            if not isinstance(d, UseDecl):
+                continue
+            src = declared(mods.get(d.module, []))
+            for orig, local in d.names:
+                if orig not in src:
+                    raise ModuleError(
+                        f"module {m}: {d.module} declares no {orig!r}")
+                if local in view and view[local] != canon[(d.module, orig)]:
+                    raise ModuleError(
+                        f"module {m}: {local!r} is already bound here. "
+                        f"Rename the import: `use {d.module} {{ {orig} as "
+                        f"<other> }}` — the importer resolves a collision, "
+                        f"not the dependency")
+                view[local] = canon[(d.module, orig)]
+        for d in mods[m]:
+            if not isinstance(d, UseDecl):
+                out.append(rename(d, view))
+    return out
+
+
+RENAMEABLE = ("Name", "Call", "RecordLit", "TypeRef", "TypeDecl", "FnDecl",
+              "Match")
+
+
+def rename(node, view, top=True):
+    """Rewrite one module's declarations into canonical names.
+
+    Error-variant names are NOT renamed: a variant is identified by name
+    within a row, so the row vocabulary is shared across modules by
+    design. Types, functions and sum-type constructors are."""
+    import copy
+    from hewast import (Name, Call, RecordLit, TypeRef, TypeDecl, FnDecl,
+                        EffectDecl, Match, Field, FailVariant)
+    node = copy.deepcopy(node) if top else node
+
+    def go(n):
+        if n is None or isinstance(n, (str, int, bool)):
+            return
+        if isinstance(n, TypeRef):
+            base, pre = n.name, ""
+            for p in ("&mut ", "&"):
+                if base.startswith(p):
+                    pre, base = p, base[len(p):]
+                    break
+            if base in view:
+                n.name = pre + view[base]
+            for a in n.args:
+                go(a)
+            return
+        if isinstance(n, Name) and n.id in view:
+            n.id = view[n.id]
+        if isinstance(n, RecordLit) and n.ty in view:
+            n.ty = view[n.ty]
+        if isinstance(n, Match):
+            n.arms = [(view.get(vn, vn), b, body) for vn, b, body in n.arms]
+        if isinstance(n, (TypeDecl, FnDecl)) and not top:
+            pass
+        for k, v in list(vars(n).items()):
+            if k in ("name", "id", "ty", "module", "kind"):
+                if k == "ty" and isinstance(v, TypeRef):
+                    go(v)
+                continue
+            for x in (v if isinstance(v, list) else [v]):
+                for y in (x if isinstance(x, tuple) else [x]):
+                    if hasattr(y, "__dataclass_fields__"):
+                        go(y)
+
+    if isinstance(node, (TypeDecl, FnDecl)):
+        if node.name in view:
+            node.name = view[node.name]
+        if isinstance(node, TypeDecl):
+            node.variants = [(view.get(vn, vn), pay)
+                             for vn, pay in node.variants]
+            if node.discharge in view:
+                node.discharge = view[node.discharge]
+    go(node)
+    return node
+
+
+# ── the lockfile ────────────────────────────────────────────────────────
+
+def snapshot(decls, sccs=None):
+    """What a release commits to."""
+    out = {}
+    for d in decls:
+        if isinstance(d, FnDecl):
+            text = canon_fn(d)
+        elif isinstance(d, TypeDecl):
+            text = canon_type(d)
+        elif isinstance(d, EffectDecl):
+            text = canon_effect(d)
+        else:
+            continue
+        entry = {"signature": text, "digest": digest(text)}
+        if sccs and d.name in sccs:
+            comp = sorted(sccs[d.name])
+            # rig 11: a measure is private only in a singleton component,
+            # so the component is what the lock has to remember.
+            entry["scc"] = comp if len(comp) > 1 else []
+        out[d.name] = entry
+    return out
+
+
+def imports_of(path):
+    """What each module actually depends on, by name. With a wildcard
+       import this would be unknowable, and the blast radius of a
+       revision would be every module that said `use`."""
+    mods, order, _ = collect(path)
+    out = {}
+    for m in order:
+        for d in mods[m]:
+            if isinstance(d, UseDecl):
+                out.setdefault(m, {}).setdefault(d.module, [])
+                out[m][d.module] += [o for o, _ in d.names]
+    return {k: {m: sorted(set(v)) for m, v in sorted(dep.items())}
+            for k, dep in sorted(out.items())}
+
+
+def write_lock(path, decls, sccs=None, source=None):
+    data = {"version": 1, "declarations": snapshot(decls, sccs)}
+    if source:
+        data["imports"] = imports_of(source)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, sort_keys=True)
+        f.write("\n")
+    return data
+
+
+def read_lock(path):
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+# ── the variance law ────────────────────────────────────────────────────
+
+def parse_sig(text):
+    """Read a promise back out of the lockfile. The lock stores the
+       canonical signature precisely so this is possible without the old
+       source tree."""
+    head, *rest = text.split("\n")
+    out = {"head": head.strip(), "requires": [], "ensures": [],
+           "decreases": None, "uses": set(), "fails": set(), "body": None,
+           "where": []}
+    for line in rest:
+        line = line.strip()
+        for k in ("requires", "ensures", "where"):
+            if line.startswith(k + " "):
+                out[k].append(line[len(k) + 1:])
+        if line.startswith("decreases "):
+            out["decreases"] = line[10:]
+        if line.startswith("uses {"):
+            out["uses"] = {x.strip() for x in line[6:-1].split(",") if x.strip()}
+        if line.startswith("fails {"):
+            out["fails"] = {x.strip().split(" when ")[0]
+                            for x in line[7:-1].split(",") if x.strip()}
+        if line.startswith("body "):
+            out["body"] = line[5:]
+    return out
+
+
+def implies(checker, fn, hyp_src, goal_src):
+    """Does `hyp` imply `goal`, for every value of this function's
+       parameters? The solver answers; without it the law could only ever
+       be string equality, which is why this came after §12a."""
+    try:
+        import z3
+        import hewvc
+    except ImportError:
+        return "UNMODELLED", "no solver"
+    try:
+        enc = hewvc.Encoder(checker)
+        terms = hewvc.Terms(enc)
+        ps, ret = checker.tc.fn_sig[fn.name]
+        env = {p.name: enc.fresh(p.name, enc.sort(t))
+               for p, t in zip(fn.params, ps)}
+        env_ty = {p.name: t for p, t in zip(fn.params, ps)}
+        if ret is not None:
+            env["result"] = enc.fresh("result", enc.sort(ret))
+            env_ty["result"] = ret
+        hyps, goals = [], []
+        for src, bucket in ((hyp_src, hyps), (goal_src, goals)):
+            for text in src:
+                bucket.append(terms.t(reparse(text), env, env_ty))
+        if not goals:
+            return "PROVED", ""
+        g = z3.And(*goals) if len(goals) > 1 else goals[0]
+        r = hewvc.discharge(enc, hyps, g)
+        return r.kind, r.detail
+    except hewvc.Unmodelled as u:
+        return "UNMODELLED", str(u)
+    except Exception as e:                       # the solver must not
+        return "UNMODELLED", f"{type(e).__name__}: {e}"   # mask a change
+
+
+def reparse(text):
+    """A canonical predicate back into an AST."""
+    decls = parse(f"fn _v() -> bool requires {text} {{ true }}", "<lock>")
+    return decls[0].requires[0]
+
+
+def variance(checker, decls, lock):
+    """Every way a revision can break someone who depended on it."""
+    out = []                      # (severity, name, message)
+    old = lock.get("declarations", {})
+    now = {d.name: d for d in decls if hasattr(d, "name")}
+    sccs = checker.sccs()
+
+    for name, rec in sorted(old.items()):
+        d = now.get(name)
+        if d is None:
+            out.append(("BREAKING", name,
+                        "removed. Everything that used it is broken; a "
+                        "removal is a new name, not a revision"))
+            continue
+        text = (canon_fn(d) if isinstance(d, FnDecl) else
+                canon_type(d) if isinstance(d, TypeDecl) else
+                canon_effect(d) if isinstance(d, EffectDecl) else None)
+        if text is None or digest(text) == rec["digest"]:
+            continue
+
+        o = parse_sig(rec["signature"])
+        n = parse_sig(text)
+
+        if o["head"] != n["head"]:
+            oc = o["head"].split()[0]
+            nc = n["head"].split()[0]
+            if (oc, nc) == ("fn", "fact"):
+                out.append(("ok", name,
+                            "fn became fact: more permissive, which is the "
+                            "one direction category variance allows"))
+            elif (oc, nc) == ("fact", "fn"):
+                out.append(("BREAKING", name,
+                            "fact became fn. A specification may call a "
+                            "fact and never a fn, so every caller in "
+                            "specification position is broken"))
+            else:
+                out.append(("BREAKING", name,
+                            f"signature changed:\n      was  {o['head']}"
+                            f"\n      now  {n['head']}"))
+
+        if isinstance(d, FnDecl):
+            # requires may only WEAKEN: a caller proved the old one
+            if o["requires"] != n["requires"]:
+                k, why = implies(checker, d, o["requires"], n["requires"])
+                out.append((
+                    "ok" if k == "PROVED" else "BREAKING", name,
+                    "precondition weakened, so every existing call site "
+                    "still satisfies it" if k == "PROVED" else
+                    f"precondition STRENGTHENED ({k}): a caller that "
+                    f"satisfied\n        {' && '.join(o['requires']) or 'true'}"
+                    f"\n      may not satisfy\n        "
+                    f"{' && '.join(n['requires'])}"
+                    + (f"\n      {why}" if why else "")))
+            # ensures may only STRENGTHEN: a caller assumed the old one
+            if o["ensures"] != n["ensures"]:
+                k, why = implies(checker, d, n["ensures"], o["ensures"])
+                out.append((
+                    "ok" if k == "PROVED" else "BREAKING", name,
+                    "postcondition strengthened, so every caller that "
+                    "relied on the old one still may" if k == "PROVED" else
+                    f"postcondition WEAKENED ({k}): a caller relied on"
+                    f"\n        {' && '.join(o['ensures'])}"
+                    f"\n      which the new one no longer gives"
+                    + (f"\n      {why}" if why else "")))
+            for clause in ("uses", "fails"):
+                grew = n[clause] - o[clause]
+                if grew:
+                    out.append(("BREAKING", name,
+                                f"`{clause}` row grew by {sorted(grew)}. A "
+                                f"row may only shrink: a caller's own row "
+                                f"does not contain what was not there"))
+                elif o[clause] - n[clause]:
+                    out.append(("ok", name,
+                                f"`{clause}` row shrank by "
+                                f"{sorted(o[clause] - n[clause])}"))
+            if o["body"] == "yes" and n["body"] == "HOST":
+                out.append(("BREAKING", name,
+                            "lost its body and became host-provided. The "
+                            "trusted set may only shrink; this grows it"))
+            elif o["body"] == "HOST" and n["body"] == "yes":
+                out.append(("ok", name,
+                            "gained a body: the trusted set shrank"))
+            if o["decreases"] != n["decreases"]:
+                comp = sorted(sccs.get(name, frozenset([name])))
+                if len(comp) > 1:
+                    out.append(("BREAKING", name,
+                                f"measure changed inside a multi-member "
+                                f"component {comp}. Rig 11: a measure is "
+                                f"private only in a singleton, so the whole "
+                                f"component must be re-verified together"))
+                else:
+                    out.append(("ok", name,
+                                "measure changed in a singleton component, "
+                                "where it is private (rig 11)"))
+
+        if isinstance(d, TypeDecl):
+            was_linear = rec["signature"].startswith("linear ")
+            if not was_linear and d.linear:
+                out.append(("BREAKING", name,
+                            "became `linear`. Existing callers do not "
+                            "consume it, so every one of them now leaks"))
+            elif was_linear and not d.linear:
+                out.append(("ok", name,
+                            "stopped being `linear`: a caller that consumed "
+                            "it is still correct"))
+            if o["where"] != n["where"]:
+                out.append(("BREAKING", name,
+                            "refinement changed. Strengthening breaks every "
+                            "constructor, weakening breaks every consumer; "
+                            "either way the whole program needs re-checking"))
+
+    for name in sorted(set(now) - set(old)):
+        if hasattr(now[name], "name"):
+            out.append(("ok", name, "new"))
+    return out

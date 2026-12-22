@@ -1,0 +1,43 @@
+// Linear discharge on the failure path.
+//
+// A deadline can interrupt a loop while a resource is live. `defer` would
+// mean remembering to write it — the class of mistake this language exists
+// to delete. Instead the type names its terminal consumer, so it cannot be
+// forgotten at a call site that does not exist yet.
+//
+// This does not reverse "nothing unwinds". That rule bans UNDECLARED control
+// flow, and interruption is declared by `uses { clock.deadline }` — though
+// not as an error variant, because it is not one this function decides to
+// raise. See DESIGN section 9. `ensures`
+// constrains `result`, which does not exist on a raise, so discharge on the
+// failure path cannot falsify a postcondition.
+
+linear type Socket = { fd: u32 } discharged_by close
+
+fn close(s: Socket) -> bool
+    ensures result == true
+{
+    true
+}
+
+// Holds a socket across a loop. If the deadline fires mid-loop, `close` runs
+// anyway; if it does not, the tail consumes it. Both paths release it.
+fn serve(s: Socket, n: u32) -> bool
+    uses { clock.deadline }
+{
+    let i = 0;
+    while i < n
+        invariant i <= n
+        decreases n - i
+    {
+        i = i + 1;
+    };
+    close(s)
+}
+
+// Never consumes it. Rejected on the success path — the check that was
+// missing entirely before discharge forced the question.
+fn forgets(s: Socket, n: u32) -> u32
+{
+    n
+}

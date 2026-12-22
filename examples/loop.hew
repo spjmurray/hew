@@ -1,0 +1,53 @@
+// Loops, invariants and a real termination measure.
+
+fn sum_to(n: u32) -> u32
+    // `n * (n + 1)` overflows u32 above this, and halving a wrapped
+    // product loses the high bit, so the identity below is genuinely
+    // false without the bound. Refuted by the solver with a witness.
+    requires n < 65536
+    ensures  result == n * (n + 1) / 2
+    uses     { clock.deadline }
+{
+    let total = 0;
+    let i = 0;
+    while i < n
+        // Order matters: `i <= n` is what makes `i * (i + 1)` well
+        // defined, so it has to be stated before the fact that uses it.
+        invariant i <= n,
+                  total == i * (i + 1) / 2
+        decreases n - i
+    {
+        i = i + 1;
+        total = total + i;
+    };
+    total
+}
+
+// The CDCL shape: bounded by a conflict budget, which IS the measure.
+fn search(conflicts: u32, limit: u32, found: u32) -> u32
+    requires conflicts <= limit
+    ensures  result <= limit
+    uses     { clock.deadline }
+{
+    let c = conflicts;
+    while c < limit && c != found
+        invariant c <= limit
+        decreases limit - c
+    {
+        c = c + 1;
+    };
+    c
+}
+
+// A loop whose measure does not fall: must be rejected.
+fn broken(n: u32) -> u32
+    uses { clock.deadline }
+{
+    let i = 0;
+    while i < n
+        decreases n
+    {
+        i = i + 1;
+    };
+    i
+}

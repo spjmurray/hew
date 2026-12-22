@@ -1,0 +1,103 @@
+# hew
+
+A programming language designed for a machine to write and a human to trust.
+
+hew is an experiment in what changes when you assume the author is an agent.
+The usual trade — expressiveness for the author against confidence for the
+reader — is the wrong one to make when the author writes code faster than
+anyone can review it. hew spends author convenience freely and buys back
+things a reviewer can check: what a function may do, what it may fail with,
+what it promises, and what the compiler has actually proved.
+
+**Status: research prototype.** There is an interpreter, a type checker, a
+borrow checker, a verification-condition generator with a Z3 backend, and a
+module system with a lockfile and a signature-variance law. There is no code
+generator. Nothing here is ready to use for anything.
+
+## What the language is for
+
+Eight principles govern every decision, recorded in full in
+[`docs/DESIGN.md`](docs/DESIGN.md). The two that do the most work:
+
+- **Fail closed.** A check that cannot be made is a refusal, never a pass.
+  The verifier reports `UNMODELLED` for an obligation it cannot express and
+  exits non-zero; it never turns ignorance into a tick.
+- **No warnings.** Either something is fine and handled, or it is broken.
+  A diagnostic nobody acts on is a diagnostic that should not exist.
+
+## What is distinctive
+
+- **Effect rows.** `uses { mem.alloc, clock.deadline }` — a closed set,
+  checked. A function that declares nothing can do nothing, including
+  suspend.
+- **Error rows.** Closed, and checked at *every* call, not at a marked one.
+- **`fact`.** Total, pure, effect-free declarations. The only thing a
+  specification may call, which is what makes specifications evaluable
+  rather than merely readable.
+- **Refinement types, checked at construction.** `type Prefix = u8 where
+  this <= 32`. Acquiring a refinement is explicit; forgetting it is not.
+- **Linear types** with `discharged_by`, and a grace budget for discharge on
+  the unwind path.
+- **Deadlines.** Interruption is not an error variant and cannot be caught.
+  `within <ms> { } else { }` is a scoped budget that can only tighten — the
+  only catchable deadline there is.
+- **Checked arithmetic.** Every operation carries a no-overflow proof
+  obligation. The profiling that decided this is in `benchmarks/overflow/`
+  and §12b of the design doc: in a reduction, the discharged obligation is
+  what buys back the vectorised loop, so verification pays for itself rather
+  than costing.
+- **A lockfile that records the promise.** `hew.lock` pins a dependency's
+  canonical signature, not just a hash, and a signature-variance law decides
+  what counts as a breaking change.
+
+## Layout
+
+```
+interpreter/   lexer, parser, checker, type checker, borrow checker,
+               VC generator, prover driver, module system, lockfile tool
+docs/          DESIGN.md (authoritative), GRAMMAR.md (asserted by tests)
+examples/      the corpus, including deliberate rejection suites
+tests/         run_tests.py — the whole suite, one file
+benchmarks/    the measurements that back specific design decisions
+```
+
+## Running it
+
+Needs Python 3.11+ and `z3-solver` for the prover.
+
+```sh
+pip install z3-solver
+
+python3 tests/run_tests.py                        # the suite
+python3 interpreter/hew.py check examples/cidr.hew
+python3 interpreter/hew.py run   examples/loop.hew
+python3 interpreter/hewprove.py  examples/loop.hew   # obligations + verdicts
+```
+
+`examples/fact.hew` and `examples/recurse.hew` are rejection suites. They are
+*supposed* to fail to check; a run that accepts them is the bug.
+
+## Reading the design
+
+[`docs/DESIGN.md`](docs/DESIGN.md) is the authoritative document and is the
+only thing worth reading at length. Two sections in it are worth more than
+the rest:
+
+- **§14, the ledger of rejected ideas.** Every approach tried and abandoned,
+  with the reason. It exists so the same mistake is not made twice, and it is
+  longer than the list of things that worked.
+- **§16, the open questions.** Ordered by how much damage a wrong answer
+  does, and honest about what is still broken — including obligations the
+  corpus states that the generator cannot express, and arithmetic in the
+  corpus that is genuinely unbounded and refuted with a witness.
+
+## Provenance
+
+Designed and built in conversation between Simon Murray and Claude. The
+adversarial reviews that found most of the real defects were run by separate
+agents against the implementation, and what they found is recorded rather
+than quietly fixed.
+
+## Licence
+
+Apache 2.0. See [`LICENSE`](LICENSE).

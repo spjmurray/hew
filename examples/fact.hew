@@ -1,0 +1,111 @@
+// Specification position. This file must NOT pass the checker.
+//
+// An adversarial review reproduced two exploits against running code: an
+// effect performed from a `requires`, and a `&mut` mutation from a
+// `requires`, both from functions declaring `uses { }`. The root cause was
+// that every static check ranged over `fn.body`, while specifications
+// execute outside it.
+//
+// The fix is a second category of declaration. A `fact` is total, pure and
+// effect-free, and specification position may call nothing else. Each
+// function below is one way of getting that wrong.
+
+type Counter = { n: u32 }
+
+effect kube {
+    write(what: string) -> bool
+}
+
+// ── the two reproduced exploits ────────────────────────────────────────
+
+// A1. An effect operation is not a callee and has no row of its own, so
+// row containment never looked at it.
+fn exploit_effect_in_requires(x: u32) -> u32
+    requires kube.write("from-a-precondition")
+    uses     { }
+{
+    x
+}
+
+// A2. The mutation lives in a fn the precondition calls. Rows are empty
+// throughout; §7 puts mutation under ownership, not under the row.
+fn bump(c: &mut Counter) -> bool
+{
+    c.n = c.n + 1;
+    true
+}
+
+fn exploit_mutation_in_requires(c: Counter) -> u32
+    requires bump(c)
+    uses     { }
+{
+    c.n
+}
+
+// ── the rest of the ways ───────────────────────────────────────────────
+
+// A fact may not call a fn, in its body either: a fn may have effects, may
+// fail and need not terminate.
+fact calls_a_fn(c: Counter) -> bool
+{
+    bump(c)
+}
+
+// Purity is banning assignment, not banning `&mut`. Records are
+// reference-semantics, so `&mut` was never what made a mutation possible.
+fact assigns(c: Counter) -> bool
+{
+    c.n = 0;
+    true
+}
+
+// ... and `&mut` is banned anyway, so a signature cannot claim something
+// the body is not allowed to do.
+fact takes_mut(c: &mut Counter) -> bool
+{
+    true
+}
+
+// No effects, in a fact body either.
+fact performs_an_effect(x: u32) -> bool
+{
+    kube.write("from-a-fact")
+}
+
+// Terminating is not the same as total. A divisor that is not a non-zero
+// literal has nothing to raise to.
+fact divides(a: u32, b: u32) -> u32
+{
+    a / b
+}
+
+// Indexing is partial — the same reason `at` was dropped from the total
+// builtins, and the reason the deny-list version of this rule let it
+// through for a month.
+fact indexes(xs: list<u32>) -> u32
+{
+    xs[3]
+}
+
+// A fact terminates because the fact call graph is acyclic.
+fact ping(n: u32) -> u32 { pong(n) }
+fact pong(n: u32) -> u32 { ping(n) }
+
+// A while loop need not terminate. Quantify instead; that is finite by
+// construction.
+fact loops(n: u32) -> u32
+{
+    let i = 0;
+    while i < n
+        decreases n - i
+    {
+        i = i + 1
+    };
+    i
+}
+
+// A fact cannot fail, so there is nothing to raise and nothing to catch.
+fact raises(n: u32) -> u32
+{
+    raise Exhausted
+}

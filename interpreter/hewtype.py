@@ -1,0 +1,901 @@
+"""hew — the type language.
+
+Until now parameter and field types were parsed and ignored: six places in
+the checker touched `p.ty.name`, all of them string-munging to spot `&mut`
+or look up a linear type. Everything hew checked — effect containment,
+error rows, specification purity, termination, linearity — was checked
+syntactically over NAMES.
+
+That was the prerequisite blocking three separate things: the static half
+of a formal specification (you cannot write typing rules for a language
+with no types), verification condition generation (a solver needs sorts),
+and two compromises the adversarial reviews forced — a field write edged
+to *every* refined type because the target's type was unknowable, and
+`xs[i]` could not be told from a map lookup.
+
+FAIL CLOSED, per principle 7. There is no `any`, no gradual typing and no
+inferred hole: an expression whose type cannot be determined is an error.
+A bare `list` is a hole, so the element type is written.
+"""
+from __future__ import annotations
+from dataclasses import dataclass
+from typing import Any, Optional
+
+
+# ── the types ───────────────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class Prim:
+    name: str                       # bool | string | u8..u64 | i8..i64
+
+    def __str__(self):
+        return self.name
+
+
+@dataclass(frozen=True)
+class Named:
+    name: str                       # a declared record, sum, alias or linear
+
+    def __str__(self):
+        return self.name
+
+
+@dataclass(frozen=True)
+class App:
+    name: str                       # list | set | tuple
+    args: tuple
+
+    def __str__(self):
+        return f"{self.name}<{', '.join(str(a) for a in self.args)}>"
+
+
+@dataclass(frozen=True)
+class Ref:
+    inner: Any
+    mut: bool
+
+    def __str__(self):
+        return ("&mut " if self.mut else "&") + str(self.inner)
+
+
+@dataclass(frozen=True)
+class Var:
+    """A type variable. Builtin signatures only — hew has no user
+       generics yet, and inventing them here would be inventing a feature
+       rather than specifying one."""
+    name: str
+
+    def __str__(self):
+        return f"'{self.name}"
+
+
+# An integer literal has no width of its own; it takes the width of what
+# it is used as. Without this every comparison against a constant would
+# need a cast, and the corpus would be nothing but casts.
+INT_LIT = Prim("intlit")
+
+SIGNED = {"i8": 8, "i16": 16, "i32": 32, "i64": 64}
+UNSIGNED = {"u8": 8, "u16": 16, "u32": 32, "u64": 64}
+INTS = {**SIGNED, **UNSIGNED}
+PRIMS = set(INTS) | {"bool", "string"}
+CONTAINERS = {"list": 1, "set": 1, "tuple": None}
+
+BOOL = Prim("bool")
+STR = Prim("string")
+U32 = Prim("u32")
+
+
+def is_int(t) -> bool:
+    return isinstance(t, Prim) and (t.name in INTS or t is INT_LIT)
+
+
+def strip(t):
+    """A borrow reads as the thing borrowed."""
+    return t.inner if isinstance(t, Ref) else t
+
+
+class TypeError_(Exception):
+    pass
+
+
+# ── from the parser's TypeRef to a type ─────────────────────────────────
+
+def resolve(ref, decls, where, errs):
+    """A TypeRef names a type or it does not. There is no third option."""
+    if ref is None:
+        return None
+    name = ref.name
+    mut = False
+    if name.startswith("&mut "):
+        name, mut = name[5:], True
+    elif name.startswith("&"):
+        name = name[1:]
+    inner = _resolve_base(name, ref, decls, where, errs)
+    if inner is None:
+        return None
+    if ref.name.startswith("&"):
+        return Ref(inner, mut)
+    return inner
+
+
+def _resolve_base(name, ref, decls, where, errs):
+    if name in PRIMS:
+        if ref.args:
+            errs.append((ref.line, f"{where}: {name} takes no type arguments"))
+        return Prim(name)
+    if name in CONTAINERS:
+        want = CONTAINERS[name]
+        args = tuple(resolve(a, decls, where, errs) for a in ref.args)
+        if any(a is None for a in args):
+            return None
+        if want is None:                       # tuple: two or more
+            if len(args) < 2:
+                errs.append((ref.line, f"{where}: tuple needs at least two "
+                                       f"element types, as tuple<A, B>"))
+                return None
+        elif len(args) != want:
+            errs.append((ref.line,
+                         f"{where}: {name} needs its element type written, "
+                         f"as {name}<T>. A bare `{name}` is a hole, and a "
+                         f"hole is what a type checker exists to refuse"))
+            return None
+        return App(name, args)
+    if name in decls:
+        if ref.args:
+            errs.append((ref.line, f"{where}: {name} takes no type arguments"))
+        return Named(name)
+    errs.append((ref.line, f"{where}: no such type {name!r}"))
+    return None
+
+
+# ── assignability ───────────────────────────────────────────────────────
+
+def assignable(src, dst, types) -> bool:
+    """Can a `src` be used where a `dst` is wanted?"""
+    if src is None or dst is None:
+        return True                 # an earlier error; do not pile on
+    if src == dst:
+        return True
+
+    # an integer literal takes the width it is used at
+    if src is INT_LIT and is_int(dst):
+        return True
+    if dst is INT_LIT and is_int(src):
+        return True
+
+    # widening is implicit, narrowing is not: u8 -> u32 yes, u32 -> u8 no.
+    if isinstance(src, Prim) and isinstance(dst, Prim) \
+            and src.name in INTS and dst.name in INTS:
+        same_sign = (src.name in SIGNED) == (dst.name in SIGNED)
+        return same_sign and INTS[dst.name] >= INTS[src.name]
+
+    # reading through a borrow. Not for a linear type: moving out of a
+    # borrow is the one thing a borrow exists to prevent.
+    if isinstance(src, Ref) and not isinstance(dst, Ref):
+        inner = src.inner
+        if isinstance(inner, Named):
+            t = types.get(inner.name)
+            if t is not None and t.linear:
+                return False
+        return assignable(inner, dst, types)
+
+    # &mut T satisfies &T, not the reverse
+    if isinstance(src, Ref) and isinstance(dst, Ref):
+        return src.inner == dst.inner and (src.mut or not dst.mut)
+
+    # lending something you own. hew has no `&x` operator, so the borrow
+    # is implicit at the call site — which is what the runtime already
+    # does: a borrowed parameter never enters the frame's owned set.
+    if not isinstance(src, Ref) and isinstance(dst, Ref):
+        return assignable(src, dst.inner, types)
+
+    # A refinement is one-way. Forgetting it is implicit — a Prefix IS a
+    # u8 and reads as one. Acquiring it is not: that is a claim about the
+    # value, and the only place a claim like that is checked is an
+    # explicit construction, `Prefix(x)`. This asymmetry is the whole
+    # fix; while a refinement resolved in both directions, any u8 passed
+    # as a Prefix and nothing ever demanded the check.
+    if refined(dst, types) is not None and refined(src, types) is None:
+        return False
+    if refined(src, types) is not None:
+        return assignable(underlying(src, types), dst, types)
+
+    # a plain alias stands for its base, in either direction
+    s2, d2 = unalias(src, types), unalias(dst, types)
+    if (s2, d2) != (src, dst):
+        return assignable(s2, d2, types)
+    return False
+
+
+def unalias(t, types, depth=0):
+    """A type's IDENTITY. `type Port = u32` means a Port IS a u32 and
+       resolves; `type Prefix = u8 where this <= 32` does NOT.
+
+    A refinement is not a transparent alias. It carries an obligation at
+    construction and a hypothesis at use, and resolving it away loses
+    both: `assignable(u8, Prefix)` came out true, so nothing ever
+    demanded the check, and the `where` was never assumed in a body
+    either. Use `underlying` where the representation is what is
+    wanted — a width, a sort, an arithmetic result.
+
+    Bounded, because a cyclic alias is a declaration error rather than a
+    reason to hang."""
+    while isinstance(t, Named) and depth < 16:
+        d = types.get(t.name)
+        if d is None or d.kind != "alias" or d.base is None or d.where:
+            return t
+        nxt = d.base.name
+        t = Prim(nxt) if nxt in PRIMS else Named(nxt)
+        depth += 1
+    return t
+
+
+def underlying(t, types, depth=0):
+    """A type's REPRESENTATION: through refinements as well as aliases.
+
+    What a width, a solver sort or an arithmetic result is computed
+    from. `underlying(Prefix) == u8`; `unalias(Prefix) == Prefix`."""
+    while isinstance(t, Named) and depth < 16:
+        d = types.get(t.name)
+        if d is None or d.kind != "alias" or d.base is None:
+            return t
+        nxt = d.base.name
+        t = Prim(nxt) if nxt in PRIMS else Named(nxt)
+        depth += 1
+    return t
+
+
+def refined(t, types):
+    """The declaration whose `where` a value of this type must satisfy,
+       or None. Only a refined scalar: a record checks at its literal."""
+    if not isinstance(t, Named):
+        return None
+    d = types.get(t.name)
+    if d is None or d.kind != "alias" or not d.where:
+        return None
+    return d
+
+
+def unify_num(a, b):
+    """The type of an arithmetic result: the wider of the two, with a
+       literal taking the other's width."""
+    if a is INT_LIT:
+        return b
+    if b is INT_LIT:
+        return a
+    if isinstance(a, Prim) and isinstance(b, Prim) \
+            and a.name in INTS and b.name in INTS:
+        return a if INTS[a.name] >= INTS[b.name] else b
+    return a
+
+
+# ── builtin signatures ──────────────────────────────────────────────────
+#
+# Written down rather than asserted in a comment. The arity that is total
+# is in SPEC_BUILTINS; this is the shape.
+
+T, U, V = Var("t"), Var("u"), Var("v")
+
+BUILTIN_SIGS = {
+    "len":      ([Var("c")], U32),
+    "empty":    ([Var("c")], BOOL),
+    "abs":      ([INT_LIT], INT_LIT),
+    "popcount": ([INT_LIT], U32),
+    "min":      ([INT_LIT, INT_LIT], INT_LIT),
+    "max":      ([INT_LIT, INT_LIT], INT_LIT),
+    "shl":      ([U32, INT_LIT], U32),
+    "shr":      ([U32, INT_LIT], U32),
+    "append":   ([App("list", (T,)), T], App("list", (T,))),
+    "pair":     ([T, U], App("tuple", (T, U))),
+    "triple":   ([T, U, V], App("tuple", (T, U, V))),
+    "set":      (None, None),        # variadic; handled at the call site
+}
+
+
+def instantiate(sig, args, types):
+    """Match a builtin's scheme against actual argument types. Tiny: one
+       pass, no occurs check, because there are no nested schemes."""
+    params, ret = sig
+    binding = {}
+
+    def bind(p, a):
+        if isinstance(p, Var):
+            if p.name in binding:
+                return assignable(a, binding[p.name], types) or \
+                    assignable(binding[p.name], a, types)
+            binding[p.name] = strip(a)
+            return True
+        if isinstance(p, App) and isinstance(strip(a), App):
+            sa = strip(a)
+            if p.name != sa.name or len(p.args) != len(sa.args):
+                return False
+            return all(bind(x, y) for x, y in zip(p.args, sa.args))
+        return assignable(a, p, types)
+
+    if len(params) != len(args):
+        return None, None
+    ok = all(bind(p, a) for p, a in zip(params, args))
+    return (subst(ret, binding) if ok else None), binding
+
+
+def subst(t, binding):
+    if isinstance(t, Var):
+        return binding.get(t.name, t)
+    if isinstance(t, App):
+        return App(t.name, tuple(subst(a, binding) for a in t.args))
+    if isinstance(t, Ref):
+        return Ref(subst(t.inner, binding), t.mut)
+    return t
+
+
+# ── inference and checking ──────────────────────────────────────────────
+
+class TypeChecker:
+    """One pass over every region the Checker already enumerates.
+
+    The region machinery was built for the specification rules and turns
+    out to be exactly what a type checker wants: each region carries its
+    own scope, so there is one place that knows what is visible where,
+    and the type checker does not get to invent a second answer."""
+
+    def __init__(self, c):
+        self.c = c                      # the Checker: types, fns, effects
+        self.errs: list[tuple] = []
+        self.fn_sig = {}                # name -> ([param types], ret)
+        self.field_ty = {}              # (type, field) -> type
+        self.variant_payload = {}       # variant -> [types]
+        self.assign_target = {}         # id(Assign) -> type name written to
+        self.build_decl_types()
+
+    def err(self, line, msg):
+        self.errs.append((line, msg))
+
+    # ── declarations first: a body cannot be typed before the signatures
+    def build_decl_types(self):
+        for t in self.c.types.values():
+            for f in t.fields:
+                ty = resolve(f.ty, self.c.types, f"field {t.name}.{f.name}",
+                             self.errs)
+                self.field_ty[(t.name, f.name)] = ty
+            for vn, payload in t.variants:
+                self.variant_payload[vn] = [
+                    resolve(p.ty, self.c.types, f"variant {vn}", self.errs)
+                    for p in payload]
+            if t.kind == "alias" and t.base is not None:
+                resolve(t.base, self.c.types, f"type {t.name}", self.errs)
+        for fn in self.c.fns.values():
+            ps = [resolve(p.ty, self.c.types,
+                          f"{fn.kind} {fn.name}, parameter {p.name}", self.errs)
+                  for p in fn.params]
+            ret = resolve(fn.ret, self.c.types,
+                          f"{fn.kind} {fn.name}, return type", self.errs) \
+                if fn.ret is not None else None
+            if fn.ret is None:
+                self.err(fn.line, f"{fn.kind} {fn.name} declares no return "
+                                  f"type. A signature is the whole contract; "
+                                  f"it does not get to omit half of it")
+            self.fn_sig[fn.name] = (ps, ret)
+        for e in self.c.effects.values():
+            for op in e.ops:
+                self.fn_sig[f"{e.name}.{op.name}"] = (
+                    [resolve(p.ty, self.c.types, f"{e.name}.{op.name}",
+                             self.errs) for p in op.params],
+                    resolve(op.ret, self.c.types, f"{e.name}.{op.name}",
+                            self.errs) if op.ret is not None else None)
+
+    # ── the regions
+    def check(self):
+        for r in self.c.regions():
+            if r.kind in ("invariant", "loop_decreases"):
+                continue          # typed inline, where their scope is real
+            env = self.scope_types(r)
+            if env is None:
+                continue
+            want = BOOL if r.kind in ("requires", "ensures", "when",
+                                      "where", "op_requires", "invariant") \
+                else None
+            if r.kind in ("decreases", "loop_decreases"):
+                want = INT_LIT
+            got = self.infer(r.node, env, r)
+            if want is not None and got is not None \
+                    and not assignable(got, want, self.c.types):
+                self.err(r.line, f"{r.where()} has type {got}, but a "
+                                 f"`{r.kind.replace('loop_', '')}` must be "
+                                 f"{want}")
+            if r.kind in ("body", "fact"):
+                ret = self.fn_sig.get(r.owner, (None, None))[1]
+                if ret is not None and got is not None \
+                        and not assignable(got, ret, self.c.types):
+                    self.err(r.line, f"{r.owner} returns {ret} but its body "
+                                     f"has type {got}")
+        return self.errs
+
+    def scope_types(self, r):
+        """The region's scope, with types. The Checker's version is a set
+           of names; this is the same set, resolved."""
+        env = {}
+        owner = r.owner
+        if owner in self.c.fns:
+            fn = self.c.fns[owner]
+            ps, ret = self.fn_sig[owner]
+            for p, t in zip(fn.params, ps):
+                env[p.name] = t
+            if r.kind == "ensures":
+                env["result"] = ret
+            if r.kind == "when":
+                for fv in fn.fails:
+                    if fv.when is r.node:
+                        for f in fv.payload:
+                            env[f.name] = resolve(
+                                f.ty, self.c.types,
+                                f"payload {fv.name}.{f.name}", self.errs)
+        elif owner.startswith("type "):
+            tn = owner[5:]
+            t = self.c.types[tn]
+            for f in t.fields:
+                env[f.name] = self.field_ty.get((tn, f.name))
+            env["this"] = Named(tn)
+        elif "." in owner and owner in self.fn_sig:
+            eff, op = owner.split(".", 1)
+            opd = next((o for o in self.c.effects[eff].ops if o.name == op), None)
+            if opd is None:
+                return None
+            for p, t in zip(opd.params, self.fn_sig[owner][0]):
+                env[p.name] = t
+        else:
+            return None
+        return env
+
+    # ── expressions
+    def infer(self, n, env, r):
+        from hewast import (Lit, Name, Bin, Un, Call, FieldGet, Index,
+                            RecordLit, Quant, Let, Try, Raise, Match, If,
+                            Block, While, Assign, Return, Within)
+        if n is None:
+            return None
+        ln = getattr(n, "line", r.line) or r.line
+
+        if isinstance(n, Lit):
+            if isinstance(n.value, bool):
+                return BOOL
+            if isinstance(n.value, int):
+                return INT_LIT
+            return STR
+
+        if isinstance(n, Name):
+            if n.id in env:
+                return env[n.id]
+            if n.id in self.variant_payload:
+                if self.variant_payload[n.id]:
+                    self.err(ln, f"{r.where()}: variant {n.id} carries a "
+                                 f"payload and must be constructed with one")
+                return Named(self.c.variant_owner[n.id])
+            self.err(ln, f"{r.where()} names {n.id!r}, which is not in scope")
+            return None
+
+        if isinstance(n, Block):
+            env = dict(env)
+            last = None
+            for s in n.stmts:
+                last = self.infer_stmt(s, env, r)
+            return last
+
+        if isinstance(n, Un):
+            t = self.infer(n.e, env, r)
+            if n.op == "!":
+                self.want(t, BOOL, ln, r, "`!` operand")
+                return BOOL
+            if t is not None and not is_int(strip(t)):
+                self.err(ln, f"{r.where()}: unary `-` wants an integer, "
+                             f"not {t}")
+            return t
+
+        if isinstance(n, Bin):
+            return self.infer_bin(n, env, r, ln)
+
+        if isinstance(n, If):
+            self.want(self.infer(n.cond, env, r), BOOL, ln, r, "`if` condition")
+            a = self.infer(n.then, env, r)
+            b = self.infer(n.els, env, r) if n.els is not None else None
+            if n.els is None:
+                return a
+            if a is not None and b is not None \
+                    and not assignable(b, a, self.c.types) \
+                    and not assignable(a, b, self.c.types):
+                self.err(ln, f"{r.where()}: the branches of `if` have types "
+                             f"{a} and {b}, which do not agree")
+            return a if b is None or a is not INT_LIT else b
+
+        if isinstance(n, FieldGet):
+            o = strip(self.infer(n.obj, env, r))
+            if o is None:
+                return None
+            o = underlying(o, self.c.types)
+            if isinstance(o, Named):
+                key = (o.name, n.name)
+                if key in self.field_ty:
+                    return self.field_ty[key]
+                if n.name in self.variant_payload.get("", []):
+                    return None
+                # a variant payload field, bound positionally
+                self.err(ln, f"{r.where()}: {o.name} has no field "
+                             f"{n.name!r}")
+                return None
+            self.err(ln, f"{r.where()}: {o} is not a record, so it has no "
+                         f"field {n.name!r}")
+            return None
+
+        if isinstance(n, Index):
+            o = underlying(strip(self.infer(n.obj, env, r)), self.c.types)
+            k = self.infer(n.key, env, r)
+            if o is None:
+                return None
+            if isinstance(o, App) and o.name == "list":
+                self.want(k, U32, ln, r, "a list index")
+                return o.args[0]
+            if isinstance(o, App) and o.name == "tuple":
+                self.err(ln, f"{r.where()}: a tuple is indexed by a literal "
+                             f"position, not a value")
+                return None
+            self.err(ln, f"{r.where()}: {o} cannot be indexed with `[]`")
+            return None
+
+        if isinstance(n, RecordLit):
+            return self.infer_record(n, env, r, ln)
+
+        if isinstance(n, Quant):
+            return self.infer_quant(n, env, r, ln)
+
+        if isinstance(n, Call):
+            return self.infer_call(n, env, r, ln)
+
+        if isinstance(n, Try):
+            return self.infer(n.inner, env, r)
+
+        if isinstance(n, Raise):
+            return None                     # a raise has no value
+
+        if isinstance(n, Match):
+            return self.infer_match(n, env, r, ln)
+
+        if isinstance(n, Return):
+            return self.infer(n.e, env, r)
+
+        if isinstance(n, Within):
+            self.want(self.infer(n.ms, env, r), U32, ln, r, "a `within` budget")
+            a = self.infer(n.body, env, r)
+            b = self.infer(n.els, env, r)
+            if a is not None and b is not None \
+                    and not assignable(b, a, self.c.types):
+                self.err(ln, f"{r.where()}: a `within` body has type {a} and "
+                             f"its `else` has {b}; both are the value of the "
+                             f"expression and must agree")
+            return a
+
+        if isinstance(n, While):
+            # A loop's clauses are typed HERE, with the body's environment
+            # live, because they legitimately see its locals — unlike a
+            # signature clause, which may not. Typing them as separate
+            # regions got the scope wrong in both directions.
+            self.want(self.infer(n.cond, env, r), BOOL, ln, r,
+                      "`while` condition")
+            for inv in n.invariants:
+                self.want(self.infer(inv, env, r), BOOL, ln, r,
+                          "a loop `invariant`")
+            if n.decreases is not None:
+                d = self.infer(n.decreases, env, r)
+                if d is not None and not is_int(underlying(strip(d),
+                                                        self.c.types)):
+                    self.err(ln, f"{r.where()}: a loop `decreases` has type "
+                                 f"{d}; a measure is an integer")
+            self.infer(n.body, env, r)
+            return None
+
+        if isinstance(n, Assign):
+            return self.infer_assign(n, env, r, ln)
+
+        if isinstance(n, Let):
+            return self.infer_stmt(n, dict(env), r)
+
+        self.err(ln, f"{r.where()}: cannot type a {type(n).__name__}")
+        return None
+
+    def infer_stmt(self, s, env, r):
+        from hewast import Let, While, Assign
+        if isinstance(s, Let):
+            t = self.infer(s.value, env, r)
+            if s.handler is not None:
+                for vn, binds, body in s.handler:
+                    e2 = dict(env)
+                    for b in (binds or []):
+                        nm = b[1] if isinstance(b, tuple) else b
+                        e2[nm] = self.payload_type(vn, b, r, s.line)
+                    at = self.infer(body, e2, r)
+                    if t is None:
+                        t = at
+            env[s.name] = t
+            return t
+        if isinstance(s, While):
+            # a loop's locals are assigned, not bound: they already exist
+            return self.infer(s, env, r)
+        return self.infer(s, env, r)
+
+    def payload_type(self, variant, bind, r, line):
+        """The type of a name bound by an error-handler arm."""
+        owner = None
+        for fn in self.c.fns.values():
+            for fv in fn.fails:
+                if fv.name == variant:
+                    key = bind[0] if isinstance(bind, tuple) else bind
+                    for f in fv.payload:
+                        if f.name == key:
+                            return resolve(f.ty, self.c.types,
+                                           f"payload {variant}.{key}",
+                                           self.errs)
+                    owner = fv
+        if owner is not None:
+            self.err(line, f"{r.where()}: {variant} carries no field "
+                           f"{bind!r}")
+        return None
+
+    def infer_bin(self, n, env, r, ln):
+        a = strip(self.infer(n.l, env, r))
+        op = n.op
+        if op in ("&&", "||", "==>"):
+            self.want(a, BOOL, ln, r, f"`{op}` operand")
+            self.want(strip(self.infer(n.r, env, r)), BOOL, ln, r,
+                      f"`{op}` operand")
+            return BOOL
+        b = strip(self.infer(n.r, env, r))
+        if op == "in":
+            if b is not None:
+                bb = underlying(b, self.c.types)
+                if not (isinstance(bb, App) and bb.name in ("list", "set")):
+                    self.err(ln, f"{r.where()}: `in` wants a list or set on "
+                                 f"the right, not {b}")
+                elif a is not None and not assignable(a, bb.args[0],
+                                                      self.c.types):
+                    self.err(ln, f"{r.where()}: `in` compares {a} against a "
+                                 f"{bb}")
+            return BOOL
+        if op in ("==", "!="):
+            if a is not None and b is not None \
+                    and not assignable(a, b, self.c.types) \
+                    and not assignable(b, a, self.c.types):
+                self.err(ln, f"{r.where()}: cannot compare {a} with {b}")
+            return BOOL
+        if op in ("<", ">", "<=", ">="):
+            for t in (a, b):
+                if t is not None and not is_int(underlying(t, self.c.types)):
+                    self.err(ln, f"{r.where()}: `{op}` wants integers, "
+                                 f"not {t}")
+            return BOOL
+        # arithmetic and bitwise
+        for t in (a, b):
+            if t is not None and not is_int(underlying(t, self.c.types)):
+                self.err(ln, f"{r.where()}: `{op}` wants integers, not {t}")
+                return None
+        out = unify_num(underlying(a, self.c.types) if a else a,
+                        underlying(b, self.c.types) if b else b)
+        # Annotate the node with the width its result must fit. The
+        # interpreter used Python integers, which never overflow, while
+        # the VC generator used bitvectors, which do — so the two
+        # disagreed about what a program means. The width is the fix.
+        if isinstance(out, Prim) and out.name in INTS:
+            n.width = INTS[out.name]
+            n.signed = out.name in SIGNED
+        elif out is INT_LIT:
+            n.width, n.signed = 32, False
+        return out
+
+    def infer_record(self, n, env, r, ln):
+        t = self.c.types.get(n.ty)
+        if t is None:
+            self.err(ln, f"{r.where()}: no such type {n.ty!r}")
+            return None
+        if t.kind != "record":
+            self.err(ln, f"{r.where()}: {n.ty} is not a record type")
+            return None
+        given = {}
+        for fname, fval in n.fields:
+            want = self.field_ty.get((n.ty, fname))
+            if want is None and (n.ty, fname) not in self.field_ty:
+                self.err(ln, f"{r.where()}: {n.ty} has no field {fname!r}")
+                continue
+            given[fname] = True
+            self.want(self.infer(fval, env, r), want, ln, r,
+                      f"{n.ty}.{fname}")
+        missing = [f.name for f in t.fields if f.name not in given]
+        if missing:
+            self.err(ln, f"{r.where()}: {n.ty} is built without "
+                         f"{missing}. Every field or none is not a choice a "
+                         f"refinement can survive")
+        return Named(n.ty)
+
+    def infer_quant(self, n, env, r, ln):
+        if n.over_type:
+            return BOOL
+        src = underlying(strip(self.infer(n.src, env, r)), self.c.types)
+        elem = None
+        if src is not None:
+            if isinstance(src, App) and src.name in ("list", "set"):
+                elem = src.args[0]
+            else:
+                self.err(ln, f"{r.where()}: `{n.kind}` quantifies over a list "
+                             f"or set, not {src}")
+        e2 = dict(env)
+        e2[n.var] = elem
+        pt = self.infer(n.pred, e2, r)
+        if n.kind == "the":
+            self.want(pt, BOOL, ln, r, "`the` predicate")
+            return elem                       # the witness, not a bool
+        if n.kind == "count":
+            self.want(pt, BOOL, ln, r, "`count` predicate")
+            return U32
+        self.want(pt, BOOL, ln, r, f"`{n.kind}` predicate")
+        return BOOL
+
+    def infer_match(self, n, env, r, ln):
+        from hewast import Name as _N
+        s = underlying(strip(self.infer(n.scrut, env, r)), self.c.types)
+        out = None
+        for vn, binds, body in n.arms:
+            e2 = dict(env)
+            payload = self.variant_payload.get(vn, [])
+            for i, b in enumerate(binds or []):
+                nm = b[1] if isinstance(b, tuple) else b
+                slot = b[0] if isinstance(b, tuple) else b
+                idx = int(slot[1:]) if isinstance(slot, str) \
+                    and slot.startswith("_") and slot[1:].isdigit() else i
+                e2[nm] = payload[idx] if idx < len(payload) else None
+            t = self.infer(body, e2, r)
+            if out is None:
+                out = t
+            elif t is not None and not assignable(t, out, self.c.types) \
+                    and not assignable(out, t, self.c.types):
+                self.err(ln, f"{r.where()}: match arms have types {out} and "
+                             f"{t}, which do not agree")
+        return out
+
+    def infer_assign(self, n, env, r, ln):
+        from hewast import Name as _N, FieldGet, Index
+        val = self.infer(n.value, env, r)
+        t = n.target
+        if isinstance(t, _N):
+            if t.id not in env:
+                self.err(ln, f"{r.where()}: assignment to {t.id!r}, which is "
+                             f"not in scope")
+                return None
+            self.want(val, env[t.id], ln, r, f"assignment to {t.id}")
+            return val
+        if isinstance(t, FieldGet):
+            o = underlying(strip(self.infer(t.obj, env, r)), self.c.types)
+            if isinstance(o, Named):
+                self.assign_target[id(n)] = o.name
+                key = (o.name, t.name)
+                if key not in self.field_ty:
+                    self.err(ln, f"{r.where()}: {o.name} has no field "
+                                 f"{t.name!r}")
+                    return None
+                self.want(val, self.field_ty[key], ln, r,
+                          f"assignment to {o.name}.{t.name}")
+                return val
+            if o is not None:
+                self.err(ln, f"{r.where()}: {o} is not a record")
+            return None
+        self.err(ln, f"{r.where()}: that is not an assignable place")
+        return None
+
+    def infer_call(self, n, env, r, ln):
+        from hewast import Name as _N, FieldGet
+        if isinstance(n.fn, FieldGet) and isinstance(n.fn.obj, _N):
+            name = f"{n.fn.obj.id}.{n.fn.name}"
+            if name in self.fn_sig:
+                return self.check_args(name, n, env, r, ln)
+            self.err(ln, f"{r.where()}: no such operation {name}")
+            return None
+        if not isinstance(n.fn, _N):
+            self.err(ln, f"{r.where()}: that is not a callable name")
+            return None
+        name = n.fn.id
+        args = [self.infer(a, env, r) for a in n.args]
+
+        if name == "__list":
+            if not args:
+                self.err(ln, f"{r.where()}: an empty list literal has no "
+                             f"element type. Write the type at the binding")
+                return None
+            elem = next((a for a in args if a is not None and a is not INT_LIT),
+                        args[0])
+            for a in args:
+                if a is not None and not assignable(a, elem, self.c.types):
+                    self.err(ln, f"{r.where()}: a list literal mixes {elem} "
+                                 f"and {a}")
+            return App("list", (elem or INT_LIT,))
+        if name == "set":
+            if not args:
+                self.err(ln, f"{r.where()}: an empty set has no element type")
+                return None
+            return App("set", (args[0] or INT_LIT,))
+        if name in BUILTIN_SIGS:
+            sig = BUILTIN_SIGS[name]
+            if name in ("len", "empty"):
+                a = underlying(strip(args[0]) if args else None, self.c.types)
+                if len(args) != 1:
+                    self.err(ln, f"{r.where()}: {name} takes one argument")
+                elif a is not None and not (
+                        (isinstance(a, App) and a.name in ("list", "set"))
+                        or a == STR):
+                    self.err(ln, f"{r.where()}: {name} wants a list, set or "
+                                 f"string, not {a}")
+                return U32 if name == "len" else BOOL
+            ret, _ = instantiate(sig, args, self.c.types)
+            if ret is None:
+                self.err(ln, f"{r.where()}: {name} does not accept "
+                             f"({', '.join(str(a) for a in args)})")
+                return None
+            return ret
+        if name in self.c.types:
+            return Named(name)                      # a refinement cast
+        if name in self.variant_payload:
+            want = self.variant_payload[name]
+            if len(args) != len(want):
+                self.err(ln, f"{r.where()}: variant {name} takes "
+                             f"{len(want)} argument(s), given {len(args)}")
+            else:
+                for a, w in zip(args, want):
+                    self.want(a, w, ln, r, f"variant {name}")
+            return Named(self.c.variant_owner[name])
+        if name in self.fn_sig:
+            return self.check_args(name, n, env, r, ln)
+        self.err(ln, f"{r.where()} calls {name!r}, which is not declared.\n"
+                     f"        A host-provided function is declared with a "
+                     f"signature and no body, so the trusted surface is in "
+                     f"the source")
+        return None
+
+    def check_args(self, name, n, env, r, ln):
+        params, ret = self.fn_sig[name]
+        if len(n.args) != len(params):
+            self.err(ln, f"{r.where()}: {name} takes {len(params)} "
+                         f"argument(s), given {len(n.args)}")
+            return ret
+        for a, p in zip(n.args, params):
+            self.want(self.infer(a, env, r), p, ln, r, f"{name} argument")
+        return ret
+
+    def linear_reachable(self, t, seen=None):
+        """Every linear type reachable from a type, through fields and
+           containers. `owned` could only see the top level before, so a
+           Socket inside a Conn was owned by nobody — review 3, finding 6,
+           which needed types to fix properly rather than at run time."""
+        seen = seen if seen is not None else set()
+        out = set()
+        t = underlying(strip(t) if t is not None else None, self.c.types)
+        if isinstance(t, App):
+            for a in t.args:
+                out |= self.linear_reachable(a, seen)
+            return out
+        if not isinstance(t, Named) or t.name in seen:
+            return out
+        seen.add(t.name)
+        d = self.c.types.get(t.name)
+        if d is None:
+            return out
+        if d.linear:
+            out.add(t.name)
+        for f in d.fields:
+            out |= self.linear_reachable(self.field_ty.get((t.name, f.name)),
+                                         seen)
+        for _, payload in d.variants:
+            for pf in payload:
+                out |= self.linear_reachable(
+                    resolve(pf.ty, self.c.types, "", []), seen)
+        return out
+
+    def want(self, got, expect, ln, r, what):
+        if got is None or expect is None:
+            return
+        if not assignable(got, expect, self.c.types):
+            self.err(ln, f"{r.where()}: {what} has type {got}, expected "
+                         f"{expect}")

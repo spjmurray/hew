@@ -1,0 +1,124 @@
+// The keystone test. DESIGN section 11 claims coroutine lowering is
+// driven by the effect row, and says plainly that if the row cannot drive
+// it, the design is back to Go's growable stacks.
+//
+// Channels are not implemented, so the suspending operations are declared
+// here as an effect and nothing else. That is enough: the claim is about
+// whether the ROW can partition the call graph into "may suspend" and
+// "cannot suspend", and the row machinery is real.
+
+effect chan {
+    send(ch: u32, v: u32) -> bool,
+    recv(ch: u32) -> u32
+}
+
+effect metric {
+    count(name: string) -> bool
+}
+
+// ── cannot suspend: an empty row, and nothing it reaches suspends ──────
+
+// A `fact` is total by construction, and `n * 2` is not total over u32
+// — it leaves the width at n = 2^31. Either the bound is stated or the
+// claim of totality is false. The overflow obligation found this; three
+// adversarial reviews did not.
+//
+// A `fact` may not carry a `requires` (nothing discharges a
+// precondition in specification position), so the bound goes in the
+// type, which is where hew wanted it all along: discharged once at
+// construction, not at every call.
+type Half = u32 where this < 2147483648
+
+fact double(n: Half) -> u32 { n * 2 }
+
+fn pure_tail(n: Half) -> u32
+    uses { }
+{
+    double(n) + 1
+}
+
+// ── may suspend: directly ─────────────────────────────────────────────
+
+fn forward(ch: u32, v: Half) -> bool
+    uses { chan.send }
+{
+    chan.send(ch, double(v))
+}
+
+// ── may suspend: transitively, two hops, with a non-suspending
+//    function in between that must still be coloured ─────────────────
+
+fn relay(ch: u32, v: Half) -> bool
+    uses { chan.send }
+{
+    forward(ch, v)
+}
+
+fn pipeline(ch: u32, v: Half) -> bool
+    uses { chan.send, metric.count }
+{
+    metric.count("pipeline") && relay(ch, v)
+}
+
+// ── may suspend, and recursive: the frame chain has no static bound ──
+
+fn drain(ch: u32, n: u32) -> u32
+    decreases n
+    uses      { chan.recv, clock.deadline }
+{
+    if n == 0 { 0 } else { chan.recv(ch) + drain(ch, n - 1) }
+}
+
+// ── may suspend through a loop: one frame, many suspensions ──────────
+
+fn pump(ch: u32, n: u32) -> u32
+    uses { chan.recv, clock.deadline }
+{
+    let left = n;
+    let got = 0;
+    while left > 0
+        invariant left <= n
+        decreases left
+    {
+        got = got + chan.recv(ch);
+        left = left - 1
+    };
+    got
+}
+
+// ── the edge no source line names: a discharge that suspends ─────────
+//
+// Closing a session sends a goodbye. The runtime invokes this on the
+// unwind path, in a frame that never mentions it. If the row does not
+// carry that, a frame can suspend at a point no syntactic analysis of
+// its body can see.
+
+linear type Session = { ch: u32 } discharged_by hangup
+
+fn hangup(s: Session) -> bool
+    uses  { chan.send }
+    fails { Lost when true }
+{
+    chan.send(s.ch, 0)
+}
+
+fn serve_session(s: Session, v: u32) -> bool
+    uses  { chan.send }
+    fails { Lost when true }
+{
+    hangup(s)
+}
+
+// The honest version of that: a frame that OWNS a session and never
+// mentions the discharge. It refuses the request; the runtime unwinds,
+// invokes `hangup`, and the goodbye is sent from a frame whose body
+// contains no channel operation anywhere.
+//
+// A compiler that decided which functions to lower by walking their
+// bodies would get this one wrong.
+fn refuse(s: Session, v: u32) -> u32
+    uses  { chan.send }
+    fails { Refused when true, Lost when true }
+{
+    raise Refused
+}

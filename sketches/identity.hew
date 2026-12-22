@@ -1,0 +1,172 @@
+// hew — corpus 07: the three new constructs, written out
+//
+// refutes / lemma seam / capability threading, against uni-identity's RBAC.
+
+
+// ═══════════════════════════════════ 1. refutes — the counterexample, kept
+
+// Lean's project_grant_not_locally_subset builds a concrete world: a caller
+// holding (model:project, Create) in exactly one project of one organisation,
+// and a role granting that same permission at project scope. The grant is
+// permitted, yet the caller cannot perform it in some other project.
+//
+// In hew that world is a value, and the refutation is discharged by evaluating
+// the property at it. Both halves are checked: the witness must satisfy every
+// refinement on its own types, and the property must come out false.
+
+refutes grant_project_scope_is_locally_safe
+    with caller = Acl {
+        global: {},
+        org:    {},
+        proj:   { (Org("O"), Project("A")): { (Endpoint("model:project"), Create) } },
+    },
+    role = Role {
+        global: {},
+        org:    {},
+        proj:   { (Endpoint("model:project"), Create) },
+    },
+    elsewhere = Project("B")
+    because "allow_grant_project_scope accepts a permission held in ANY project,
+             so the grant is permitted; applied in project B the caller holds
+             nothing. Local subset safety therefore does not hold at project
+             scope — it rests on the org-scope guards on every storing route."
+
+// The property being refuted, stated once so both sides mean the same thing:
+
+property grant_project_scope_is_locally_safe(a: Acl, r: Role, org: OrgId) -> bool
+    = all e: Endpoint, o: Op, p: ProjectId .
+          (allow_role(a, r, org) && (e, o) in r.proj)
+          ==> grants_proj(a, org, p, e, o)
+
+// What the compiler does: constructs `caller`, `role` and `elsewhere`, checks
+// each against its type's `where` clauses, evaluates the property, requires
+// false. 424 steps in the model. The artefact is then citable by name from a
+// doc comment — which is what the Lean theorem is used for today.
+
+
+// ══════════════════════════════════ 2. the seam — hew states, Lean proves
+
+// A lemma hew cannot discharge. The STATEMENT lives here, in hew, because the
+// caller's proof depends on this exact proposition and nothing else.
+
+lemma allow_role_project_disjunct
+    forall a: Acl, r: Role, org: OrgId, e: Endpoint, o: Op .
+        (allow_role(a, r, org) && (e, o) in r.proj)
+        ==> (grants_org(a, org, e, o) || any p: ProjectId . (e, o) in a.proj[(org, p)])
+    proved_by lean "UniRbac.allowRole_proj_cases"
+    statement blake3:9c2f71a40b83e5d6
+
+// `statement` is the hash of this proposition in canonical SMT-LIB — the same
+// serialisation already used for proof caching. The build emits
+//
+//     target/lemmas/allow_role_project_disjunct.smt2
+//
+// the Lean development imports it, and CI fails unless the hash of what Lean
+// proved equals the hash written above.
+//
+// The failure this catches is not the obvious one. A Lean lemma that is merely
+// IMPLIED BY what hew relies on — the natural drift when someone strengthens a
+// hypothesis to make a proof go through — breaks composition, and looks correct
+// on inspection. The rig refuted it; a reviewer would not have.
+
+
+// ═════════════════════════════ 3. capabilities — no ambient authority
+
+// The identity service reads authority from request context. That is the
+// ambient authority effect rows exist to remove, and it is why the effect
+// precondition below would otherwise be unenforceable: nothing ties the ACL a
+// handler consults to the token the caller presented.
+
+// The boundary, and the only place an Acl comes into existence:
+
+fn authorize(token: Raw<Jwt>, keys: &JwkSet) -> Acl
+    requires  true
+    ensures   result == acl_of(subject_of(verified(token, keys)))
+    uses      { clock.now, kube.read }
+    fails     { Unauthenticated when !verifies(token, keys),
+                Expired { at: Time } when expiry_of(token) < clock.now() }
+    budget    26_000
+    lemmas    { jwt_signature_binds_subject }
+
+// Storing authority is an effect, and its precondition names the Acl VALUE —
+// not a context lookup. An Acl cannot be forged because `authorize` is the only
+// constructor and its postcondition ties it to a verified token.
+
+effect authority {
+    store(acl: Acl, grant: RoleGrant)
+        requires grants_org(acl, grant.org, Endpoint("identity:groups"), Update)
+}
+
+// Every route that stores authority threads the same value down. The top of
+// the chain establishes the obligation from the token; the rest pass it.
+
+fn create_group(acl: Acl, req: GroupCreate) -> Group
+    requires  grants_org(acl, req.org, Endpoint("identity:groups"), Update)
+    ensures   all r in result.roles . allow_role(acl, r, req.org)
+    uses      { authority.store, kube.write }
+    fails     { Forbidden { endpoint: Endpoint, op: Op }
+                    when !grants_org(acl, req.org, Endpoint("identity:groups"), Update) }
+    budget    22_000
+    lemmas    { }
+
+fn validate_member_additions(acl: Acl, org: OrgId, g: &Group) -> ()
+    requires  grants_org(acl, org, Endpoint("identity:groups"), Update)
+    ensures   all r in g.roles . allow_role(acl, r, org)
+    uses      { kube.read }
+    fails     { Forbidden { endpoint: Endpoint, op: Op }
+                    when any r in g.roles . !allow_role(acl, r, org) }
+    budget    17_000
+    lemmas    { }
+
+// The injected route from the analysis, written in hew. It does not compile.
+
+fn bulk_attach_roles(acl: Acl, org: OrgId, proj: ProjectId,
+                     g: &mut Group, roles: Vec<Role>) -> ()
+    requires  grants_proj(acl, org, proj, Endpoint("identity:groups"), Update)
+    ensures   true
+    uses      { authority.store, kube.write }
+    fails     { Forbidden { endpoint: Endpoint, op: Op }
+                    when !grants_proj(acl, org, proj, Endpoint("identity:groups"), Update) }
+    budget    14_000
+    lemmas    { }
+
+//   error: unsatisfied effect obligation
+//     --> groups/shortcut.hew:5
+//      |
+//    5 |     uses      { authority.store, kube.write }
+//      |                 ^^^^^^^^^^^^^^^ requires grants_org(acl, org, "identity:groups", Update)
+//      |
+//      = note: the precondition in scope gives only grants_proj(acl, org, proj, ...)
+//      = note: project scope does not imply organization scope
+//              (grants_org is a disjunct OF grants_proj, not the reverse)
+//      = help: strengthen the precondition to grants_org(acl, org, ...)
+//      = help: or remove authority.store — this route may not confer authority
+//
+// That is the whole mechanism. The four routes stop being a bullet list in a
+// doc comment and become "every signature whose row contains authority.store",
+// which the compiler enumerates and the obligation checks. A fifth route
+// written next year by someone who never read the comment fails to build.
+
+
+// ══════════════════════════════════════════════ 4. what this does not cover
+
+// ACL construction lists Group and Role custom resources straight from
+// Kubernetes, so authority is conferred by a CR existing — not by passing
+// through any of the above. That is outside the compiled program, so it is an
+// assumption rather than a contract, and it is the correct use of one.
+
+assume all g: Group . exists_in_cluster(g) ==> created_via(authority.store)
+    because "cluster RBAC restricts write access on identity.unikorn-cloud.org
+             Group and Role resources to the identity controller's service
+             account; no other principal can create one. Verified by the
+             chart's Role/RoleBinding, not by this compiler."
+
+// The build reports:
+//
+//     obligations:  1,284 discharged, 0 unproved
+//     assumptions:  1
+//     lemmas:       1 external (blake3:9c2f71a4, lean, verified)
+//     refutations:  1
+//
+// The second and third lines are the trusted set, and they are the release
+// gate. Under the variance law neither may grow without a human signature.

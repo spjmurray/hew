@@ -1,0 +1,83 @@
+// CDCL, in hew. Trail-shaped: the solver owns everything, children by index.
+
+type Lit = { v: u32, neg: bool }
+
+type Step = { var: u32, value: bool, level: u32, reason: i32 }
+
+type Solver = {
+    nvars:     u32,
+    clauses:   list<list<Lit>>,
+    trail:     list<Step>,
+    level:     u32,
+    conflicts: u32,
+    limit:     u32,
+}
+    where conflicts <= limit
+
+// `assigned` was called here and declared nowhere: an undefined name the
+// checker never saw, because nothing ranged over specification position.
+// Written out, it needs `the` — the elimination form for `one`. `one`
+// asserts a unique witness exists; `the` names it.
+fact assigned(t: list<Step>, v: u32) -> i32
+{
+    if any st in t :: st.var == v {
+        if (the st in t :: st.var == v).value { 1 } else { 0 }
+    } else {
+        2
+    }
+}
+
+fact lit_value(s: Solver, l: Lit) -> i32
+    ensures result == 0 || result == 1 || result == 2
+{
+    let a = assigned(s.trail, l.v);
+    if a == 2 { 2 } else { if l.neg { 1 - a } else { a } }
+}
+
+fact falsified(s: Solver, l: Lit) -> bool
+{
+    lit_value(s, l) == 0
+}
+
+fact clause_status(s: Solver, c: list<Lit>) -> u32
+    ensures result <= 2
+{
+    if any l in c :: lit_value(s, l) == 1 { 2 }
+    else {
+        if all l in c :: falsified(s, l) { 0 } else { 1 }
+    }
+}
+
+fn push_step(s: &mut Solver, l: Lit, reason: i32) -> bool
+    requires lit_value(s, l) == 2
+    uses     { clock.deadline }
+{
+    s.trail = append(s.trail, Step { var: l.v, value: !l.neg,
+                                     level: s.level, reason: reason });
+    true
+}
+
+fn bump_level(s: &mut Solver) -> bool
+{
+    s.level = s.level + 1;
+    true
+}
+
+fn bump(s: Solver) -> Solver
+    requires s.conflicts < s.limit
+    ensures  result.conflicts == s.conflicts + 1
+{
+    Solver { nvars: s.nvars, clauses: s.clauses, trail: s.trail,
+             level: s.level, conflicts: s.conflicts + 1, limit: s.limit }
+}
+
+fn propagate(s: Solver) -> Solver
+    uses  { clock.deadline }
+    fails { Conflict when any c in s.clauses :: clause_status(s, c) == 0 }
+{
+    if any c in s.clauses :: clause_status(s, c) == 0 {
+        raise Conflict
+    } else {
+        s
+    }
+}

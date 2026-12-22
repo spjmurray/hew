@@ -1,0 +1,82 @@
+// Termination as a signature obligation. This file must NOT pass the
+// checker; the functions at the bottom are the ones that should.
+//
+// The adversarial review: "`has_loop` is a per-function syntactic search
+// for `While`; `decreases` attaches to a loop, and no signature carries a
+// termination claim. Mutual recursion with empty rows ran 6 ms past a
+// 200 ms deadline with zero safepoints, then died by host stack overflow."
+//
+// A recursive call is a back-edge exactly as a loop is, so it owes the
+// same two things: a measure that strictly falls, and a declaration of
+// what can interrupt it. Evaluating the measure at the call is also the
+// safepoint, so recursion became preemptible without a scheduler.
+
+// ── the reproduced exploit ─────────────────────────────────────────────
+
+fn spin_a(n: u32) -> u32 { spin_b(n) }
+fn spin_b(n: u32) -> u32 { spin_a(n) }
+
+// ── the other ways ─────────────────────────────────────────────────────
+
+// Self-recursive, no measure.
+fn countdown(n: u32) -> u32
+    uses { clock.deadline }
+{
+    if n == 0 { 0 } else { countdown(n - 1) }
+}
+
+// A measure, but nothing declared that can interrupt the back-edge.
+fn quiet(n: u32) -> u32
+    decreases n
+{
+    if n == 0 { 0 } else { quiet(n - 1) }
+}
+
+// A measure guarding a back-edge that does not exist.
+fn straight(n: u32) -> u32
+    decreases n
+{
+    n + 1
+}
+
+// The measure is a specification, so it obeys specification position.
+fn impure(n: u32) -> u32
+    decreases side(n)
+    uses      { clock.deadline }
+{
+    if n == 0 { 0 } else { impure(n - 1) }
+}
+
+fn side(n: u32) -> u32 { n }
+
+// ── and the ones that are right ────────────────────────────────────────
+
+fn sum_down(n: u32) -> u32
+    decreases n
+    uses      { clock.deadline }
+{
+    if n == 0 { 0 } else { n + sum_down(n - 1) }
+}
+
+// Mutual recursion is fine once the measure is shared across the cycle.
+fn even_down(n: u32) -> u32
+    decreases n
+    uses      { clock.deadline }
+{
+    if n == 0 { 1 } else { odd_down(n - 1) }
+}
+
+fn odd_down(n: u32) -> u32
+    decreases n
+    uses      { clock.deadline }
+{
+    if n == 0 { 0 } else { even_down(n - 1) }
+}
+
+// A measure that does not fall is caught when it does not fall.
+fn stuck(n: u32) -> u32
+    decreases n
+    uses      { clock.deadline }
+{
+    if n == 0 { 0 } else { stuck(n) }
+}

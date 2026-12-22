@@ -1,0 +1,13 @@
+// The dependant. `use` names exactly what this module depends on, with
+// an optional local rename. Explicit on purpose: a wildcard import would
+// make ADDING a declaration to quota a breaking change, which the
+// variance law exists to forbid.
+
+use quota { Quota, fits, reserve }
+
+fn admit(q: Quota, want: u32) -> u32
+    requires fits(q, want)
+    fails    { Over when want > q.cap }
+{
+    reserve(q, want)
+}

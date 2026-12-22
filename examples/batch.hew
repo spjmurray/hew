@@ -1,0 +1,64 @@
+// A long-running computation, and what happens when its wall clock runs
+// out. This is the scientific/batch case, not the serving case.
+//
+// Nothing about the deadline machinery assumes low latency. A batch run
+// simply does not set a deadline, and the safepoint costs 0.9x a bare
+// loop, so carrying it is free. What the machinery buys at batch scale is
+// the thing SLURM's `--time` does not: a job that reaches its wall limit
+// exits having written a checkpoint, rather than being SIGKILLed with
+// six hours of work in it. That kill is OOMKill in a different costume.
+//
+// The shape: the run holds a linear `Run`, so it has exactly one
+// terminal consumer, and that consumer is the checkpoint. It cannot be
+// forgotten at a call site, because there is no call site — the runtime
+// invokes it on the way out, under a grace budget of its own.
+
+effect store {
+    put(key: string, iteration: u32) -> bool
+}
+
+linear type Run = { id: u32, iteration: u32 } discharged_by checkpoint
+
+// A discharge may loop, may perform effects and may fail. It runs under
+// the unwind's grace budget rather than the deadline that just expired,
+// so it has time to persist; if it overruns or fails, that is recorded
+// and the value is released anyway.
+fn checkpoint(r: Run) -> bool
+    uses  { store.put, clock.deadline }
+    fails { Unwritable when true }
+{
+    let tries = 3;
+    let ok = false;
+    while tries > 0 && !ok
+        invariant tries <= 3
+        decreases tries
+    {
+        ok = store.put("run", r.iteration);
+        tries = tries - 1
+    };
+    if ok { true } else { raise Unwritable }
+}
+
+fn step(r: &mut Run) -> u32
+{
+    r.iteration = r.iteration + 1;
+    r.iteration
+}
+
+// The measure is the iteration budget. Convergence loops are exactly this
+// shape: iterate until a criterion holds OR the budget runs out, and the
+// budget is what makes the loop a loop rather than a hope.
+fn simulate(r: Run, budget: u32) -> bool
+    uses  { store.put, clock.deadline }
+    fails { Unwritable when true }
+{
+    let left = budget;
+    while left > 0
+        invariant left <= budget
+        decreases left
+    {
+        let n = step(r);
+        left = left - 1
+    };
+    checkpoint(r)
+}

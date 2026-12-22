@@ -1,0 +1,218 @@
+// hew — syntax corpus 02: CDCL SAT solver
+//
+// Translated from go-sat 0.4.1 (Simon Murray, Apache-2.0).
+//
+// Chosen because it is hostile to the design: the Go original is a pub/sub
+// object graph (variable → literal → clause → clauseList), which is shared
+// mutable aliasing, which hew forbids outright. Nothing about this translation
+// is cosmetic.
+//
+// Findings are marked FINDING and collected at the bottom.
+
+
+// ════════════════════════════════════════════════ 1. the architecture changes
+
+// FINDING 1 — the observer graph cannot be expressed, at all.
+//
+// Go:  `variable.subscribe(literal.update)` — the literal holds a pointer to
+//      the variable, the variable holds a closure over the literal, and the
+//      clause holds closures over itself. Every edge is a mutable alias.
+//
+// hew: no shared mutable aliasing, so this is not a thing to be ported. The
+//      solver owns everything and children are named by index. That is also
+//      what MiniSat and every fast solver does, so the rewrite is an
+//      improvement rather than a tax — but it is a rewrite, not a port.
+
+type VarId   = u32 where value < MAX_VARS
+type ClauseId = u32
+type LitId   = { var: VarId, negated: bool }
+
+type Assignment =
+    | Unassigned
+    | Assigned { value: bool, level: u32, reason: Option<ClauseId> }
+
+
+// ═════════════════════════════════════════ 2. the invariant that catches it
+
+// FINDING 2 — the bug found by fuzzing is a type error here.
+//
+// The Go clause caches `numDefined` alongside a bitmap of which literals are
+// defined. `clause.reset()` zeroes the bitmap and forgets the counter; the
+// solver then returns a wrong answer with no error. 651/926 instances.
+//
+// State the cache coherence as a refinement and the omission cannot compile.
+
+type Clause = {
+    lits:       Vec<LitId>,
+    defined:    Bitmap,
+    values:     Bitmap,
+    numDefined: u32,
+}
+where
+    defined.width == lits.len(),
+    values.width  == lits.len(),
+    numDefined    == defined.popcount(),      // <- the missing line, as an invariant
+    values.subset_of(defined)                 // a value is only meaningful if defined
+
+// Reset must re-establish the refinement, so zeroing the bitmap without
+// zeroing the counter is rejected at the assignment, not at run time.
+fn clause_reset(c: Clause) -> Clause
+    ensures result.numDefined == 0,
+            result.defined.empty(),
+            result.lits == c.lits
+{
+    Clause { lits: c.lits, defined: Bitmap::zero(c.lits.len()),
+             values: Bitmap::zero(c.lits.len()), numDefined: 0 }
+}
+
+
+// ══════════════════════════════════════════ 3. the trail, and what it proves
+
+// The Go `path` is a journal of assignments. Here it carries its own
+// invariants, which turn three of the original's implicit assumptions into
+// checked ones.
+
+type Trail = Vec<TrailEntry> where
+    ascending(level),                             // levels never decrease
+    all_distinct(var),                            // a variable is assigned once
+    all(e in this: e.decision == (e.reason == None))   // decision iff no reason
+
+type TrailEntry = { var: VarId, decision: bool, level: u32, reason: Option<ClauseId> }
+
+// FINDING 3 — the nil dereference is unrepresentable.
+//
+// The Go original stores `clause *clause` and sets it to nil for decisions,
+// then does `entry.clause.partial()` during conflict analysis without a guard.
+// I hit that as a crash under Go 1.23.1. `Option<ClauseId>` plus exhaustive
+// matching removes the shape of the bug regardless of compiler version.
+
+fn antecedent(t: &Trail, i: u32) -> Vec<LitId>
+    requires i < t.len()
+    fails   { IsDecision }
+      on IsDecision: t[i].decision
+{
+    match t[i].reason {
+        Some(c) => clause_lits(c),
+        None    => raise IsDecision,
+    }
+}
+
+
+// ═══════════════════════════════════════════════ 4. where space gives up
+
+// FINDING 4 — learned clauses are unbounded by construction, and this is the
+// state-dependent allocation case the reviewer predicted. Peak depends on how
+// many conflicts occur, which is a property of the formula, not of its size.
+// No `space` clause is stateable, so allocation is failable and rejection
+// happens partway through. This is the failable-allocation design earning its
+// keep on the first real program.
+
+fn learn(s: &mut Solver, lits: Vec<LitId>, arena: &mut Region) -> ClauseId
+    requires lits.len() > 0
+    ensures  clause_lits(result) == lits
+    uses     { mem.alloc(arena) }
+    fails    { Exhausted }
+      on Exhausted: arena.remaining() < clause_size(lits.len())
+    budget   6_000
+
+
+// ═══════════════════════════════════════ 5. where the proof obligation bites
+
+// FINDING 5 — the hardest part of the whole exercise, and the most valuable.
+//
+// By the errors-as-rows rule, an error variant carries a postcondition. For
+// Unsat that postcondition is "no assignment satisfies this formula", which
+// is exactly the CIDR `Exhausted` arm at 2^n scale — unprovable by search and
+// unprovable by SMT.
+//
+// Options: (a) drop the postcondition, and Unsat becomes an unchecked claim,
+// which is the Go behaviour and defeats the point; (b) return a resolution
+// proof and make the postcondition a property of the certificate, which is
+// checkable in linear time.
+//
+// (b) is the answer, and it is what DRAT proof logging already does in every
+// competitive solver. The type system forces a feature the Go version does
+// not have, and it is a feature the field already agreed was necessary.
+
+type ResolutionProof = Vec<Vec<LitId>> where
+    all(i in 0..len: derivable_by_resolution(this[i], clauses ++ this[0..i])),
+    last().empty()                                // derives the empty clause
+
+fn solve(
+    f:     Formula,
+    arena: &mut Region,
+) -> Model
+    ensures satisfies(result, f)
+    uses    { mem.alloc(arena) }
+    fails   { Unsat { proof: ResolutionProof },
+              Exhausted,
+              Budget }
+      on Unsat:     valid_refutation(proof, f)     // checkable in O(|proof|)
+      on Exhausted: arena.remaining() < MIN_CLAUSE
+      on Budget:    conflicts_seen >= f.conflict_limit
+    budget  40_000
+    lemmas  { trail_levels_ascending, resolvent_is_implied }
+
+// FINDING 6 — termination cannot be declared.
+//
+// Every recursive or looping construct in hew carries `decreases`. CDCL's
+// termination argument is that no learned clause repeats and there are
+// finitely many clauses over n variables — a measure of 2^(2^n), and one that
+// depends on the learning scheme being non-redundant. It is a real proof but
+// not an arithmetic one, and rule 5 puts it outside what the solver can take.
+//
+// So the main loop is declared bounded instead, by a conflict budget, and
+// `Budget` joins the error row. hew cannot express "this terminates"; it can
+// express "this terminates or tells you it gave up". For a solver that is
+// honest. For an OS scheduler it would not be.
+
+
+// ══════════════════════════════════════════════ 6. the parts that translate
+
+// Conflict analysis, which was the crash site in Go, is ordinary here: the
+// trail invariant gives the prover what the original assumed.
+
+fn analyse(
+    s:        &Solver,
+    conflict: ClauseId,
+) -> (Vec<LitId>, u32)
+    requires s.level > 0
+    ensures  count(l in result.0: level_of(s, l.var) == s.level) == 1,   // 1UIP
+             result.1 < s.level,                                        // backjump
+             implied_by(result.0, s.formula)
+    budget   25_000
+    lemmas   { trail_levels_ascending, resolvent_is_implied }
+
+fn backjump(s: &mut Solver, to: u32) -> ()
+    requires to < s.level
+    ensures  s.level == to,
+             all(e in s.trail: e.level <= to),
+             all(v: VarId: level_of(s, v) > to ==> unassigned(s, v))
+    budget   8_000
+
+
+// ═════════════════════════════════════════════════════════════ 7. findings
+//
+//  1. The pub/sub object graph is inexpressible. The port is a rewrite to
+//     index-based ownership — which is what fast solvers do anyway.
+//  2. The Reset() wrong-answer bug becomes a compile error, stated as one
+//     refinement line: numDefined == defined.popcount().
+//  3. The nil-clause dereference becomes unrepresentable via Option + match.
+//  4. `space` is unstateable for learned clauses. Failable allocation carries
+//     it. Second real program, second confirmation.
+//  5. The Unsat postcondition is unprovable, so the signature forces a
+//     resolution certificate. The type system demands DRAT logging, which the
+//     field already considers mandatory and this solver lacks.
+//  6. Termination is undeclarable. The loop takes a conflict budget and gains
+//     a Budget error instead.
+//
+//  Counts (declaration lines vs the Go they replace):
+//    clause + invariant          8  vs  ~40 (struct, reset, update, bitmap maths)
+//    trail + invariant           4  vs  ~35 (path, push, rollback)
+//    solve signature            12  vs   ~6 (func signature + doc comment)
+//    analyse signature           7  vs  ~45 (handleConflict body)
+//
+//  The signatures are longer than the Go signatures and shorter than the Go
+//  code they make redundant. Three of the four bugs found by fuzzing are
+//  eliminated by declaration rather than by testing. The fourth — no UNSAT
+//  signal — is the one the type system turns into a feature request.

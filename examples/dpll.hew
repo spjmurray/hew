@@ -1,0 +1,158 @@
+// A complete SAT solver in hew: trail-shaped, mutation through &mut,
+// bounded by a decision budget so `decreases` is real.
+
+type Lit = { v: u32, neg: bool }
+
+type Status = | Sat | Unit(u32) | Conflict | Unresolved
+
+linear type Trail = { steps: list<u32> } discharged_by drop_trail
+
+// Every linear type names its terminal consumer. A deadline can stop a
+// function while the value is live, and this is what releases it.
+fn drop_trail(t: Trail) -> bool { true }
+
+// THE TRUSTED SURFACE, in the source. These two are provided by the host:
+// a signature and no body. They are order-dependent searches — "the first
+// such" is a traversal, not a property — so they cannot be written as
+// facts until hew can take a list apart.
+//
+// Declaring them is the point. They used to be bare undeclared names that
+// no check could see, which is precisely what the threat model says must
+// not exist: the trusted set is the attack surface, so it belongs where a
+// reader can find it.
+fn first_unit(s: Solver) -> u32
+    uses { clock.deadline }
+
+fn first_unassigned(s: Solver) -> u32
+    uses { clock.deadline }
+
+type Solver = {
+    nvars:     u32,
+    clauses:   list<list<Lit>>,
+    trail:     list<u32>,
+    decisions: u32,
+    limit:     u32,
+}
+    where decisions <= limit,
+          // Established here, not asserted in a loop. `propagate` used to
+          // state this as an invariant that nothing proved on entry — the
+          // solver refuted it, and a caller really could pass a Solver
+          // with a longer trail.
+          len(trail) <= nvars * 2,
+          // What makes `the c in trail :: c / 2 == v` well defined: a
+          // variable is assigned at most once. Stated where it is true,
+          // once, rather than at every use site.
+          all c in trail :: one d in trail :: d / 2 == c / 2
+
+// `lookup` used to be a Python helper in the test harness, because nothing
+// in hew could search a list. `the` is the elimination form for `one`: the
+// `where` on Solver states that a variable appears on the trail at most
+// once, which is what makes this well defined. The host helper is gone.
+fact assigned(s: Solver, v: u32) -> u32
+    ensures result == 0 || result == 1 || result == 2
+{
+    if any c in s.trail :: c / 2 == v {
+        if (the c in s.trail :: c / 2 == v) % 2 == 1 { 0 } else { 1 }
+    } else {
+        2
+    }
+}
+
+fact lit_value(s: Solver, l: Lit) -> u32
+    ensures result == 0 || result == 1 || result == 2
+{
+    let a = assigned(s, l.v);
+    if a == 2 { 2 } else { if l.neg { 1 - a } else { a } }
+}
+
+fact code(l: Lit) -> u32
+    ensures result / 2 == l.v
+{
+    l.v * 2 + (if l.neg { 1 } else { 0 })
+}
+
+fact clause_status(s: Solver, c: list<Lit>) -> Status
+{
+    if any l in c :: lit_value(s, l) == 1 {
+        Sat
+    } else {
+        if all l in c :: lit_value(s, l) == 0 {
+            Conflict
+        } else {
+            if one l in c :: lit_value(s, l) == 2 {
+                // The `one` on the line above is the well-definedness
+                // obligation for the `the` on this one. That adjacency is
+                // the whole reason `the` is safe to have.
+                Unit(code(the l in c :: lit_value(s, l) == 2))
+            } else {
+                Unresolved
+            }
+        }
+    }
+}
+
+fn propagate(s: &mut Solver) -> bool
+    uses  { clock.deadline }
+    fails { Conflict when any c in s.clauses :: clause_status(s, c) == Conflict }
+{
+    let progress = true;
+    while progress
+        invariant len(s.trail) <= s.nvars * 2
+        decreases s.nvars * 2 - len(s.trail)
+    {
+        progress = step(s);
+    };
+    true
+}
+
+fn step(s: &mut Solver) -> bool
+    uses  { clock.deadline }
+    fails { Conflict when any c in s.clauses :: clause_status(s, c) == Conflict }
+{
+    if any c in s.clauses :: clause_status(s, c) == Conflict {
+        raise Conflict
+    } else {
+        let u = first_unit(s);
+        if u == 4294967295 { false } else { assign_lit(s, u) }
+    }
+}
+
+// Writing a field re-runs the record's `where`, and Solver's is
+// quantified — so this is interruptible, and the row says so.
+fn assign_lit(s: &mut Solver, code: u32) -> bool
+    uses { clock.deadline }
+{
+    s.trail = append(s.trail, code);
+    true
+}
+
+fn decide(s: &mut Solver) -> bool
+    requires s.decisions < s.limit
+    uses     { clock.deadline }
+{
+    let v = first_unassigned(s);
+    if v == 4294967295 {
+        false
+    } else {
+        s.decisions = s.decisions + 1;
+        s.trail = append(s.trail, v * 2);
+        true
+    }
+}
+
+fn solve(s: &mut Solver) -> bool
+    requires s.decisions <= s.limit
+    uses  { clock.deadline }
+    fails { Conflict when any c in s.clauses :: clause_status(s, c) == Conflict,
+            Budget when s.decisions >= s.limit }
+{
+    let more = true;
+    while more && s.decisions < s.limit
+        invariant s.decisions <= s.limit
+        decreases s.limit - s.decisions
+    {
+        propagate(s);
+        more = decide(s);
+    };
+    if s.decisions >= s.limit { raise Budget } else { true }
+}

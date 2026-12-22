@@ -1,0 +1,66 @@
+// The RBAC path. This file must NOT pass the checker: bulk_attach_roles
+// stores authority behind a project-scope guard.
+
+type Acl = { org: set<tuple<string, string>>,
+             proj: set<tuple<string, string, string>> }
+
+type RoleGrant = { org: string, endpoint: string }
+
+effect authority {
+    store(acl: Acl, grant: RoleGrant) -> bool
+        requires grants_org(acl, grant.org, grant.endpoint)
+}
+
+effect kube {
+    write(what: string) -> bool
+}
+
+fact grants_org(acl: Acl, org: string, endpoint: string) -> bool
+{
+    pair(org, endpoint) in acl.org
+}
+
+fact grants_proj(acl: Acl, org: string, proj: string, endpoint: string) -> bool
+{
+    grants_org(acl, org, endpoint) || triple(org, proj, endpoint) in acl.proj
+}
+
+fn create_group(acl: Acl, org: string, endpoint: string) -> bool
+    requires grants_org(acl, org, endpoint)
+    uses     { authority.store, kube.write }
+{
+    authority.store(acl, RoleGrant { org: org, endpoint: endpoint })
+        && kube.write("group")
+}
+
+// The injected route. Guarded by project scope, stores authority.
+fn bulk_attach_roles(acl: Acl, org: string, proj: string, endpoint: string) -> bool
+    requires grants_proj(acl, org, proj, endpoint)
+    uses     { authority.store, kube.write }
+{
+    authority.store(acl, RoleGrant { org: org, endpoint: endpoint })
+        && kube.write("bulk")
+}
+
+// Undeclared effect: calls create_group without authority.store in its row.
+fn sneaky(acl: Acl, org: string, endpoint: string) -> bool
+    uses { kube.write }
+{
+    create_group(acl, org, endpoint)
+}
+
+// Vacuous precondition.
+fn vacuous(acl: Acl) -> bool
+    requires false
+    ensures  result == true
+{
+    true
+}
+
+// Unreachable error variant: `when` is the negation of the precondition.
+fn unreachable_arm(acl: Acl, org: string, endpoint: string) -> bool
+    requires grants_org(acl, org, endpoint)
+    fails    { Forbidden when !grants_org(acl, org, endpoint) }
+{
+    true
+}

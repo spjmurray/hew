@@ -1,0 +1,38 @@
+{
+  "declarations": {
+    "Quota": {
+      "digest": "90311ff952a0b1a09f73ce1c",
+      "signature": "type Quota = { used: u32, cap: u32 }\n  where used <= cap"
+    },
+    "admit": {
+      "digest": "198554e66b223a6afeee90f2",
+      "scc": [],
+      "signature": "fn admit(q: Quota, want: u32) -> u32\n  requires fits(q, want)\n  fails { Over when want > q.cap }\n  body yes"
+    },
+    "fits": {
+      "digest": "3e3e2542fbb537538f038d2e",
+      "scc": [],
+      "signature": "fact fits(q: Quota, want: u32) -> bool\n  body yes"
+    },
+    "reserve": {
+      "digest": "fd0cee77aa612d3c9e6885ad",
+      "scc": [],
+      "signature": "fn reserve(q: Quota, want: u32) -> u32\n  requires fits(q, want)\n  ensures result <= q.cap\n  fails { Over when want > q.cap }\n  body yes"
+    },
+    "room": {
+      "digest": "583178352572b909b869bcdd",
+      "scc": [],
+      "signature": "fact room(q: Quota) -> u32\n  ensures result <= q.cap\n  body yes"
+    }
+  },
+  "imports": {
+    "service": {
+      "quota": [
+        "Quota",
+        "fits",
+        "reserve"
+      ]
+    }
+  },
+  "version": 1
+}

@@ -1,0 +1,215 @@
+// hew — syntax corpus 03: CDCL, ported to idioms rather than transliterated
+//
+// Corpus 02 was a transliteration: it kept Go's cached `numDefined` and then
+// added a refinement to police it. That is the wrong lesson. The idiomatic
+// version has no such state, so the bug it "catches" cannot be written.
+//
+// Each section names the Go idea and the hew idiom it becomes.
+
+
+// ══════════════════════════ idea: notification keeps derived state in sync
+// ══════════════════════════ idiom: derived state is derived, not stored
+
+// Go maintains clause status by push: define a variable → notify literals →
+// notify clauses → mutate numDefined and two bitmaps → notify the clause list
+// → update the unit set. Four caches, one truth, and a reset path that has to
+// remember all of them.
+//
+// In hew the trail is the single owned truth and clause status is a function
+// of it. There is no cache to desync, no subscription graph, no reset bug,
+// and no `Boolean` wrapper type at all.
+
+type Trail = Vec<Step> where
+    ascending(level),
+    all_distinct(var),
+    all(s in this: s.decision == (s.reason == None))
+
+type Step = { var: VarId, value: bool, level: Level, reason: Option<ClauseId> }
+
+fn status(c: Clause, t: &Trail) -> Status
+    ensures result == Sat  ==> some(l in c.lits: holds(t, l)),
+            result == Unit ==> exactly_one(l in c.lits: !assigned(t, l.var))
+                               && !some(l in c.lits: holds(t, l)),
+            result == Conflict ==> all(l in c.lits: falsified(t, l))
+    budget 9_000
+
+// Reset is the whole of it. Nothing else holds state.
+fn reset(s: Solver) -> Solver
+    ensures result.trail.empty(), result.formula == s.formula
+{
+    Solver { formula: s.formula, trail: Vec::empty(), level: 0 }
+}
+
+
+// ═══════════════════════════════ idea: caching status for speed
+// ═══════════════════════════════ idiom: invariants as types, kept incrementally
+
+// Deriving status per clause per assignment is O(clauses × literals). The
+// field's answer is two watched literals per clause, which is an invariant
+// maintained incrementally — exactly the shape hew wants for `Sorted<Vec<T>>`.
+//
+// So the fast path is not a cache with a coherence refinement. It is a type
+// whose constructor establishes the invariant and whose operations preserve
+// it by postcondition. Unwatched clauses are not constructible.
+
+type Watched = { clause: ClauseId, a: LitId, b: LitId } where
+    a != b,
+    a in lits(clause), b in lits(clause),
+    // the 2WL invariant: while both watches are unfalsified, the clause is
+    // neither unit nor conflicting, so it need not be visited at all
+    !falsified(a) || implies_all_falsified(clause, b)
+
+fn rewatch(w: Watched, t: &Trail, newly: LitId) -> Watched
+    requires falsified(t, newly), newly == w.a || newly == w.b
+    ensures  result.clause == w.clause          // invariant re-established
+    budget   14_000
+
+
+// ═════════════════════ idea: a callback that receives the whole model
+// ═════════════════════ idiom: a capability in the effect row
+
+// Go:  Solve(m ModelInterface, decide func(ModelInterface) (int, bool))
+//      The heuristic is handed the entire model — ambient authority over
+//      every variable, clause and learned clause, for a job that needs to
+//      read scores and return one variable.
+//
+// hew: the heuristic is an effect. The solver declares it, the caller supplies
+//      a handler, and the handler's own signature says what it may touch. The
+//      README's headline feature — pluggable variable selection — becomes a
+//      thing you can review by reading one line.
+
+effect decide {
+    pick(unassigned: &BitSet<VarId>) -> (VarId, bool)
+}
+
+// A heuristic that only reads activity scores cannot reach the formula:
+fn vsids(scores: &Vec<f32>) -> decide
+    uses {}                                  // no allocation, no I/O, no model
+    budget 3_000
+
+// FINDING — this is strictly better than the Go interface and costs nothing.
+// Handlers resume exactly once, which a decision heuristic does anyway, so
+// the exactly-once restriction is invisible here.
+
+
+// ══════════════════════════ idea: "TODO: deterministic option?"
+// ══════════════════════════ idiom: nondeterminism is an effect, so replay is free
+
+// The Go BCP loop iterates a map, so propagation order — and therefore which
+// clause is learned — varies run to run. The source says so. That is why the
+// shipped example's expected output is fragile.
+//
+// In hew iteration order is an effect like any other. Declared, it is recorded;
+// recorded, the solve replays byte-identically. The TODO is answered by the
+// runtime rather than by a flag, and a solver that misbehaves on one formula
+// in production comes back as a trace that re-runs locally.
+
+fn propagate(s: &mut Solver) -> ()
+    uses    { iter.order }                   // the only nondeterminism, named
+    ensures no_unit_clauses(s.formula, s.trail)
+    fails   { Conflict { clause: ClauseId } }
+      on Conflict: all(l in lits(clause): falsified(s.trail, l))
+    budget  18_000
+
+
+// ═════════════════════════════ idea: learned clauses accumulate
+// ═════════════════════════════ idiom: content addressing + failable allocation
+
+// Two things fall out of hashing a clause by content: duplicate learned
+// clauses dedupe for free rather than growing the database, and a solved
+// formula is cached against its own hash, so re-solving is a lookup.
+//
+// Peak allocation depends on conflict count, which is a property of the
+// formula rather than its size, so no `space` clause is stateable. Failable
+// allocation carries it — second program, second confirmation.
+
+fn learn(s: &mut Solver, lits: Vec<LitId>, arena: &mut Region) -> ClauseId
+    requires lits.len() > 0, implied_by(lits, s.formula)
+    ensures  lits(result) == lits
+    uses     { mem.alloc(arena) }
+    fails    { Exhausted }
+    budget   6_000
+
+
+// ══════════════════════════ idea: return an error and hope
+// ══════════════════════════ idiom: an error variant carries a postcondition
+
+// Go returns `error` for UNSAT, for internal faults, and for "rollback found
+// nothing" — which *is* the UNSAT condition, reported as a bug. A caller
+// cannot tell them apart without matching on strings.
+//
+// Rows make them distinct by construction, and the Unsat postcondition — no
+// assignment satisfies this — is the CIDR exhaustion arm at 2^n. Unprovable
+// by search, unprovable by SMT, checkable in linear time given a certificate.
+// The signature therefore forces DRAT proof logging: a feature the field
+// already considers mandatory, arrived at from the type rather than from
+// competition rules.
+
+type Refutation = Vec<Vec<LitId>> where
+    all(i in 0..len: resolvent_of(this[i], clauses ++ this[0..i])),
+    last().empty()
+
+fn solve(f: Formula, arena: &mut Region) -> Model
+    ensures satisfies(result, f)
+    uses    { mem.alloc(arena), decide.pick, iter.order }
+    fails   { Unsat { proof: Refutation }, Exhausted, Budget }
+      on Unsat:     refutes(proof, f)
+      on Exhausted: arena.remaining() < MIN_CLAUSE
+      on Budget:    s.conflicts >= f.limit
+    budget  40_000
+    lemmas  { trail_levels_ascending, resolvent_is_implied }
+
+// Termination is still undeclarable: CDCL's argument is that no learned clause
+// repeats, over 2^(2^n) possibilities, which is not arithmetic. The loop takes
+// a conflict budget and `Budget` joins the row. hew expresses "terminates or
+// says it gave up", not "terminates".
+
+
+// ══════════════════════════ idea: solve harder problems faster
+// ══════════════════════════ idiom: sessions, which the Go design cannot reach
+
+// Portfolio solving — several configurations racing, sharing learned clauses —
+// is the standard way to use more cores. The Go architecture cannot do it: the
+// pub/sub graph is shared mutable state, so parallelism means locks around
+// everything the solver touches.
+//
+// With no shared memory, workers exchange clauses over a session. The protocol
+// is declared, so review is reading six lines, and levels give deadlock
+// freedom for free: the hub blocks below every worker.
+
+session Portfolio {
+    send   Formula,
+    recv   loop { Learned(Vec<LitId>) | Done(Model) | Refuted(Refutation) },
+    close,
+}
+
+fn worker(ep: Portfolio@L, arena: &mut Region) -> ()
+    uses        { mem.alloc(arena), chan.block(L), decide.pick }
+    blocks below L
+    fails       { Exhausted }
+    budget      30_000
+
+
+// ═════════════════════════════════════════════════════════════════ findings
+//
+//  What the idioms actually changed, as opposed to what they policed:
+//
+//  1. Derived state is derived. The subscription graph, the two bitmaps, the
+//     counter and the unit set all disappear — clause status is a function of
+//     the trail. The Reset() wrong-answer bug is not caught; it has nowhere to
+//     live. Corpus 02 got this backwards.
+//  2. The speed that state bought comes back as two watched literals, which is
+//     an incrementally-maintained invariant — the same idiom as Sorted<Vec<T>>,
+//     not a cache needing a coherence rule.
+//  3. The pluggable heuristic stops being a callback with the whole model in
+//     hand and becomes an effect with a declared reach. Strictly better, free.
+//  4. "TODO: deterministic option?" is answered by nondeterminism being an
+//     effect: declared, recorded, replayable.
+//  5. Content addressing dedupes learned clauses and caches whole solves.
+//  6. Errors as rows separate UNSAT from internal faults, and the Unsat
+//     postcondition forces a resolution certificate.
+//  7. Portfolio parallelism becomes expressible, with deadlock freedom from
+//     levels. The Go architecture is structurally single-threaded.
+//
+//  Unchanged from corpus 02: `space` is unstateable, termination is
+//  undeclarable. Both are properties of CDCL, not of the translation.
