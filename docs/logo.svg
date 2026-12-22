@@ -1,16 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64"
+     fill="none" stroke="currentColor" stroke-width="2.6"
+     stroke-linecap="round" stroke-linejoin="round"
      role="img" aria-label="hew">
   <title>hew</title>
-  <!-- A block cut clean through, the piece that came away displaced
-       along the normal of the cut and nothing else moved. Both senses of
-       the word at once: the cut, and the line it is held to.
-       Both pieces carry the same weight — an earlier version shaded the
-       smaller one and promptly read as a dog-eared page. The gap is a
-       kerf, not a fold: narrow, parallel, the width of the blade.
-       currentColor throughout, so it takes the colour it sits in. -->
-  <g fill="currentColor">
-    <path d="M8 16 a4 4 0 0 1 4-4 h8 L48 44 v6 a4 4 0 0 1-4 4 H12
-             a4 4 0 0 1-4-4 Z"/>
-    <path d="M26 10 h18 a4 4 0 0 1 4 4 v24 Z"/>
-  </g>
+  <!-- A block cut along a straight line, with the piece that came off
+       displaced along the normal of the cut and nothing else moved.
+       Both senses of the word at once: the cut, and the line it is held
+       to. The cut is deliberately not 45 degrees — at 45 it reads as a
+       folded page corner, which is the one thing it must not be.
+       Monochrome and stroked, so it inherits whatever colour it sits in.
+       Use stroke-width 3 below about 32px. -->
+  <path d="M10 18 a4 4 0 0 1 4-4 h4 L50 40 v8 a4 4 0 0 1-4 4 H14
+           a4 4 0 0 1-4-4 Z"/>
+  <path d="M22.4 8.6 H50.4 a4 4 0 0 1 4 4 V34.6 Z"/>
 </svg>

@@ -1,8 +1,15 @@
-<img src="docs/logo.svg" width="72" alt="">
+<p align="center">
+  <img src="docs/mascot-detail.svg" width="340"
+       alt="A man in a toga, mallet raised, chiselling a face out of a block of stone">
+</p>
 
-# hew
+<h1 align="center">hew</h1>
 
-A programming language designed for a machine to write and a human to trust.
+<p align="center">
+  <em>A programming language designed for a machine to write and a human to trust.</em>
+</p>
+
+---
 
 hew is an experiment in what changes when you assume the author is an agent.
 The usual trade — expressiveness for the author against confidence for the
