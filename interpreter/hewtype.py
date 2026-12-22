@@ -734,7 +734,25 @@ class TypeChecker:
         return Named(n.ty)
 
     def infer_quant(self, n, env, r, ln):
+        from hewast import Range
         if n.over_type:
+            return BOOL
+        if isinstance(n.src, Range):
+            # `lo .. hi` binds an integer, not an element.
+            lo = self.infer(n.src.lo, env, r)
+            hi = self.infer(n.src.hi, env, r)
+            for t in (lo, hi):
+                if t is not None and not is_int(underlying(t, self.c.types)):
+                    self.err(ln, f"{r.where()}: a range needs integer "
+                                 f"bounds, not {t}")
+            e2 = dict(env)
+            e2[n.var] = unify_num(underlying(lo, self.c.types) if lo else lo,
+                                  underlying(hi, self.c.types) if hi else hi)
+            pt = self.infer(n.pred, e2, r)
+            self.want(pt, BOOL, ln, r, f"`{n.kind}` predicate")
+            if n.kind in ("the", "one", "count"):
+                self.err(ln, f"{r.where()}: `{n.kind}` over a range is not "
+                             f"supported; use `all` or `any`")
             return BOOL
         src = underlying(strip(self.infer(n.src, env, r)), self.c.types)
         elem = None

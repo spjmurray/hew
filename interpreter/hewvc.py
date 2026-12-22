@@ -47,7 +47,7 @@ from contextlib import contextmanager
 import hewtype as T
 from hewast import (Lit, Name, Bin, Un, Call, FieldGet, Index, RecordLit,
                     Quant, Let, Try, Raise, Match, If, Block, While, Assign,
-                    Return, Within)
+                    Return, Within, Range)
 
 RLIMIT = 2_000_000
 SEED = 0
@@ -234,6 +234,28 @@ class Terms:
         if isinstance(n, Un):
             v = self.t(n.e, env, env_ty, depth)
             return z3.Not(v) if n.op == "!" else -v
+        if isinstance(n, Index):
+            # `xs[i]` as a term, with its well-definedness owed rather
+            # than the construct banned. Refusing it made the central
+            # property of every array-backed structure unstateable —
+            # `slots[i / 2].v <= slots[i].v` is a claim about positions
+            # and there was no way to write it anywhere.
+            xs = self.t(n.obj, env, env_ty, depth)
+            ix = self.t(n.key, env, env_ty, depth)
+            sty = T.underlying(T.strip(self.ty_of(n.obj, env_ty)),
+                               self.c.types)
+            if not (isinstance(sty, T.App) and sty.name == "list"):
+                raise Unmodelled("indexing something that is not a list")
+            esort = self.e.sort(sty.args[0])
+            at = self.e.uf(f"at!{sty}", [xs.sort(), ix.sort()], esort)
+            ln = self.e.uf(f"len!{xs.sort()}", [xs.sort()],
+                           z3.BitVecSort(32))
+            w = ix.size() if z3.is_bv(ix) else 32
+            bound = ln(xs) if w == 32 else z3.Extract(w - 1, 0, ln(xs))
+            self.side.append((z3.ULT(ix, bound), "index in range", n.line,
+                              "the index is inside the list",
+                              tuple(self.assume)))
+            return at(xs, ix)
         if isinstance(n, Bin):
             return self.bin(n, env, env_ty, depth)
         if isinstance(n, If):
@@ -575,6 +597,24 @@ class Terms:
         z3 = self.z3
         if n.over_type or n.kind == "count":
             raise Unmodelled("`count` needs cardinality")
+        if isinstance(n.src, Range):
+            # `all i in lo .. hi :: P` — a real bounded quantifier over
+            # the integers, which is what a claim about positions needs.
+            lo = self.t(n.src.lo, env, env_ty, depth)
+            hi = self.t(n.src.hi, env, env_ty, depth)
+            lo, hi = self.widen(lo, hi)
+            v = self.e.fresh(n.var, lo.sort())
+            e2, t2 = dict(env), dict(env_ty)
+            e2[n.var] = v
+            t2[n.var] = self.ty_of(n.src.hi, env_ty)
+            inside = z3.And(z3.ULE(lo, v), z3.ULT(v, hi))
+            with WPAssume(self, [inside]):
+                body = self.t(n.pred, e2, t2, depth)
+            if n.kind == "all":
+                return z3.ForAll([v], z3.Implies(inside, body))
+            if n.kind == "any":
+                return z3.Exists([v], z3.And(inside, body))
+            raise Unmodelled(f"`{n.kind}` over a range")
         src = self.t(n.src, env, env_ty, depth)
         sty = T.underlying(T.strip(self.ty_of(n.src, env_ty)), self.c.types)
         if not (isinstance(sty, T.App) and sty.name in ("list", "set")):

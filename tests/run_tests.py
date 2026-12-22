@@ -359,7 +359,6 @@ expect_static("fact.hew", [
     ("fact takes_mut takes c by `&mut`",),
     ("the body of fact performs_an_effect", "performs the effect"),
     ("the body of fact divides", "not a non-zero literal"),
-    ("the body of fact indexes", "indexes with `[]`"),
     ("a specification is part of a cycle", "ping -> pong -> ping"),
     ("the body of fact loops", "`while` loop"),
     ("the body of fact raises", "A specification is total"),
@@ -689,8 +688,11 @@ for label, frag, src in [
      'fn parse(r: u32) -> u32 fails { Bad when r > 1000 } '
      '{ if r > 1000 { raise Bad } else { r } }\n'
      'fn outer(r: u32) -> u32 uses { } fails { } { parse(r) }'),
-    ("R8  `xs[3]` in specification position", "indexes with `[]`",
-     'fact third(xs: list<u32>) -> u32 { xs[3] }'),
+    # R8 used to live here: `xs[3]` in specification position was
+    # REFUSED outright. That was the wrong rule — it left an author no
+    # way to state the ordering property of an array-backed structure,
+    # so they stated a weaker one instead. Indexing is allowed now and
+    # owes `index < len`, which is checked below rather than banned.
     ("R9  a match arm from an unrelated type", "mixes variants of",
      'type S = | Sat | Unsat | Unknown\ntype C = | Red | Green\n'
      'fn evasive(s: S) -> u32 { match s { Sat => 1, Red => 2 } }'),
@@ -1358,6 +1360,34 @@ if HAVE_Z3:
     case("most obligations are proved",
          tally["PROVED"] * 2 > sum(tally.values()),
          f"{tally['PROVED']}/{sum(tally.values())}")
+
+    # Indexing in a specification is allowed and OBLIGATED. The ban it
+    # replaced made the ordering property of every array-backed
+    # structure unstateable, so authors stated weaker ones. Partiality
+    # is a proof obligation here, as it is for `the`.
+    _IDX = ("type C = { v: u32 }\n"
+            "fn unsafe_read(xs: list<C>, i: u32) -> u32 uses { } "
+            "{ xs[i].v }\n"
+            "fn safe_read(xs: list<C>, i: u32) -> u32 requires i < len(xs) "
+            "uses { } { xs[i].v }\n")
+    _c = Checker(parse(_IDX, "<idx>"), "<idx>")
+    case("indexing is no longer refused in a specification",
+         _c.check() == [], f"{_c.check()}")
+    _v = {(o.owner, o.result.kind) for o in hewvc.verify(_c)
+          if o.kind == "index in range"}
+    case("an unbounded index is refuted, a bounded one proved",
+         ("unsafe_read", "REFUTED") in _v and ("safe_read", "PROVED") in _v,
+         f"{sorted(_v)}")
+
+    # A range quantifier says what an element quantifier cannot: a claim
+    # about POSITIONS. Without it the heap property is unwritable.
+    _RNG = ("type C = { v: u32 }\n"
+            "type H = { cells: list<C>, n: u32 }\n"
+            "    where n < len(cells),\n"
+            "          all i in 2 .. n :: cells[i / 2].v <= cells[i].v\n")
+    _cr = Checker(parse(_RNG, "<rng>"), "<rng>")
+    case("a range quantifier states a property of positions",
+         _cr.check() == [], f"{_cr.check()}")
 
     # THE property: what the generator cannot express, it refuses to tick.
     _src = ("effect io { put(x: u32) -> bool }\n"

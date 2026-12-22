@@ -1630,6 +1630,51 @@ Isolating this took a twenty-line reproduction. Three hours of reading
 a two-hundred-line SAT solver had produced guesses; the minimal case
 produced the answer in one run. That is the lesson worth keeping.
 
+### §12k. Two holes an experiment found in the language itself
+
+A controlled trial — two fresh agents, same task, same repo, one with a
+guide — produced a weaker answer about the guide than about hew. Both
+wrote a working min-heap. Neither could state what a heap *is*.
+
+**Indexing was banned in specification position.** The message said so
+plainly: "`[]` is undefined when the index is out of range... Quantify
+instead." The ban was right about partiality and wrong as a rule. The
+ordering property of an array-backed structure — `cells[i / 2].v <=
+cells[i].v` — is a claim about positions, and with `[]` refused there
+was nowhere to write it: not a `requires`, an `ensures`, an
+`invariant`, a `where`, or a `fact` body. One agent's strongest
+expressible postcondition was a membership claim, true and nearly
+useless.
+
+That is §15's rule landing on hew itself: **a rule that makes something
+unstateable is the wrong rule.** An author with no way to say the true
+thing says a weaker thing, and the specification gets worse. Both
+agents did exactly that, independently.
+
+Indexing is allowed now, and owes `index < len(xs)` as an obligation —
+partiality handled the way `the` handles it, by obligation rather than
+prohibition. `xs[i]` with a bound proves; without one it is refuted with
+a witness.
+
+**Quantifiers ranged only over elements.** `all c in xs :: P` says
+nothing about where `c` sits, so even with indexing allowed the heap
+property still could not be written. `all i in lo .. hi :: P` is a real
+bounded quantifier over the integers. Both halves were needed; neither
+alone is enough.
+
+```
+type Heap = { cells: list<Cell>, n: u32 }
+    where n < len(cells),
+          all i in 2 .. n :: cells[i / 2].v <= cells[i].v
+```
+
+That declaration was unwritable in hew until today.
+
+The experiment is worth more than its stated result. It was meant to
+measure a guide; what it actually did was put the language in front of
+someone who had not already internalised its limits, and the limits
+showed up immediately as things they could not say.
+
 ## 13. Evidence
 
 **Z3 rigs** (`rigs/`). Run under a deterministic harness. Discount them: the

@@ -79,14 +79,6 @@ fact divides(a: u32, b: u32) -> u32
     a / b
 }
 
-// Indexing is partial — the same reason `at` was dropped from the total
-// builtins, and the reason the deny-list version of this rule let it
-// through for a month.
-fact indexes(xs: list<u32>) -> u32
-{
-    xs[3]
-}
-
 // A fact terminates because the fact call graph is acyclic.
 fact ping(n: u32) -> u32 { pong(n) }
 fact pong(n: u32) -> u32 { ping(n) }

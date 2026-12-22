@@ -628,10 +628,11 @@ class Checker:
                 f"and pure").format(w=w))
             return
 
-        if isinstance(n, Index):
-            self.err(ln, f"{w} indexes with `[]`, which is undefined when the "
-                         f"index is out of range — the same reason `at` is "
-                         f"not available. Quantify instead")
+        # `Index` is allowed, and owes `index < len(xs)` as a proof
+        # obligation. Refusing it outright was the wrong rule: it left an
+        # author no way to state the ordering property of any
+        # array-backed structure, so they stated a weaker one instead.
+        # Partiality is an obligation here, exactly as it is for `the`.
         if isinstance(n, Bin) and n.op in ("/", "%") \
                 and not (isinstance(n.r, Lit) and n.r.value != 0):
             self.err(ln, f"{w} uses `{n.op}` with a divisor that is not a "
@@ -832,7 +833,7 @@ SPEC_REFUSED = {
 # Permitted in specification position. An allow-list: a node type added to
 # the grammar is refused here until someone decides it is total and pure.
 SPEC_ALLOWED = (Lit, Name, Bin, Un, Call, FieldGet, Index, RecordLit, Quant,
-                Match, If, Block, Let, Return)
+                Match, If, Block, Let, Return, Range)
 
 # name -> the arity that is total. `min(a, b)` always has an answer;
 # `min(xs)` does not when xs is empty, which is why the arity is the rule
@@ -1666,6 +1667,30 @@ class Interp:
         raise HewError(f"{self.file}:{n.line}: cannot call {n.fn!r}")
 
     def quant(self, n, env):
+        if isinstance(n.src, Range):
+            lo = self.eval(n.src.lo, env)
+            hi = self.eval(n.src.hi, env)
+            out = True if n.kind == "all" else False
+            i = lo
+            while i < hi:
+                # A range is a back-edge like any other, so it is
+                # interruptible — the row already has to declare it.
+                self.safepoints += 1
+                if self.deadline is not None and self.now() > self.deadline:
+                    raise Interrupted(f"{self.file}:{n.line}: the deadline "
+                                      f"passed inside a range quantifier")
+                e2 = dict(env)
+                e2[n.var] = i
+                got = truthy(self.eval(n.pred, e2))
+                if n.kind == "all" and not got:
+                    return False
+                if n.kind == "any" and got:
+                    return True
+                i += 1
+            return out
+        return self._quant_coll(n, env)
+
+    def _quant_coll(self, n, env):
         if n.over_type:
             raise HewError(f"{self.file}:{n.line}: quantification over a type "
                            f"is static-only; no finite domain at run time")

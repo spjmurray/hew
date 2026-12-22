@@ -221,6 +221,19 @@ class RecordLit:
 
 
 @dataclass
+class Range:
+    """`lo .. hi` — the integers from lo up to but not including hi.
+
+    Only ever a quantifier source. It exists because `all c in xs` ranges
+    over a collection's ELEMENTS, and the ordering property of any
+    array-backed structure is a claim about POSITIONS. Without it an
+    author has no way to say the true thing and says a weaker one."""
+    lo: Any
+    hi: Any
+    line: int = 0
+
+
+@dataclass
 class Quant:
     kind: str                        # all | any | one | the | count
     var: str
@@ -767,6 +780,8 @@ class Parser:
             over_type = False
             if self.accept("in"):
                 src = self.expr()
+                if self.accept(".."):
+                    src = Range(src, self.expr(), t.line)
             else:
                 self.expect(":")
                 src = self.type_ref()
