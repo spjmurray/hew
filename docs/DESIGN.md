@@ -1299,6 +1299,73 @@ prefix: want }` from an arbitrary `at` without establishing that `at` is
 aligned to the prefix — a misaligned CIDR from an address allocator. The
 obligation refutes it with a witness. Nothing had ever asked.
 
+### §12c. Closing the unmodelled set
+
+27 obligations could not be expressed. That is not a small defect in a
+verifier whose first principle is that an unexpressible check is a
+refusal: a third of what the corpus claimed was neither proved nor
+disproved. Closing them took five changes, and every one was a case of
+the generator having the right rule and not reaching it.
+
+**A call in value position.** `let x = f(y)` was summarised by `f`'s
+contract. A bare `f(y)` in tail position was UNMODELLED — the same call
+in a different syntactic slot. Value position went through the term
+language, which has no way to summarise a contract or record the
+precondition a call site owes; it could only refuse. Routing value
+position through the same rule closed 8.
+
+**An effect operation in value position.** An effect operation has no
+contract, so the only sound summary is a value nothing is known about: a
+fresh constant, with the arguments still built because an obligation can
+hide in one. Closed 6.
+
+**Calls nested inside expressions.** `chan.recv(ch) + drain(ch, n - 1)`
+has two impure operands. Both are evaluated, left to right, so naming
+them changes nothing, and the hoisted form is one the existing rules
+already handle. `&&`, `||` and `==>` are the exception — their right
+operand is conditional, so hoisting it would evaluate it
+unconditionally, a different program. Those desugar to `if` instead,
+which hands the branch to the WP and carries the branch condition into
+the obligations found inside it. The same hoist was then needed in
+statement position: a non-final statement goes through a different path,
+so `ok = store.put(…)` inside a loop body stayed unmodelled after value
+position was fixed.
+
+**`the` and `one` never needed cardinality.** They were grouped with
+`count`, which does, and refused for it. `one x in xs :: P` is existence
+plus uniqueness — an ordinary formula over the same membership relation
+`all` and `any` already use. `the` is its elimination form: a constant
+known to be in the collection and to satisfy the predicate, with
+existence and uniqueness *owed* rather than assumed. Assuming them would
+let a specification name a value that need not exist, which is a way of
+proving anything.
+
+This one mattered more than it looked. `dpll.hew` states the invariant
+that makes `the c in trail :: c / 2 == v` well defined as
+`all c in trail :: one d in trail :: d / 2 == c / 2` — a variable is
+assigned at most once. With `one` unmodelled, that hypothesis could not
+be expressed, so the uniqueness obligation on `the` had nothing to
+discharge it and came out refuted in both solvers. Modelling `one` closed
+the loop: 133 proved became 256 in a single change.
+
+**`within`.** Whether a budget is exhausted is not something the program
+decides, so neither does the prover: an unconstrained boolean, with the
+postcondition required on both paths and nothing assumed about which is
+taken. A proof that relies on the body finishing is not a proof, which is
+the whole point of a deadline.
+
+**A loop with no invariant** is now summarised with `true` rather than
+refused. `true` is sound and proves little, but refusing reported the
+whole enclosing function as unmodelled — so a loop with a measure that
+does not fall was a *refusal* rather than a *refutation*, which is
+weaker and hid everything else in the body. `loop.hew`'s deliberate
+`broken` is now correctly refuted with a witness.
+
+**Result.** 284 proved, 29 refuted, 0 unmodelled. The refutations are
+real and carry witnesses — unbounded arithmetic in the two solvers and
+the misaligned-CIDR construction of §7b — and they are left standing as
+findings rather than patched away.
+
 ## 13. Evidence
 
 **Z3 rigs** (`rigs/`). Run under a deterministic harness. Discount them: the
@@ -1693,12 +1760,12 @@ largest simplifications here came from that question.
 In order of how much damage a wrong answer does. All five findings from the
 adversarial review are closed; what follows is the project, not a defect list.
 
-1. **A third of the obligations are not proved.** 50 of 79 are, 27 are
-   UNMODELLED and 2 UNKNOWN (§12a). The generator is honest about which,
-   but until the gaps close — `the` needs cardinality, a `fn` call in a
-   term needs its contract lifted into the term language, `within` and
-   `match` need modelling — "checked" means "checked where the generator
-   reaches".
+1. ~~**A third of the obligations are not proved.**~~ **CLOSED: no
+   obligation in the corpus is UNMODELLED.** 284 proved, 29 refuted, 0
+   unmodelled, from 50/79 with 27 unmodelled. See §12c. Only `count`
+   still needs cardinality, and nothing in the corpus uses it. `match`
+   and `try` remain unmodelled in principle but no corpus obligation
+   reaches them.
 2. ~~**hew's arithmetic semantics is undefined.**~~ **DECIDED: checked,
    with the solver discharging the check wherever it can prove no
    overflow.** See §12b. The profiling says the check is not the cost

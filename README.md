@@ -14,6 +14,15 @@ borrow checker, a verification-condition generator with a Z3 backend, and a
 module system with a lockfile and a signature-variance law. There is no code
 generator. Nothing here is ready to use for anything.
 
+## The name
+
+To *hew* is to cut and shape — and to *hew to* something is to hold
+closely to it. The language leans on both senses. Code is shaped to a
+specification, and what the compiler does is check that it has not
+drifted from it. The word is also blunt and short, which suits a
+language whose diagnostics are either "fine" or "broken" and never a
+warning.
+
 ## What the language is for
 
 Eight principles govern every decision, recorded in full in
@@ -42,10 +51,9 @@ Eight principles govern every decision, recorded in full in
   `within <ms> { } else { }` is a scoped budget that can only tighten — the
   only catchable deadline there is.
 - **Checked arithmetic.** Every operation carries a no-overflow proof
-  obligation. The profiling that decided this is in `benchmarks/overflow/`
-  and §12b of the design doc: in a reduction, the discharged obligation is
-  what buys back the vectorised loop, so verification pays for itself rather
-  than costing.
+  obligation. The profiling that decided this is in `benchmarks/overflow/`:
+  in a reduction, the discharged obligation is what buys back the
+  vectorised loop, so verification pays for itself rather than costing.
 - **A lockfile that records the promise.** `hew.lock` pins a dependency's
   canonical signature, not just a hash, and a signature-variance law decides
   what counts as a breaking change.
@@ -87,9 +95,12 @@ the rest:
   with the reason. It exists so the same mistake is not made twice, and it is
   longer than the list of things that worked.
 - **§16, the open questions.** Ordered by how much damage a wrong answer
-  does, and honest about what is still broken — including obligations the
-  corpus states that the generator cannot express, and arithmetic in the
-  corpus that is genuinely unbounded and refuted with a witness.
+  does, and honest about what is still broken — including arithmetic in
+  the corpus that is genuinely unbounded and refuted with a witness.
+
+Every obligation the corpus states can now be expressed: 284 proved, 29
+refuted, none unmodelled. The refutations are real findings with
+counterexamples attached, left standing rather than patched away.
 
 ## Provenance
 

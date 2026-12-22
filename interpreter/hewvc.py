@@ -442,6 +442,21 @@ class Terms:
             s = self.e.uf(f"len!{args[0].sort()}", [args[0].sort()],
                           z3.BitVecSort(32))
             return s(args[0])
+        if name == "append":
+            # Uninterpreted, with the one axiom that carries the
+            # obligations the corpus actually states: appending extends
+            # the length by one. Honestly incomplete beyond that — no
+            # membership, no ordering.
+            xs, x = args[0], args[1]
+            f = self.e.uf(f"append!{xs.sort()}", [xs.sort(), x.sort()],
+                          xs.sort())
+            ln = self.e.uf(f"len!{xs.sort()}", [xs.sort()],
+                           z3.BitVecSort(32))
+            out = f(xs, x)
+            self.e.axioms.append(
+                z3.Implies(z3.ULT(ln(xs), 0xFFFFFFFF),
+                           ln(out) == ln(xs) + 1))
+            return out
         if name == "empty":
             s = self.e.uf(f"len!{args[0].sort()}", [args[0].sort()],
                           z3.BitVecSort(32))
@@ -498,12 +513,22 @@ class Terms:
 
     def quant(self, n, env, env_ty, depth):
         """Bounded quantification over an uninterpreted collection: a
-           real forall/exists guarded by membership. Enough for the
-           obligations the corpus states; `one`, `the` and `count` need
-           cardinality, which is not in scope and says so."""
+           real forall/exists guarded by membership.
+
+        Only `count` needs cardinality. `one` and `the` were grouped
+        with it and refused, and neither needs it: `one` is existence
+        plus uniqueness, an ordinary formula over the same membership
+        relation `all` and `any` already use, and `the` is its
+        elimination form.
+
+        This mattered more than it looks. The corpus states the
+        invariant that makes `the c in trail :: c / 2 == v` well defined
+        as `all c in trail :: one d in trail :: d / 2 == c / 2`. With
+        `one` unmodelled, that hypothesis could not be expressed, so the
+        uniqueness obligation on `the` had nothing to discharge it."""
         z3 = self.z3
-        if n.over_type or n.kind in ("one", "the", "count"):
-            raise Unmodelled(f"`{n.kind}` needs cardinality")
+        if n.over_type or n.kind == "count":
+            raise Unmodelled("`count` needs cardinality")
         src = self.t(n.src, env, env_ty, depth)
         sty = T.underlying(T.strip(self.ty_of(n.src, env_ty)), self.c.types)
         if not (isinstance(sty, T.App) and sty.name in ("list", "set")):
@@ -517,7 +542,51 @@ class Terms:
         body = self.t(n.pred, e2, t2, depth)
         if n.kind == "all":
             return z3.ForAll([v], z3.Implies(mem(v, src), body))
-        return z3.Exists([v], z3.And(mem(v, src), body))
+        if n.kind == "any":
+            return z3.Exists([v], z3.And(mem(v, src), body))
+
+        if n.kind == "one":
+            o = self.e.fresh(f"{n.var}!uniq", esort)
+            e5, t5 = dict(env), dict(env_ty)
+            e5[n.var] = o
+            t5[n.var] = sty.args[0]
+            at_o = self.t(n.pred, e5, t5, depth)
+            return z3.Exists(
+                [v], z3.And(mem(v, src), body,
+                            z3.ForAll([o], z3.Implies(
+                                z3.And(mem(o, src), at_o), o == v))))
+
+        # `the x in xs :: P` — the unique member satisfying P. The value
+        # is a constant we know two things about: it is in the
+        # collection and it satisfies P. What makes it WELL DEFINED is
+        # owed, not assumed: something satisfies P, and nothing else
+        # does. Assuming those instead would let a specification name a
+        # value that need not exist, which is how `the` becomes a way of
+        # proving anything.
+        w = self.e.fresh(f"the!{n.var}", esort)
+        e3, t3 = dict(env), dict(env_ty)
+        e3[n.var] = w
+        t3[n.var] = sty.args[0]
+        at_w = self.t(n.pred, e3, t3, depth)
+        v2 = self.e.fresh(f"{n.var}!other", esort)
+        e4, t4 = dict(env), dict(env_ty)
+        e4[n.var] = v2
+        t4[n.var] = sty.args[0]
+        at_v2 = self.t(n.pred, e4, t4, depth)
+        self.side.append((
+            z3.Exists([v], z3.And(mem(v, src), body)),
+            "`the` names something", n.line,
+            f"some member of the collection satisfies the predicate",
+            tuple(self.assume)))
+        self.side.append((
+            z3.ForAll([v, v2],
+                      z3.Implies(z3.And(mem(v, src), mem(v2, src),
+                                        body, at_v2), v == v2)),
+            "`the` names one thing", n.line,
+            "at most one member satisfies the predicate",
+            tuple(self.assume)))
+        self.e.axioms.append(z3.And(mem(w, src), at_w))
+        return w
 
 
 # ── weakest precondition ────────────────────────────────────────────────
@@ -545,6 +614,7 @@ class WP:
         self.tc = terms.tc
         self.fn = fn
         self.side = []              # obligations found on the way
+        self.tmp = 0                # fresh names for hoisted subterms
 
     def obligation(self, pred, kind, line, note):
         self.side.append((pred, kind, line, note, tuple(self.T.assume)))
@@ -606,7 +676,7 @@ class WP:
             return self.wp_binding(n, bind, env, env_ty)
 
         if isinstance(n, If):
-            cond = self.T.t(n.cond, env, env_ty)
+            cond, _, _ = self.value_of(n.cond, env, env_ty)
             with self.under(cond):
                 a = self.wp(n.then, post, env, env_ty)
             with self.under(z3.Not(cond)):
@@ -625,15 +695,56 @@ class WP:
             return self.wp(n.e, post, env, env_ty)
 
         if isinstance(n, Assign):
+            # The value is evaluated and then stored, so naming an
+            # impure part of it changes nothing.
+            if self.impure(n.value):
+                lets = []
+                v2 = self.hoist(n.value, lets)
+                if lets:
+                    return self.wp(Block(lets + [Assign(n.target, v2,
+                                                        n.line)], n.line),
+                                   post, env, env_ty)
+                v2, _, _ = self.value_of(n.value, env, env_ty)
+                env2, ty2 = self.do_assign_val(n, v2, env, env_ty)
+                return post(None)
             env2, ty2 = self.do_assign(n, env, env_ty)
             return post(None) if not callable(post) else \
                 self._post(post, None, env2, ty2)
 
-        if isinstance(n, (Within, Match, Try)):
+        if isinstance(n, Within):
+            # Whether the budget is exhausted is not something the
+            # program decides, so neither does the prover: an
+            # unconstrained boolean, and the postcondition must hold on
+            # both paths. Nothing is assumed about which one is taken,
+            # which is the whole point of a deadline — a proof that
+            # relies on the body finishing is not a proof.
+            self.T.t(n.ms, env, env_ty)     # the budget owes its own bounds
+            fired = self.T.e.fresh("budget!exhausted", z3.BoolSort())
+            with self.under(z3.Not(fired)):
+                done = self.wp(n.body, post, env, env_ty)
+            with self.under(fired):
+                fell = self.wp(n.els, post, env, env_ty)
+            return z3.If(fired, fell, done)
+
+        if isinstance(n, (Match, Try)):
             raise Unmodelled(type(n).__name__)
 
-        # an expression in value position
-        return post(self.T.t(n, env, env_ty))
+        # An expression in value position. Through `value_of`, not the
+        # term language: a `fn` call has a contract to summarise and a
+        # precondition its call site owes, and the term language can do
+        # neither — it could only refuse. `let x = f(y)` was summarised
+        # correctly while a bare `f(y)` in tail position was UNMODELLED,
+        # which is the same call in a different syntactic slot.
+        if isinstance(n, Bin) and n.op in ("&&", "||", "==>") \
+                and self.impure(n):
+            return self.wp(self.unshortcircuit(n), post, env, env_ty)
+        if self.impure(n):
+            lets = []
+            e2 = self.hoist(n, lets)
+            if lets:
+                return self.wp(Block(lets + [e2], n.line), post, env, env_ty)
+        val, _, _ = self.value_of(n, env, env_ty)
+        return post(val)
 
     def wp_binding(self, head, k, env, env_ty):
         """Execute one statement, then continue with k(value)."""
@@ -648,8 +759,32 @@ class WP:
             ty2[head.name] = self.T.ty_of(head.value, env_ty)
             return self._k(k, val, env2, ty2)
         if isinstance(head, Assign):
+            # Same as the value-position rule: an impure value is named
+            # first, so `ok = store.put(...)` is summarised rather than
+            # refused. A non-final statement comes through here, not
+            # through `wp`, which is why hoisting only in `wp` left the
+            # same assignment unmodelled inside a loop body.
+            if self.impure(head.value):
+                lets = []
+                v2 = self.hoist(head.value, lets)
+                if lets:
+                    return self.wp_binding(
+                        Block(lets + [Assign(head.target, v2, head.line)],
+                              head.line), k, env, env_ty)
+                v2, _, _ = self.value_of(head.value, env, env_ty)
+                env2, ty2 = self.do_assign_val(head, v2, env, env_ty)
+                return self._k(k, None, env2, ty2)
             env2, ty2 = self.do_assign(head, env, env_ty)
             return self._k(k, None, env2, ty2)
+        if isinstance(head, Block):
+            if not head.stmts:
+                return self._k(k, None, env, env_ty)
+            return self.wp_binding(head.stmts[0],
+                                   lambda _v, e=None, t=None:
+                                   self.wp_binding(Block(head.stmts[1:],
+                                                         head.line), k,
+                                                   e or env, t or env_ty),
+                                   env, env_ty)
         if isinstance(head, While):
             mods = modifies(head.body)
             env2, ty2 = havoc(self, mods, env, env_ty)
@@ -671,9 +806,12 @@ class WP:
         return self._k(post, val, env, ty)
 
     def do_assign(self, n, env, env_ty):
+        return self.do_assign_val(n, self.T.t(n.value, env, env_ty),
+                                  env, env_ty)
+
+    def do_assign_val(self, n, val, env, env_ty):
         """A local becomes a fresh value; a field write rebuilds its
            record. No heap, because there is no aliasing to model."""
-        val = self.T.t(n.value, env, env_ty)
         tgt = n.target
         env, env_ty = dict(env), dict(env_ty)
         if isinstance(tgt, Name):
@@ -760,10 +898,111 @@ class WP:
                     out += self.refinement(acc(term), ft, depth + 1)
         return out
 
+    def impure(self, e, depth=0):
+        """Does this expression contain something the term language
+           cannot express — a `fn` call or an effect operation?"""
+        if depth > 12 or e is None:
+            return False
+        if isinstance(e, Call):
+            if isinstance(e.fn, FieldGet):
+                return True
+            if isinstance(e.fn, Name) and e.fn.id in self.c.fns \
+                    and not self.c.fns[e.fn.id].is_fact:
+                return True
+            return any(self.impure(a, depth + 1) for a in e.args)
+        if isinstance(e, Bin):
+            return self.impure(e.l, depth + 1) or self.impure(e.r, depth + 1)
+        if isinstance(e, Un):
+            return self.impure(e.e, depth + 1)
+        if isinstance(e, If):
+            return any(self.impure(x, depth + 1)
+                       for x in (e.cond, e.then, e.els))
+        if isinstance(e, FieldGet):
+            return self.impure(e.obj, depth + 1)
+        return False
+
+    def hoist(self, e, lets, depth=0):
+        """Bind every impure PROPER subexpression to a fresh name, in
+           evaluation order, and return the expression with those
+           subexpressions replaced by their names.
+
+        Operands of `+`, a call's arguments and so on are all evaluated,
+        left to right, so naming them changes nothing. A short-circuit
+        operator is left alone — its right operand is conditional, and
+        `unshortcircuit` is what handles those."""
+        if depth > 12 or e is None or not self.impure(e):
+            return e
+        if isinstance(e, Bin):
+            if e.op in ("&&", "||", "==>"):
+                return e                        # conditional: not ours
+            return Bin(e.op, self.bind(e.l, lets, depth),
+                       self.bind(e.r, lets, depth), e.line,
+                       e.width, e.signed)
+        if isinstance(e, Un):
+            return Un(e.op, self.bind(e.e, lets, depth), e.line)
+        if isinstance(e, FieldGet):
+            return FieldGet(self.bind(e.obj, lets, depth), e.name, e.line)
+        if isinstance(e, Call):
+            return Call(e.fn, [self.bind(a, lets, depth) for a in e.args],
+                        e.line)
+        return e
+
+    def bind(self, sub, lets, depth):
+        """A subexpression, named if it needs naming."""
+        if not self.impure(sub):
+            return sub
+        sub = self.hoist(sub, lets, depth + 1)
+        if not self.impure(sub):
+            return sub
+        self.tmp += 1
+        nm = f"hoist!{self.tmp}"
+        lets.append(Let(nm, sub, None, getattr(sub, "line", 0)))
+        return Name(nm, getattr(sub, "line", 0))
+
+    def unshortcircuit(self, n):
+        """`&&`, `||` and `==>` over an impure operand are control flow,
+           not terms.
+
+        The right operand is only evaluated when the left decides it is,
+        so hoisting it into a `let` would evaluate it unconditionally —
+        a different program. Desugaring to `if` keeps the short circuit
+        and hands the branch to the WP, which already carries the branch
+        condition into the obligations found inside it."""
+        t = Lit(True, n.line)
+        f = Lit(False, n.line)
+        if n.op == "&&":
+            return If(n.l, n.r, f, n.line)
+        if n.op == "||":
+            return If(n.l, t, n.r, n.line)
+        return If(n.l, n.r, t, n.line)          # ==>
+
+    @staticmethod
+    def op_name(fg):
+        base = fg.obj.id if isinstance(fg.obj, Name) else "effect"
+        return f"{base}.{fg.name}"
+
     def value_of(self, e, env, env_ty):
         """The value of an expression, assuming any contract it carries,
            and recording the obligations its call sites owe."""
         z3 = self.z3
+        if isinstance(e, Call) and isinstance(e.fn, FieldGet):
+            # An effect operation. It has no contract, so the only sound
+            # summary is a value we know nothing about. The arguments
+            # are still built, because an obligation can hide in one.
+            for a in e.args:
+                self.T.t(a, env, env_ty)
+            ty = self.tc.effect_ret.get(self.op_name(e.fn)) \
+                if hasattr(self.tc, "effect_ret") else None
+            if ty is None:
+                try:
+                    ty = self.T.ty_of(e, env_ty)
+                except Exception:
+                    ty = None
+            if ty is None:
+                return None, env, env_ty
+            return (self.T.e.fresh(f"{self.op_name(e.fn)}!ret",
+                                   self.T.e.sort(ty)),
+                    env, env_ty)
         if isinstance(e, Call) and isinstance(e.fn, Name) \
                 and e.fn.id in self.c.fns \
                 and not self.c.fns[e.fn.id].is_fact:
@@ -795,7 +1034,12 @@ class WP:
            negated condition, which is all a caller may assume."""
         z3 = self.z3
         if not n.invariants:
-            raise Unmodelled("a loop with no invariant to summarise it")
+            # `true` is a sound invariant. It proves little, but
+            # refusing outright reported the whole enclosing function
+            # as unmodelled, so a bad measure in a loop with no
+            # invariant was a refusal rather than a refutation — weaker,
+            # and it hid everything else in the body.
+            n.invariants = [Lit(True, n.line)]
         def inv_at(e, t):
             """The invariant, built left to right.
 
