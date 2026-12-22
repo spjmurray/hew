@@ -1379,6 +1379,31 @@ if HAVE_Z3:
          ("unsafe_read", "REFUTED") in _v and ("safe_read", "PROVED") in _v,
          f"{sorted(_v)}")
 
+    # An in-place write through an index. Previously the whole
+    # enclosing function was unmodelled, which is every array-backed
+    # structure's sift, swap and push.
+    _WR = ("type C = { v: u32 }\ntype B = { cells: list<C> }\n"
+           "fn put(b: &mut B, i: u32, x: u32) -> bool\n"
+           "    requires i < len(b.cells)\n"
+           "    ensures b.cells[i].v == x, len(b.cells) == old(len(b.cells))\n"
+           "    uses { } { b.cells[i].v = x; true }\n")
+    _cw = Checker(parse(_WR, "<wr>"), "<wr>")
+    _cw.check()
+    _wv = {(o.kind, o.result.kind) for o in hewvc.verify(_cw)}
+    case("an indexed write is modelled, not refused",
+         ("body satisfies its contract", "PROVED") in _wv, f"{sorted(_wv)}")
+
+    # An empty collection can be bound, because the type can be written
+    # at the binding — which the error message had long claimed.
+    _EM = ("type C = { v: u32 }\n"
+           "fn build() -> list<C> uses { } "
+           "{ let xs: list<C> = []; append(xs, C { v: 1 }) }\n"
+           "fn lies() -> list<C> uses { } { let ys: list<C> = 7; ys }\n")
+    _ce = Checker(parse(_EM, "<em>"), "<em>")
+    _ee = _ce.check()
+    case("an empty list literal can be bound with a declared type",
+         len(_ee) == 1 and "declared" in _ee[0], f"{_ee}")
+
     # A range quantifier says what an element quantifier cannot: a claim
     # about POSITIONS. Without it the heap property is unwritable.
     _RNG = ("type C = { v: u32 }\n"

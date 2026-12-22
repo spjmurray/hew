@@ -929,22 +929,56 @@ class WP:
                 raise Unmodelled(f"assignment to unknown {tgt.id}")
             env[tgt.id] = val
             return env, env_ty
-        if isinstance(tgt, FieldGet):
+        if isinstance(tgt, (FieldGet, Index)):
             root, path = base_path(tgt)
             if root is None or root not in env:
                 raise Unmodelled("assignment through a path I cannot name")
-            env[root] = self.rebuild(env[root], env_ty[root], path, val)
+            env[root] = self.rebuild(env[root], env_ty[root], path, val,
+                                     env, env_ty, n.line)
             return env, env_ty
         raise Unmodelled("an assignment target that is not a place")
 
-    def rebuild(self, cur, cur_ty, path, val):
-        """Functional update along a field path."""
+    def rebuild(self, cur, cur_ty, path, val, env, env_ty, line):
+        """Functional update along a place: fields and indices alike."""
+        z3 = self.z3
+        kind, head = path[0]
+        rest = path[1:]
+
+        if kind == "i":
+            # Writing one element. Modelled with select/store over an
+            # uninterpreted list, which is what makes an in-place array
+            # write expressible at all: this element becomes the value,
+            # every other element is unchanged, and the length is too.
+            sty = T.underlying(T.strip(cur_ty), self.c.types)
+            if not (isinstance(sty, T.App) and sty.name == "list"):
+                raise Unmodelled(f"an indexed write on {sty}")
+            ety = sty.args[0]
+            esort = self.T.e.sort(ety)
+            ix = self.T.t(head, env, env_ty)
+            at = self.T.e.uf(f"at!{sty}", [cur.sort(), ix.sort()], esort)
+            ln = self.T.e.uf(f"len!{cur.sort()}", [cur.sort()],
+                             z3.BitVecSort(32))
+            w = ix.size() if z3.is_bv(ix) else 32
+            bound = ln(cur) if w == 32 else z3.Extract(w - 1, 0, ln(cur))
+            self.obligation(z3.ULT(ix, bound), "index in range", line,
+                            "the written index is inside the list")
+            inner = val if not rest else self.rebuild(
+                at(cur, ix), ety, rest, val, env, env_ty, line)
+            st = self.T.e.uf(f"store!{sty}",
+                             [cur.sort(), ix.sort(), esort], cur.sort())
+            out = st(cur, ix, inner)
+            j = self.T.e.fresh("j!st", ix.sort())
+            self.T.e.axioms.append(at(out, ix) == inner)
+            self.T.e.axioms.append(
+                z3.ForAll([j], z3.Implies(j != ix, at(out, j) == at(cur, j))))
+            self.T.e.axioms.append(ln(out) == ln(cur))
+            return out
+
         base = T.underlying(T.strip(cur_ty), self.c.types)
         if not (isinstance(base, T.Named) and base.name in self.T.e.datatypes):
             raise Unmodelled(f"a field write on {base}")
         dt = self.T.e.datatypes[base.name]
         decl = self.c.types[base.name]
-        head, rest = path[0], path[1:]
         args = []
         for f in decl.fields:
             acc = getattr(dt, f"{base.name}_{f.name}")
@@ -955,7 +989,7 @@ class WP:
             else:
                 args.append(self.rebuild(acc(cur),
                                          self.tc.field_ty[(base.name, f.name)],
-                                         rest, val))
+                                         rest, val, env, env_ty, line))
         return getattr(dt, f"mk_{base.name}")(*args)
 
     def refinement(self, term, ty, depth=0):
@@ -1274,11 +1308,22 @@ def refinements(terms, env, env_ty):
 
 
 def base_path(n):
-    """A field path as (root name, [field, ...])."""
+    """A place as (root name, [step, ...]).
+
+    A step is ("f", field_name) or ("i", index_expression). Index steps
+    used to end the walk, so `h.cells[i].v = x` had no nameable path and
+    the whole enclosing function was unmodelled — which is every
+    in-place write to an array-backed structure."""
     parts = []
-    while isinstance(n, FieldGet):
-        parts.append(n.name)
-        n = n.obj
+    while True:
+        if isinstance(n, FieldGet):
+            parts.append(("f", n.name))
+            n = n.obj
+        elif isinstance(n, Index):
+            parts.append(("i", n.key))
+            n = n.obj
+        else:
+            break
     if not isinstance(n, Name):
         return None, []
     return n.id, list(reversed(parts))

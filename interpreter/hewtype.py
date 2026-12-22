@@ -362,6 +362,9 @@ class TypeChecker:
     def __init__(self, c):
         self.c = c                      # the Checker: types, fns, effects
         self.errs: list[tuple] = []
+        # The type a value is expected to have, when one is known — a
+        # declared `let`. Only an empty collection literal needs it.
+        self.expected = None
         self.fn_sig = {}                # name -> ([param types], ret)
         self.field_ty = {}              # (type, field) -> type
         self.variant_payload = {}       # variant -> [types]
@@ -624,7 +627,23 @@ class TypeChecker:
     def infer_stmt(self, s, env, r):
         from hewast import Let, While, Assign
         if isinstance(s, Let):
-            t = self.infer(s.value, env, r)
+            # A declared type is the expected type of the value, which
+            # is what gives an empty collection literal its element
+            # type. It is also checked, so the annotation cannot lie.
+            want = None
+            if getattr(s, "ty", None) is not None:
+                want = resolve(s.ty, self.c.types, r.where(), self.errs)
+            prev = self.expected
+            self.expected = want
+            try:
+                t = self.infer(s.value, env, r)
+            finally:
+                self.expected = prev
+            if want is not None:
+                if t is not None and not assignable(t, want, self.c.types):
+                    self.err(s.line, f"{r.where()}: {s.name} is declared "
+                                     f"{want} but its value has type {t}")
+                t = want
             if s.handler is not None:
                 for vn, binds, body in s.handler:
                     e2 = dict(env)
@@ -841,8 +860,13 @@ class TypeChecker:
 
         if name == "__list":
             if not args:
+                want = underlying(strip(self.expected), self.c.types) \
+                    if self.expected is not None else None
+                if isinstance(want, App) and want.name in ("list", "set"):
+                    return self.expected
                 self.err(ln, f"{r.where()}: an empty list literal has no "
-                             f"element type. Write the type at the binding")
+                             f"element type. Write it at the binding, as "
+                             f"`let xs: list<T> = []`")
                 return None
             elem = next((a for a in args if a is not None and a is not INT_LIT),
                         args[0])

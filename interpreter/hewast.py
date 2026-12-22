@@ -249,6 +249,11 @@ class Let:
     value: Any
     handler: Optional[list[tuple[str, Optional[str], Any]]]
     line: int = 0
+    # `let xs: list<Cell> = ...` — an optional declared type. The error
+    # for an empty list literal said "write the type at the binding"
+    # and there was no way to write a type at a binding, so an empty
+    # collection could not be bound at all.
+    ty: Any = None
 
 
 @dataclass
@@ -640,12 +645,15 @@ class Parser:
         if self.at("let"):
             line = self.next().line
             name = self.next().text
+            ty = None
+            if self.accept(":"):
+                ty = self.type_ref()
             self.expect("=")
             val = self.expr()
             handler = None
             if self.accept("else"):
                 handler = self.arms()
-            return Let(name, val, handler, line)
+            return Let(name, val, handler, line, ty)
         if self.at("return"):
             line = self.next().line
             return Return(self.expr(), line)

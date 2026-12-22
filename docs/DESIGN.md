@@ -1670,10 +1670,28 @@ type Heap = { cells: list<Cell>, n: u32 }
 
 That declaration was unwritable in hew until today.
 
+**An in-place write through an index was unmodellable.** `base_path`
+walked fields and stopped at an index, so `h.cells[i].v = x` had no
+nameable place and the whole enclosing function came out UNMODELLED —
+which is every sift, swap and push in an array-backed structure. Both
+agents' heaps "passed" with those bodies entirely unverified.
+
+A place is now fields *and* indices, and an indexed write is modelled
+with select/store: this element becomes the value, every other element
+is unchanged, the length is unchanged, and the index owes `< len`. The
+postcondition `b.cells[i].v == x` now proves.
+
+**An empty collection could not be bound.** `[]` has no element type,
+and the error said to write the type at the binding — naming syntax
+that did not exist, which is worse than no advice. `let xs: list<T> =`
+exists now, the annotation is checked so it cannot lie, and the message
+is true.
+
 The experiment is worth more than its stated result. It was meant to
 measure a guide; what it actually did was put the language in front of
 someone who had not already internalised its limits, and the limits
-showed up immediately as things they could not say.
+showed up immediately as things they could not say. Four holes, none of
+which a review had found in three adversarial passes.
 
 ## 13. Evidence
 
