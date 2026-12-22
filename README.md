@@ -111,9 +111,11 @@ the rest:
   does, and honest about what is still broken — including arithmetic in
   the corpus that is genuinely unbounded and refuted with a witness.
 
-Every obligation the corpus states can now be expressed: 284 proved, 29
-refuted, none unmodelled. The refutations are real findings with
-counterexamples attached, left standing rather than patched away.
+Every obligation the corpus states can now be expressed: 243 proved, 43
+refuted, 48 unknown, none unmodelled. The refutations are real findings
+with counterexamples attached, left standing rather than patched away.
+The unknowns are obligations the solver did not finish inside its
+resource limit — not proved, and counted against.
 
 ## Provenance
 

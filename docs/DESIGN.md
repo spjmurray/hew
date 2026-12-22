@@ -1361,10 +1361,66 @@ does not fall was a *refusal* rather than a *refutation*, which is
 weaker and hid everything else in the body. `loop.hew`'s deliberate
 `broken` is now correctly refuted with a witness.
 
-**Result.** 284 proved, 29 refuted, 0 unmodelled. The refutations are
-real and carry witnesses — unbounded arithmetic in the two solvers and
-the misaligned-CIDR construction of §7b — and they are left standing as
-findings rather than patched away.
+**Result.** 243 proved, 43 refuted, 48 unknown, 0 unmodelled.
+
+That first read as 284 proved and 29 refuted, and that figure was
+wrong — inflated by a soundness bug in the `the` encoding, described in
+§12d. It is recorded here rather than quietly corrected because it is
+the second time on this project that a number improved for the wrong
+reason, and because the lesson is the same both times: a verifier that
+has just got much better at proving things is a verifier to be
+suspicious of.
+
+The refutations are real and carry witnesses — unbounded arithmetic in
+`dpll`, the misaligned-CIDR construction of §7b — and are left standing
+as findings rather than patched away. The 48 UNKNOWN are the step
+budget, not falsity: they are obligations the solver did not finish
+inside its resource limit. UNKNOWN is not proved, and is counted
+against.
+
+### §12d. The `the` encoding was unsound, and the numbers it produced
+
+`the x in xs :: P` is encoded as a constant known to be a member of the
+collection and to satisfy the predicate, with existence and uniqueness
+owed as obligations. The fact that the constant has those properties was
+asserted as an axiom — and asserted unconditionally.
+
+The term encoder builds both arms of an `if`. So in `cdcl`:
+
+```
+if any st in t :: st.var == v {
+    if (the st in t :: st.var == v).value { 1 } else { 0 }
+} else {
+    2
+}
+```
+
+the axiom "a matching element exists and satisfies the predicate" was
+asserted on the branch reached precisely because no such element exists.
+That is a contradiction, and a contradiction proves everything
+downstream of it.
+
+**How it presented.** Not as a wrong answer. It presented as
+`push_step`'s precondition being reported *inconsistent* — which is
+exactly what a satisfiability check returns under an explosion — and
+that was initially read as a bug in the corpus rather than in the
+generator. The tell was that it sat next to a sudden jump in the proved
+count.
+
+**The fix.** Branch facts in the term language are now conditional on
+their branch, as they already were in the weakest-precondition rules.
+The `the` axiom is asserted under the path condition that reaches it.
+
+**What it cost.** Guarding the axiom puts a quantifier on both sides of
+an implication, which defeats e-matching and makes the queries far
+harder. `dpll` went from 3 UNKNOWN to 40 at the default resource limit.
+Raising the limit resolves most of them to REFUTED rather than PROVED —
+they were false, and were being carried by the explosion — but a limit
+large enough to finish the rest exhausts memory first.
+
+**The standing lesson**, now twice: a verifier that suddenly proves much
+more has usually become less sound, not more capable. Both times the
+jump was visible in the numbers before the cause was understood.
 
 ## 13. Evidence
 
@@ -1761,11 +1817,17 @@ In order of how much damage a wrong answer does. All five findings from the
 adversarial review are closed; what follows is the project, not a defect list.
 
 1. ~~**A third of the obligations are not proved.**~~ **CLOSED: no
-   obligation in the corpus is UNMODELLED.** 284 proved, 29 refuted, 0
-   unmodelled, from 50/79 with 27 unmodelled. See §12c. Only `count`
-   still needs cardinality, and nothing in the corpus uses it. `match`
-   and `try` remain unmodelled in principle but no corpus obligation
-   reaches them.
+   obligation in the corpus is UNMODELLED.** 243 proved, 43 refuted,
+   48 unknown, 0 unmodelled, from 50/79 with 27 unmodelled. See §12c.
+   Only `count` still needs cardinality, and nothing in the corpus uses
+   it. `match` and `try` remain unmodelled in principle but no corpus
+   obligation reaches them.
+
+   What replaces it is **cost**: 48 obligations now exceed the solver's
+   resource limit, almost all in `dpll`. Guarding a quantified axiom by
+   a quantified path condition is expensive, and raising the limit far
+   enough to finish them exhausts memory before it exhausts the budget.
+   This is the live problem — see §12d.
 2. ~~**hew's arithmetic semantics is undefined.**~~ **DECIDED: checked,
    with the solver discharging the check wherever it can prove no
    overflow.** See §12b. The profiling says the check is not the cost
