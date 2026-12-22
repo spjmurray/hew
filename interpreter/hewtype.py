@@ -299,6 +299,8 @@ BUILTIN_SIGS = {
     "shl":      ([U32, INT_LIT], U32),
     "shr":      ([U32, INT_LIT], U32),
     "append":   ([App("list", (T,)), T], App("list", (T,))),
+    # `old(e)` is e's value on entry, so it has e's type.
+    "old":      ([T], T),
     "pair":     ([T, U], App("tuple", (T, U))),
     "triple":   ([T, U, V], App("tuple", (T, U, V))),
     "set":      (None, None),        # variadic; handled at the call site

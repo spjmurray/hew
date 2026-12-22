@@ -192,6 +192,9 @@ class Terms:
         self.z3 = enc.z3
         self.c = enc.c
         self.tc = enc.tc
+        # The entry state, while a postcondition is being built.
+        self.old_env = None
+        self.old_ty = None
         # No-overflow obligations found while building terms. Terms are
         # built in both specification and body position, so the side
         # channel lives here and the caller drains it.
@@ -426,8 +429,28 @@ class Terms:
             return z3.ZeroExt(wb - wa, a), b
         return a, z3.ZeroExt(wa - wb, b)
 
+    @contextmanager
+    def at_entry(self, env, env_ty):
+        """Make an entry state available to `old` while building."""
+        prev = self.old_env, self.old_ty
+        self.old_env, self.old_ty = env, env_ty
+        try:
+            yield
+        finally:
+            self.old_env, self.old_ty = prev
+
     def call(self, n, env, env_ty, depth):
         z3 = self.z3
+        if isinstance(n.fn, Name) and n.fn.id == "old":
+            # The value this expression had on entry. Without it a
+            # function that mutates cannot say what it changed, so it
+            # cannot promise progress, so no loop driven by one can be
+            # shown to terminate.
+            if self.old_env is None:
+                raise Unmodelled("`old` outside a postcondition")
+            if len(n.args) != 1:
+                raise Unmodelled("`old` takes one expression")
+            return self.t(n.args[0], self.old_env, self.old_ty, depth)
         if isinstance(n.fn, FieldGet):
             raise Unmodelled("an effect operation in a term")
         if not isinstance(n.fn, Name):
@@ -651,6 +674,8 @@ class WP:
         self.c = terms.c
         self.tc = terms.tc
         self.fn = fn
+        self.entry = None           # the function's entry state, for `old`
+        self.entry_ty = None
         self.side = []              # obligations found on the way
         self.tmp = 0                # fresh names for hoisted subterms
 
@@ -781,8 +806,8 @@ class WP:
             e2 = self.hoist(n, lets)
             if lets:
                 return self.wp(Block(lets + [e2], n.line), post, env, env_ty)
-        val, _, _ = self.value_of(n, env, env_ty)
-        return post(val)
+        val, env2, ty2 = self.value_of(n, env, env_ty)
+        return self._k(post, val, env2, ty2)
 
     def wp_binding(self, head, k, env, env_ty):
         """Execute one statement, then continue with k(value)."""
@@ -824,7 +849,7 @@ class WP:
                                                    e or env, t or env_ty),
                                    env, env_ty)
         if isinstance(head, While):
-            mods = modifies(head.body)
+            mods = modifies(head.body, self)
             env2, ty2 = havoc(self, mods, env, env_ty)
             return self.wp_while(head, lambda _v: self._k(k, None, env2, ty2),
                                  env, env_ty, env2, ty2)
@@ -1060,16 +1085,41 @@ class WP:
                 self.obligation(self.T.t(r, sub, sub_ty), "call precondition",
                                 e.line,
                                 f"{self.fn.name} calls {callee.name}")
-            if ret is None:
-                return None, env, env_ty
-            out = self.T.e.fresh(f"{callee.name}!ret", self.T.e.sort(ret))
-            sub2 = dict(sub)
-            sub2["result"] = out
-            sub_ty2 = dict(sub_ty)
-            sub_ty2["result"] = ret
-            for en in callee.ensures:
-                self.T.e.axioms.append(self.T.t(en, sub2, sub_ty2))
-            return out, env, env_ty
+            # A `&mut` argument is a different value after the call.
+            # Nothing modelled that: the caller went on reasoning about
+            # the value it passed in, so a callee could promise anything
+            # about what it changed and the caller would never see it.
+            env2, ty2 = dict(env), dict(env_ty)
+            post_sub, post_ty = dict(sub), dict(sub_ty)
+            for p, argnode, t in zip(callee.params, e.args, ps):
+                if not (isinstance(t, T.Ref) and t.mut):
+                    continue
+                try:
+                    srt = self.T.e.sort(T.strip(t))
+                except Unmodelled:
+                    continue
+                nxt = self.T.e.fresh(f"{p.name}!post", srt)
+                post_sub[p.name] = nxt
+                if isinstance(argnode, Name) and argnode.id in env2:
+                    env2[argnode.id] = nxt
+
+            out = None
+            if ret is not None:
+                out = self.T.e.fresh(f"{callee.name}!ret",
+                                     self.T.e.sort(ret))
+                post_sub["result"] = out
+                post_ty["result"] = ret
+            # The callee's promise, read in its POST state, with `old`
+            # bound to what it was handed.
+            with self.T.at_entry(sub, sub_ty):
+                for en in callee.ensures:
+                    try:
+                        self.T.e.axioms.append(
+                            self.T.t(en, post_sub, post_ty))
+                    except Unmodelled:
+                        pass        # an inexpressible promise is simply
+                                    # not assumed; never asserted
+            return out, env2, ty2
         return self.T.t(e, env, env_ty), env, env_ty
 
     def wp_while(self, n, post, env, env_ty, henv=None, hty=None):
@@ -1097,7 +1147,11 @@ class WP:
             parts = []
             for c in n.invariants:
                 with self.under(*parts):
-                    parts.append(self.T.t(c, e, t))
+                    if self.entry is None:
+                        parts.append(self.T.t(c, e, t))
+                    else:
+                        with self.T.at_entry(self.entry, self.entry_ty):
+                            parts.append(self.T.t(c, e, t))
             return z3.And(*parts)
         self.obligation(inv_at(env, env_ty), "loop invariant on entry",
                         n.line, f"in {self.fn.name}")
@@ -1105,7 +1159,7 @@ class WP:
         # writes are havoced first, or this would only prove preservation
         # for the values the loop was entered with.
         if henv is None:
-            henv, hty = havoc(self, modifies(n.body), env, env_ty)
+            henv, hty = havoc(self, modifies(n.body, self), env, env_ty)
         hinv = inv_at(henv, hty)
         cond = self.T.t(n.cond, henv, hty)
         with self.under(hinv, cond):
@@ -1165,8 +1219,14 @@ def base_path(n):
     return n.id, list(reversed(parts))
 
 
-def modifies(body):
-    """The names a statement writes, directly or through a field."""
+def modifies(body, wp=None):
+    """The names a statement writes — by assignment, or by handing them
+       to something that writes them.
+
+    A `&mut` argument is written by the callee. While a call did not
+    change the caller's view of one, leaving it out of this set was
+    invisible; it was still wrong, and it let a loop invariant assume a
+    value was unchanged across an iteration that changed it."""
     from hewrun import walk
     out = set()
     for n in walk(body):
@@ -1177,15 +1237,38 @@ def modifies(body):
                 root, _ = base_path(n.target)
                 if root:
                     out.add(root)
+        elif isinstance(n, Call) and wp is not None \
+                and isinstance(n.fn, Name):
+            callee = wp.c.fns.get(n.fn.id)
+            if callee is None:
+                continue
+            ps, _ = wp.tc.fn_sig.get(n.fn.id, (None, None))
+            if ps is None:
+                continue
+            for t, arg in zip(ps, n.args):
+                if isinstance(t, T.Ref) and t.mut and isinstance(arg, Name):
+                    out.add(arg.id)
     return out
 
 
 def havoc(wp, names, env, env_ty):
-    """Fresh constants for everything a loop writes."""
+    """Fresh constants for everything a loop writes.
+
+    A fresh constant still has a type, and a refined type's `where`
+    holds of every value of it — so the refinement is re-assumed here.
+    Without that, havocing a variable threw away what its type
+    guarantees, and the loop had to re-prove from nothing what the type
+    had already established."""
     env, env_ty = dict(env), dict(env_ty)
     for nm in sorted(names):
         if nm in env_ty and env_ty[nm] is not None:
-            env[nm] = wp.T.e.fresh(nm, wp.T.e.sort(env_ty[nm]))
+            try:
+                fresh = wp.T.e.fresh(nm, wp.T.e.sort(env_ty[nm]))
+            except Unmodelled:
+                continue
+            env[nm] = fresh
+            for h in wp.refinement(fresh, env_ty[nm]):
+                wp.T.e.axioms.append(h)
     return env, env_ty
 
 
@@ -1297,7 +1380,20 @@ def verify(checker, only=None):
                 e2, t2 = dict(env), dict(env_ty)
                 if res is not None:
                     e2["result"], t2["result"] = res, ret
-                g = terms.t(en, e2, t2)
+                # `old` names the entry state, and for a triviality
+                # check that state must be INDEPENDENT of the exit
+                # state — otherwise `s.x == old(s.x)` reads as `x == x`
+                # and every frame condition looks vacuous.
+                oenv = {k: enc.fresh(f"{k}!entry", v.sort())
+                        for k, v in env.items()}
+                with terms.at_entry(oenv, env_ty):
+                    g = terms.t(en, e2, t2)
+                # Building the term records well-definedness obligations
+                # — overflow and the like. They belong to the real
+                # obligation below, where the precondition is available
+                # to discharge them, not to this triviality check, which
+                # runs with no hypotheses at all and would refute them.
+                terms.side = []
             except Unmodelled as u:
                 out.append(Obligation("postcondition non-trivial", name,
                                       fn.line, str(u),
@@ -1338,14 +1434,24 @@ def verify(checker, only=None):
         # ── the body against its contract
         if fn.body is None or fn.is_fact:
             continue
+        entry, entry_ty = dict(env), dict(env_ty)
         wp = WP(terms, fn)
+        wp.entry, wp.entry_ty = entry, entry_ty
         try:
-            def post(v, fn=fn, env=env, env_ty=env_ty):
+
+            def post(v, penv=None, pty=None):
+                # The POST state, not the entry state. A postcondition
+                # about a `&mut` parameter is a statement about what the
+                # body left behind, and evaluating it in the entry
+                # environment made every such claim either trivial or
+                # false.
                 if not fn.ensures or v is None:
                     return z3.BoolVal(True)
-                e2, t2 = dict(env), dict(env_ty)
+                e2 = dict(penv if penv is not None else entry)
+                t2 = dict(pty if pty is not None else entry_ty)
                 e2["result"], t2["result"] = v, ret
-                return z3.And(*[terms.t(e, e2, t2) for e in fn.ensures])
+                with terms.at_entry(entry, entry_ty):
+                    return z3.And(*[terms.t(e, e2, t2) for e in fn.ensures])
             pre = wp.wp(fn.body, post, env, env_ty)
         except Unmodelled as u:
             out.append(Obligation("body satisfies its contract", name,

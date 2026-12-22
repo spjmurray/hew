@@ -1361,7 +1361,7 @@ does not fall was a *refusal* rather than a *refutation*, which is
 weaker and hid everything else in the body. `loop.hew`'s deliberate
 `broken` is now correctly refuted with a witness.
 
-**Result.** 385 proved, 3 refuted, 8 unknown, 0 unmodelled.
+**Result.** 373 proved, 3 refuted, 9 unknown, 0 unmodelled.
 
 That first read as 284 proved and 29 refuted, and that figure was
 wrong — inflated by a soundness bug in the `the` encoding, described in
@@ -1549,6 +1549,52 @@ The three remaining:
   cannot promise what it changed, so no loop driven by one can be shown
   to terminate. Not fixable without a language feature.
 - `loop` ×1 — `broken`, whose measure is supposed not to fall.
+
+### §12i. `old`, and four things it uncovered
+
+A `&mut` function could not say what it changed, so none could promise
+progress, so no loop driven by one could be shown to terminate (the old
+open question 11). `old(e)` names what `e` was on entry. Adding it was
+small; what it exposed was not.
+
+**The postcondition was evaluated in the entry state.** Every `ensures`
+was read in the environment the function started in, so any claim about
+what a `&mut` parameter ended up as was either trivial or false. It now
+reads the exit state, with `old` for the entry.
+
+**A call did not change the caller's view of a `&mut` argument.** The
+caller went on reasoning about the value it passed in, so a callee
+could promise anything about what it changed and the caller would never
+see it. A call now havocs each `&mut` argument and assumes the callee's
+contract about the new value.
+
+**`modifies` ignored `&mut` arguments.** It looked only for
+assignments, so a loop invariant could assume a variable unchanged
+across an iteration that changed it — unsound, and invisible while
+calls did not update the caller.
+
+**Havoc discarded what a type guarantees.** A fresh constant still has a
+type, and a refined type's `where` holds of every value of it. Loops
+were re-proving from nothing what the type had already established.
+
+Each was a silent hole, and each only became visible because the one
+before it was fixed.
+
+**Where `old` is legal.** In an `ensures` and in a loop invariant, and
+not in a `fact` — a fact is pure, so entry and exit are the same state
+and `old` would be the identity dressed up as a claim. The invariant
+case has a runtime cost the postcondition case does not: a `fn`'s
+`ensures` is verified and never run, but an invariant is evaluated on
+every iteration, so the entry snapshot has to be live for the whole
+body. The snapshot is deep, because a `&mut` record is mutated in place
+and holding the same object would make `old(x) == x` true by
+construction — and it is only taken when a contract actually names the
+entry state.
+
+Allowing `old` in invariants before the interpreter could evaluate it
+made the SAT solver return wrong answers rather than complain, which
+the brute-force agreement tests caught. A specification construct the
+runtime cannot evaluate is not a feature, it is a trap.
 
 ## 13. Evidence
 
@@ -1945,13 +1991,13 @@ In order of how much damage a wrong answer does. All five findings from the
 adversarial review are closed; what follows is the project, not a defect list.
 
 1. ~~**A third of the obligations are not proved.**~~ **CLOSED: no
-   obligation in the corpus is UNMODELLED.** 385 proved, 3 refuted,
-   8 unknown, 0 unmodelled, from 50/79 with 27 unmodelled. See §12c.
+   obligation in the corpus is UNMODELLED.** 373 proved, 3 refuted,
+   9 unknown, 0 unmodelled, from 50/79 with 27 unmodelled. See §12c.
    Only `count` still needs cardinality, and nothing in the corpus uses
    it. `match` and `try` remain unmodelled in principle but no corpus
    obligation reaches them.
 
-   What replaces it is **cost**, now largely paid: see §12e. 8
+   What replaces it is **cost**, now largely paid: see §12e. 9
    obligations still exceed the resource limit.
 2. ~~**hew's arithmetic semantics is undefined.**~~ **DECIDED: checked,
    with the solver discharging the check wherever it can prove no
@@ -2036,12 +2082,18 @@ checker.
     bounds were always owed and never stated — and because fixing
     `cidr.hew` properly needs §16.9 decided first.
 
-11. **A `&mut` function cannot promise what it changed.** No `old`, no
-    entry snapshot, nothing in the grammar, and not one `ensures` on a
-    `&mut` function anywhere in the corpus. So no function that mutates
-    can promise it made progress, and no loop driven by one can be
-    shown to terminate — every `decreases` on such a loop is unprovable
-    in principle, not merely unproved. For a language whose termination
-    story is a signature obligation (§12) this is the largest hole now
-    open. See §12g. It is the last thing standing between `dpll` and a
-    clean proof.
+11. ~~**A `&mut` function cannot promise what it changed.**~~
+    **CLOSED: `old` exists.** See §12i. What remains in `dpll` is two
+    loop measures, below.
+
+12. **Two loop measures do not fall on their last iteration.**
+    `propagate` loops while `step` reports progress and measures by how
+    much trail is left; `solve` does the same with the decision budget.
+    On the iteration that sets the flag false, nothing else changes, so
+    the measure does not fall — the measure is wrong, not merely
+    unproved. Putting the flag into it (`… + (if progress { 1 } else
+    { 0 })`) is correct and needs a bound so the `+ 1` cannot overflow;
+    the obvious bound on `Solver.limit` changed what the example does
+    at run time and the brute-force agreement tests caught it. Left
+    standing rather than forced.
+

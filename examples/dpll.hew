@@ -107,12 +107,25 @@ fact clause_status(s: Solver, c: list<Lit>) -> Status
 }
 
 fn propagate(s: &mut Solver) -> bool
+    // A frame condition. `solve` calls propagate then decide, and
+    // decide needs decisions < limit — which propagate never touches
+    // and never said it never touched. While a call did not change the
+    // caller's view of a `&mut` argument this was invisible; now that
+    // it does, what is NOT changed has to be stated too.
+    ensures s.decisions == old(s.decisions),
+            s.limit == old(s.limit),
+            s.nvars == old(s.nvars)
     uses  { clock.deadline }
     fails { Conflict when any c in s.clauses :: clause_status(s, c) == Conflict }
 {
     let progress = true;
     while progress
-        invariant len(s.trail) <= s.nvars * 2
+        invariant len(s.trail) <= s.nvars * 2,
+                  // Carries propagate's frame condition through the
+                  // loop, which havocs `s` because step writes it.
+                  s.decisions == old(s.decisions),
+                  s.limit == old(s.limit),
+                  s.nvars == old(s.nvars)
         decreases s.nvars * 2 - len(s.trail)
     {
         progress = step(s);
@@ -121,6 +134,10 @@ fn propagate(s: &mut Solver) -> bool
 }
 
 fn step(s: &mut Solver) -> bool
+    // propagate promises these; step is what has to deliver them.
+    ensures s.decisions == old(s.decisions),
+            s.limit == old(s.limit),
+            s.nvars == old(s.nvars)
     uses  { clock.deadline }
     fails { Conflict when any c in s.clauses :: clause_status(s, c) == Conflict }
 {
@@ -135,6 +152,9 @@ fn step(s: &mut Solver) -> bool
 // Writing a field re-runs the record's `where`, and Solver's is
 // quantified — so this is interruptible, and the row says so.
 fn assign_lit(s: &mut Solver, code: u32) -> bool
+    ensures s.decisions == old(s.decisions),
+            s.limit == old(s.limit),
+            s.nvars == old(s.nvars)
     uses { clock.deadline }
 {
     s.trail = append(s.trail, code);

@@ -48,6 +48,10 @@ fn checkpoint(r: Run) -> bool
 
 fn step(r: &mut Run) -> u32
     requires r.iteration < 4294967294
+    // simulate's loop havocs `r`, because step writes it. What keeps
+    // the invariant is knowing exactly what step did to it.
+    ensures  r.iteration == old(r.iteration) + 1,
+             r.id == old(r.id)
 {
     r.iteration = r.iteration + 1;
     r.iteration

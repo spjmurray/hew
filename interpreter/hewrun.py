@@ -703,6 +703,21 @@ class Checker:
             return
         if name in self.types or name in self.variant_owner or name == "__list":
             return
+        if name == "old":
+            owner = self.fns.get(getattr(r, "owner", None))
+            if getattr(r, "kind", None) not in OLD_OK:
+                self.err(ln, f"{w} uses `old`, which names the value an "
+                             f"expression had on entry. Only an `ensures` "
+                             f"has an entry to refer to")
+            elif owner is not None and owner.is_fact:
+                # A fact is pure and total: nothing it sees can differ
+                # between entry and exit, so `old` would be the identity
+                # dressed up as a claim. It is also the one `ensures`
+                # that runs at run time, and there is no entry state
+                # kept to evaluate it against.
+                self.err(ln, f"{w} uses `old` in a fact. A fact is pure, "
+                             f"so entry and exit are the same state")
+            return
         spec = SPEC_BUILTINS.get(name)
         if spec is None:
             self.err(ln, f"{w} calls {name}, which is neither a fact nor one "
@@ -826,7 +841,22 @@ SPEC_BUILTINS = {
     "len": 1, "abs": 1, "popcount": 1, "empty": 1,
     "min": 2, "max": 2, "shl": 2, "shr": 2, "append": 2, "pair": 2,
     "triple": 3,
+    # `old(e)` is e's value on entry. Total, because entry has already
+    # happened. Legal only in an `ensures` — see the check below; there
+    # is no entry state for a precondition, an invariant or a type's
+    # `where` to refer to.
+    "old": 1,
 }
+
+# Where an entry state exists for `old` to name.
+#
+# A loop invariant has one too: the enclosing function's entry. It needs
+# it, because a function whose postcondition says what it did NOT change
+# has no other way to carry that through its own loops. Unlike a `fn`'s
+# `ensures`, an invariant is evaluated at RUN TIME, so the entry
+# snapshot has to be live for the whole body and not just the
+# postcondition — see `_body`.
+OLD_OK = ("ensures", "invariant")
 
 
 # There are no implied variants. An earlier draft unioned `Expired` into
@@ -1034,6 +1064,7 @@ class Interp:
         self.max_edepth = max(32, _s.getrecursionlimit() // 10)
         self.group_of = Checker(decls, file).sccs()
         self.checks = {"refinement": 0, "requires": 0, "ensures": 0, "when": 0}
+        self.old_entry = None       # entry snapshot, while in a postcondition
         self.variant_owner = {}
         for t in self.types.values():
             for vn, _ in t.variants:
@@ -1177,6 +1208,22 @@ class Interp:
             self.frames.pop()
 
     def _body(self, fn, name, args, env, owned, line=0):
+        # Only snapshot when the contract actually names the entry
+        # state — copying a record on every call otherwise would be a
+        # cost paid by programs that never ask for it.
+        entry = None
+        if any(uses_old(e) for e in fn.ensures) \
+                or any(uses_old(i) for w in walk(fn.body)
+                       if isinstance(w, While) for i in w.invariants):
+            entry = {p.name: snapshot(a) for p, a in zip(fn.params, args)}
+        prev_entry = self.old_entry
+        self.old_entry = entry
+        try:
+            return self._body_inner(fn, name, args, env, owned, line, entry)
+        finally:
+            self.old_entry = prev_entry
+
+    def _body_inner(self, fn, name, args, env, owned, line, entry):
         for p, a in zip(fn.params, args):
             borrowed = p.ty.name.startswith("&")
             if isinstance(a, Record) and a.moved:
@@ -1293,10 +1340,19 @@ class Interp:
         post["result"] = result
         for e in fn.ensures:
             self.checks["ensures"] += 1
-            if not truthy(self.spec(lambda: self.eval(e, post))):
+            if not truthy(self.spec(lambda: self.eval_post(e, post, entry))):
                 raise HewError(f"{self.file}:{fn.line}: postcondition failed in "
                                f"{name}: {show(e)}")
         return result
+
+    def eval_post(self, e, post, entry):
+        """A postcondition, where `old(x)` names what was handed in."""
+        prev = self.old_entry
+        self.old_entry = entry
+        try:
+            return self.eval(e, post)
+        finally:
+            self.old_entry = prev
 
     # ── expressions
     def eval(self, n, env):
@@ -1542,6 +1598,14 @@ class Interp:
             name = n.fn.id
             if name == "__list":
                 return [self.eval(a, env) for a in n.args]
+            if name == "old":
+                # The entry state, which only a postcondition has.
+                if self.old_entry is None:
+                    raise HewError(f"{self.file}:{n.line}: `old` outside a "
+                                   f"postcondition")
+                e2 = dict(env)
+                e2.update(self.old_entry)
+                return self.eval(n.args[0], e2)
             args = [self.eval(a, env) for a in n.args]
             if name in BUILTINS:
                 return BUILTINS[name](*args)
@@ -1669,6 +1733,34 @@ class Interp:
             "<=": lambda: a <= b, ">=": lambda: a >= b,
             "&": lambda: a & b, "|": lambda: a | b, "^": lambda: a ^ b,
         }[op]())
+
+
+def uses_old(e):
+    """Does this expression name the entry state?"""
+    return any(isinstance(n, Call) and isinstance(n.fn, Name)
+               and n.fn.id == "old" for n in walk(e))
+
+
+def snapshot(v, depth=0):
+    """What a value looked like on entry.
+
+    `old(e)` is only meaningful because a `&mut` record is mutated in
+    place; holding the same object would make `old(x) == x` true by
+    construction. Records are copied, and so are the lists and sets
+    that hold them. Bounded, because a cyclic value is a bug elsewhere
+    and not a reason to hang."""
+    if depth > 16:
+        return v
+    if isinstance(v, Record):
+        return Record(v.ty, {k: snapshot(x, depth + 1)
+                             for k, x in v.fields.items()}, v.moved)
+    if isinstance(v, list):
+        return [snapshot(x, depth + 1) for x in v]
+    if isinstance(v, (set, frozenset)):
+        return {snapshot(x, depth + 1) for x in v}
+    if isinstance(v, dict):
+        return {k: snapshot(x, depth + 1) for k, x in v.items()}
+    return v
 
 
 def truthy(v):
