@@ -224,10 +224,24 @@ def unalias(t, types, depth=0):
         d = types.get(t.name)
         if d is None or d.kind != "alias" or d.base is None or d.where:
             return t
-        nxt = d.base.name
-        t = Prim(nxt) if nxt in PRIMS else Named(nxt)
+        t = _alias_base(d)
         depth += 1
     return t
+
+
+def _alias_base(d):
+    """What an alias stands for, type arguments included.
+
+    `type Trail = list<Step>` used to resolve to a bare `list`: the
+    arguments were dropped, so every quantifier over a Trail was refused
+    with "quantifies over a list or set, not list" — the args were gone
+    and the message could not say so."""
+    nxt = d.base.name
+    if d.base.args:
+        return App(nxt, tuple(
+            Prim(a.name) if a.name in PRIMS else Named(a.name)
+            for a in d.base.args))
+    return Prim(nxt) if nxt in PRIMS else Named(nxt)
 
 
 def underlying(t, types, depth=0):
@@ -239,8 +253,7 @@ def underlying(t, types, depth=0):
         d = types.get(t.name)
         if d is None or d.kind != "alias" or d.base is None:
             return t
-        nxt = d.base.name
-        t = Prim(nxt) if nxt in PRIMS else Named(nxt)
+        t = _alias_base(d)
         depth += 1
     return t
 
@@ -305,8 +318,14 @@ def instantiate(sig, args, types):
                     assignable(binding[p.name], a, types)
             binding[p.name] = strip(a)
             return True
-        if isinstance(p, App) and isinstance(strip(a), App):
-            sa = strip(a)
+        if isinstance(p, App):
+            # Match against the REPRESENTATION. A refined `Trail` is a
+            # `list<Step>` for the purpose of being read, so `append`
+            # takes one; what it may not do is hand one back, which
+            # assignability enforces separately.
+            sa = underlying(strip(a), types)
+            if not isinstance(sa, App):
+                return False
             if p.name != sa.name or len(p.args) != len(sa.args):
                 return False
             return all(bind(x, y) for x, y in zip(p.args, sa.args))

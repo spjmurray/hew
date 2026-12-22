@@ -4,21 +4,31 @@ type Lit = { v: u32, neg: bool }
 
 type Step = { var: u32, value: bool, level: u32, reason: i32 }
 
+// A trail is not any list of steps: a variable is assigned at most once.
+// CDCL maintains this — you only ever assign an unassigned variable —
+// and nothing said so, which is why `the st in t :: st.var == v` could
+// not be shown to name ONE thing. Stated here, once, where it is true.
+type Trail = list<Step>
+    where all st in this :: one o in this :: o.var == st.var
+
 type Solver = {
     nvars:     u32,
     clauses:   list<list<Lit>>,
-    trail:     list<Step>,
+    trail:     Trail,
     level:     u32,
     conflicts: u32,
     limit:     u32,
 }
-    where conflicts <= limit
+    where conflicts <= limit,
+          // You cannot decide more levels than there are variables.
+          // Also what makes `level + 1` total.
+          level <= nvars
 
 // `assigned` was called here and declared nowhere: an undefined name the
 // checker never saw, because nothing ranged over specification position.
 // Written out, it needs `the` — the elimination form for `one`. `one`
 // asserts a unique witness exists; `the` names it.
-fact assigned(t: list<Step>, v: u32) -> i32
+fact assigned(t: Trail, v: u32) -> i32
 {
     if any st in t :: st.var == v {
         if (the st in t :: st.var == v).value { 1 } else { 0 }
@@ -52,12 +62,17 @@ fn push_step(s: &mut Solver, l: Lit, reason: i32) -> bool
     requires lit_value(s, l) == 2
     uses     { clock.deadline }
 {
-    s.trail = append(s.trail, Step { var: l.v, value: !l.neg,
-                                     level: s.level, reason: reason });
+    // `append` hands back a plain list; becoming a Trail is a claim
+    // that uniqueness still holds, so it is written and checked. The
+    // precondition is what discharges it: the literal is unassigned, so
+    // no step on the trail already names this variable.
+    s.trail = Trail(append(s.trail, Step { var: l.v, value: !l.neg,
+                                           level: s.level, reason: reason }));
     true
 }
 
 fn bump_level(s: &mut Solver) -> bool
+    requires s.level < s.nvars
 {
     s.level = s.level + 1;
     true

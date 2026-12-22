@@ -230,9 +230,19 @@ class Terms:
         if isinstance(n, Bin):
             return self.bin(n, env, env_ty, depth)
         if isinstance(n, If):
-            return z3.If(self.t(n.cond, env, env_ty, depth),
-                         self.t(n.then, env, env_ty, depth),
-                         self.t(n.els, env, env_ty, depth))
+            # Both arms are built, but only one is reached. Anything an
+            # arm records — an overflow obligation, the existence of
+            # what `the` names — holds only under the condition that
+            # selects it. Recording it unconditionally made a guarded
+            # `the` assert that a match exists even on the branch taken
+            # because none does, which is a contradiction, and a
+            # contradiction proves everything.
+            c = self.t(n.cond, env, env_ty, depth)
+            with WPAssume(self, [c]):
+                a = self.t(n.then, env, env_ty, depth)
+            with WPAssume(self, [z3.Not(c)]):
+                b = self.t(n.els, env, env_ty, depth)
+            return z3.If(c, a, b)
         if isinstance(n, Block):
             # a pure block: lets, then a value
             env = dict(env)
@@ -456,6 +466,15 @@ class Terms:
             self.e.axioms.append(
                 z3.Implies(z3.ULT(ln(xs), 0xFFFFFFFF),
                            ln(out) == ln(xs) + 1))
+            # Membership, which is what a uniqueness invariant needs:
+            # appending adds exactly the element appended and changes
+            # nothing else. Without it, no property of a list that is
+            # built by appending can ever be re-established.
+            mem = self.e.uf(f"member!list<{x.sort()}>",
+                            [x.sort(), xs.sort()], z3.BoolSort())
+            y = self.e.fresh("y!app", x.sort())
+            self.e.axioms.append(
+                z3.ForAll([y], mem(y, out) == z3.Or(mem(y, xs), y == x)))
             return out
         if name == "empty":
             s = self.e.uf(f"len!{args[0].sort()}", [args[0].sort()],
@@ -585,7 +604,9 @@ class Terms:
             "`the` names one thing", n.line,
             "at most one member satisfies the predicate",
             tuple(self.assume)))
-        self.e.axioms.append(z3.And(mem(w, src), at_w))
+        known = z3.And(mem(w, src), at_w)
+        self.e.axioms.append(z3.Implies(z3.And(*self.assume), known)
+                             if self.assume else known)
         return w
 
 
