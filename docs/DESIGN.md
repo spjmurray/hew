@@ -1361,7 +1361,8 @@ does not fall was a *refusal* rather than a *refutation*, which is
 weaker and hid everything else in the body. `loop.hew`'s deliberate
 `broken` is now correctly refuted with a witness.
 
-**Result.** 373 proved, 3 refuted, 9 unknown, 0 unmodelled.
+**Result.** 394 proved, 1 refuted, 10 unknown, 0 unmodelled — and
+the one refutation is the example that is supposed to fail.
 
 That first read as 284 proved and 29 refuted, and that figure was
 wrong — inflated by a soundness bug in the `the` encoding, described in
@@ -1595,6 +1596,39 @@ Allowing `old` in invariants before the interpreter could evaluate it
 made the SAT solver return wrong answers rather than complain, which
 the brute-force agreement tests caught. A specification construct the
 runtime cannot evaluate is not a feature, it is a trap.
+
+### §12j. The corpus proves, and the last bug was mine
+
+**394 proved, 1 refuted, 10 unknown, 0 unmodelled.** The one refutation
+is `loop.hew`'s `broken`, whose measure is supposed not to fall; the
+suite now names it as expected rather than tolerating failures in
+general.
+
+The two loop measures that held out were not wrong. Writing them to
+include the loop flag was correct — on an iteration that makes progress
+the trail grows, on the last one it does not and the flag is the only
+thing that falls. They stayed refuted because of three faults in the
+generator, each uncovered by the one before:
+
+**A call's post-value lost its type.** A `&mut` argument comes back as a
+fresh constant, and nothing assumed the type's `where` of it. So the
+caller knew nothing about what it got back, and a measure like
+`nvars * 2 - len(trail)` could underflow in the model — which is exactly
+how a loop that plainly terminates came out refuted.
+
+**An assignment dropped the environment its own call had updated.** The
+call rewrote `s`; the assignment then stored its result into the
+environment from *before* the call.
+
+**And the last statement of a block dropped it entirely.** The pure
+branch threaded the updated environment; the impure branch returned
+`post(None)`. For a loop body whose final statement is an assignment —
+which is every loop in the corpus — the whole effect of that statement
+was invisible to everything after it.
+
+Isolating this took a twenty-line reproduction. Three hours of reading
+a two-hundred-line SAT solver had produced guesses; the minimal case
+produced the answer in one run. That is the lesson worth keeping.
 
 ## 13. Evidence
 
@@ -1991,13 +2025,13 @@ In order of how much damage a wrong answer does. All five findings from the
 adversarial review are closed; what follows is the project, not a defect list.
 
 1. ~~**A third of the obligations are not proved.**~~ **CLOSED: no
-   obligation in the corpus is UNMODELLED.** 373 proved, 3 refuted,
-   9 unknown, 0 unmodelled, from 50/79 with 27 unmodelled. See §12c.
+   obligation in the corpus is UNMODELLED.** 394 proved, 1 refuted,
+   10 unknown, 0 unmodelled, from 50/79 with 27 unmodelled. See §12c.
    Only `count` still needs cardinality, and nothing in the corpus uses
    it. `match` and `try` remain unmodelled in principle but no corpus
    obligation reaches them.
 
-   What replaces it is **cost**, now largely paid: see §12e. 9
+   What replaces it is **cost**, now largely paid: see §12e. 10
    obligations still exceed the resource limit.
 2. ~~**hew's arithmetic semantics is undefined.**~~ **DECIDED: checked,
    with the solver discharging the check wherever it can prove no
@@ -2086,14 +2120,7 @@ checker.
     **CLOSED: `old` exists.** See §12i. What remains in `dpll` is two
     loop measures, below.
 
-12. **Two loop measures do not fall on their last iteration.**
-    `propagate` loops while `step` reports progress and measures by how
-    much trail is left; `solve` does the same with the decision budget.
-    On the iteration that sets the flag false, nothing else changes, so
-    the measure does not fall — the measure is wrong, not merely
-    unproved. Putting the flag into it (`… + (if progress { 1 } else
-    { 0 })`) is correct and needs a bound so the `+ 1` cannot overflow;
-    the obvious bound on `Solver.limit` changed what the example does
-    at run time and the brute-force agreement tests caught it. Left
-    standing rather than forced.
+12. ~~**Two loop measures do not fall on their last iteration.**~~
+    **CLOSED.** The measures were right; the generator was wrong. See
+    §12j.
 

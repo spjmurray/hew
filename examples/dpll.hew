@@ -126,7 +126,12 @@ fn propagate(s: &mut Solver) -> bool
                   s.decisions == old(s.decisions),
                   s.limit == old(s.limit),
                   s.nvars == old(s.nvars)
-        decreases s.nvars * 2 - len(s.trail)
+        // On an iteration that makes progress the trail grows; on the
+        // last one it does not, and the flag is the only thing that
+        // falls. A measure that ignores it is wrong, not merely
+        // unproved. The `+ 1` fits: nvars is bounded above, so
+        // `nvars * 2 - len + 1` is at most u32's largest value.
+        decreases (if progress { s.nvars * 2 - len(s.trail) + 1 } else { 0 })
     {
         progress = step(s);
     };
@@ -134,8 +139,11 @@ fn propagate(s: &mut Solver) -> bool
 }
 
 fn step(s: &mut Solver) -> bool
-    // propagate promises these; step is what has to deliver them.
-    ensures s.decisions == old(s.decisions),
+    // What propagate measures its loop by, and the frame conditions
+    // propagate promises and step has to deliver.
+    ensures result ==> len(s.trail) > old(len(s.trail)),
+            len(s.trail) >= old(len(s.trail)),
+            s.decisions == old(s.decisions),
             s.limit == old(s.limit),
             s.nvars == old(s.nvars)
     uses  { clock.deadline }
@@ -152,7 +160,9 @@ fn step(s: &mut Solver) -> bool
 // Writing a field re-runs the record's `where`, and Solver's is
 // quantified — so this is interruptible, and the row says so.
 fn assign_lit(s: &mut Solver, code: u32) -> bool
-    ensures s.decisions == old(s.decisions),
+    ensures result ==> len(s.trail) > old(len(s.trail)),
+            len(s.trail) >= old(len(s.trail)),
+            s.decisions == old(s.decisions),
             s.limit == old(s.limit),
             s.nvars == old(s.nvars)
     uses { clock.deadline }
@@ -163,6 +173,10 @@ fn assign_lit(s: &mut Solver, code: u32) -> bool
 
 fn decide(s: &mut Solver) -> bool
     requires s.decisions < s.limit
+    ensures  result ==> s.decisions > old(s.decisions),
+             s.decisions <= s.limit,
+             s.limit == old(s.limit),
+             s.nvars == old(s.nvars)
     uses     { clock.deadline }
 {
     let v = first_unassigned(s);
@@ -184,7 +198,10 @@ fn solve(s: &mut Solver) -> bool
     let more = true;
     while more && s.decisions < s.limit
         invariant s.decisions <= s.limit
-        decreases s.limit - s.decisions
+        // The guard gives `decisions < limit`, so the measure is at
+        // least 1 on entry to the body and dropping to 0 is a strict
+        // fall. No `+ 1`, so nothing to overflow.
+        decreases (if more { s.limit - s.decisions } else { 0 })
     {
         propagate(s);
         more = decide(s);

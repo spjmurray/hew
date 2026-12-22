@@ -1342,8 +1342,17 @@ if HAVE_Z3:
             if o.result.kind == "REFUTED":
                 refuted.append((os.path.basename(_p), o.owner, o.kind))
 
-    case("every example that checks also has no REFUTED obligation",
-         not refuted, f"{refuted}")
+    # `loop.hew`'s `broken` is a deliberate rejection case: its measure
+    # does not fall and it must be refuted. Everything else must not be,
+    # so the expected set is named rather than merely tolerated — a
+    # whitelist that says "this one, for this reason" is a check; one
+    # that says "some failures are fine" is not.
+    EXPECTED_REFUTED = {("loop.hew", "broken", "loop measure falls")}
+    case("the deliberate rejection case is still refuted",
+         EXPECTED_REFUTED <= set(refuted), f"{sorted(refuted)}")
+    case("and nothing else in the corpus is",
+         not (set(refuted) - EXPECTED_REFUTED),
+         f"{sorted(set(refuted) - EXPECTED_REFUTED)}")
     case("and the corpus states enough to be worth proving",
          sum(tally.values()) >= 70, f"{sum(tally.values())} obligations")
     case("most obligations are proved",

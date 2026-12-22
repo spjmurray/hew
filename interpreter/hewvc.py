@@ -767,9 +767,16 @@ class WP:
                     return self.wp(Block(lets + [Assign(n.target, v2,
                                                         n.line)], n.line),
                                    post, env, env_ty)
-                v2, _, _ = self.value_of(n.value, env, env_ty)
-                env2, ty2 = self.do_assign_val(n, v2, env, env_ty)
-                return post(None)
+                # The call may have rewritten a `&mut` argument; that
+                # environment is the one the assignment lands in.
+                v2, env1, ty1 = self.value_of(n.value, env, env_ty)
+                env2, ty2 = self.do_assign_val(n, v2, env1, ty1)
+                # Thread the updated environment, as the pure branch
+                # below already did. Dropping it here meant that for the
+                # LAST statement of a block — a loop body's final
+                # assignment, say — the whole effect of the statement
+                # was invisible to what came after.
+                return self._k(post, None, env2, ty2)
             env2, ty2 = self.do_assign(n, env, env_ty)
             return post(None) if not callable(post) else \
                 self._post(post, None, env2, ty2)
@@ -834,8 +841,8 @@ class WP:
                     return self.wp_binding(
                         Block(lets + [Assign(head.target, v2, head.line)],
                               head.line), k, env, env_ty)
-                v2, _, _ = self.value_of(head.value, env, env_ty)
-                env2, ty2 = self.do_assign_val(head, v2, env, env_ty)
+                v2, env1, ty1 = self.value_of(head.value, env, env_ty)
+                env2, ty2 = self.do_assign_val(head, v2, env1, ty1)
                 return self._k(k, None, env2, ty2)
             env2, ty2 = self.do_assign(head, env, env_ty)
             return self._k(k, None, env2, ty2)
@@ -1099,6 +1106,14 @@ class WP:
                 except Unmodelled:
                     continue
                 nxt = self.T.e.fresh(f"{p.name}!post", srt)
+                # The value a call leaves behind still has its type, so
+                # the type's `where` holds of it. Without this the
+                # caller knew nothing about what came back — and a
+                # measure like `nvars * 2 - len(trail)` could underflow
+                # in the model, which is exactly how a loop that plainly
+                # terminates came out refuted.
+                for h in self.refinement(nxt, T.strip(t)):
+                    self.T.e.axioms.append(h)
                 post_sub[p.name] = nxt
                 if isinstance(argnode, Name) and argnode.id in env2:
                     env2[argnode.id] = nxt
@@ -1107,6 +1122,8 @@ class WP:
             if ret is not None:
                 out = self.T.e.fresh(f"{callee.name}!ret",
                                      self.T.e.sort(ret))
+                for h in self.refinement(out, ret):
+                    self.T.e.axioms.append(h)
                 post_sub["result"] = out
                 post_ty["result"] = ret
             # The callee's promise, read in its POST state, with `old`
