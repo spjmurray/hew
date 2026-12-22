@@ -1525,6 +1525,25 @@ class Interp:
         finally:
             self.deadline = outer
 
+    def path_records(self, node, env):
+        """Every record an assignment path passes through, innermost
+           first. A write to one of them can falsify the `where` of any
+           record that holds it."""
+        out, cur, seen = [], node, 0
+        while seen < 32:
+            seen += 1
+            if isinstance(cur, (FieldGet, Index)):
+                cur = cur.obj
+            else:
+                break
+            try:
+                v = self.eval(cur, env)
+            except HewError:
+                break
+            if isinstance(v, Record):
+                out.append(v)
+        return out
+
     def do_assign(self, n, env):
         val = self.eval(n.value, env)
         t = n.target
@@ -1542,7 +1561,14 @@ class Interp:
                 raise HewError(f"{self.file}:{n.line}: use of moved value "
                                f"({obj.ty})")
             obj.fields[t.name] = val
-            self.check_refinement(obj.ty, obj, n.line)
+            # Every record the write reaches through, not just the one
+            # written. `b.cells[0].v = 999` mutates a Cell in place, and
+            # checking only the Cell left the containing Box's `where`
+            # unchecked — statically and at run time. Writing through a
+            # list was the way in, which is precisely what deleting
+            # `set_at` was meant to prevent.
+            for rec in self.path_records(t, env):
+                self.check_refinement(rec.ty, rec, n.line)
             return val
         if isinstance(t, Index):
             raise HewError(f"{self.file}:{n.line}: cannot assign through "

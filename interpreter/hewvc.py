@@ -1202,7 +1202,15 @@ class WP:
             self.obligation(z3.Implies(z3.And(hinv, cond), after),
                             "loop measure falls", n.line,
                             f"in {self.fn.name}")
-        return z3.Implies(z3.And(hinv, z3.Not(cond)), post(None))
+        # Everything after the loop knows the invariant and that the
+        # guard is false — that is precisely what a loop leaves behind.
+        # Building the continuation outside this scope meant any
+        # obligation raised after a loop was discharged without either,
+        # so a construction that the invariant plainly justified came
+        # out refuted. Same fault as the three fixed earlier, in the one
+        # place that was not checked.
+        with self.under(hinv, z3.Not(cond)):
+            return z3.Implies(z3.And(hinv, z3.Not(cond)), post(None))
 
 
 @contextmanager
