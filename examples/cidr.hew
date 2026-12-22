@@ -39,7 +39,11 @@ fn allocate(pool: Cidr, taken: list<Cidr>, want: Prefix) -> Cidr
     // `want <= 32` used to be a precondition repeated at every
     // call inward. As a type it is discharged once, where the
     // caller constructs the Prefix.
-    requires want >= pool.prefix
+    requires want >= pool.prefix,
+             // A /0 allocation is the whole address space; `shl(1, 32)`
+             // is not a u32 and `size` would come out 0, breaking
+             // sweep's `size > 0`.
+             want >= 1
     ensures  covers(pool, result),
              result.prefix == want,
              all t in taken :: disjoint(result, t)
@@ -48,30 +52,60 @@ fn allocate(pool: Cidr, taken: list<Cidr>, want: Prefix) -> Cidr
     budget   20_000
 {
     let size = shl(1, 32 - want);
-    let end = pool.base + shl(1, 32 - pool.prefix);
-    sweep(pool, taken, want, pool.base, end, size)
+    // The LAST address, not one past it. `base + size` is 2^32 for a
+    // pool at the top of the space and simply is not a u32 — the
+    // solver's witness was a /1 at 2147483648. Bitwise, so it is total
+    // for every prefix including /0.
+    let last = pool.base | (netmask(pool.prefix) ^ 4294967295);
+    sweep(pool, taken, want, pool.base, last, size)
 }
 
 // The only recursive function in the corpus, and it used to carry an empty
 // row: nothing checked that it stopped, and nothing could interrupt it. A
 // recursive call is a back-edge exactly as a loop is, so it owes the same
 // two things — a measure, and what can interrupt it.
-fn sweep(pool: Cidr, taken: list<Cidr>, want: Prefix, at: u32, end: u32, size: u32) -> Cidr
-    requires  size > 0
+fn sweep(pool: Cidr, taken: list<Cidr>, want: Prefix, at: u32, last: u32, size: u32) -> Cidr
+    requires  size > 0,
+              // `size` was any positive u32. Nothing said it was the
+              // size of a `want`-sized block, so nothing could show
+              // that stepping by it preserves alignment.
+              size == shl(1, 32 - want),
+              want >= pool.prefix,
+              // Alignment is what makes `Cidr { base: at, ... }` legal
+              // at all. It was never stated, so the solver could build
+              // a misaligned block — an allocator handing out an
+              // address outside the block it claims to be in.
+              at & netmask(want) == at,
+              // And inside the pool, which is what `covers` promises.
+              at & netmask(pool.prefix) == pool.base,
+              // `last` was an unconstrained u32. The caller passes the
+              // pool's last address; sweep's contract never said so, so
+              // for sweep's own proof it could be anything — the
+              // witness was a /28 pool with last = 2^31, which lets the
+              // walk step clean out of the block it claims to be in.
+              last == pool.base | (netmask(pool.prefix) ^ 4294967295)
     ensures   covers(pool, result),
-              result.prefix == want
-    decreases max(end - at, 0)
+              result.prefix == want,
+              // allocate promises this and sweep is what delivers it.
+              all t in taken :: disjoint(result, t)
+    decreases max(last, at) - at
     uses      { clock.deadline }
     fails     { Exhausted when true }
 {
-    if at >= end {
+    if at > last {
         raise Exhausted
     } else {
         let c = Cidr { base: at, prefix: want };
         if all t in taken :: disjoint(c, t) {
             c
         } else {
-            sweep(pool, taken, want, at + size, end, size)
+            if size > last - at {
+                // The next block would leave the pool. Written as a
+                // comparison that cannot itself overflow.
+                raise Exhausted
+            } else {
+                sweep(pool, taken, want, at + size, last, size)
+            }
         }
     }
 }
