@@ -1038,9 +1038,15 @@ class WP:
                     ty = None
             if ty is None:
                 return None, env, env_ty
-            return (self.T.e.fresh(f"{self.op_name(e.fn)}!ret",
-                                   self.T.e.sort(ty)),
-                    env, env_ty)
+            out = self.T.e.fresh(f"{self.op_name(e.fn)}!ret",
+                                 self.T.e.sort(ty))
+            # What the declared return type promises holds of what comes
+            # back, exactly as it does for a parameter. Without this a
+            # refined effect return bought nothing: the bound was in the
+            # type and the value arrived knowing nothing about it.
+            for h in self.refinement(out, ty):
+                self.T.e.axioms.append(h)
+            return out, env, env_ty
         if isinstance(e, Call) and isinstance(e.fn, Name) \
                 and e.fn.id in self.c.fns \
                 and not self.c.fns[e.fn.id].is_fact:

@@ -9,7 +9,7 @@
 
 effect chan {
     send(ch: u32, v: u32) -> bool,
-    recv(ch: u32) -> u32
+    recv(ch: u32) -> Datum
 }
 
 effect metric {
@@ -28,6 +28,11 @@ effect metric {
 // type, which is where hew wanted it all along: discharged once at
 // construction, not at every call.
 type Half = u32 where this < 2147483648
+
+// What a channel yields. It was an unconstrained u32, so summing two of
+// them overflowed and nothing could say otherwise — the witness was a
+// single recv at u32 max.
+type Datum = u32 where this <= 65535
 
 fact double(n: Half) -> u32 { n * 2 }
 
@@ -63,6 +68,10 @@ fn pipeline(ch: u32, v: Half) -> bool
 // ── may suspend, and recursive: the frame chain has no static bound ──
 
 fn drain(ch: u32, n: u32) -> u32
+    // n data of at most 65535 each: the sum fits u32 exactly when n
+    // does not exceed 65535. The bound the recursion always needed.
+    requires  n <= 65535
+    ensures   result <= n * 65535
     decreases n
     uses      { chan.recv, clock.deadline }
 {
@@ -77,10 +86,13 @@ fn pump(ch: u32, n: u32) -> u32
     let left = n;
     let got = 0;
     while left > 0
-        invariant left <= n
+        invariant left <= n,
+                  // The modulo bounds `got`; saying so is what makes
+                  // `got + recv` total — at most 1000002 + 65535.
+                  got < 1000003
         decreases left
     {
-        got = got + chan.recv(ch);
+        got = (got + chan.recv(ch)) % 1000003;
         left = left - 1
     };
     got

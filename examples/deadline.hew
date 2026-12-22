@@ -45,6 +45,8 @@ fn grind(n: u32) -> u32
 // The speculative pattern: try for the good answer, fall back to the cheap
 // one. This is what an uncatchable deadline would otherwise cost you.
 fn speculate(n: u32) -> u32
+    // grind owes this; passing it straight through does too.
+    requires n < 4000000000
     uses { clock.deadline }
 {
     within 20 { grind(n) } else { 0 }
@@ -53,6 +55,8 @@ fn speculate(n: u32) -> u32
 // A `within` can be nested, and each level can only tighten. There is no
 // spelling that loosens one.
 fn nested(n: u32) -> u32
+    // grind owes this; passing it straight through does too.
+    requires n < 4000000000
     uses { clock.deadline }
 {
     within 50 {
@@ -66,6 +70,8 @@ fn nested(n: u32) -> u32
 // interrupted, and the row does not mention it — because an interruption is
 // not something this function raises.
 fn quiet_loop(n: u32) -> u32
+    // grind owes this; passing it straight through does too.
+    requires n < 4000000000
     uses  { clock.deadline }
     fails { }
 {

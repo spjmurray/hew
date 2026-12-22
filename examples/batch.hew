@@ -17,7 +17,14 @@ effect store {
     put(key: string, iteration: u32) -> bool
 }
 
+// The iteration count had no ceiling, so `iteration + 1` could leave
+// u32. The bound is headroom to increment and nothing more — an
+// earlier version capped it at a million, which proved fine and
+// quietly broke the example: `simulate` exists to be interrupted by a
+// deadline, and that needs a budget far larger than the cap allowed.
+// A rule that makes something unstateable is the wrong rule.
 linear type Run = { id: u32, iteration: u32 } discharged_by checkpoint
+    where iteration <= 4294967294
 
 // A discharge may loop, may perform effects and may fail. It runs under
 // the unwind's grace budget rather than the deadline that just expired,
@@ -40,6 +47,7 @@ fn checkpoint(r: Run) -> bool
 }
 
 fn step(r: &mut Run) -> u32
+    requires r.iteration < 4294967294
 {
     r.iteration = r.iteration + 1;
     r.iteration
@@ -49,12 +57,19 @@ fn step(r: &mut Run) -> u32
 // shape: iterate until a criterion holds OR the budget runs out, and the
 // budget is what makes the loop a loop rather than a hope.
 fn simulate(r: Run, budget: u32) -> bool
+    // The loop spends one iteration of the budget per step, so the
+    // budget has to fit in what is left of it. Written as a
+    // subtraction, which cannot overflow, rather than a sum that can.
+    requires budget <= 4294967294 - r.iteration
     uses  { store.put, clock.deadline }
     fails { Unwritable when true }
 {
     let left = budget;
     while left > 0
-        invariant left <= budget
+        invariant left <= budget,
+                  // What keeps step's precondition true every time
+                  // round: the remaining budget always fits.
+                  left <= 4294967294 - r.iteration
         decreases left
     {
         let n = step(r);

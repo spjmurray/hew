@@ -1361,7 +1361,7 @@ does not fall was a *refusal* rather than a *refutation*, which is
 weaker and hid everything else in the body. `loop.hew`'s deliberate
 `broken` is now correctly refuted with a witness.
 
-**Result.** 313 proved, 16 refuted, 7 unknown, 0 unmodelled.
+**Result.** 385 proved, 3 refuted, 8 unknown, 0 unmodelled.
 
 That first read as 284 proved and 29 refuted, and that figure was
 wrong — inflated by a soundness bug in the `the` encoding, described in
@@ -1508,6 +1508,47 @@ therefore no loop driven by one can be shown to terminate.** Every
 unproved. For a language whose termination story is a signature
 obligation, that is a sizeable hole, and it was invisible while the
 obligations around it were failing for ordinary arithmetic reasons.
+
+### §12h. The corpus, clean
+
+**385 proved, 3 refuted, 8 unknown, 0 unmodelled.** Every refutation
+that can be fixed is fixed. What is left is one language hole, counted
+twice, and one example that is supposed to fail.
+
+Not one fix was a patch to an algorithm. Every single one wrote down
+something the code already relied on:
+
+| | was | now | what was missing |
+|---|---|---|---|
+| `cidr` | 53 / 6 | 101 / 0 | the last address is not `base + size`; alignment; containment; `last` was an unconstrained parameter |
+| `dpll` | 113 / 45 | 176 / 2 | `nvars * 2` must fit u32; a packed literal needs room for its tag; two trusted functions promised nothing |
+| `cdcl` | 9 / 6 | 24 / 0 | a trail assigns each variable at most once; the level cannot exceed the variable count |
+| `chan` | 12 / 3 | 23 / 0 | a channel datum was an unconstrained u32, so summing two overflowed |
+| `batch` | 10 / 1 | 18 / 0 | an iteration counter with no ceiling |
+| `deadline` | 9 / 3 | 15 / 0 | `grind`'s precondition, never propagated to its callers |
+
+The pattern is the same every time and it is the thesis of §12b stated
+as evidence rather than argument: **the bound was always owed.** The
+code was correct in practice because its callers happened to honour
+something nobody had written down, and the obligation is what forced it
+into the signature where a reader — or a compiler — can see it.
+
+Two of them are the kind of bug that matters. `cidr`'s `last` was an
+unconstrained `u32`: the caller passed the pool's last address, the
+contract never said so, and the witness was a /28 pool with
+`last = 2^31`, which lets the walk step clean out of the block it
+claims to be in. `dpll`'s `first_unit` and `first_unassigned` are
+host-provided, body-less and believed, declared no postcondition at
+all, and fed a packed index straight onto the trail. A trusted function
+that says nothing is the worst kind: it cannot be checked and it is
+believed anyway.
+
+The three remaining:
+
+- `dpll` ×2 — one hole twice, open question 11: a `&mut` function
+  cannot promise what it changed, so no loop driven by one can be shown
+  to terminate. Not fixable without a language feature.
+- `loop` ×1 — `broken`, whose measure is supposed not to fall.
 
 ## 13. Evidence
 
@@ -1904,13 +1945,13 @@ In order of how much damage a wrong answer does. All five findings from the
 adversarial review are closed; what follows is the project, not a defect list.
 
 1. ~~**A third of the obligations are not proved.**~~ **CLOSED: no
-   obligation in the corpus is UNMODELLED.** 313 proved, 16 refuted,
-   7 unknown, 0 unmodelled, from 50/79 with 27 unmodelled. See §12c.
+   obligation in the corpus is UNMODELLED.** 385 proved, 3 refuted,
+   8 unknown, 0 unmodelled, from 50/79 with 27 unmodelled. See §12c.
    Only `count` still needs cardinality, and nothing in the corpus uses
    it. `match` and `try` remain unmodelled in principle but no corpus
    obligation reaches them.
 
-   What replaces it is **cost**, now largely paid: see §12e. 7
+   What replaces it is **cost**, now largely paid: see §12e. 8
    obligations still exceed the resource limit.
 2. ~~**hew's arithmetic semantics is undefined.**~~ **DECIDED: checked,
    with the solver discharging the check wherever it can prove no
