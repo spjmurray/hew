@@ -1,3 +1,5 @@
+<img src="docs/logo.svg" width="72" alt="">
+
 # hew
 
 A programming language designed for a machine to write and a human to trust.
@@ -22,6 +24,10 @@ specification, and what the compiler does is check that it has not
 drifted from it. The word is also blunt and short, which suits a
 language whose diagnostics are either "fine" or "broken" and never a
 warning.
+
+The mark is the same idea: a block cut through, the piece that came away
+displaced along the normal of the cut, nothing else moved. The gap is a
+kerf, not a fold.
 
 ## What the language is for
 

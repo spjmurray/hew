@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64"
+     role="img" aria-label="hew">
+  <title>hew</title>
+  <!-- A block cut clean through, the piece that came away displaced
+       along the normal of the cut and nothing else moved. Both senses of
+       the word at once: the cut, and the line it is held to.
+       Both pieces carry the same weight — an earlier version shaded the
+       smaller one and promptly read as a dog-eared page. The gap is a
+       kerf, not a fold: narrow, parallel, the width of the blade.
+       currentColor throughout, so it takes the colour it sits in. -->
+  <g fill="currentColor">
+    <path d="M8 16 a4 4 0 0 1 4-4 h8 L48 44 v6 a4 4 0 0 1-4 4 H12
+             a4 4 0 0 1-4-4 Z"/>
+    <path d="M26 10 h18 a4 4 0 0 1 4 4 v24 Z"/>
+  </g>
+</svg>
