@@ -1208,10 +1208,12 @@ def discharge(enc, hyps, goal):
         hit = SNAPSHOT.get(digest)
         if hit is not None:
             verdict, cost = hit[0], hit[1]
-            return Result(verdict, "from snapshot" if verdict == "PROVED"
-                          else "refuted previously; re-run with --no-cache "
-                               "for the counterexample",
-                          query, int(cost))
+            detail = {
+                "PROVED": "from snapshot",
+                "REFUTED": "from snapshot; --no-cache for the counterexample",
+                "UNKNOWN": "from snapshot; did not finish at this budget",
+            }[verdict]
+            return Result(verdict, detail, query, int(cost))
 
     r = s.check()
     try:

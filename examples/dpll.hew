@@ -2,6 +2,10 @@
 // bounded by a decision budget so `decreases` is real.
 
 type Lit = { v: u32, neg: bool }
+    // `code` packs a literal as `v * 2 + neg`, so the variable index has
+    // to leave room for the sign bit. The packing was always there; the
+    // bound it needs was not.
+    where v <= 2147483647
 
 type Status = | Sat | Unit(u32) | Conflict | Unresolved
 
@@ -20,11 +24,17 @@ fn drop_trail(t: Trail) -> bool { true }
 // no check could see, which is precisely what the threat model says must
 // not exist: the trusted set is the attack surface, so it belongs where a
 // reader can find it.
+// Neither promised anything at all, and both feed a packed literal
+// straight onto the trail — `v * 2` on an unconstrained u32. The trusted
+// set is the attack surface, so a trusted function that says nothing is
+// the worst kind: it cannot be checked and it is believed anyway.
 fn first_unit(s: Solver) -> u32
-    uses { clock.deadline }
+    ensures result == 4294967295 || result / 2 < s.nvars
+    uses    { clock.deadline }
 
 fn first_unassigned(s: Solver) -> u32
-    uses { clock.deadline }
+    ensures result == 4294967295 || result < s.nvars
+    uses    { clock.deadline }
 
 type Solver = {
     nvars:     u32,
@@ -34,6 +44,11 @@ type Solver = {
     limit:     u32,
 }
     where decisions <= limit,
+          // `nvars * 2` is the trail bound below, and it has to fit u32.
+          // One conjunct, stated before the one that needs it, and 37
+          // refutations go away — every site that touched a Solver owed
+          // this multiplication and nothing discharged it.
+          nvars <= 2147483647,
           // Established here, not asserted in a loop. `propagate` used to
           // state this as an invariant that nothing proved on entry — the
           // solver refuted it, and a caller really could pass a Solver

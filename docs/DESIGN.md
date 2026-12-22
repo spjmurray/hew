@@ -1361,7 +1361,7 @@ does not fall was a *refusal* rather than a *refutation*, which is
 weaker and hid everything else in the body. `loop.hew`'s deliberate
 `broken` is now correctly refuted with a witness.
 
-**Result.** 249 proved, 59 refuted, 26 unknown, 0 unmodelled.
+**Result.** 313 proved, 16 refuted, 7 unknown, 0 unmodelled.
 
 That first read as 284 proved and 29 refuted, and that figure was
 wrong — inflated by a soundness bug in the `the` encoding, described in
@@ -1461,6 +1461,53 @@ budget and every unknown is retried, which is when you would want it
 retried. It is still not a pass and is still counted against.
 
 Corpus, 14 files: **52 s cold, 15 s warm, identical verdicts.**
+
+### §12f. What 43 refutations actually were
+
+`dpll` carried 45 of the corpus's 59 refutations. Three edits closed 43
+of them, and not one was a patch to the code — each stated something the
+algorithm already maintained and nobody had written down.
+
+**One conjunct closed 37.** The Solver's `where` bounds the trail with
+`len(trail) <= nvars * 2`, and that multiplication overflows u32. Every
+site that touched a Solver owed it and nothing discharged it, so one
+unstated bound showed up as 37 refutations across five functions. Adding
+`nvars <= 2147483647` *before* the conjunct that needs it — order
+matters — closed all 37.
+
+**A packed literal needed room for its tag.** `code` packs a literal as
+`v * 2 + neg`, so the variable index has to leave the low bit free. The
+packing was always there; the bound was not. `where v <= 2147483647` on
+`Lit` closed three more.
+
+**Two trusted functions promised nothing.** `first_unit` and
+`first_unassigned` are host-provided — body-less, believed. Neither
+declared an `ensures`, and both feed a packed index straight onto the
+trail. A trusted function that says nothing is the worst kind: it cannot
+be checked and it is believed anyway. Giving them the bound they always
+honoured closed the rest.
+
+`dpll`: 113 proved / 45 refuted / 19 unknown, to 177 / 2 / 0.
+
+### §12g. A `&mut` function cannot promise what it changed
+
+The two refutations left in `dpll` are the same one twice, and they are
+a hole in the language rather than in the program.
+
+`propagate` loops while `step` reports progress, and measures the loop
+by how much of the trail is left to fill. For that measure to fall,
+`step` must promise that returning `true` means the trail grew. It
+cannot. There is no way to refer to the pre-state of a `&mut` parameter
+in a postcondition — no `old`, no entry snapshot, nothing in the
+grammar, and not one `ensures` on a `&mut` function anywhere in the
+corpus.
+
+So: **no function that mutates can promise it made progress, and
+therefore no loop driven by one can be shown to terminate.** Every
+`decreases` on such a loop is unprovable in principle, not merely
+unproved. For a language whose termination story is a signature
+obligation, that is a sizeable hole, and it was invisible while the
+obligations around it were failing for ordinary arithmetic reasons.
 
 ## 13. Evidence
 
@@ -1857,14 +1904,14 @@ In order of how much damage a wrong answer does. All five findings from the
 adversarial review are closed; what follows is the project, not a defect list.
 
 1. ~~**A third of the obligations are not proved.**~~ **CLOSED: no
-   obligation in the corpus is UNMODELLED.** 249 proved, 59 refuted,
-   26 unknown, 0 unmodelled, from 50/79 with 27 unmodelled. See §12c.
+   obligation in the corpus is UNMODELLED.** 313 proved, 16 refuted,
+   7 unknown, 0 unmodelled, from 50/79 with 27 unmodelled. See §12c.
    Only `count` still needs cardinality, and nothing in the corpus uses
    it. `match` and `try` remain unmodelled in principle but no corpus
    obligation reaches them.
 
-   What replaces it is **cost**, now largely paid: see §12e. 26
-   obligations still exceed the resource limit, nearly all in `dpll`.
+   What replaces it is **cost**, now largely paid: see §12e. 7
+   obligations still exceed the resource limit.
 2. ~~**hew's arithmetic semantics is undefined.**~~ **DECIDED: checked,
    with the solver discharging the check wherever it can prove no
    overflow.** See §12b. The profiling says the check is not the cost
@@ -1947,3 +1994,13 @@ checker.
     patched, because they are the evidence for §12b's claim that the
     bounds were always owed and never stated — and because fixing
     `cidr.hew` properly needs §16.9 decided first.
+
+11. **A `&mut` function cannot promise what it changed.** No `old`, no
+    entry snapshot, nothing in the grammar, and not one `ensures` on a
+    `&mut` function anywhere in the corpus. So no function that mutates
+    can promise it made progress, and no loop driven by one can be
+    shown to terminate — every `decreases` on such a loop is unprovable
+    in principle, not merely unproved. For a language whose termination
+    story is a signature obligation (§12) this is the largest hole now
+    open. See §12g. It is the last thing standing between `dpll` and a
+    clean proof.
