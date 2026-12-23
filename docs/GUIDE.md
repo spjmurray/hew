@@ -441,8 +441,11 @@ far as the prover knows, `propagate` rewrote everything it could reach.
 
 ## 11. Getting a hard proof through
 
-The solver's limit is about two million steps, and nothing in the
-language raises it — not `budget`, not a flag. On a quantified data
+The solver's limit is 2,000,000 steps per query (`RLIMIT` in
+`hewvc.py`), and nothing in the language raises it — not the `budget`
+clause, which bounds the program at run time, and not any flag. The
+`r…` figure beside each proved obligation is what that query cost, so
+you can see how close you are. On a quantified data
 structure most proofs sit within a factor of two of that ceiling, so
 cost is a design constraint, not an afterthought.
 

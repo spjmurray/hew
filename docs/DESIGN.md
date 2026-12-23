@@ -1667,7 +1667,7 @@ alone is enough.
 ```
 type Heap = { cells: list<Cell>, n: u32 }
     where n < len(cells),
-          all i in 2 .. n :: cells[i / 2].v <= cells[i].v
+          all i in 2 .. n + 1 :: cells[i / 2].v <= cells[i].v
 ```
 
 That declaration was unwritable in hew until today.

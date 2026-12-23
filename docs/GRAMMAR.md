@@ -137,7 +137,8 @@ primary     = quantifier | match-expr | if-expr | within-expr
             | raise-expr | int | string | "true" | "false"
             | "(" expr ")" | block | list-lit | record-lit | name
 quantifier  = ( "all" | "any" | "one" | "the" | "count" )
-              name ( "in" expr | ":" type-ref ) "::" expr
+              name ( "in" quant-src | ":" type-ref ) "::" expr
+quant-src   = expr [ ".." expr ]           (* a collection, or a range *)
 match-expr  = "match" expr arms
 if-expr     = "if" expr block [ "else" ( block | expr ) ]
 within-expr = "within" expr block "else" block
@@ -158,6 +159,13 @@ rather than by reasoning:
 
 A field name may not be a number: `x.5` is a parse error, which is the
 other half of refusing `0.5`.
+
+**A range is half-open.** `lo .. hi` is the integers from `lo` up to but
+NOT including `hi`, so `all i in 0 .. len(xs)` covers every element and
+`all i in 2 .. n` stops one short of `n`. It exists because quantifying
+over a collection's elements says nothing about where a value sits, and
+the ordering property of an array-backed structure is a claim about
+positions. Only `all` and `any` take a range.
 
 **There is no arrow type, no lambda and no function value**, and that is
 a decision rather than an omission (`DESIGN.md` §14). Every call's callee
