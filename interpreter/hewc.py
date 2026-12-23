@@ -4,6 +4,9 @@
     python3 interpreter/hewc.py FILE.hew FN OUT      compile FN and what it calls
     OUT ARGS...                                      run it
 
+`fn main() -> u8` prints nothing but what it writes, and its result is the
+exit status. Any other entry point prints its result.
+
 If OUT ends in `.c` the C is written and not compiled.
 
 Only a program whose every obligation is PROVED is compiled, and that is
@@ -31,7 +34,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hewast import (Assign, Bin, Block, Call, FieldGet, FnDecl,     # noqa: E402
                     If, Index, Let, Lit, Name, RecordLit, Return, Un,
                     While, at)
-from hewmod import ModuleError, program                             # noqa: E402
+from hewmod import ModuleError, program, standard                             # noqa: E402
 from hewrun import Interp, walk                                     # noqa: E402
 from hewtype import (App, INTS, Named, Prim, Ref, SIGNED,           # noqa: E402
                      TypeChecker, resolve, strip, underlying)
@@ -184,7 +187,7 @@ typedef struct {{ {e} *at; uint32_t len, cap; }} {name};   // {t}
 static void {name}_free({name} *a) {{ {free} free(a->at); }}
 static void {name}_room({name} *a, uint32_t n) {{
     if (n <= a->cap) return;
-    a->at = hew_grow(a->at, &a->cap, n, sizeof({e}));
+    a->at = hew_grow(a->at, &a->cap, n, sizeof({e}), {int(deep)});
 }}
 static inline void {name}_copy({name} *a, const {name} *b) {{
     if (a == b) return;
@@ -674,7 +677,7 @@ static void {name}_show(const {name} *a) {{
                  ("out", "vars", "env", "n", "lets", "again", "line")}
         self.line = fn.line
         if fn.body is None:
-            self.refuse(f"{fn.name}, which has no body")
+            return self.host(fn)
         if fn.fails:
             self.refuse(f"{fn.name}, which can fail")
         if self.checker.recursive(fn.name):
@@ -722,6 +725,19 @@ static void {name}_show(const {name} *a) {{
         self.fn_c.append(f"{head} {{\n" + "\n".join(lines)
                          + "\n    return result;\n}")
         self.__dict__.update(saved)
+        return name
+
+    def host(self, fn):
+        """The C for a function the standard library declares. Any other
+           body-less function has no implementation here, so is refused."""
+        which = standard(fn)
+        if which not in HOST:
+            self.refuse(f"{fn.name}, which has no body")
+        name = self.done[fn.name] = f"f{len(self.done)}_" \
+            + which.replace(".", "_")
+        params, _ = self.tc.fn_sig[fn.name]
+        self.fn_c.append(HOST[which].replace("NAME", name)
+                         .replace("LIST", self.ctype(params[0])))
         return name
 
     def main(self, name):
@@ -772,6 +788,11 @@ static void {name}_show(const {name} *a) {{
         rc = self.ctype(ret)
         self.emit("hew_deadline();")
         self.emit(f"{rc} r = {cname}({', '.join(lent)});")
+        if name == "main":
+            if params or ret != Prim("u8"):
+                self.refuse("a `main` that is not `fn main() -> u8`")
+            self.emit("return r;")
+            return self.main_c()
         self.emit(f'printf("{name}(");')
         for i, (c, p) in enumerate(zip(args, params)):
             if i:
@@ -786,6 +807,9 @@ static void {name}_show(const {name} *a) {{
             if self.owning(t):
                 self.emit(f"{self.ctype(t)}_free(&{c});")
         self.emit("return 0;")
+        return self.main_c()
+
+    def main_c(self):
         decl = [f"    {self.ctype(t)} {c}{' = {0}' if self.owning(t) else ''};"
                 for c, t in self.vars]
         return ("int main(int argc, char **argv) {\n" + "\n".join(decl) + "\n"
@@ -843,6 +867,7 @@ RUNTIME = r"""
 #include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
+#include <unistd.h>
 
 static _Atomic int hew_stop;
 
@@ -910,20 +935,42 @@ __attribute__((unused)) static uint32_t hew_next(uint32_t n) {
     if (n == UINT32_MAX) hew_die("a list is full");
     return n + 1;
 }
-// New slots are zeroed: an empty list is all zeroes, so a slot that will
-// hold one is ready to be copied into.
+// A slot that will hold a list starts as an empty one, which is all zeroes.
 __attribute__((unused)) static void *hew_grow(
-        void *p, uint32_t *cap, uint32_t n, size_t size) {
+        void *p, uint32_t *cap, uint32_t n, size_t size, int zero) {
     uint64_t want = (uint64_t)*cap * 2;
     if (want < n) want = n;
     if (want > UINT32_MAX) want = UINT32_MAX;
     p = realloc(p, want * size);
     if (!p) hew_die("out of memory");
-    memset((char *)p + *cap * size, 0, (want - *cap) * size);
+    if (zero) memset((char *)p + *cap * size, 0, (want - *cap) * size);
     *cap = (uint32_t)want;
     return p;
 }
 """
+
+
+# What `std/` declares and does not define.
+HOST = {
+    "io.read": r"""static uint32_t NAME(LIST *restrict a, uint32_t max) {
+    LIST_room(a, a->len + max);
+    ssize_t n;
+    do n = read(0, a->at + a->len, max < 1u << 30 ? max : 1u << 30);
+    while (n < 0 && errno == EINTR && !hew_stop);
+    if (n < 0) hew_die("cannot read standard input");
+    a->len += (uint32_t)n;
+    return (uint32_t)n;
+}""",
+    "io.write": r"""static bool NAME(const LIST *a, uint32_t from, uint32_t to) {
+    while (from < to) {
+        ssize_t n = write(1, a->at + from, to - from);
+        if (n < 0 && errno == EINTR && !hew_stop) continue;
+        if (n < 0) hew_die("cannot write standard output");
+        from += (uint32_t)n;
+    }
+    return true;
+}""",
+}
 
 
 def compile_c(path, entry):

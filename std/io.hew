@@ -1,0 +1,28 @@
+// Bytes in and out. The whole trusted surface for I/O: these two functions
+// have no body, nobody verifies them, and their contracts are the promise.
+// The interpreter and the C backend each supply an implementation.
+//
+// A failed read or write ends the process. There is nothing useful a
+// program could do about one that is not a guess.
+
+type Byte = { b: u8 }
+
+effect io {
+    read() -> bool
+    write() -> bool
+}
+
+// Append up to `max` bytes of standard input. 0 means the end of it.
+fn read(into: &mut list<Byte>, max: u32) -> u32
+    requires max >= 1,
+             max <= 4294967295 - len(into)
+    ensures  result <= max,
+             old(len(into)) <= 4294967295 - result,
+             len(into) == old(len(into)) + result
+    uses     { io.read }
+
+// Write bytes `from` up to but not including `to` to standard output.
+fn write(xs: list<Byte>, from: u32, to: u32) -> bool
+    requires from <= to,
+             to <= len(xs)
+    uses     { io.write }

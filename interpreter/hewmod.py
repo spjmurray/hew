@@ -39,6 +39,20 @@ from hewast import (parse, UseDecl, FnDecl, TypeDecl, EffectDecl,
                     ParseError, LexError)
 
 LOCK = "hew.lock"
+STD = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                   "std")
+
+
+def standard(fn):
+    """`io.read` for a body-less function the standard library declares,
+       else None. By the file it came from, not its name: a program cannot
+       obtain a trusted implementation by declaring one that looks right."""
+    f = getattr(fn.line, "file", None)
+    if fn.body is not None or not f \
+            or os.path.dirname(os.path.abspath(f)) != STD:
+        return None
+    return os.path.splitext(os.path.basename(f))[0] + "." \
+        + fn.name.split("$")[-1]
 
 
 # ── canonical forms ─────────────────────────────────────────────────────
@@ -138,6 +152,8 @@ def collect(path, root=None, mods=None, order=None):
     for d in decls:
         if isinstance(d, UseDecl):
             dep = os.path.join(root, d.module + ".hew")
+            if not os.path.exists(dep):
+                dep = os.path.join(STD, d.module + ".hew")
             if not os.path.exists(dep):
                 raise ModuleError(f"{path}:{d.line}: no module "
                                   f"{d.module!r} (looked for {dep})")
