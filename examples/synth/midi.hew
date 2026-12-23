@@ -1,0 +1,499 @@
+// A Standard MIDI File reader.
+//
+// Every byte this touches comes from a file it does not control, so every
+// read owes its bound and every length owes that it fits inside what was
+// actually delivered. A malformed file is refused, never read past.
+//
+// The stream is framed by examples/synth/pack.py:
+//
+//     "HSY1" | midi length, 4 bytes little-endian | the MIDI | the SoundFont
+
+use io { Byte, read, write }
+
+// Narrowing to a byte is a construction, so it owes that the value fits.
+type Octet = u8 where this <= 255
+
+// ── reading numbers out of bytes ──────────────────────────────────────
+
+// A big-endian u16 at `at`. The caller owes that two bytes are there.
+fn be16(xs: list<Byte>, at: u32) -> u32
+    requires at <= len(xs),
+             len(xs) - at >= 2
+    ensures  result <= 65535
+    uses     { }
+{
+    let hi: u32 = xs[at].b;
+    let lo: u32 = xs[at + 1].b;
+    hi * 256 + lo
+}
+
+// A big-endian u32 at `at`.
+fn be32(xs: list<Byte>, at: u32) -> u32
+    requires at <= len(xs),
+             len(xs) - at >= 4
+    uses     { }
+{
+    let a: u32 = xs[at].b;
+    let b: u32 = xs[at + 1].b;
+    let c: u32 = xs[at + 2].b;
+    let d: u32 = xs[at + 3].b;
+    a * 16777216 + b * 65536 + c * 256 + d
+}
+
+// A little-endian u32 at `at`, for the frame header.
+fn le32(xs: list<Byte>, at: u32) -> u32
+    requires at <= len(xs),
+             len(xs) - at >= 4
+    uses     { }
+{
+    let a: u32 = xs[at].b;
+    let b: u32 = xs[at + 1].b;
+    let c: u32 = xs[at + 2].b;
+    let d: u32 = xs[at + 3].b;
+    d * 16777216 + c * 65536 + b * 256 + a
+}
+
+// Do the four bytes at `at` spell `a b c d`?
+fn tag4(xs: list<Byte>, at: u32, a: u8, b: u8, c: u8, d: u8) -> bool
+    requires at <= len(xs),
+             len(xs) - at >= 4
+    uses     { }
+{
+    xs[at].b == a && xs[at + 1].b == b && xs[at + 2].b == c && xs[at + 3].b == d
+}
+
+// ── variable-length quantities ────────────────────────────────────────
+
+// MIDI writes delta times seven bits at a time, high bit meaning "more".
+// Four bytes is the most the format allows, so a fifth is a malformed
+// file rather than a bigger number. `pos` is where reading stopped and
+// `ok` says whether it got there legitimately.
+type Vlq = { value: u32, pos: u32, ok: bool }
+
+fn vlq(xs: list<Byte>, at: u32) -> Vlq
+    requires at <= len(xs)
+    ensures  result.pos >= at,
+             result.pos <= len(xs),
+             result.ok ==> result.pos > at
+    uses     { clock.deadline }
+{
+    let value: u32 = 0;
+    let p = at;
+    let taken: u32 = 0;
+    let more = true;
+
+    // The value grows seven bits a byte, so after `taken` bytes it is
+    // below 128^taken. Stating only the final bound is not enough: the
+    // prover needs the bound that holds as the last byte goes in, or the
+    // multiply has nothing to keep it inside u32.
+    while more && taken < 4 && p < len(xs)
+        invariant p >= at,
+                  p <= len(xs),
+                  taken <= 4,
+                  p == at + taken,
+                  !more ==> taken >= 1,
+                  taken == 0 ==> value == 0,
+                  taken == 1 ==> value <= 127,
+                  taken == 2 ==> value <= 16383,
+                  taken == 3 ==> value <= 2097151,
+                  taken == 4 ==> value <= 268435455
+        decreases if more && taken < 4 { len(xs) - p } else { 0 }
+    {
+        let byte: u32 = xs[p].b;
+        value = value * 128 + byte % 128;
+        more = byte >= 128;
+        p = p + 1;
+        taken = taken + 1
+    };
+
+    Vlq { value: value, pos: p, ok: !more }
+}
+
+// ── the header ────────────────────────────────────────────────────────
+
+// What the MThd chunk says. `ok` false means this is not a MIDI file we
+// are willing to read, and every other field is then meaningless.
+type Head = { ok: bool, format: u32, tracks: u32, division: u32, pos: u32 }
+
+fn header(xs: list<Byte>, at: u32) -> Head
+    requires at <= len(xs)
+    ensures  result.pos >= at,
+             result.pos <= len(xs),
+             result.ok ==> result.division >= 1
+    uses     { }
+{
+    let bad = Head { ok: false, format: 0, tracks: 0, division: 0, pos: at };
+
+    if len(xs) - at < 14 { bad } else {
+        if !tag4(xs, at, 77, 84, 104, 100) { bad } else {      // "MThd"
+            let size = be32(xs, at + 4);
+            if size != 6 { bad } else {
+                let division = be16(xs, at + 8 + 4);
+                // a division of zero is nonsense, and SMPTE timing (the
+                // high bit set) is a thing this reader does not do
+                if division < 1 || division >= 32768 { bad } else {
+                    Head {
+                        ok:       true,
+                        format:   be16(xs, at + 8),
+                        tracks:   be16(xs, at + 8 + 2),
+                        division: division,
+                        pos:      at + 14
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── the frame ─────────────────────────────────────────────────────────
+
+type Frame = { ok: bool, midi_at: u32, midi_len: u32, sf2_at: u32 }
+
+fn frame(xs: list<Byte>) -> Frame
+    ensures result.ok ==> result.midi_at <= len(xs),
+            result.ok ==> len(xs) - result.midi_at >= result.midi_len,
+            result.ok ==> result.sf2_at <= len(xs)
+    uses    { }
+{
+    let bad = Frame { ok: false, midi_at: 0, midi_len: 0, sf2_at: 0 };
+
+    if len(xs) < 8 { bad } else {
+        if !tag4(xs, 0, 72, 83, 89, 49) { bad } else {          // "HSY1"
+            let n = le32(xs, 4);
+            if len(xs) - 8 < n { bad } else {
+                Frame { ok: true, midi_at: 8, midi_len: n, sf2_at: 8 + n }
+            }
+        }
+    }
+}
+
+// ── input ─────────────────────────────────────────────────────────────
+
+fn slurp() -> list<Byte>
+    uses { io.read, clock.deadline }
+{
+    let buf: list<Byte> = [];
+    let go = true;
+    while go && len(buf) <= 4294967295 - 1048576
+        invariant true
+        decreases if go { 4294967295 - len(buf) } else { 0 }
+    {
+        go = read(buf, 1048576) > 0
+    };
+    buf
+}
+
+// ── events ────────────────────────────────────────────────────────────
+
+// One sounded note, in ticks. Channel 9 is percussion by General MIDI
+// convention, and its key names a drum rather than a pitch.
+type Note = { on: u32, off: u32, chan: u8, key: u8, vel: u8, prog: u8 }
+
+// From `tick` onwards a quarter note lasts `uspq` microseconds.
+type Tempo = { tick: u32, uspq: u32 }
+
+// An index into `notes`, or NONE.
+type Slot = { i: u32 }
+
+fact NONE() -> u32 { 4294967295 }
+
+// The open table is one slot per channel and key, so a note-off can find
+// the note-on it closes. The sizes are in the type, which means a write
+// to any field has to re-establish them — otherwise every field write
+// would forget how long the tables are, and every index into them would
+// owe a bound nothing could discharge.
+type Song = {
+    notes:  list<Note>,
+    tempos: list<Tempo>,
+    open:   list<Slot>,
+    prog:   list<Slot>
+}
+where len(this.open) == 2048,         // 16 channels * 128 keys
+      len(this.prog) == 16
+
+// The bound goes in the type. u8 parameters would multiply at u8 width
+// and overflow; unconstrained u32 ones would overflow u32. A channel is
+// one of sixteen and a key one of 128, so say that, and the arithmetic
+// has nothing left to prove.
+type Chan = u32 where this <= 15
+type Key  = u32 where this <= 127
+
+fact slot_of(chan: Chan, key: Key) -> u32 { chan * 128 + key }
+
+// How many data bytes follow a channel status byte.
+fact data_bytes(status: u8) -> u32
+{
+    if status >= 192 && status <= 223 { 1 } else { 2 }        // 0xC0..0xDF
+}
+
+fn empty_song() -> Song
+    uses { clock.deadline }
+{
+    let open: list<Slot> = [];
+    while len(open) < 2048
+        invariant len(open) <= 2048
+        decreases 2048 - len(open)
+    {
+        open = append(open, Slot { i: NONE() })
+    };
+    let prog: list<Slot> = [];
+    while len(prog) < 16
+        invariant len(prog) <= 16
+        decreases 16 - len(prog)
+    {
+        prog = append(prog, Slot { i: 0 })
+    };
+    let notes: list<Note> = [];
+    let tempos: list<Tempo> = [];
+    Song { notes: notes, tempos: tempos, open: open, prog: prog }
+}
+
+// ── one event ─────────────────────────────────────────────────────────
+
+type Step = { pos: u32, live: bool }
+
+// Three kinds of event, three functions. Written as one, the position
+// contract was UNKNOWN: eight nested paths each doing their own
+// arithmetic is one query too big to land. Split, each piece is small
+// enough to prove on its own and the dispatcher only has to choose.
+
+// A meta event: type byte, length, then that many bytes. Only tempo is
+// kept; 0x2F ends the track.
+fn meta(xs: list<Byte>, p: u32, stop: u32, tick: u32, song: &mut Song) -> Step
+    requires p <= stop,
+             stop <= len(xs)
+    ensures  result.pos >= p,
+             result.pos <= stop
+    uses     { clock.deadline }
+{
+    if stop - p < 2 { Step { pos: stop, live: false } } else {
+        let kind: u8 = xs[p].b;
+        let n = vlq(xs, p + 1);
+        if !n.ok || n.pos > stop || stop - n.pos < n.value {
+            Step { pos: stop, live: false }
+        } else {
+            if kind == 81 && n.value == 3 {
+                let a: u32 = xs[n.pos].b;
+                let b: u32 = xs[n.pos + 1].b;
+                let c: u32 = xs[n.pos + 2].b;
+                let us = a * 65536 + b * 256 + c;
+                if us >= 1 && len(song.tempos) < 65535 {
+                    song.tempos = append(song.tempos,
+                                         Tempo { tick: tick, uspq: us })
+                } else { }
+            } else { };
+            Step { pos: n.pos + n.value, live: kind != 47 }
+        }
+    }
+}
+
+// A sysex event: a length, then that many bytes, all of them ignored.
+fn sysex(xs: list<Byte>, p: u32, stop: u32) -> Step
+    requires p <= stop,
+             stop <= len(xs)
+    ensures  result.pos >= p,
+             result.pos <= stop
+    uses     { clock.deadline }
+{
+    let n = vlq(xs, p);
+    if !n.ok || n.pos > stop || stop - n.pos < n.value {
+        Step { pos: stop, live: false }
+    } else {
+        Step { pos: n.pos + n.value, live: true }
+    }
+}
+
+// A channel event. Note on and off are recorded; program change is
+// remembered per channel; the rest are stepped over.
+fn channel(xs: list<Byte>, p: u32, stop: u32, tick: u32, status: u8,
+           song: &mut Song) -> Step
+    requires p <= stop,
+             stop <= len(xs),
+             status >= 128
+    ensures  result.pos >= p,
+             result.pos <= stop
+    uses     { }
+{
+    let want = data_bytes(status);
+    if stop - p < want { Step { pos: stop, live: false } } else {
+        let high: u8 = status / 16;
+        let chan: u8 = status % 16;
+        let d1: u8 = xs[p].b;
+
+        if high == 12 {
+            song.prog[chan].i = d1
+        } else {
+        if high == 9 || high == 8 {
+            let key: u8 = d1 % 128;
+            let d2: u8 = if want >= 2 { xs[p + 1].b } else { 0 };
+            let slot = slot_of(Chan(chan), Key(key));
+            let held = song.open[slot].i;
+
+            if high == 9 && d2 >= 1 {
+                // a note on where one is already sounding closes it first
+                if held != NONE() && held < len(song.notes) {
+                    song.notes[held].off = tick
+                } else { };
+                if len(song.notes) < 1048576 {
+                    let pr: u32 = song.prog[chan].i;
+                    song.notes = append(song.notes, Note {
+                        on: tick, off: tick, chan: chan, key: key,
+                        vel: d2, prog: Octet(pr % 256) });
+                    song.open[slot].i = len(song.notes) - 1
+                } else { }
+            } else {
+                if held != NONE() && held < len(song.notes) {
+                    song.notes[held].off = tick;
+                    song.open[slot].i = NONE()
+                } else { }
+            }
+        } else { } };
+
+        Step { pos: p + want, live: true }
+    }
+}
+
+fn event(xs: list<Byte>, p: u32, stop: u32, tick: u32, status: u8,
+         song: &mut Song) -> Step
+    requires p <= stop,
+             stop <= len(xs)
+    ensures  result.pos >= p,
+             result.pos <= stop
+    uses     { clock.deadline }
+{
+    if status == 255 { meta(xs, p, stop, tick, song) } else {
+    if status == 240 || status == 247 { sysex(xs, p, stop) } else {
+    if status < 128 { Step { pos: stop, live: false } } else {
+        channel(xs, p, stop, tick, status, song) } }
+    }
+}
+
+// ── a track, and the whole file ───────────────────────────────────────
+
+// Walk one MTrk chunk. `at` is its start; the result is where the next
+// chunk begins, or `limit` if this one was malformed — a bad track ends
+// the file rather than resyncing, because guessing at where a corrupt
+// chunk resumes is how parsers get walked off the end.
+fn track(xs: list<Byte>, at: u32, limit: u32, song: &mut Song) -> u32
+    requires at <= limit,
+             limit <= len(xs)
+    ensures  result >= at,
+             result <= limit
+    uses     { clock.deadline }
+{
+    if limit - at < 8 { limit } else {
+    if !tag4(xs, at, 77, 84, 114, 107) { limit } else {          // "MTrk"
+        let size = be32(xs, at + 4);
+        let body = at + 8;
+        if limit - body < size { limit } else {
+            let stop = body + size;
+            let p = body;
+            let tick: u32 = 0;
+            let status: u8 = 0;
+            let have_status = false;
+            let live = true;
+
+            while live && p < stop
+                invariant p >= body,
+                          p <= stop
+                decreases if live { stop - p } else { 0 }
+            {
+                let d = vlq(xs, p);
+                if !d.ok || d.pos >= stop { live = false } else {
+                    // a tick count that would wrap is a broken file, so
+                    // stop rather than fold the time around zero
+                    if tick > 4294967295 - d.value { live = false } else {
+                        tick = tick + d.value;
+                        p = d.pos;
+
+                        // running status: a data byte here means the
+                        // previous status byte still applies
+                        let b: u8 = xs[p].b;
+                        if b >= 128 {
+                            status = b;
+                            have_status = true;
+                            p = p + 1
+                        };
+
+                        // both arms end in a bool assignment: arms that
+                        // end in assignments of different types are a
+                        // type error, not a warning
+                        if !have_status { live = false } else {
+                            let r = event(xs, p, stop, tick, status, song);
+                            p = r.pos;
+                            live = r.live
+                        }
+                    }
+                }
+            };
+            stop
+        }
+    } }
+}
+
+// Header, then every track it promised.
+fn parse(xs: list<Byte>, at: u32, song: &mut Song) -> bool
+    requires at <= len(xs)
+    uses     { clock.deadline }
+{
+    let h = header(xs, at);
+    if !h.ok { false } else {
+        let p = h.pos;
+        let n: u32 = 0;
+        while n < h.tracks && p < len(xs)
+            invariant p <= len(xs)
+            decreases h.tracks - n
+        {
+            p = track(xs, p, len(xs), song);
+            n = n + 1
+        };
+        true
+    }
+}
+
+// ── a report, until the synthesis lands ───────────────────────────────
+
+fn put32(out: &mut list<Byte>, v: u32) -> bool
+    requires len(out) <= 4294967291
+    ensures  len(out) == old(len(out)) + 4
+    uses     { }
+{
+    out = append(out, Byte { b: Octet(v / 16777216 % 256) });
+    out = append(out, Byte { b: Octet(v / 65536 % 256) });
+    out = append(out, Byte { b: Octet(v / 256 % 256) });
+    out = append(out, Byte { b: Octet(v % 256) });
+    true
+}
+
+fn main() -> u8
+    uses { io.read, io.write, clock.deadline }
+{
+    let xs = slurp();
+    let f = frame(xs);
+    if !f.ok { 1 } else {
+        let song = empty_song();
+        if !parse(xs, f.midi_at, song) { 2 } else {
+            let out: list<Byte> = [];
+            put32(out, len(song.notes));
+            put32(out, len(song.tempos));
+            let i: u32 = 0;
+            // eight bytes of counts, then twelve a note for at most
+            // sixty-four notes: the bound the appends need
+            while i < len(song.notes) && i < 64
+                invariant i <= 64,
+                          len(out) <= 8 + i * 12
+                decreases 64 - i
+            {
+                let n = song.notes[i];
+                put32(out, n.on);
+                put32(out, n.off);
+                out = append(out, Byte { b: n.chan });
+                out = append(out, Byte { b: n.key });
+                out = append(out, Byte { b: n.vel });
+                out = append(out, Byte { b: n.prog });
+                i = i + 1
+            };
+            if write(out, 0, len(out)) { 0 } else { 3 }
+        }
+    }
+}
