@@ -129,6 +129,15 @@ class Gen:
                 f"all e in 0 .. len(o.xs) :: o.xs[e].v <= 60 }} "
                 "else { true }")
 
+    def grown(self):
+        """A list made longer, and then read by position."""
+        e = self.num
+        return (f"let g = append(append(o.xs, "
+                f"In {{ v: Low({e(1)} {self.low(32)}) }}), "
+                f"In {{ v: Low({e(1)} {self.low(16)}) }}); "
+                f"o.xs[{self.r.randint(0, 1)}].v = "
+                f"g[{self.r.randint(0, 3)}].v")
+
     def shadowed(self, v):
         """The same names, bound again in a block that then ends."""
         return (f"if {self.cond()} {{ let t = 0 + {v}; "
@@ -167,6 +176,7 @@ class Gen:
             lambda: f"o.xs[{r.randint(0, 1)}].v = Low({e(1)} {self.low(16)})",
             lambda: f"let z = {self.cond(1)}",
             lambda: self.untaken(),
+            lambda: self.grown(),
             lambda: f"let q = {self.place()}",
             lambda: f"let t = 0 + {e(1)}",
             lambda: f"o.{r.choice('ab')} = {self.place()}",
@@ -359,6 +369,16 @@ def breakages():
             return el, ix, out
         return element
 
+    def first(orig):
+        def b_append(self, n, a, st):
+            out = orig(self, n, a, st)
+            at, _, _ = self.listy(out.ty)
+            x = self.coerce(a[1], out.ty.args[0], st, n.line)
+            zero = self.coerce(self.literal(0), hewvc.T.U32, st, n.line)
+            self.define(at(out.term, zero.term) == x.term)
+            return out
+        return b_append
+
     @contextmanager
     def leaking(env, names):
         env.update(names)
@@ -375,6 +395,7 @@ def breakages():
     return [
         ("5: facts leak out of their branch", E, "merge", leaky),
         ("5: an element's type is a global fact", E, "element", everywhere),
+        ("4: `append` puts its element first", E, "b_append", first),
         ("1: a lent field is not handed back", E, "write", no_writeback),
         ("2: a fallback starts from before", E, "havoc", rollback),
         ("1: a condition's writes are lost", E, "x_If", blind_if),

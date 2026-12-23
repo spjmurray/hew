@@ -1620,6 +1620,57 @@ fn sum_to(n: u32) -> u32
     case("an `ensures` that repeats an element's type is a tautology",
          ("postcondition non-trivial", "REFUTED") in _v, f"{_v}")
 
+    # Where things sit after `append`: `x` last, the rest where they were.
+    # Each claim is an `ensures` of one append to a list of unknown length.
+    _AP = ("type C = {{ v: u32 }}\n"
+           "fn f(xs: list<C>, ys: list<C>, x: C, y: C, n: u32) "
+           "-> list<C>\n"
+           "    requires len(xs) < 4294967295, len(ys) < 4294967295, "
+           "n < len(xs)\n"
+           "    ensures {0}\n    uses {{ clock.deadline }}\n"
+           "{{ {1} }}\n")
+    _ONE = "append(xs, x)"
+    _TWO = ("if len(xs) < 4294967294 { append(append(xs, x), y) } "
+            "else { append(xs, x) }")
+    _ARM = "append(if x.v < 5 { xs } else { ys }, x)"
+    for _what, _verdict, _texts in (
+        ("known", "PROVED", [
+            ("result[len(xs)] == x", _ONE),
+            ("result[len(result) - 1] == x", _ONE),
+            ("result[n] == xs[n]", _ONE),
+            ("all i in 0 .. len(xs) :: result[i] == xs[i]", _ONE),
+            ("all i in 0 .. len(xs) :: result[i].v == xs[i].v", _ONE),
+            ("all i in 0 .. len(xs) :: xs[i].v < 9 ==> result[i].v < 9",
+             _ONE),
+            ("len(xs) < 4294967294 ==> len(result) == len(xs) + 2 "
+             "&& result[len(xs)] == x && result[len(xs) + 1] == y", _TWO),
+            ("all i in 0 .. len(xs) :: result[i] == xs[i]", _TWO),
+            ("result[len(result) - 1] == x", _ARM),
+            ("x.v < 5 ==> result[n] == xs[n]", _ARM)]),
+        ("not claimed", "REFUTED", [
+            ("result[0] == x", _ONE),
+            ("result[len(xs)] == y", _ONE),
+            ("result[len(xs) - 1] == x", _ONE),
+            ("result[n] == x", _ONE),
+            ("all i in 0 .. len(result) :: i > 0 ==> result[i] == xs[i - 1]",
+             _ONE),
+            ("all i in 0 .. len(result) :: result[i].v == x.v", _ONE),
+            ("len(result) > len(xs) + 1 ==> result[len(xs)] == y", _TWO),
+            ("n < len(result) ==> result[n] == xs[n]", _ARM)])):
+        for _text in _texts:
+            _c = Checker(parse(_AP.format(*_text), "<ap>"), "<ap>")
+            assert _c.check() == [], _c.errors
+            _v = []
+            for _how in ((Integers, Bits), (Bits,)):
+                # What fails must be the claim, and not an index in it.
+                _bad = {(o.kind, o.result.kind)
+                        for o in hewvc.verify(_c, {"f"}, _how)
+                        if o.result.kind != "PROVED"}
+                _v.append("PROVED" if not _bad else "REFUTED" if _bad == {
+                    ("body satisfies its contract", "REFUTED")} else _bad)
+            case(f"where `append` puts things is {_what}: {_text[0]}",
+                 _v == [_verdict] * 2, f"{_v}")
+
     # An effect's precondition is a call's precondition like any other. It
     # used to be matched as text by the static checks, which refused true
     # programs; the prover owes it now, so `check` has to run the prover

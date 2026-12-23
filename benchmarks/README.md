@@ -137,7 +137,7 @@ allocators are apart.
 
 | | Task 1 | code | spec and proof | obligations | checking |
 |---|---|---|---|---|---|
-| hew `sparse.hew`, structure | yes | 27 | 77, of which the counting argument 47 | 159 for the whole file | 1.3 s wall for the whole file (1,133,003 solver steps) |
+| hew `sparse.hew`, structure | yes | 27 | 74, of which the counting argument 44 | 156 for the whole file | 1.3 s wall for the whole file (1,133,264 solver steps) |
 | Dafny `SparseArray.dfy` | yes | 33 | 57 | 7 verified (136 assertions in the log) | 3.3 s wall, Dafny 4.9.0 |
 | Why3 `vacid_0_sparse_array.mlw` | yes | 31 | 43 | 18 goals incl. harness | 3.4 s total prover time |
 

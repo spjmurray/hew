@@ -372,8 +372,8 @@ fn none_under(b: Bag, n: u32) -> bool
     true
 }
 
-// `append` promises a length and a member, not where anything sits. To
-// know the positions, grow the list first and then write it by index.
+// `append` puts its element last and moves nothing, so what is known of
+// every position so far goes on being known.
 fn count_up(n: u32) -> list<Cell>
     ensures len(result) == n,
             all i in 0 .. n :: result[i].v == i
@@ -381,20 +381,11 @@ fn count_up(n: u32) -> list<Cell>
 {
     let xs: list<Cell> = [];
     while len(xs) < n
-        invariant len(xs) <= n
+        invariant len(xs) <= n,
+                  all i in 0 .. len(xs) :: xs[i].v == i
         decreases n - len(xs)
     {
-        xs = append(xs, Cell { v: 0 })
-    };
-    let k = 0;
-    while k < n
-        invariant k <= n,
-                  len(xs) == n,
-                  all i in 0 .. k :: xs[i].v == i
-        decreases n - k
-    {
-        xs[k].v = k;
-        k = k + 1
+        xs = append(xs, Cell { v: len(xs) })
     };
     xs
 }

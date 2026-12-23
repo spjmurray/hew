@@ -413,10 +413,9 @@ fn note(q: &mut Log, c: Cell) -> bool
 }
 ```
 
-**`append` promises the length and membership, and nothing about
-positions**, not even `result[len(xs)] == x` or that earlier elements
-stayed put. To know the positions, grow the list first and then write it
-by index:
+**`append` puts its element last and moves nothing**: `result[len(xs)] == x`,
+and `result[i] == xs[i]` for every `i` before it. So a list can be built in
+order, with an invariant over the positions so far:
 
 ```hew
 fn count_up(n: u32) -> list<Cell>
@@ -426,20 +425,11 @@ fn count_up(n: u32) -> list<Cell>
 {
     let xs: list<Cell> = [];
     while len(xs) < n
-        invariant len(xs) <= n
+        invariant len(xs) <= n,
+                  all i in 0 .. len(xs) :: xs[i].v == i
         decreases n - len(xs)
     {
-        xs = append(xs, Cell { v: 0 })
-    };
-    let k = 0;
-    while k < n
-        invariant k <= n,
-                  len(xs) == n,
-                  all i in 0 .. k :: xs[i].v == i
-        decreases n - k
-    {
-        xs[k].v = k;
-        k = k + 1
+        xs = append(xs, Cell { v: len(xs) })
     };
     xs
 }
@@ -644,7 +634,6 @@ costs you only where you actually write.
 | `loop invariant preserved` refuted | the body can leave a state the invariant forbids | strengthen the guard or weaken the invariant |
 | `postcondition non-trivial` refuted | the `ensures` is a tautology | say something |
 | `variant reachable` refuted | a `fails` row names a variant the contract makes impossible | delete it |
-| refuted about where an appended element sits | `append` promises only the length and membership | grow the list first, then write by index |
 | `not an assignable place` (static) | `xs[i] = v` on a list of scalars | hold records: `xs[i].f = v` |
 | `two live borrows` (static) | one call takes the same place twice, one `&mut` | read the value into a local first |
 | `a later argument of the same call writes` (static) | a borrow starts where its argument is evaluated, so the arguments after it are inside it | bind that argument first |

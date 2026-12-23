@@ -1076,7 +1076,7 @@ class Engine:
     def b_append(self, n, a, st):
         z3 = self.z3
         rep = T.underlying(T.strip(a[0].ty), self.types)
-        _, ln, mem = self.listy(rep)
+        at, ln, mem = self.listy(rep)
         xs, x = a[0].term, self.coerce(a[1], rep.args[0], st, n.line).term
         out = self.e.uf(f"append!{rep}", [xs.sort(), x.sort()],
                         xs.sort())(xs, x)
@@ -1091,6 +1091,11 @@ class Engine:
         self.define(z3.Implies(room, self.e.num.compare(operator.eq, self.exact(m), self.e.num.exact(
                 "+", self.exact(n), self.e.num.const(1)))))
         self.define(z3.ForAll([y], mem(y, out) == z3.Or(mem(y, xs), y == x)))
+        # `x` is last, and what was there is where it was.
+        i = z3.Const("i!app", self.u32)
+        self.define(z3.Implies(room, at(out, n.term) == x))
+        self.define(z3.ForAll([i], z3.Implies(
+            self.below(i, n.term), at(out, i) == at(xs, i))))
         return Val(out, rep)
 
     def b_pair(self, n, a, st):

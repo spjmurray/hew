@@ -117,7 +117,7 @@ trusted kernel. Unaddressed.
 | the trusted surface declared in the source | **implemented** — a body-less `fn`, reported by `check` |
 | the lowering keystone | **tested** — `tools/lowering.py`: the row is sound and beats a body-only analysis; recursive suspendable frames are unbounded |
 | solver / VC generation | **implemented** — one call rule, see §12l |
-| an element's type, known under a quantifier | **implemented** — §12p |
+| an element's type, known under a quantifier; where `append` puts things | **implemented** — §12p |
 | `match`, handlers, and calls in a loop guard, in proofs | **implemented** — §12l |
 | recursive measures, a raise's `when`, a `fact`'s `ensures`, in proofs | **implemented** — §12l |
 | an effect operation's `requires` | **implemented** — owed at the call and proved, like any other (§8) |
@@ -1863,6 +1863,21 @@ quantifier hands back what its body learned as `all i in range :: learned`,
 on the enclosing path. Every value in a list got there through a
 construction, which owed that it fits. `tests/unsound/element_bounds.hew` is
 the program the global version proves.
+
+**`append` says where things are.** It promised a length and a membership,
+so nothing was known of any position in a list that had grown, and a list
+whose order mattered was built in two loops: grow it, then write it by
+index. It promises now that the new element is at `len(xs)` and that every
+position before it is as it was. This one IS global, because it is a
+definition. A list, to the solver, is a length, a map from positions and a
+membership, with nothing relating them but what is said; `append` defines
+each of the three for its result from its arguments', so there is always
+such a list and it can contradict nothing. The equation about the last place
+is conditional on there being room, as the one about the length was.
+
+The solver chooses its own triggers for it. A hand-picked one was cheaper
+but is refused when the list is an `if`, and those obligations came back
+UNMODELLED.
 
 ## 13. Evidence
 

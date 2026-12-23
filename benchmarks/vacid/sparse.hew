@@ -59,16 +59,13 @@ fn identity(n: u32) -> list<Pos>
             all x in 0 .. n :: result[x].p == x
     uses    { clock.deadline }
 {
-    let xs = junk(n, 0);
-    let k = 0;
-    while k < n
-        invariant k <= n,
-                  len(xs) == n,
-                  all x in 0 .. k :: xs[x].p == x
-        decreases n - k
+    let xs: list<Pos> = [];
+    while len(xs) < n
+        invariant len(xs) <= n,
+                  all x in 0 .. len(xs) :: xs[x].p == x
+        decreases n - len(xs)
     {
-        xs[k].p = k;
-        k = k + 1
+        xs = append(xs, Pos { p: len(xs) })
     };
     xs
 }
