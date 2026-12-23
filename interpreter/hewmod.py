@@ -166,6 +166,11 @@ def declared(decls):
             and not isinstance(d, UseDecl)}
 
 
+def constructors(d):
+    """What a sum type can be built from."""
+    return [vn for vn, _ in d.variants] if isinstance(d, TypeDecl) else []
+
+
 def load(path):
     """Resolve a module and its dependencies into one checkable program.
 
@@ -174,6 +179,11 @@ def load(path):
     local names it chose. A canonical name is the bare name when only one
     module declares it, and `module$name` when two do, so clashing
     dependencies are both usable and the common case stays readable.
+
+    A constructor comes with its type: whoever imports `Kind` may write
+    `Art`, and two modules may each have an `Other`. One that was not
+    imported and is not the only one of its name belongs to nobody, and is
+    given a name nothing declares.
 
     The root module keeps its names as written, because its errors are
     the ones a person reads."""
@@ -197,9 +207,20 @@ def load(path):
                 if m != rootkey:
                     canon[(m, n)] = f"{m}${n}"
 
+    makers = {}
+    for m in order:
+        for d in mods[m]:
+            for vn in constructors(d):
+                makers.setdefault(vn, set()).add(m)
+    clash = {vn for vn, ms in makers.items() if len(ms) > 1}
+
+    def built(m, vn):
+        return vn if vn not in clash or m == rootkey else f"{m}${vn}"
+
     out = []
     for m in order:
         view = {n: canon[(m, n)] for n in declared(mods[m])}
+        cons = {vn: built(m, vn) for d in mods[m] for vn in constructors(d)}
         for d in mods[m]:
             if not isinstance(d, UseDecl):
                 continue
@@ -215,9 +236,18 @@ def load(path):
                         f"<other> }}` — the importer resolves a collision, "
                         f"not the dependency")
                 view[local] = canon[(d.module, orig)]
+                for vn in constructors(src[orig]):
+                    if cons.setdefault(vn, built(d.module, vn)) \
+                            != built(d.module, vn):
+                        raise ModuleError(
+                            f"module {m}: {vn!r} is a constructor of two "
+                            f"types it can see, one of them {d.module}'s "
+                            f"{orig!r}")
+        for vn in clash:
+            cons.setdefault(vn, f"{m}${vn}")
         for d in mods[m]:
             if not isinstance(d, UseDecl):
-                out.append(rename(d, view))
+                out.append(rename(d, view, cons))
     return out
 
 
@@ -261,7 +291,7 @@ def bound(node):
     return out
 
 
-def rename(node, view, top=True):
+def rename(node, view, cons=None, top=True):
     """Rewrite one module's declarations into canonical names.
 
     Error-variant names are NOT renamed: a variant is identified by name
@@ -276,6 +306,8 @@ def rename(node, view, top=True):
                         Match, FieldGet)
     node = copy.deepcopy(node) if top else node
     local = bound(node)
+    cons = cons or {}
+    value = {**view, **cons}
 
     def callee(n):
         while isinstance(n, FieldGet):
@@ -297,20 +329,20 @@ def rename(node, view, top=True):
                 go(a)
             return
         if isinstance(n, Name):
-            if n.id in view and n.id not in local:
-                n.id = view[n.id]
+            if n.id in value and n.id not in local:
+                n.id = value[n.id]
             return
         if isinstance(n, Call):
             f = callee(n.fn)
             if f is not None:
-                f.id = view.get(f.id, f.id)
+                f.id = value.get(f.id, f.id)
                 for a in n.args:
                     go(a)
                 return
         if isinstance(n, RecordLit) and n.ty in view:
             n.ty = view[n.ty]
         if isinstance(n, Match):
-            n.arms = [(view.get(vn, vn), b, body) for vn, b, body in n.arms]
+            n.arms = [(cons.get(vn, vn), b, body) for vn, b, body in n.arms]
         if isinstance(n, (TypeDecl, FnDecl)) and not top:
             pass
         for k, v in list(vars(n).items()):
@@ -327,7 +359,7 @@ def rename(node, view, top=True):
         if node.name in view:
             node.name = view[node.name]
         if isinstance(node, TypeDecl):
-            node.variants = [(view.get(vn, vn), pay)
+            node.variants = [(cons.get(vn, vn), pay)
                              for vn, pay in node.variants]
             if node.discharge in view:
                 node.discharge = view[node.discharge]

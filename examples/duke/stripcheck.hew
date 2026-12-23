@@ -1,0 +1,84 @@
+// One strip at a time, for stripcheck.py to hold against mixref.py.
+//
+//     a byte saying which, then stereo Q24 frames as pairs of 32-bit
+//     little-endian numbers; the same comes out. Seven is the bus.
+
+use io { Byte, read, write }
+use bytes { long }
+use dsp { Frame, Q24, Tables, clamp, tables }
+use strip { Role, Strip, Desk, desk, strip, voiced, glued }
+
+fn slurp() -> list<Byte>
+    uses { io.read, clock.deadline }
+{
+    let buf: list<Byte> = [];
+    let go = true;
+    while go && len(buf) <= 4294967295 - 1048576
+        invariant true
+        decreases if go { 4294967295 - len(buf) } else { 0 }
+    {
+        go = read(buf, 1048576) > 0
+    };
+    buf
+}
+
+type Word  = i64 where this >= 0, this <= 4294967295
+type Octet = i64 where this >= 0, this <= 255
+type Small = u8 where this <= 255
+
+fn put(out: &mut list<Byte>, v: Q24) -> bool
+    requires len(out) <= 4294960000
+    ensures  len(out) == old(len(out)) + 4
+    uses     { }
+{
+    let w: i64 = v;
+    let u = Word(if w < 0 { w + 4294967296 } else { w });
+    out = append(out, Byte { b: Small(Octet(u % 256)) });
+    out = append(out, Byte { b: Small(Octet(u / 256 % 256)) });
+    out = append(out, Byte { b: Small(Octet(u / 65536 % 256)) });
+    out = append(out, Byte { b: Small(Octet(u / 16777216)) });
+    true
+}
+
+fn role(n: u8) -> Role
+    uses { }
+{
+    if n == 0 { Bass } else {
+    if n == 1 { Guitar } else {
+    if n == 2 { Drums } else {
+    if n == 3 { Lead } else {
+    if n == 4 { Bell } else {
+    if n == 5 { Brass } else { Other } } } } } }
+}
+
+fn each(t: Tables, k: Desk, xs: list<Byte>, which: u8) -> list<Byte>
+    uses { clock.deadline }
+{
+    let s = strip();
+    let r = role(which);
+    let out: list<Byte> = [];
+    let i: u32 = 1;
+    while i <= len(xs) && len(xs) - i >= 8 && len(out) < 4294000000
+        invariant i >= 1, len(out) <= 4294000000 + 8
+        decreases if i <= len(xs) { len(xs) - i } else { 0 }
+    {
+        let x = Frame { l: clamp(long(xs, i)), r: clamp(long(xs, i + 4)) };
+        let y = if which == 7 { glued(t, k, s, x) } else { voiced(t, k, s, r, x) };
+        put(out, y.l);
+        put(out, y.r);
+        i = i + 8
+    };
+    out
+}
+
+fn main() -> u8
+    uses { io.read, io.write, clock.deadline }
+{
+    let xs = slurp();
+    let t = tables();
+    if len(xs) < 1 { 1 } else {
+        let out = each(t, desk(), xs, xs[0].b);
+        write(out, 0, len(out));
+        0
+    }
+}

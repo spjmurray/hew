@@ -2077,6 +2077,42 @@ case("...and the call still reaches the declaration",
      f"{call(Interp(_s), 'go', [])}")
 shutil.rmtree(d2, ignore_errors=True)
 
+# A constructor belongs to its type, so two modules may each have an
+# `Other`. They were left bare, and whichever was declared last was both.
+VARS = {"a.hew": "type K = | Art(u32) | Other\n"
+                 "fn ka(n: u32) -> K uses { } { if n < 1 { Other } else { Art(n) } }\n"
+                 "fn va(k: K) -> u32 uses { } { match k { Art(n) => n, Other => 10 } }\n",
+        "b.hew": "type R = | Other(u32) | Lead\n"
+                 "fn rb() -> R uses { } { Other(7) }\n"
+                 "fn vb(r: R) -> u32 uses { } { match r { Other(n) => n, Lead => 20 } }\n"}
+d2 = _mod({**VARS, "app.hew":
+           "use a { ka, va }\nuse b { R, rb, vb }\n"
+           "fn go() -> u32 uses { }\n"
+           "{ va(ka(0)) + vb(rb()) + vb(Other(1)) + vb(Lead) }\n"})
+_v = hewmod.load(os.path.join(d2, "app.hew"))
+case("two modules may have a constructor of the same name",
+     Checker(_v, "app").check() == []
+     and call(Interp(_v, "app"), "go", []) == ("ok", 38),
+     f"{Checker(_v, 'app').check()}")
+shutil.rmtree(d2, ignore_errors=True)
+d2 = _mod({**VARS, "app.hew":
+           "use a { K, ka, va }\nuse b { R, rb, vb }\n"
+           "fn go() -> u32 uses { } { va(Other) }\n"})
+try:
+    hewmod.load(os.path.join(d2, "app.hew")); _why = "loaded"
+except hewmod.ModuleError as e:
+    _why = str(e)
+case("...but one that could be either is refused",
+     "constructor of two" in _why, _why)
+shutil.rmtree(d2, ignore_errors=True)
+d2 = _mod({**VARS, "app.hew":
+           "use a { ka, va }\nuse b { rb, vb }\n"
+           "fn go() -> u32 uses { } { vb(Other(1)) }\n"})
+_v = hewmod.load(os.path.join(d2, "app.hew"))
+case("...and one whose type was not imported is nobody's",
+     Checker(_v, "app").check() != [])
+shutil.rmtree(d2, ignore_errors=True)
+
 # THE property: a dependency adding a declaration must not break a
 # consumer. With a wildcard import it would, which is the argument
 # against wildcards — the variance law says additions are safe.

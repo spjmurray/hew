@@ -1,0 +1,348 @@
+// A channel strip for each family of instrument, and the bus they meet in.
+//
+// mixref.py is this in floating point and says where the numbers come from;
+// it prints them, too. stripcheck.py holds the one against the other.
+
+use dsp { Frame, Q24, Tables, Biquad, Stereo, Detector, Comp, Level, Rate, Drive,
+          stereo, filter2, detector, compress, gained, attack_gain, saturate2,
+          place, widen, sum2, scale }
+use echo { Echo, Limiter, echo, repeat, limiter, limit }
+
+type Role = | Bass | Guitar | Drums | Lead | Bell | Brass | Other
+
+type Tone = list<Biquad> where len(this) <= 5
+
+fn bass_tone() -> Tone
+    uses { }
+{
+    let fs: list<Biquad> = [];
+    fs = append(fs, Biquad { b0: 267221244, b1: -534442488, b2: 267221244,
+                             a1: -534436995, a2: 266012524 });
+    fs = append(fs, Biquad { b0: 26110574, b1: 52221148, b2: 26110574,
+                             a1: -253684435, a2: 89691276 });
+    fs = append(fs, Biquad { b0: 269121473, b1: -534071334, b2: 264984556,
+                             a1: -534071334, a2: 265670572 });
+    Tone(fs)
+}
+
+fn guitar_tone() -> Tone
+    uses { }
+{
+    let fs: list<Biquad> = [];
+    fs = append(fs, Biquad { b0: 265878559, b1: -531757119, b2: 265878559,
+                             a1: -531732763, a2: 263346018 });
+    fs = append(fs, Biquad { b0: 265511985, b1: -521833064, b2: 256898393,
+                             a1: -521833064, a2: 253974923 });
+    fs = append(fs, Biquad { b0: 265185604, b1: -499076024, b2: 240082992,
+                             a1: -499076024, a2: 236833140 });
+    fs = append(fs, Biquad { b0: 292067902, b1: -417683266, b2: 163993568,
+                             a1: -417683266, a2: 187626015 });
+    fs = append(fs, Biquad { b0: 197174915, b1: -110447710, b2: 44875973,
+                             a1: -213534726, a2: 76702447 });
+    Tone(fs)
+}
+
+fn drums_tone() -> Tone
+    uses { }
+{
+    let fs: list<Biquad> = [];
+    fs = append(fs, Biquad { b0: 269158373, b1: -534990238, b2: 265854808,
+                             a1: -534990238, a2: 266577725 });
+    fs = append(fs, Biquad { b0: 267130280, b1: -527624401, b2: 260802732,
+                             a1: -527624401, a2: 259497557 });
+    fs = append(fs, Biquad { b0: 296200135, b1: -364192168, b2: 128769590,
+                             a1: -364192168, a2: 156534270 });
+    fs = append(fs, Biquad { b0: 317637433, b1: -133437773, b2: 64462710,
+                             a1: -68968264, a2: 49195179 });
+    Tone(fs)
+}
+
+fn lead_tone() -> Tone
+    uses { }
+{
+    let fs: list<Biquad> = [];
+    fs = append(fs, Biquad { b0: 264675912, b1: -529351823, b2: 264675912,
+                             a1: -529299167, a2: 260969024 });
+    fs = append(fs, Biquad { b0: 279785916, b1: -441665117, b2: 189020645,
+                             a1: -441665117, a2: 200371105 });
+    Tone(fs)
+}
+
+fn bell_tone() -> Tone
+    uses { }
+{
+    let fs: list<Biquad> = [];
+    fs = append(fs, Biquad { b0: 263080837, b1: -526161673, b2: 263080837,
+                             a1: -526054851, a2: 257833039 });
+    fs = append(fs, Biquad { b0: 316397211, b1: -287646975, b2: 101773921,
+                             a1: -215063547, a2: 77152248 });
+    Tone(fs)
+}
+
+fn brass_tone() -> Tone
+    uses { }
+{
+    let fs: list<Biquad> = [];
+    fs = append(fs, Biquad { b0: 266549056, b1: -533098112, b2: 266549056,
+                             a1: -533084856, a2: 264675913 });
+    Tone(fs)
+}
+
+fn other_tone() -> Tone
+    uses { }
+{
+    let fs: list<Biquad> = [];
+    fs = append(fs, Biquad { b0: 264143149, b1: -528286297, b2: 264143149,
+                             a1: -528217659, a2: 259919480 });
+    fs = append(fs, Biquad { b0: 279113249, b1: -469239095, b2: 205991255,
+                             a1: -469239095, a2: 216669048 });
+    Tone(fs)
+}
+
+fn bus_tone() -> Tone
+    uses { }
+{
+    let fs: list<Biquad> = [];
+    fs = append(fs, Biquad { b0: 268995977, b1: -530846212, b2: 261927831,
+                             a1: -530846212, a2: 262488352 });
+    fs = append(fs, Biquad { b0: 301261865, b1: -21564454, b2: 51961279,
+                             a1: 16977159, a2: 46246075 });
+    fs = append(fs, Biquad { b0: 267679299, b1: -535358599, b2: 267679299,
+                             a1: -535356469, a2: 266925273 });
+    Tone(fs)
+}
+
+fn dark() -> Biquad
+    uses { }
+{
+    Biquad { b0: 12214250, b1: 24428500, b2: 12214250,
+           a1: -352338851, a2: 132760395 }
+}
+
+fn bass_comp() -> Comp
+    uses { }
+{
+    Comp { thresh: Level(-261247), slope: 52429,
+           attack: Rate(94840), release: Rate(4227),
+           makeup: Level(123004) }
+}
+
+fn guitar_comp() -> Comp
+    uses { }
+{
+    Comp { thresh: Level(-217706), slope: 46811,
+           attack: Rate(47487), release: Rate(2717),
+           makeup: Level(72931) }
+}
+
+fn drums_comp() -> Comp
+    uses { }
+{
+    Comp { thresh: Level(-348329), slope: 57344,
+           attack: Rate(376155), release: Rate(4755),
+           makeup: Level(269955) }
+}
+
+fn bus_comp() -> Comp
+    uses { }
+{
+    Comp { thresh: Level(-152394), slope: 35747,
+           attack: Rate(19011), release: Rate(1522),
+           makeup: Level(83817) }
+}
+
+fn bass_drive() -> Drive
+    uses { }
+{
+    Drive { drive: Q24(36909875), lift: Q24(17194296),
+           wet: Q24(9227469), dry: Q24(7549747) }
+}
+
+fn guitar_drive() -> Drive
+    uses { }
+{
+    Drive { drive: Q24(43620762), lift: Q24(16963348),
+           wet: Q24(11744051), dry: Q24(5033165) }
+}
+
+fn lead_drive() -> Drive
+    uses { }
+{
+    Drive { drive: Q24(25165824), lift: Q24(18535324),
+           wet: Q24(5872026), dry: Q24(10905190) }
+}
+
+fn brass_drive() -> Drive
+    uses { }
+{
+    Drive { drive: Q24(30198989), lift: Q24(17719803),
+           wet: Q24(6710886), dry: Q24(10066330) }
+}
+
+fn bus_drive() -> Drive
+    uses { }
+{
+    Drive { drive: Q24(20971520), lift: Q24(19777838),
+           wet: Q24(5033165), dry: Q24(11744051) }
+}
+
+// ── what a channel is ─────────────────────────────────────────────────
+
+fn role_of(chan: u32, prog: u32) -> Role
+    uses { }
+{
+    if chan == 9 { Drums } else {
+    if prog >= 8 && prog <= 15 { Bell } else {
+    if prog >= 24 && prog <= 31 { Guitar } else {
+    if prog >= 32 && prog <= 39 { Bass } else {
+    if prog >= 56 && prog <= 63 { Brass } else {
+    if prog >= 80 && prog <= 87 { Lead } else { Other } } } } } }
+}
+
+// The equalisers are built once: a filter is a record, and making one is a
+// proof about its poles that nobody wants to pay for forty thousand times a
+// second.
+type Desk = { bass: Tone, guitar: Tone, drums: Tone, lead: Tone, bell: Tone,
+              brass: Tone, other: Tone, low: Tone }
+
+fn desk() -> Desk
+    uses { }
+{
+    Desk { bass: bass_tone(), guitar: guitar_tone(), drums: drums_tone(),
+           lead: lead_tone(), bell: bell_tone(), brass: brass_tone(),
+           other: other_tone(), low: bus_tone() }
+}
+
+type Twice = { a: Stereo, b: Stereo }
+
+type Strip = { past: list<Twice>, d: Detector, e: Detector, echo: Echo }
+    where len(past) == 5
+
+fn strip() -> Strip
+    uses { clock.deadline }
+{
+    let p: list<Twice> = [];
+    while len(p) < 5
+        invariant len(p) <= 5
+        decreases 5 - len(p)
+    {
+        p = append(p, Twice { a: stereo(), b: stereo() })
+    };
+    Strip { past: p, d: detector(), e: detector(), echo: echo() }
+}
+
+// Each filter twice, for the loudness `filtfilt` would have given.
+fn toned(s: &mut Strip, fs: Tone, from: u32, to: u32, f: Frame) -> Frame
+    uses { clock.deadline }
+{
+    let x = f;
+    let i = from;
+    while i < to && i < len(fs)
+        invariant len(fs) <= 5
+        decreases if i < len(fs) { len(fs) - i } else { 0 }
+    {
+        x = filter2(fs[i], s.past[i].a, x);
+        x = filter2(fs[i], s.past[i].b, x);
+        i = i + 1
+    };
+    x
+}
+
+fn voiced(t: Tables, k: Desk, s: &mut Strip, role: Role, f: Frame) -> Frame
+    uses { clock.deadline }
+{
+    match role {
+        Bass => {
+            let x = toned(s, k.bass, 0, 5, f);
+            let y = gained(x, compress(t, bass_comp(), s.d, x));
+            louder(saturate2(t, bass_drive(), y), Q24(20971520))
+        },
+        Guitar => {
+            let e = toned(s, k.guitar, 0, 5, f);
+            let x = saturate2(t, guitar_drive(), e);
+            louder(gained(x, compress(t, guitar_comp(), s.d, x)), Q24(15099494))
+        },
+        Drums => {
+            let h = gained(f, attack_gain(s.e, f, Rate(189144), Rate(7607), 117965));
+            let x = toned(s, k.drums, 0, 5, h);
+            let y = gained(x, compress(t, drums_comp(), s.d, x));
+            louder(sum2(x, louder(y, Q24(7549747))), Q24(15938355))
+        },
+        Lead => {
+            let e = toned(s, k.lead, 0, 5, f);
+            let x = saturate2(t, lead_drive(), e);
+            louder(repeat(s.echo, widen(x, Q24(25165824)), 11245, Q24(5033165),
+                          Q24(2348810), dark()), Q24(10569646))
+        },
+        Bell => louder(toned(s, k.bell, 0, 5, f), Q24(11744051)),
+        Brass => {
+            let e = toned(s, k.brass, 0, 5, f);
+            louder(saturate2(t, brass_drive(), e), Q24(13421773))
+        },
+        Other => louder(widen(toned(s, k.other, 0, 5, f), Q24(21810381)),
+                        Q24(12582912)),
+    }
+}
+
+fn louder(f: Frame, g: Q24) -> Frame
+    uses { }
+{
+    Frame { l: scale(f.l, g), r: scale(f.r, g) }
+}
+
+// Two guitars stand either side of the middle, and so, less far, do two
+// leads. Which side is which channel's is the only thing left to say.
+fn placed(role: Role, chan: u32, f: Frame) -> Frame
+    uses { }
+{
+    let odd = chan % 2 == 1;
+    match role {
+        Guitar => if odd { place(f, Q24(23373262), Q24(4079287)) }
+                  else { place(f, Q24(4079287), Q24(23373262)) },
+        Lead => if odd { place(f, Q24(21140525), Q24(10771636)) }
+                else { place(f, Q24(10771636), Q24(21140525)) },
+        _ => f,
+    }
+}
+
+// How much of a strip goes to the room.
+fn sent(role: Role) -> Q24
+    uses { }
+{
+    match role {
+        Bass => Q24(503316),
+        Guitar => Q24(1677722),
+        Drums => Q24(2348810),
+        Lead => Q24(2684355),
+        Bell => Q24(5033165),
+        Brass => Q24(1342177),
+        Other => Q24(2348810),
+    }
+}
+
+// ── the bus ───────────────────────────────────────────────────────────
+
+type Bus = { s: Strip, limiter: Limiter }
+
+fn bus() -> Bus
+    uses { clock.deadline }
+{
+    Bus { s: strip(), limiter: limiter() }
+}
+
+fn glued(t: Tables, k: Desk, s: &mut Strip, f: Frame) -> Frame
+    uses { clock.deadline }
+{
+    let g = compress(t, bus_comp(), s.d, f);
+    let x = widen(gained(f, g), Q24(20468204));
+    let e = toned(s, k.low, 0, 2, x);
+    let y = saturate2(t, bus_drive(), e);
+    toned(s, k.low, 2, 3, y)
+}
+
+fn mastered(t: Tables, k: Desk, b: &mut Bus, f: Frame) -> Frame
+    uses { clock.deadline }
+{
+    let x = louder(glued(t, k, b.s, f), Q24(2263184));
+    limit(b.limiter, x, 16190013)
+}

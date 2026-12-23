@@ -9,6 +9,7 @@ what showed it, since a fault nobody can reproduce is a rumour.
 | # | Where | Fault | How | State |
 |---|---|---|---|---|
 | 1 | `interpreter/hewmod.py` | The loader renames a declaration whose name clashes between modules, and renamed locals of that name with it, so a program could be refused or mean something else | two modules, one with a local named after the other's function | fixed, two tests |
+| 7 | `interpreter/hewmod.py` | A sum type's constructors were never told apart between modules, though the loader said they were: with an `Other` in each of two, whichever was declared last was both | the player uses `grp` and `strip` together | fixed, three tests |
 
 ## In `examples/synth/midi.hew`
 
