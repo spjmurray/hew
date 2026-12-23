@@ -1577,10 +1577,34 @@ class Interp:
                            f"`append` and assign the field")
         raise HewError(f"{self.file}:{n.line}: bad assignment target")
 
+    @staticmethod
+    def value_copy(v, depth=0):
+        """A list is a VALUE, so binding one copies it.
+
+        Without this, `let xs = b.cells` aliases the collection inside a
+        refined record, and `xs[i].f = x` mutates it while nothing
+        re-runs that record's `where` — the write path never reaches
+        `b`. §14 retired in-place list mutation for exactly this reason,
+        and indexed writes reintroduced it until the semantics were made
+        to match the claim."""
+        if depth > 16:
+            return v
+        if isinstance(v, list):
+            return [Interp.value_copy(x, depth + 1) for x in v]
+        # A record is NOT copied at the top level: it is a place with
+        # identity, and copying one duplicates a linear value — `let a
+        # = t; burn(a); burn(t)` burned the same token twice. Records
+        # reached THROUGH a list are copied, because the list itself is
+        # the value being copied.
+        if depth > 0 and isinstance(v, Record):
+            return Record(v.ty, {k: Interp.value_copy(x, depth + 1)
+                                 for k, x in v.fields.items()}, v.moved)
+        return v
+
     def exec_stmt(self, s, env):
         if isinstance(s, Let):
             try:
-                v = self.eval(s.value, env)
+                v = self.value_copy(self.eval(s.value, env))
             except Raised as r:
                 if s.handler is None:
                     raise

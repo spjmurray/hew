@@ -1379,6 +1379,33 @@ if HAVE_Z3:
          ("unsafe_read", "REFUTED") in _v and ("safe_read", "PROVED") in _v,
          f"{sorted(_v)}")
 
+    # Aliasing a refined record's list and writing through the alias.
+    # §14 retired in-place list mutation for exactly this reason, and
+    # indexed writes reintroduced it until a list became a value on
+    # binding. A record is NOT copied: that duplicates a linear value.
+    _AL = ("type C = { v: u32 }\n"
+           "type Bx = { cells: list<C> }\n"
+           "    where all i in 0 .. len(cells) :: cells[i].v <= 10\n"
+           "fn sneak(b: &mut Bx) -> bool requires len(b.cells) > 2\n"
+           "    uses { clock.deadline }\n"
+           "{ let xs = b.cells; xs[2].v = 999; true }\n")
+    _da = parse(_AL, "<al>")
+    _ia = Interp(_da, "<al>")
+    _bx = Record("Bx", {"cells": [Record("C", {"v": 1}), Record("C", {"v": 2}),
+                                  Record("C", {"v": 3})]})
+    _ia.call("sneak", [_bx])
+    case("a write through an aliased list cannot escape the where",
+         _bx.fields["cells"][2].fields["v"] == 3,
+         f'{_bx.fields["cells"][2].fields["v"]}')
+
+    _LN = ("linear type Tok = { id: u32 } discharged_by burn\n"
+           "fn burn(t: Tok) -> bool uses { } { true }\n"
+           "fn dup(t: Tok) -> bool uses { } "
+           "{ let a = t; burn(a); burn(t) }\n")
+    _il = Interp(parse(_LN, "<ln>"), "<ln>")
+    case("binding a record does not duplicate a linear value",
+         call(_il, "dup", [Record("Tok", {"id": 1})])[0] == "error")
+
     # An in-place write through an index. Previously the whole
     # enclosing function was unmodelled, which is every array-backed
     # structure's sift, swap and push.
