@@ -22,11 +22,18 @@ fact size(s: Sparse) -> u32
     len(s.val)
 }
 
-// `s.n > 0` follows from the conjunct after it, but under a quantifier an
-// element's type says nothing, not even that a u32 is at least 0.
+// `0 <= s.idx[i].p` is true of any u32, and has to be said: under a
+// quantifier the prover does not know the bounds of an element's type.
 fact is_set(s: Sparse, i: u32) -> bool
 {
-    i < len(s.val) && s.n > 0 && s.idx[i].p < s.n && s.back[s.idx[i].p].p == i
+    i < len(s.val) && 0 <= s.idx[i].p && s.idx[i].p < s.n
+        && s.back[s.idx[i].p].p == i
+}
+
+// How many slots are set. Only the room `put` asks for needs it.
+fact used(s: Sparse) -> u32
+{
+    s.n
 }
 
 // What slot i reads as. This is the abstraction: every contract below is
@@ -40,6 +47,7 @@ fn create(val: list<Int>, idx: list<Pos>, back: list<Pos>) -> Sparse
     requires len(idx) == len(val),
              len(back) == len(val)
     ensures  size(result) == len(val),
+             used(result) == 0,
              all i in 0 .. len(val) :: value(result, i) == 0
     uses     { clock.deadline }
 {
@@ -52,4 +60,76 @@ fn get(s: Sparse, i: u32) -> i32
     uses     { }
 {
     if s.idx[i].p < s.n && s.back[s.idx[i].p].p == i { s.val[i].v } else { 0 }
+}
+
+// The paper's `set`, a name hew keeps for the type. The room it asks for is
+// the paper's assertion (*): it always holds, and that is not proved here.
+fn put(s: &mut Sparse, i: u32, v: i32) -> bool
+    requires i < size(s),
+             is_set(s, i) || used(s) < size(s)
+    ensures  size(s) == old(size(s)),
+             used(s) >= 1,
+             used(s) - 1 <= old(used(s)),
+             value(s, i) == v,
+             all j in 0 .. size(s) :: j != i ==> value(s, j) == old(value(s, j))
+    uses     { clock.deadline }
+{
+    s.val[i].v = v;
+    if s.idx[i].p < s.n && s.back[s.idx[i].p].p == i {
+        true
+    } else {
+        s.idx[i].p = s.n;
+        s.back[s.n].p = i;
+        s.n = s.n + 1;
+        true
+    }
+}
+
+// Memory as an allocator leaves it. The contract gives the length and says
+// nothing of the contents, so nothing proved below can depend on them.
+fn junk(n: u32, seed: u32) -> list<Pos>
+    ensures len(result) == n
+    uses    { clock.deadline }
+{
+    let xs: list<Pos> = [];
+    let x = seed % 65537;
+    while len(xs) < n
+        invariant len(xs) <= n,
+                  x < 65537
+        decreases n - len(xs)
+    {
+        xs = append(xs, Pos { p: x % 32 });
+        x = (x * 75 + 74) % 65537
+    };
+    xs
+}
+
+fn junk_values(n: u32) -> list<Int>
+    ensures len(result) == n
+    uses    { clock.deadline }
+{
+    let xs: list<Int> = [];
+    while len(xs) < n
+        invariant len(xs) <= n
+        decreases n - len(xs)
+    {
+        xs = append(xs, Int { v: -7 })
+    };
+    xs
+}
+
+// The paper's test harness. Each `let` is one of its assertions, and the
+// `ensures` says that all of them hold.
+fn harness(seed: u32) -> bool
+    ensures result
+    uses    { clock.deadline }
+{
+    let a = create(junk_values(10), junk(10, seed), junk(10, seed / 2));
+    let b = create(junk_values(20), junk(20, seed / 3), junk(20, seed / 5));
+    let fresh = get(a, 5) == 0 && get(b, 7) == 0;
+    put(a, 5, 1);
+    put(b, 7, 2);
+    let written = get(a, 5) == 1 && get(b, 7) == 2;
+    let others = get(a, 0) == 0 && get(b, 0) == 0;
+    fresh && written && others
 }
