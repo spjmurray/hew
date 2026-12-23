@@ -202,6 +202,10 @@ requires g < s.m,          // the bound
 Written the other way round, the multiplication is unbounded and
 refuted. This is one of the commonest mistakes.
 
+**There is no early return.** A function's value is its last expression,
+and a `return` anywhere else is refused. Write `if c { early } else { rest }`,
+and leave a loop by clearing a flag its condition tests.
+
 **`result`** names the return value in an `ensures`. **`old(e)`** names
 what `e` was on entry; legal in an `ensures` and in a loop invariant,
 never in a `fact`.

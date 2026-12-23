@@ -115,7 +115,7 @@ Three things the grammar states and the checker enforces:
 ```ebnf
 block       = "{" { stmt [ ";" ] } "}"
 stmt        = "let" name "=" expr [ "else" arms ]
-            | "return" expr
+            | "return" expr                (* only as the last thing done *)
             | "raise" raise-tail
             | while-stmt
             | expr [ "=" expr ]            (* assignment *)

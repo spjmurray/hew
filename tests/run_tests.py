@@ -1983,6 +1983,26 @@ shutil.rmtree(d, ignore_errors=True)
 
 # ───────────────────────────────────────────────────────────── summary
 
+# ── `return` is the last thing a function does, or is refused
+for _label, _want, _body in (
+        ("mid-block", False, "if n == 0 { return 1 }; 2"),
+        ("in a loop", False, "let i = n; while i > 0 invariant true "
+         "decreases i { i = i - 1; return 1 }; 2"),
+        ("in an operand", False, "1 + (if n == 0 { return 1 } else { 2 })"),
+        ("in a binding", False, "let x = { return 1 }; 2"),
+        ("in a one-armed `if` at the end", False, "if n == 0 { return 1 }"),
+        ("last", True, "return 2"),
+        ("last in both arms", True,
+         "if n == 0 { return 1 } else { if n == 1 { return 2 } else { 3 } }")):
+    _src = f"fn f(n: u32) -> u32 uses {{ clock.deadline }} {{ {_body} }}"
+    try:
+        _e = "\n".join(Checker(parse(_src, "ret.hew"), "ret.hew").check())
+    except Exception as e:                                           # noqa: BLE001
+        _e = f"{type(e).__name__}: {e}"
+    case(f"`return` {_label} is {'accepted' if _want else 'refused'}",
+         ("last thing it does" not in _e and not _e) if _want
+         else "last thing it does" in _e, _e)
+
 # ── the C backend: what it accepts, what it refuses, and that it agrees
 import resource                                                      # noqa: E402
 import subprocess                                                    # noqa: E402

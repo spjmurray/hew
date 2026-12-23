@@ -390,6 +390,7 @@ class Checker:
             self.err(line, msg)
         self.check_linear_decls()
         self.check_shadowing()
+        self.check_returns()
         for fn in self.fns.values():
             self.check_fn(fn)
         self.check_regions()
@@ -415,6 +416,34 @@ class Checker:
                          f"{fn.kind} {fn.name} shadows a builtin, type or "
                          f"variant of the same name, which is resolved first "
                          f"and would be called instead of it")
+
+    def check_returns(self):
+        """`return e` is only another way to write a final `e`. Anywhere
+           else it would not leave the function, which is what everyone
+           who writes one means, so it is refused."""
+        for fn in self.fns.values():
+            ends, todo = set(), [fn.body]
+            while todo:
+                n = todo.pop()
+                if isinstance(n, Return):
+                    ends.add(id(n))
+                elif isinstance(n, Block):
+                    todo += n.stmts[-1:]
+                elif isinstance(n, If) and n.els is not None:
+                    todo += [n.then, n.els]
+                elif isinstance(n, Match):
+                    todo += [a[2] for a in n.arms]
+                elif isinstance(n, Within):
+                    todo += [n.body, n.els]
+            for n in walk(fn):
+                if isinstance(n, Return) and id(n) not in ends:
+                    self.err(n.line,
+                             f"{fn.name} has a `return` that is not the last "
+                             f"thing it does, and it would not leave the "
+                             f"function.\n"
+                             f"        Make it a value: `if c {{ early }} else "
+                             f"{{ the rest }}`. To leave a loop, clear a flag "
+                             f"its condition tests")
 
     def check_linear_decls(self):
         for t in self.types.values():
