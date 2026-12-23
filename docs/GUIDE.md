@@ -15,9 +15,8 @@ tool disagree, the tool is right and the guide is a bug.
 
 Law 1 is the whole prover: **every operation is a call — it owes its
 precondition, replaces whatever it may write, and assumes its
-postcondition on that path.** The table at the head of `hewvc.py` gives
-each construct's signature. Reading it once is worth more than reading
-this guide.
+postcondition on that path.** Each construct is a signature for that
+rule: what it owes, what it writes, what it leaves behind.
 
 Three consequences explain most refutations:
 
@@ -240,7 +239,11 @@ arguments, the arity that is total.
 A quantifier is a back-edge, so a quantified `ensures` forces
 `clock.deadline` into the row of even a leaf function — and it is
 evaluated at run time, so a quantified postcondition turns an O(1)
-operation into an O(n) one.
+operation into an O(n) one. A quantified `where` is dearer still: it is
+re-checked on **every field write** to that record, so a dozen heap
+operations can execute several hundred dynamic checks. That is the price
+of stating the real property in the type, and it is usually worth
+paying; know that you are paying it.
 
 `the x in xs :: P` owes **existence and uniqueness**. Guard it, or state
 the invariant that makes it well defined:
@@ -268,13 +271,38 @@ own obligation, and `ensures result >= 0` on a `u32` is refuted.
 | `postcondition non-trivial` refuted | the `ensures` is a tautology | say something |
 | `variant reachable` refuted | a `fails` row names a variant the contract makes impossible | delete it |
 | `two live borrows` (static) | one call takes the same place twice, one of them `&mut` | read the value into a local first |
-| `branches of 'if' have types … and bool` (static) | an arm ends in an assignment and there is no `else` | make it an expression, or give both arms the same shape |
-| `UNKNOWN` / `canceled` | the query exceeded the step budget | extract the costly part into a `fn` with a contract, or use recursion |
+| `branches of 'if' have types … and …` (static) | an `if` with an `else` whose arms end in assignments of different types — an assignment has the type of its right-hand side | end both arms the same way, or make the `if` an expression and assign its result. A one-armed `if` with no `else` is fine |
+| `UNKNOWN` / `canceled` | the query exceeded the step budget | **respell the obligation** — see below. Extracting the costly part into a `fn` usually does NOT help: it loses the store relation the caller needs |
 | `UNMODELLED` | the prover cannot express it | isolate it in a one-line `fn`; the rest then proves |
 
 A refutation is a question about the specification. `UNMODELLED` is a
 question about the program's shape. `UNKNOWN` is a question about the
 encoding's cost. None of the three is a complaint about the algorithm.
+
+### When a quantified obligation goes UNKNOWN
+
+Almost always the goal and the facts in scope have different *shapes*,
+and the fix is to respell rather than to restructure:
+
+- **Give the hypothesis the goal's shape.** A quantified goal discharges
+  from a quantified hypothesis over the same range. It generally does
+  not discharge from the equivalent named facts, even with the index
+  lemma relating them supplied. The two directions are not symmetric.
+- **Keep index arithmetic out of the quantifier.** Pass a child index in
+  as a parameter with `shr(c, 1) == p` as a precondition, rather than
+  writing `2 * p` inside the quantifier body.
+- **Prove index relations away from the list.** A one-line `fn` whose
+  body is the relation and whose `ensures` states it will prove on its
+  own, and can then be handed to a list-touching query as a hypothesis.
+  It is a lemma, and it is checked, not trusted.
+- **Split an `if`-term that is being stored.** `h.cells[k].v = if c {a}
+  else {b}` is one query over both arms; two arms each ending in a plain
+  store are two smaller ones.
+
+When probing whether the prover can establish a candidate lemma at all,
+write it as an `ensures` and look for `postcondition non-trivial`
+REFUTED. That reads like a failure and is the confirmation you wanted:
+it means the prover proved the thing outright.
 
 ---
 

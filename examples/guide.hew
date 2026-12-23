@@ -52,3 +52,20 @@ fn drain(n: u32) -> u32
 fn seed() -> list<Cell>
     uses { }
 { let xs: list<Cell> = []; append(xs, Cell { v: 1 }) }
+
+// A function that WRITES through the Heap type above. Without one the
+// corpus proves the declaration and nothing else, so a spelling that
+// fails to discharge the ordering clause would sit here unnoticed —
+// which is exactly what happened.
+fn heap_set(h: &mut Heap, k: u32, x: u32) -> bool
+    requires k >= 1,
+             k < len(h.cells),
+             all i in 2 .. h.n + 1 :: i / 2 == k ==> x <= h.cells[i].v,
+             k == 1 || h.cells[k / 2].v <= x
+    ensures  h.n == old(h.n),
+             len(h.cells) == old(len(h.cells))
+    uses     { clock.deadline }
+{
+    h.cells[k].v = x;
+    true
+}
