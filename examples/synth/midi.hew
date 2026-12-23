@@ -1220,11 +1220,15 @@ fn step_of(key: u32, root: u32, rate: u32) -> u64
 // into the row of everything that works out a pitch, which is the whole
 // synthesiser, for twelve shifts that are known at the time of writing.
 fn pow2(n: u32) -> u64
-    requires n <= 12
+    requires n <= 16
     ensures  result >= 1,
-             result <= 4096
+             result <= 65536
     uses     { }
 {
+    if n == 13 { 8192 } else {
+    if n == 14 { 16384 } else {
+    if n == 15 { 32768 } else {
+    if n == 16 { 65536 } else {
     if n == 0 { 1 } else {
     if n == 1 { 2 } else {
     if n == 2 { 4 } else {
@@ -1236,7 +1240,7 @@ fn pow2(n: u32) -> u64
     if n == 8 { 256 } else {
     if n == 9 { 512 } else {
     if n == 10 { 1024 } else {
-    if n == 11 { 2048 } else { 4096 } } } } } } } } } } } }
+    if n == 11 { 2048 } else { 4096 } } } } } } } } } } } } } } } }
 }
 
 // SoundFont times are timecents: 1200 of them to a doubling, and zero
@@ -1248,30 +1252,35 @@ fn pow2(n: u32) -> u64
 // negative. Anything outside a sane range falls back to `fallback`.
 fn timecents(raw: u32, fallback: u32) -> u32
     requires fallback >= 1,
-             fallback <= 4410000
+             fallback <= 8820000
     ensures  result >= 1,
-             result <= 4410000
+             result <= 8820000
     uses     { }
 {
     if raw == NONE() || raw > 65535 { fallback } else {
-        // -12000 tc is a millisecond; +4800 is about twenty seconds
-        let signed_ok = raw >= 53536 || raw <= 4800;
+        // -12000 tc is a millisecond; +8000 is about a hundred seconds,
+        // and the format allows it. Capping this at 4800 rejected every
+        // long natural decay in the font — FluidR3's piano is 29
+        // seconds and its jazz guitar 40 — and silently replaced them
+        // with the one-second fallback, so everything struck or plucked
+        // died almost at once.
+        let signed_ok = raw >= 53536 || raw <= 8000;
         if !signed_ok { fallback } else {
             let tc = if raw >= 32768 { raw } else { raw + 65536 };
             // shift so the smallest value we accept lands at zero
             let n = tc - 53536;                  // 0 .. 16800
             let oct = n / 100;                   // in semitones now
-            if oct > 168 { fallback } else {
+            if oct > 200 { fallback } else {
                 let sem = oct % 12;
-                let o = oct / 12;                // 0 .. 14
+                let o = oct / 12;                // 0 .. 16
                 let ratio: u64 = semitone(sem);
                 // 2^(n/1200) seconds, where n/100 semitones below is
                 // ten octaves down from one second
                 let sr: u64 = SR();
-                let v: u64 = ratio * sr * pow2(if o > 12 { 12 } else { o })
+                let v: u64 = ratio * sr * pow2(if o > 16 { 16 } else { o })
                              / 65536 / 1024;
                 if v < 1 { 1 } else {
-                    if v > 4410000 { 4410000 } else { U32v(v) }
+                    if v > 8820000 { 8820000 } else { U32v(v) }
                 }
             }
         }
