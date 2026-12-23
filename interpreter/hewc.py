@@ -813,18 +813,22 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
         self.emit("} }")
         return dst
 
-    def match_arm(self, vn, binds, body, m, order, src, want, dead):
-        def go():
-            written = self.writes(body)
-            # Taking what they came from is as good as writing it.
-            gone = isinstance(src, Name) and (src.id in written or any(
+    def told(self, nm, src, body):
+        """Could `body` tell binder `nm` from a copy of it? Only if it writes
+           one of them, and taking what `nm` came from is a write."""
+        written = self.writes(body)
+        return nm in written or isinstance(src, Name) and (
+            src.id in written or any(
                 isinstance(x, Name) and x.id == src.id and id(x) in self.last
                 for x in walk(body)))
+
+    def match_arm(self, vn, binds, body, m, order, src, want, dead):
+        def go():
             for (_, nm), (i, p) in zip(binds, enumerate(
                     self.tc.variant_payload.get(vn, ()))):
                 at_ = Val(f"{m}->u.v{order.index(vn)}.m{i}", strip(p),
                           dead and self.owning(p))
-                if not self.owning(p) or nm in written or gone:
+                if not self.owning(p) or self.told(nm, src, body):
                     self.ctype(p)
                     own = self.fresh(p, "v_" + nm)
                     self.own(own, at_, p)
@@ -1053,6 +1057,10 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
         return Val(t, ret, True)
 
     # ── functions
+    def storage(self, c, t):
+        """A variable. An owning one starts empty, which is all zeroes."""
+        return f"    {self.ctype(t)} {c}{' = {0}' if self.owning(t) else ''};"
+
     def function(self, fn):
         if fn.name in self.done:
             return self.done[fn.name]
@@ -1116,8 +1124,7 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
         if self.callees:
             size += " + sizeof(union { " + " ".join(
                 f"char {c}[{c}_stack];" for c in sorted(self.callees)) + " })"
-        lines = [f"    {self.ctype(t)} {c}{' = {0}' if self.owning(t) else ''};"
-                 for c, t in self.vars]
+        lines = [self.storage(c, t) for c, t in self.vars]
         lines += ["    " + s for s in self.out]
         lines += [f"    {self.ctype(t)}_free(&{c});" for c, t in self.vars
                   if self.owning(t) and c != "result"]
@@ -1212,8 +1219,7 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
         return self.main_c()
 
     def main_c(self):
-        decl = [f"    {self.ctype(t)} {c}{' = {0}' if self.owning(t) else ''};"
-                for c, t in self.vars]
+        decl = [self.storage(c, t) for c, t in self.vars]
         return ("int main(int argc, char **argv) {\n" + "\n".join(decl) + "\n"
                 + "\n".join("    " + s for s in self.out) + "\n}")
 

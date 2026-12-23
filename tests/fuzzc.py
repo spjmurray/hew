@@ -30,8 +30,12 @@ LIB = """
 type Low = u32 where this <= 60
 type In  = { v: Low }
 type Row = { cs: list<In>, tag: u32 }
+type Sum = | Nil | Num(u32) | Held(In, i32) | Many(list<In>, Row) | Few(u32, bool)
+type Tree = | Leaf | Node(Tree, u32, Tree) | Bag(list<Tree>, u32) | Box(Cage)
+type Cage = { t: Tree, s: Sum }
 type Out = { a: In, b: In, c: u32, n: i32, s: u8, w: u64, r: Row,
-             rows: list<Row>, ns: list<u32> }
+             rows: list<Row>, ns: list<u32>, m: Sum, ms: list<Sum>, t: Tree,
+             cage: Cage, ts: list<Tree> }
 
 fact twice(n: u32) -> u32 { n * 2 }
 fn put(i: &mut In, n: u32) -> u32 requires n <= 60 uses { }
@@ -56,6 +60,41 @@ fn push(cs: &mut list<In>, k: u32) -> u32 requires k <= 60 uses { }
 fn setn(n: &mut u32, k: u32) -> u32 uses { } { let was = n; n = k; was }
 fn head(r: &mut Row, k: u32) -> u32 requires k <= 60, len(r.cs) > 0 uses { }
 { r.cs[0].v = Low(k); len(r.cs) }
+
+fn weigh(s: Sum) -> u32 uses { }
+{ match s { Num(n) => n, Held(i, k) => i.v, Many(cs, r) => len(cs) + r.tag,
+            Few(n, b) => if b { n } else { 0 }, _ => 9 } }
+fn trade(s: &mut Sum, k: u32) -> Sum requires k <= 60 uses { }
+{ let was = s;
+  s = match s { Nil => Num(k), Num(n) => Held(In { v: Low(k) }, -1),
+                Held(i, n) => { i.v = Low(k); Many([i, i], Row { cs: [i], tag: k }) },
+                Many(cs, r) => { cs = r.cs; Many(cs, r) },
+                Few(n, b) => Few(k, !b) };
+  was }
+fn trim(t: Tree, d: u32) -> Tree decreases d uses { clock.deadline }
+{ if d == 0 { Leaf } else { match t {
+    Leaf => t, Node(l, v, r) => Node(trim(l, d - 1), v, trim(r, d - 1)),
+    Bag(xs, n) => if len(xs) > 0 { Bag([trim(xs[0], d - 1)], n) } else { Leaf },
+    Box(c) => { c.t = trim(c.t, d - 1); Box(c) } } } }
+fn total(t: Tree, d: u32) -> u32 decreases d uses { clock.deadline }
+{ if d == 0 { 1 } else { match t {
+    Leaf => 2, Node(l, v, r) => (total(l, d - 1) * 3 + v % 7 + total(r, d - 1)) % 61,
+    Bag(xs, n) => if len(xs) > 0 { total(xs[len(xs) - 1], d - 1) } else { n % 61 },
+    Box(c) => (weigh(c.s) + total(c.t, d - 1)) % 61 } } }
+fn stir(t: &mut Tree, d: u32) -> u32 decreases d uses { clock.deadline }
+{ if d == 0 { t = Leaf; 0 } else { let was = t; match t {
+    Leaf => { t = Node(Leaf, d, Leaf); d },
+    Node(l, v, r) => { let k = stir(l, d - 1); t = Node(r, k + d, l); v % 61 + k },
+    Bag(xs, n) => { t = Box(Cage { t: was, s: Num(n) }); 1 },
+    Box(c) => { let k = stir(c.t, d - 1); t = Bag([c.t, trim(was, 2)], k); k } } } }
+fn turn(t: Tree) -> Tree uses { }
+{ t = match t { Node(l, v, r) => { t = l; Node(r, v, t) }, _ => Node(t, 1, Leaf) }; t }
+fn even(n: u32) -> bool decreases n uses { clock.deadline }
+{ if n == 0 { true } else { let k = odd(n - 1); n > 0 && k } }
+fn odd(n: u32) -> bool decreases n uses { clock.deadline }
+{ if n == 0 { false } else { even(n - 1) } }
+fn tri(n: u32) -> u32 decreases n uses { clock.deadline }
+{ if n == 0 { 0 } else { let m = n % 5; let k = tri(n - 1); (k + n + m) % 61 } }
 """
 
 
@@ -63,6 +102,9 @@ class Gen:
     def __init__(self, r):
         self.r, self.k, self.depth = r, 0, 0
         self.nums, self.ins, self.rows = ["x", "y"], [], []
+        self.sums, self.trees = [], []
+        # A program leans on some of it. All of it at once is thin on each.
+        self.on = r.choice(["", "", "sums", "trees", "trees", "sums trees"])
 
     def pick(self, *fs):
         return self.r.choice(fs)()
@@ -76,13 +118,106 @@ class Gen:
     def rowplace(self):
         return self.r.choice(["o.r", "p.r", "o.rows[0]", "p.rows[0]"] + self.rows)
 
+    def sumplace(self):
+        return self.r.choice(["o.m", "p.m", "o.ms[0]", "p.cage.s"] + self.sums * 3)
+
+    def treeplace(self):
+        return self.r.choice(["o.t", "p.t", "o.ts[0]", "o.cage.t"] + self.trees * 3)
+
+    def whole(self, place):
+        """One that can be assigned, which an element of a list cannot."""
+        while (p := place()).endswith("]"):
+            pass
+        return p
+
+    def sum_(self):
+        return self.pick(
+            self.sumplace, self.sumplace, lambda: "Nil",
+            lambda: f"Num({self.num(1)})",
+            lambda: f"Held({self.inplace()}, {self.signed()})",
+            lambda: f"Many({self.rowplace()}.cs, {self.rowplace()})",
+            lambda: f"Few({self.num(0)}, {self.cond(0)})",
+            lambda: f"trade({self.sumplace()}, {self.num(0)} % 61)",
+            lambda: f"(if {self.cond(0)} {{ {self.sumplace()} }} else "
+                    f"{{ {self.sumplace()} }})")
+
+    def tree(self):
+        def cut():
+            return f"trim({self.treeplace()}, {self.r.randint(1, 3)})"
+
+        def twice():
+            """One name read, and taken by what runs before it is read."""
+            z = self.name()
+            return f"(if {self.cond(0)} {{ let {z} = {cut()}; Node({z}, 1, " \
+                   f"Node({z}, {self.num(0)}, {z})) }} else {{ Leaf }})"
+        return self.pick(
+            self.treeplace, self.treeplace, cut, lambda: "Leaf",
+            lambda: f"Node({cut()}, {self.num(0)}, {cut()})",
+            lambda: f"Node({self.treeplace()}, {self.num(0)}, Leaf)",
+            lambda: f"Bag([{cut()}, {self.treeplace()}], {self.num(0)})",
+            lambda: f"Box(Cage {{ t: {self.treeplace()}, s: {self.sumplace()} }})",
+            lambda: f"turn({self.treeplace()})", twice,
+            lambda: f"(if {self.cond(0)} {{ {self.treeplace()} }} else {{ {cut()} }})")
+
+    def match(self, tail):
+        """A `match`, each arm ending in `tail()`. The names it binds join
+           the ones that may be read, written, lent and moved."""
+        arms = []
+        if "trees" not in self.on or "sums" in self.on \
+                and self.r.random() < .5:
+            on = self.sumplace()
+            shapes = [("Nil", ()), ("Num", ("nums",)), ("Held", ("ins", None)),
+                      ("Many", (None, "rows")), ("Few", ("nums", None))]
+        else:
+            on = self.pick(self.treeplace, self.treeplace,
+                           lambda: f"trim({self.treeplace()}, 3)")
+            shapes = [("Leaf", ()), ("Node", ("trees", "nums", "trees")),
+                      ("Bag", (None, "nums")), ("Box", (None,))]
+        self.r.shuffle(shapes)
+        some = self.r.randint(1, len(shapes))
+        for vn, kinds in shapes[:some] + [("_", ())] * (some < len(shapes)):
+            keep = self.pools()
+            names = [self.name() for _ in kinds]
+            for nm, kind in zip(names, kinds):
+                if kind:
+                    setattr(self, kind, getattr(self, kind) + [nm] * 3)
+            arms.append(vn + (f"({', '.join(names)})" if names else "")
+                        + f" => {tail()}")
+            self.restore(keep)
+        return f"match {on} {{ {', '.join(arms)} }}"
+
+    def pools(self):
+        return [getattr(self, k)[:] for k in self.POOLS]
+
+    def restore(self, keep):
+        for k, v in zip(self.POOLS, keep):
+            setattr(self, k, v)
+
+    POOLS = ("nums", "ins", "rows", "sums", "trees")
+
     def num(self, d=2):
         """A u32, always small enough that sums of a few cannot overflow."""
         if d == 0:
             return self.pick(self.lit, lambda: self.r.choice(self.nums),
                              lambda: self.inplace() + ".v")
         a = lambda: self.num(d - 1)                                # noqa: E731
+        more = []
+        if "sums" in self.on:
+            more += [
+                lambda: f"(weigh({self.sumplace()}) % 61)",
+                lambda: f"(weigh(trade({self.sumplace()}, {a()} % 61)) % 61)"]
+        if "trees" in self.on:
+            more += [
+                lambda: f"total({self.treeplace()}, {self.r.randint(0, 5)})",
+                lambda: f"(stir({self.treeplace()}, "
+                        f"{self.r.randint(0, 4)}) % 61)",
+                lambda: f"tri({a()} % 9)",
+                lambda: f"(if {self.r.choice(['even', 'odd'])}({a()} % 8) "
+                        f"{{ {a()} }} else {{ {a()} }})"]
+        if self.on:
+            more.append(lambda: f"({self.match(lambda: self.num(0))})")
         return self.pick(
+            *more,
             self.lit, lambda: self.r.choice(self.nums),
             lambda: self.inplace() + ".v", lambda: "o.c", lambda: "p.c",
             lambda: f"(({a()} + {a()}) % 61)",
@@ -144,15 +279,20 @@ class Gen:
 
     def stmt(self):
         def let(pool, value):
-            n, v = self.name(), value()
+            v = value()
+            # Now and then an old name, for a second binding to hide.
+            n = self.r.choice(pool) if pool and self.r.random() < .1 \
+                else self.name()
             pool.append(n)
             return f"let {n} = {v};"
 
         def loop():
-            i = self.name()
+            i, s = self.name(), self.name()
+            turn = f"let {s} = o.m; trade(o.m, {self.lit()}); " \
+                   f"o.c = weigh({s}) % 50; " if "sums" in self.on else ""
             return (f"let {i} = 0; while {i} < {self.r.randint(1, 4)} "
                     f"invariant true decreases 9 - {i} "
-                    f"{{ {self.body(3)} {i} = {i} + 1 }};")
+                    f"{{ {turn}{self.body(3)} {i} = {i} + 1 }};")
         opts = [
             lambda: let(self.nums, self.num), lambda: let(self.ins, self.inplace),
             lambda: let(self.rows, self.row),
@@ -164,11 +304,26 @@ class Gen:
             lambda: f"o.r = {self.row()};", lambda: f"p.r = {self.row()};",
             lambda: f"o.rows = append(o.rows, {self.row()});",
             lambda: "o.rows = append(o.rows, o.rows[0]);",
-            lambda: f"o.ns = append(o.ns, {self.num()});",
+            lambda: f"o.ns = append(o.ns, {self.num(0)});",
             lambda: "p = o;", lambda: "o = p;",
             lambda: f"{{ let {self.r.choice(self.nums)} = {self.num()}; "
                     f"o.c = {self.num()}; }};",
             lambda: f"{self.num()};"]
+        if "sums" in self.on:
+            opts += [
+                lambda: let(self.sums, self.sum_),
+                lambda: let(self.sums, self.sum_),
+                lambda: f"{self.whole(self.sumplace)} = {self.sum_()};",
+                lambda: f"o.ms = append(o.ms, {self.sumplace()});"]
+        if "trees" in self.on:
+            opts += [
+                lambda: let(self.trees, self.tree),
+                lambda: let(self.trees, self.tree),
+                lambda: f"{self.whole(self.treeplace)} = {self.tree()};",
+                lambda: f"o.ts = append(o.ts, {self.tree()});"]
+        if self.depth < 2 and self.on:
+            opts += [lambda: self.match(lambda: f"{{ {self.body(2)} o.c = "
+                                                f"{self.num(1)} }}") + ";"] * 2
         if self.depth < 2:
             opts += [loop, lambda: f"if {self.cond()} {{ {self.body(2)} o.c = "
                                    f"{self.num()} }} else {{ {self.body(2)} "
@@ -176,24 +331,47 @@ class Gen:
         return self.pick(*opts)
 
     def body(self, n):
-        keep = self.nums[:], self.ins[:], self.rows[:]
+        keep = self.pools()
         self.depth += 1
         out = " ".join(self.stmt() for _ in range(self.r.randint(1, n)))
         self.depth -= 1
-        self.nums, self.ins, self.rows = keep
+        self.restore(keep)
+        return out
+
+    def recursive(self):
+        """A function that calls itself between statements that read and
+           write what it was lent and what it owns."""
+        keep, self.depth = self.pools(), 1
+        before = " ".join(self.stmt() for _ in range(self.r.randint(1, 3)))
+        call = f"let k = again(o, {self.r.choice(['p', 'p', 'q'])}, " \
+               f"{self.num(0)}, y, d - 1);"
+        after = " ".join(self.stmt() for _ in range(self.r.randint(1, 2)))
+        out = f"""
+fn again(o: &mut Out, p: Out, x: u32, y: u32, d: u32) -> u32
+    decreases d uses {{ clock.deadline }}
+{{ if d == 0 {{ o.c + x }} else {{ let q = p; {before}
+    {call} {after} (k + {self.num(1)}) % 61 }} }}
+"""
+        self.restore(keep)
+        self.depth = 0
         return out
 
     def program(self):
+        more = self.recursive() if self.on else ""
         body = "\n    ".join(self.stmt() for _ in range(self.r.randint(3, 10)))
+        if more:
+            body = f"again(o, p, x, y, {self.r.randint(1, 3)});\n    {body}"
         row = "Row { cs: [In { v: Low(3) }, In { v: Low(8) }], tag: 0 }"
-        return LIB + f"""
+        return LIB + more + f"""
 fn go(x: u32, y: u32) -> Out
     requires x <= 60, y <= 60
     uses {{ clock.deadline }}
 {{
     let o = Out {{ a: In {{ v: Low(x) }}, b: In {{ v: Low(1) }}, c: y, n: -7,
                   s: 3, w: 5000000000, r: {row},
-                  rows: [{row}], ns: [x, 2] }};
+                  rows: [{row}], ns: [x, 2], m: Num(x),
+                  ms: [Held(In {{ v: Low(2) }}, -4)], t: Node(Leaf, y, Leaf),
+                  cage: Cage {{ t: Leaf, s: Nil }}, ts: [Leaf] }};
     let p = o;
     {body}
     {self.r.choice('op')}
@@ -232,7 +410,7 @@ def one(src, args, tmp):
     return "agree", ""
 
 
-def fuzz(n, seed, verbose=False):
+def fuzz(n, seed, verbose=False, first=False):
     tally, bad, why = {}, [], {}
     with tempfile.TemporaryDirectory() as tmp:
         for i in range(n):
@@ -242,6 +420,8 @@ def fuzz(n, seed, verbose=False):
             tally[verdict] = tally.get(verdict, 0) + 1
             if verdict == "DISAGREE":
                 bad.append((i, src, detail))
+                if first:
+                    break
             elif detail:
                 k = verdict + ": " + detail.split(": ", 1)[-1][:90]
                 why[k] = why.get(k, 0) + 1
@@ -263,9 +443,46 @@ def breakages():
 
     def unsigned(t):
         return False
+
+    make_sum, make_node = E.sum_type, E.node_type
+
+    def stale_sum(self, t):
+        name = make_sum(self, t)
+        self.struct_c = [c.replace("if (a->tag != b->tag)", "if (0)")
+                         for c in self.struct_c]
+        return name
+
+    def shared_node(self, t, name):
+        make_node(self, t, name)
+        self.struct_c = [c.replace(f"hew_later({name}_copy_node, a, *b)",
+                                   "*a = *b") for c in self.struct_c]
+
+    def all_last(self, n, live):
+        self.last.update(id(x) for x in hewc.walk(n))
+        return live
+
+    def unheeded(self, ns, live):
+        for n in reversed(ns):
+            live = self.go(n, live)
+        return live
+
+    def shared(self, c, t):
+        return ("" if self.owning(t) else "    static") + keep(self, c, t)
+    keep = E.storage
     return [("copies are shallow", E, "own", shallow),
             ("operands are not pinned", E, "impure", unpinned),
-            ("mixed signs are not widened", hewc, "signed_op", unsigned)]
+            ("mixed signs are not widened", hewc, "signed_op", unsigned),
+            ("a sum keeps its old payload when its variant changes", E,
+             "sum_type", stale_sum),
+            ("a match binder is never a copy", E, "told",
+             lambda self, nm, src, body: False),
+            ("a tree is copied by its root", E, "node_type",
+             shared_node),
+            ("every use of a name is its last", hewc.Deaths, "go", all_last),
+            ("an operand is dead before the next has run", hewc.Deaths,
+             "seq", unheeded),
+            ("a recursive call shares its caller's variables", E, "storage",
+             shared)]
 
 
 def main(argv):
@@ -278,10 +495,11 @@ def main(argv):
             keep = getattr(obj, attr)
             setattr(obj, attr, fn)
             try:
-                _, bad = fuzz(n, seed)
+                _, bad = fuzz(n, seed, first=True)
             finally:
                 setattr(obj, attr, keep)
-            print(f"  {'found' if bad else 'MISSED'}  {label} ({len(bad)})")
+            print(f"  found  {label} (program {bad[0][0]})" if bad else
+                  f"  MISSED  {label}", flush=True)
             blind += not bad
         return 1 if blind else 0
     tally, bad = fuzz(n, seed, "-v" in argv)
