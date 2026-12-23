@@ -36,3 +36,7 @@ batch,commit,machine,benchmark,size,implementation,wall_s,cpu_s,peak_mb,runs,not
 2026-12-23T15:59Z,8f9202b,"Intel(R) Xeon(R) Processor, 2 cores",binary-trees,21,"C gcc #5, 2011, 2x trees, threads",21.7227,42.4053,343,5,a preloaded library wraps malloc in all but Go
 2026-12-23T15:59Z,8f9202b,"Intel(R) Xeon(R) Processor, 2 cores",binary-trees,21,"C++ g++ #5, 2011, 2x trees, pool",8.5500,8.5326,387,5,a preloaded library wraps malloc in all but Go
 2026-12-23T15:59Z,8f9202b,"Intel(R) Xeon(R) Processor, 2 cores",binary-trees,21,"C gcc #7, 2011, 2x trees, pool, threads",4.1995,6.9360,196,5,a preloaded library wraps malloc in all but Go
+2026-12-23T20:34Z,206b7ab,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",heapsort,4000000,hew,2.2680,2.2646,,9,
+2026-12-23T20:34Z,206b7ab,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",heapsort,4000000,"C, qsort",0.5261,0.5256,,9,
+2026-12-23T20:34Z,206b7ab,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",heapsort,4000000,"C, heapsort",0.5679,0.5674,,9,
+2026-12-23T20:34Z,206b7ab,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",heapsort,4000000,"C, heapsort, our transliteration",0.8266,0.8261,,9,

@@ -95,6 +95,11 @@ What to look at first, and why it is believed:
   Do not read hew's lead over our C as hew being faster. It frees a node
   before its children, which suits glibc better than C's children first. The
   same C freeing parent, right, left, beat hew by about 4% at depth 20.
+- **heapsort**: the back-edge poll. Best of nine at 4,000,000, interleaved:
+  2.70 s as compiled, 1.05 s with `-DHEW_NO_SAFEPOINT`, and 0.94 s without
+  the call to `least` as well, which is what C takes carrying the same
+  evidence. Why a poll costs that much here is not established: it adds 29%
+  to the instructions, by cachegrind at 200,000.
 - **Memory**: a file is read whole into a list that doubles, so the peak is
   above the input's size.
 
@@ -224,6 +229,22 @@ pairing.
   <https://github.com/AdaCore/why3>, described in Tafat and Marché, *Binary
   Heaps Formally Verified in Why3*, INRIA RR-7780, 2011.
 
+Timed, sorting 4,000,000 numbers of a million values, so nearly all are
+repeated. Whole programs, best of nine; all four outputs agree:
+
+| | wall |
+|---|---|
+| C, `qsort` | 0.526 s |
+| C, heapsort on bare ints | 0.568 s |
+| C, heapsort carrying the same evidence | 0.827 s |
+| hew | 2.268 s |
+
+hew is 4.3 times `qsort` and 4.0 times the plain C heapsort. The third row
+is the like for like one, at 2.7 times; see "Where the time goes". The C
+sorts are one file, `gcc -O3 -march=native -o DIR/hs_c
+benchmarks/vacid/heapsort.c`.
+
 To reproduce:
 
     time python3 interpreter/hewprove.py benchmarks/vacid/heap.hew
+    python3 benchmarks/record.py --rivals DIR --runs 9 heapsort
