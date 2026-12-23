@@ -14,7 +14,7 @@ its own commit, and say why. `docs/history/` is context, never current.
 
 **1. Every operation is a call, and every call has a contract.**
 There is one rule: owe the precondition; replace whatever the call may
-write; assume the postcondition. `+` requires its result to fit. `xs[i]`
+write; assume the postcondition. `+` requires its result to fit, `append` that there is room. `xs[i]`
 requires `i < len(xs)`. `the` requires exactly one match. Construction
 requires the type's `where`. A field write IS a construction. A loop is a
 recursive function whose contract is its invariant.

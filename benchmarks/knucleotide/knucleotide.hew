@@ -70,7 +70,7 @@ fn encode(xs: list<Byte>, from: u32) -> list<Code>
     let i = from;
     let n = len(xs);
     while i < n && xs[i].b != 62
-        invariant i <= n, n == len(xs)
+        invariant i <= n, n == len(xs), len(out) <= i
         decreases n - i
     {
         let b = xs[i].b;
@@ -176,8 +176,12 @@ fn frames(cs: list<Code>, k: u32, mask: u64) -> Table
     t
 }
 
+// Output is built a line at a time, so that a line's length has a bound
+// small enough to see.
 fn put(out: &mut list<Byte>, b: u8) -> bool
-    uses { }
+    requires len(out) < 4294967295
+    ensures  len(out) == old(len(out)) + 1
+    uses     { }
 {
     out = append(out, Byte { b: b });
     true
@@ -185,19 +189,24 @@ fn put(out: &mut list<Byte>, b: u8) -> bool
 
 // Digits, least significant first, then written the other way round.
 fn put_number(out: &mut list<Byte>, v: u64, width: u32) -> bool
-    uses { clock.deadline }
+    requires len(out) <= 1000,
+             width <= 20
+    ensures  len(out) <= old(len(out)) + 20
+    uses     { clock.deadline }
 {
     let ds: list<Byte> = [];
     let x = v;
-    while x > 0
-        invariant true
+    // No u64 has more than twenty digits, which is not proved: the bound
+    // is what stops the loop if it were ever false.
+    while x > 0 && len(ds) < 20
+        invariant len(ds) <= 20
         decreases x
     {
         ds = append(ds, Byte { b: 48 + Digit(x % 10) });
         x = x / 10
     };
     while len(ds) < width
-        invariant true
+        invariant len(ds) <= 20, width <= 20
         decreases if len(ds) < width { width - len(ds) } else { 0 }
     {
         ds = append(ds, Byte { b: 48 })
@@ -206,11 +215,17 @@ fn put_number(out: &mut list<Byte>, v: u64, width: u32) -> bool
 }
 
 fn put_reversed(out: &mut list<Byte>, ds: list<Byte>) -> bool
-    uses { clock.deadline }
+    requires len(out) <= 1000,
+             len(ds) <= 1000
+    ensures  len(out) == old(len(out)) + len(ds)
+    uses     { clock.deadline }
 {
     let i = len(ds);
     while i > 0
-        invariant i <= len(ds)
+        invariant i <= len(ds),
+                  len(ds) <= 1000,
+                  old(len(out)) <= 1000,
+                  len(out) == old(len(out)) + (len(ds) - i)
         decreases i
     {
         i = i - 1;
@@ -220,13 +235,16 @@ fn put_reversed(out: &mut list<Byte>, ds: list<Byte>) -> bool
 }
 
 fn put_frame(out: &mut list<Byte>, key: u64, k: u32) -> bool
-    uses { clock.deadline }
+    requires len(out) <= 1000,
+             k <= 18
+    ensures  len(out) == old(len(out)) + k
+    uses     { clock.deadline }
 {
     let ls: list<Byte> = [];
     let x = key;
     let i = 0;
     while i < k
-        invariant i <= k
+        invariant i <= k, k <= 18, len(ls) == i
         decreases k - i
     {
         ls = append(ls, Byte { b: letter(Two(x % 4)) });
@@ -238,16 +256,17 @@ fn put_frame(out: &mut list<Byte>, key: u64, k: u32) -> bool
 
 // The most frequent first, as a percentage to three places. The largest is
 // taken out each time, so equal counts come out in table order.
-fn frequencies(out: &mut list<Byte>, cs: list<Code>, k: u32, mask: u64) -> bool
+fn frequencies(cs: list<Code>, k: u32, mask: u64) -> bool
     requires k >= 1,
+             k <= 18,
              mask <= 68719476735
-    uses     { clock.deadline }
+    uses     { io.write, clock.deadline }
 {
     let t = frames(cs, k, mask);
     let total: u64 = if len(cs) >= k { len(cs) - k + 1 } else { 1 };
     let left = len(t.at);
     while left > 0
-        invariant total >= 1, total <= 4294967296, k >= 1
+        invariant total >= 1, total <= 4294967296, k >= 1, k <= 18
         decreases left
     {
         let best = 0;
@@ -262,27 +281,29 @@ fn frequencies(out: &mut list<Byte>, cs: list<Code>, k: u32, mask: u64) -> bool
         let n: u64 = t.at[best].n;
         if n > 0 {
             let milli = (200000 * n + total) / (2 * total);
-            put_frame(out, t.at[best].key, k);
-            put(out, 32);
-            put_number(out, milli / 1000, 1);
-            put(out, 46);
-            put_number(out, milli % 1000, 3);
-            put(out, 10);
+            let line: list<Byte> = [];
+            put_frame(line, t.at[best].key, k);
+            put(line, 32);
+            put_number(line, milli / 1000, 1);
+            put(line, 46);
+            put_number(line, milli % 1000, 3);
+            put(line, 10);
+            write(line, 0, len(line));
             t.at[best].n = 0
         };
         left = left - 1
     };
-    put(out, 10);
+    write([Byte { b: 10 }], 0, 1);
     t.ok
 }
 
 // How often one frame occurs: the first `k` letters of `q`.
-fn occurrences(out: &mut list<Byte>, cs: list<Code>, q: list<Code>, k: u32,
-               mask: u64) -> bool
+fn occurrences(cs: list<Code>, q: list<Code>, k: u32, mask: u64) -> bool
     requires k >= 1,
+             k <= 18,
              k <= len(q),
              mask <= 68719476735
-    uses     { clock.deadline }
+    uses     { io.write, clock.deadline }
 {
     let t = frames(cs, k, mask);
     let key: u64 = 0;
@@ -295,17 +316,19 @@ fn occurrences(out: &mut list<Byte>, cs: list<Code>, q: list<Code>, k: u32,
         i = i + 1
     };
     let s = seek(t, key);
-    put_number(out, if t.at[s].key == key { t.at[s].n } else { 0 }, 1);
-    put(out, 9);
+    let line: list<Byte> = [];
+    put_number(line, if t.at[s].key == key { t.at[s].n } else { 0 }, 1);
+    put(line, 9);
     i = 0;
     while i < k
-        invariant i <= k, k <= len(q)
+        invariant i <= k, k <= 18, k <= len(q), len(line) <= 21 + i
         decreases k - i
     {
-        put(out, letter(q[i].c));
+        put(line, letter(q[i].c));
         i = i + 1
     };
-    put(out, 10);
+    put(line, 10);
+    write(line, 0, len(line));
     t.ok
 }
 
@@ -320,14 +343,12 @@ fn main() -> u8
              Code { c: 0 }, Code { c: 0 }, Code { c: 2 }, Code { c: 2 },
              Code { c: 2 }, Code { c: 0 }, Code { c: 2 }, Code { c: 0 },
              Code { c: 3 }, Code { c: 2 }];
-    let out: list<Byte> = [];
-    let a = frequencies(out, cs, 1, 3);
-    let b = frequencies(out, cs, 2, 15);
-    let c = occurrences(out, cs, q, 3, 63);
-    let d = occurrences(out, cs, q, 4, 255);
-    let e = occurrences(out, cs, q, 6, 4095);
-    let f = occurrences(out, cs, q, 12, 16777215);
-    let g = occurrences(out, cs, q, 18, 68719476735);
-    write(out, 0, len(out));
+    let a = frequencies(cs, 1, 3);
+    let b = frequencies(cs, 2, 15);
+    let c = occurrences(cs, q, 3, 63);
+    let d = occurrences(cs, q, 4, 255);
+    let e = occurrences(cs, q, 6, 4095);
+    let f = occurrences(cs, q, 12, 16777215);
+    let g = occurrences(cs, q, 18, 68719476735);
     if a && b && c && d && e && f && g { 0 } else { 1 }
 }

@@ -59,7 +59,8 @@ fact clause_status(s: Solver, c: list<Lit>) -> u32
 }
 
 fn push_step(s: &mut Solver, l: Lit, reason: i32) -> bool
-    requires lit_value(s, l) == 2
+    requires lit_value(s, l) == 2,
+             len(s.trail) < 4294967295
     uses     { clock.deadline }
 {
     // `append` hands back a plain list; becoming a Trail is a claim

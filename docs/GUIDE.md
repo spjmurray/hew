@@ -367,9 +367,8 @@ therefore a fixed backing store plus a live count, not a list you
 shorten. The integer builtins are `min`, `max`, `abs`, `popcount`, and
 `shl` and `shr`, which are `u32` only; `&`, `|` and `^` are operators.
 
-**`append` proves a longer list only if there was room for one more.**
-Without the bound its length may have wrapped to 0, and the refutation
-names whatever relied on it — `len(cells) >= 1`, say — and not `append`:
+**`append` owes room for one more**, because a length is a `u32`. A loop
+that grows a list therefore says how long it is, and usually already does:
 
 ```hew
 type Log = { cells: list<Cell>, high: u32 } where len(cells) >= 1
@@ -489,6 +488,7 @@ postcondition on that path.**
 | `a - b` | `a >= b` (unsigned) |
 | `a / b` | `b != 0`; in a specification, a non-zero *literal* |
 | `xs[i]` | `i < len(xs)` |
+| `append(xs, x)` | `len(xs) < 4294967295` |
 | `f(x)` | `f`'s `requires`; a measure, if recursive |
 | `T { .. }`, `T(x)`, `p.f = v` | the `where` of every type involved |
 | `the x in xs :: P` | exactly one match |
@@ -554,7 +554,7 @@ costs you only where you actually write.
 |---|---|---|
 | `overflow` refuted | an unstated bound, often a `requires` conjunct in the wrong order | state it, earlier |
 | `overflow` refuted on a product you gave a wide type | the operands are narrow, and they decide | widen one first |
-| a `len(..)` refinement refuted after `append` | the list may have been full | `requires len(xs) < 4294967295` |
+| `room to append` refuted | nothing bounds the list | relate its length to the loop: `len(out) == i` |
 | `index in range` refuted | nothing bounds the index | `requires i < len(xs)`, or an invariant |
 | `call precondition` refuted | the callee owes what the caller never established | add it to the caller's contract, or carry it in the invariant |
 | `refinement after write` refuted | the write breaks a `where` on the path | restore the invariant before the write, or hold it outside the type |

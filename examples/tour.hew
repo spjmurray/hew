@@ -310,8 +310,7 @@ fn bucket(b: Bag, h: u64) -> u32
 
 // ── Lists that grow, and loops that stop early ───────────────────────
 
-// Nothing is owed by `append` itself, but only a list with room for one
-// more is known to be longer afterwards.
+// `append` owes room for one more, because a length is a u32.
 type Log = { cells: list<Cell>, high: u32 } where len(cells) >= 1
 
 fn note(q: &mut Log, c: Cell) -> bool

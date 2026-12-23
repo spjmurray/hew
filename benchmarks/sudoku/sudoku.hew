@@ -262,7 +262,7 @@ fn mark(s: &mut S, ci: u32, from: u32, out: &mut Learnt) -> u32
             if s.level[v].v >= s.nl {
                 got = plus(got, 1)
             } else {
-                // `append` owes room for one more.
+                // The bound `append` owes, which nothing here can prove.
                 if len(out.ls) == 4294967295 { s.bad = true };
                 if len(out.ls) < 4294967295 {
                     out.ls = append(out.ls, Lit { x: q })
@@ -606,7 +606,7 @@ fn read(s: S) -> list<u32>
     let out: list<u32> = [];
     let k = 0;
     while k < 81
-        invariant k <= 81
+        invariant k <= 81, len(out) == k
         decreases 81 - k
     {
         let d = 0;

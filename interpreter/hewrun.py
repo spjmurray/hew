@@ -1631,6 +1631,9 @@ class Interp:
                 return self.eval(n.args[0], e2)
             args = [self.eval(a, env) for a in n.args]
             if name == "append":
+                if len(args[0]) >= (1 << 32) - 1:
+                    raise HewError(f"{at(self.file, n.line)}: `append` to a "
+                                   f"list with no room for one more")
                 args[1] = own(args[1], self.types)
             if name in BUILTINS:
                 return BUILTINS[name](*args)

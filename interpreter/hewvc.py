@@ -1083,11 +1083,14 @@ class Engine:
         out = self.e.uf(f"append!{rep}", [xs.sort(), x.sort()],
                         xs.sort())(xs, x)
         y = z3.Const("y!app", x.sort())
+        line = n.line
         n, m = Val(self.length(ln(xs)), T.U32), Val(ln(out), T.U32)
         self.length(ln(out))
-        self.define(z3.Implies(
-            self.compare(operator.lt, n, self.literal(limits(32, False)[1])),
-            self.e.num.compare(operator.eq, self.exact(m), self.e.num.exact(
+        room = self.compare(operator.lt, n, self.literal(limits(32, False)[1]))
+        # A length is a u32, so this is the `+ 1` in it that must fit.
+        self.owe(st, room, "room to append", line,
+                 "the list has room for one more")
+        self.define(z3.Implies(room, self.e.num.compare(operator.eq, self.exact(m), self.e.num.exact(
                 "+", self.exact(n), self.e.num.const(1)))))
         self.define(z3.ForAll([y], mem(y, out) == z3.Or(mem(y, xs), y == x)))
         return Val(out, rep)

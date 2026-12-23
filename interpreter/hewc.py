@@ -583,7 +583,7 @@ static void {name}_show(const {name} *a) {{
             tmp = self.fresh(e.ty)
             self.own(tmp, e, e.ty)
             e = Val(tmp, e.ty, True)
-        self.emit(f"{c}_room(&{dst.c}, hew_next({dst.c}.len));")
+        self.emit(f"{c}_room(&{dst.c}, {dst.c}.len + 1);")
         self.own(f"{dst.c}.at[{dst.c}.len]", e, ty.args[0])
         self.emit(f"{dst.c}.len++;")
 

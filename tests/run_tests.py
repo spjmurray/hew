@@ -2075,6 +2075,17 @@ fn go(n: u32) -> H uses { }
         case("narrowing traps when the value does not fit",
              "does not fit" in str(e), str(e))
 
+    for _req, _ok in (("", False), ("requires len(xs) < 4294967295 ", True)):
+        with open(os.path.join(_t, "a.hew"), "w") as _f:
+            _f.write("type C = { v: u32 }\nfn f(xs: &mut list<C>) -> bool "
+                     f"{_req}uses {{ }} {{ xs = append(xs, C {{ v: 0 }}); true }}")
+        _g = subprocess.run([sys.executable, os.path.join(
+            ROOT, "interpreter", "hew.py"), "check", _f.name], text=True,
+            capture_output=True)
+        case(f"append owes room: {'bounded' if _ok else 'unbounded'}",
+             (_g.returncode == 0) == _ok
+             and ("room to append" in _g.stdout) != _ok, _g.stdout)
+
     for _label, _frag, _src in [
         ("an unproved program", "not proved",
          "fn f(n: u32) -> u32 uses { } { n + 1 }"),
