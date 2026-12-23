@@ -1,0 +1,164 @@
+// fannkuch-redux, from the Computer Language Benchmarks Game.
+//
+// Every permutation of 0 .. n, in the order the game prescribes. For each:
+// while the first element f is not 0, reverse the first f + 1 elements,
+// and count the reversals. `even - odd` is the game's checksum.
+//
+// Lists are always twelve long; a smaller n leaves the tail alone. That
+// keeps every index bound a literal, with no quantifier anywhere.
+
+type Cell = { v: u32 }
+    where v <= 11
+
+type Tally = { even: u64, odd: u64, max: u32 }
+
+// Reverse positions 0 ..= top.
+fn reverse(p: &mut list<Cell>, top: u32) -> bool
+    requires len(p) == 12,
+             top <= 11
+    ensures  len(p) == 12
+    uses     { clock.deadline }
+{
+    let lo = 0;
+    let hi = top;
+    while lo < hi
+        invariant len(p) == 12,
+                  hi <= 11,
+                  lo <= 12
+        decreases 12 - lo
+    {
+        let t = p[lo].v;
+        p[lo].v = p[hi].v;
+        p[hi].v = t;
+        lo = lo + 1;
+        hi = hi - 1
+    };
+    true
+}
+
+// Rotate positions 0 ..= r left by one.
+fn rotate(p: &mut list<Cell>, r: u32) -> bool
+    requires len(p) == 12,
+             r <= 11
+    ensures  len(p) == 12
+    uses     { clock.deadline }
+{
+    let first = p[0].v;
+    let i = 0;
+    while i < r
+        invariant len(p) == 12,
+                  r <= 11,
+                  i <= r,
+                  first <= 11
+        decreases r - i
+    {
+        p[i].v = p[i + 1].v;
+        i = i + 1
+    };
+    p[r].v = first;
+    true
+}
+
+// The flip count is known to be finite, but that proof is not made here:
+// the loop stops at 1000. The true maximum for n = 12 is 65.
+fn flips(p: &mut list<Cell>) -> u32
+    requires len(p) == 12
+    ensures  len(p) == 12,
+             result <= 1000
+    uses     { clock.deadline }
+{
+    let n = 0;
+    let first = p[0].v;
+    while first != 0 && n < 1000
+        invariant len(p) == 12,
+                  first <= 11,
+                  n <= 1000
+        decreases 1000 - n
+    {
+        reverse(p, first);
+        first = p[0].v;
+        n = n + 1
+    };
+    n
+}
+
+// Step to the next permutation. After the last one, wraps to the first.
+fn next(p: &mut list<Cell>, c: &mut list<Cell>, n: u32) -> bool
+    requires len(p) == 12,
+             len(c) == 12,
+             n <= 12
+    ensures  len(p) == 12,
+             len(c) == 12
+    uses     { clock.deadline }
+{
+    let r = 1;
+    let go = true;
+    while go && r < n
+        invariant len(p) == 12,
+                  len(c) == 12,
+                  n <= 12,
+                  r <= 12
+        decreases 13 - r
+    {
+        rotate(p, r);
+        if c[r].v < r {
+            c[r].v = c[r].v + 1;
+            go = false
+        } else {
+            c[r].v = 0;
+            go = true
+        };
+        r = r + 1
+    };
+    true
+}
+
+fn iota() -> list<Cell>
+    ensures len(result) == 12
+    uses    { }
+{
+    [Cell { v: 0 }, Cell { v: 1 }, Cell { v: 2 }, Cell { v: 3 },
+     Cell { v: 4 }, Cell { v: 5 }, Cell { v: 6 }, Cell { v: 7 },
+     Cell { v: 8 }, Cell { v: 9 }, Cell { v: 10 }, Cell { v: 11 }]
+}
+
+fn zeros() -> list<Cell>
+    ensures len(result) == 12
+    uses    { }
+{
+    [Cell { v: 0 }, Cell { v: 0 }, Cell { v: 0 }, Cell { v: 0 },
+     Cell { v: 0 }, Cell { v: 0 }, Cell { v: 0 }, Cell { v: 0 },
+     Cell { v: 0 }, Cell { v: 0 }, Cell { v: 0 }, Cell { v: 0 }]
+}
+
+// `total` is n factorial.
+fn fannkuch(n: u32, total: u64) -> Tally
+    requires n <= 12,
+             total <= 479001600
+    uses     { clock.deadline }
+{
+    let p = iota();
+    let c = zeros();
+    let even: u64 = 0;
+    let odd: u64 = 0;
+    let max: u32 = 0;
+    let k: u64 = 0;
+    while k < total
+        invariant k <= total,
+                  total <= 479001600,
+                  n <= 12,
+                  len(p) == 12,
+                  len(c) == 12,
+                  even <= k * 1000,
+                  odd <= k * 1000
+        decreases total - k
+    {
+        let q = p;
+        let f = flips(q);
+        if f > max { max = f };
+        if k % 2 == 0 { even = even + f } else { odd = odd + f };
+        next(p, c, n);
+        k = k + 1
+    };
+    Tally { even: even, odd: odd, max: max }
+}
