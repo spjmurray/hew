@@ -1,0 +1,589 @@
+// Fixed-point signal processing: the pieces of examples/synth/mix/chain.py,
+// a frame at a time so they can run live.
+//
+// A sample is Q24, held inside 2^30, so full scale is 2^24 with 36 dB above
+// it. Every result is clamped back into that range where it is made, which
+// makes each stage's bound its own business and not the next one's.
+
+type Q24 = i32 where this >= -1073741824, this <= 1073741824
+
+type Frame = { l: Q24, r: Q24 }
+
+type Index = u32 where this <= 4294967295
+
+fn clamp(v: i64) -> Q24
+    uses { }
+{
+    Q24(if v > 1073741824 { 1073741824 } else {
+        if v < -1073741824 { -1073741824 } else { v } })
+}
+
+// The one product everything here is built on. Its bound is a constant, so
+// a sum of them is linear arithmetic and proves as such.
+fn mul(a: i64, b: i64) -> i64
+    requires a >= -1073741824, a <= 1073741824,
+             b >= -1073741824, b <= 1073741824
+    ensures  result >= -1152921504606846976,
+             result <= 1152921504606846976
+    uses     { }
+{
+    a * b
+}
+
+// A sample by a gain in Q24, up to 64.
+fn scale(v: Q24, g: Q24) -> Q24
+    uses { }
+{
+    clamp(mul(v, g) / 16777216)
+}
+
+fn add(a: Q24, b: Q24) -> Q24
+    uses { }
+{
+    let x: i64 = a;
+    let y: i64 = b;
+    clamp(x + y)
+}
+
+fn magnitude(f: Frame) -> i64
+    ensures result >= 0,
+            result <= 1073741824
+    uses    { }
+{
+    let l: i64 = f.l;
+    let r: i64 = f.r;
+    let a = if l < 0 { 0 - l } else { l };
+    let b = if r < 0 { 0 - r } else { r };
+    if a > b { a } else { b }
+}
+
+// ── tables ────────────────────────────────────────────────────────────
+
+// Worked out once at the start, in integers. `exps` is 2^(i/256) and `logs`
+// log2(1 + i/256), both Q30; `tans` is tanh(i/256) in Q24; `sines` is
+// sin(2 pi i / 1024) in Q30.
+type Cell = { v: i64 } where v >= -2147483648, v <= 2147483648
+
+type Tables = { exps: list<Cell>, logs: list<Cell>, tans: list<Cell>,
+                sines: list<Cell> }
+    where len(exps) == 257,
+          len(logs) == 257,
+          len(tans) == 2049,
+          len(sines) == 1024
+
+// Between 1 and 2 in Q30.
+type Octave = u64 where this >= 1073741824, this <= 2147483648
+type Cross  = i64 where this >= 0, this <= 9223372036854775807
+
+fn times(v: Octave, k: Octave) -> Octave
+    uses { }
+{
+    let a: u64 = v;
+    let b: u64 = k;
+    let p = wide(a, b) / 1073741824;
+    Octave(if p > 2147483648 { 2147483648 } else {
+           if p < 1073741824 { 1073741824 } else { p } })
+}
+
+fn wide(a: u64, b: u64) -> u64
+    requires a <= 2147483648,
+             b <= 2147483648
+    ensures  result <= 4611686018427387904
+    uses     { }
+{
+    a * b
+}
+
+// 2^(n/256): one root of two for each bit of n.
+fn root(n: u32) -> Octave
+    requires n <= 256
+    uses     { }
+{
+    let v = Octave(1073741824);
+    if n >= 256 { Octave(2147483648) } else {
+        if n / 128 % 2 == 1 { v = times(v, Octave(1518500250)) };
+        if n / 64 % 2 == 1  { v = times(v, Octave(1276901417)) };
+        if n / 32 % 2 == 1  { v = times(v, Octave(1170923762)) };
+        if n / 16 % 2 == 1  { v = times(v, Octave(1121280436)) };
+        if n / 8 % 2 == 1   { v = times(v, Octave(1097253708)) };
+        if n / 4 % 2 == 1   { v = times(v, Octave(1085434106)) };
+        if n / 2 % 2 == 1   { v = times(v, Octave(1079572136)) };
+        if n % 2 == 1       { v = times(v, Octave(1076653034)) };
+        v
+    }
+}
+
+fn exp_table() -> list<Cell>
+    ensures len(result) == 257
+    uses    { clock.deadline }
+{
+    let out: list<Cell> = [];
+    while len(out) < 257
+        invariant len(out) <= 257
+        decreases 257 - len(out)
+    {
+        out = append(out, Cell { v: Cross(root(len(out))) })
+    };
+    out
+}
+
+// log2 of n/256, a bit at a time: square, and see whether it passed two.
+fn log_of(n: u32) -> Cell
+    requires n >= 256,
+             n <= 512
+    uses     { clock.deadline }
+{
+    if n == 512 { Cell { v: 1073741824 } } else {
+        let start: u64 = n;
+        let x: u64 = start * 4194304;
+        let out: u64 = 0;
+        let bit: u64 = 536870912;
+        while bit > 0
+            invariant x < 2147483648,
+                      bit <= 536870912,
+                      out <= 1073741824 - 2 * bit
+            decreases bit
+        {
+            let sq = wide(x, x) / 1073741824;
+            if sq >= 2147483648 { out = out + bit };
+            x = if sq >= 2147483648 { min(sq / 2, 2147483647) } else { sq };
+            bit = bit / 2
+        };
+        Cell { v: Cross(out) }
+    }
+}
+
+fn log_table() -> list<Cell>
+    ensures len(result) == 257
+    uses    { clock.deadline }
+{
+    let out: list<Cell> = [];
+    while len(out) < 257
+        invariant len(out) <= 257
+        decreases 257 - len(out)
+    {
+        out = append(out, log_of(256 + len(out)))
+    };
+    out
+}
+
+fn doubled(n: u32) -> u64
+    requires n <= 23
+    ensures  result >= 1,
+             result <= 8388608
+    uses     { }
+{
+    shl(1, n)
+}
+
+// tanh(x) is 1 - 2 / (e^2x + 1), and e^2x is a power of two.
+fn tan_table() -> list<Cell>
+    ensures len(result) == 2049
+    uses    { clock.deadline }
+{
+    let out: list<Cell> = [];
+    while len(out) < 2049
+        invariant len(out) <= 2049
+        decreases 2049 - len(out)
+    {
+        let i: u64 = len(out);
+        // 2 log2(e) / 256, Q32, leaving the exponent in Q16
+        let y = i * 48408813 / 65536;
+        let whole = Index(y / 65536);
+        let part = Index(y % 65536);
+        let a: u64 = root(part / 256);
+        let b: u64 = root(part / 256 + 1);
+        let f: u64 = part % 256;
+        let m = if b >= a { a + (b - a) * f / 256 } else { a };
+        let e = grown(min(m, 2147483648), doubled(min(whole, 23)));
+        let t = 36028797018963968 / (e + 1073741824);
+        out = append(out, Cell { v: if t >= 16777216 { 0 } else {
+                                        Cross(16777216 - t) } })
+    };
+    out
+}
+
+fn grown(m: u64, by: u64) -> u64
+    requires m <= 2147483648,
+             by <= 8388608
+    ensures  result <= 18014398509481984
+    uses     { }
+{
+    m * by
+}
+
+// One term of the sine series, 1 - x2 / k * rest, in Q30.
+fn term(x2: i64, k: i64, rest: i64) -> i64
+    requires x2 >= 0, x2 <= 2649423400,
+             k >= 6, k <= 156,
+             rest >= 0, rest <= 1073741824
+    ensures  result >= 0, result <= 1073741824
+    uses     { }
+{
+    let p = part(x2 / 4, rest) / 268435456 / k;
+    if p > 1073741824 { 0 } else { if p < 0 { 1073741824 } else { 1073741824 - p } }
+}
+
+fn part(a: i64, b: i64) -> i64
+    requires a >= 0, a <= 1073741824,
+             b >= 0, b <= 1073741824
+    ensures  result >= 0, result <= 1152921504606846976
+    uses     { }
+{
+    a * b
+}
+
+// A quarter turn of sine, n of 256 steps, Q30.
+fn quarter(n: u32) -> i64
+    requires n <= 256
+    ensures  result >= 0, result <= 1073741824
+    uses     { }
+{
+    let m: i64 = Signed(n);
+    let x = m * 6588397;                          // 2 pi / 1024
+    let half = x / 2;
+    let x2 = part(half, half) / 268435456;
+    let y = if x2 > 2649423400 { 2649423400 } else { x2 };
+    let s = term(y, 6, term(y, 20, term(y, 42, term(y, 72,
+                 term(y, 110, term(y, 156, 1073741824))))));
+    let v = part(half, s) / 536870912;
+    if v > 1073741824 { 1073741824 } else { v }
+}
+
+type Signed = i64 where this >= 0, this <= 256
+
+fn sine_table() -> list<Cell>
+    ensures len(result) == 1024
+    uses    { clock.deadline }
+{
+    let out: list<Cell> = [];
+    while len(out) < 1024
+        invariant len(out) <= 1024
+        decreases 1024 - len(out)
+    {
+        let i = len(out);
+        let at = i % 256;
+        let v = if i / 256 % 2 == 0 { quarter(at) } else { quarter(256 - at) };
+        out = append(out, Cell { v: if i >= 512 { 0 - v } else { v } })
+    };
+    out
+}
+
+fn tables() -> Tables
+    uses { clock.deadline }
+{
+    Tables { exps: exp_table(), logs: log_table(), tans: tan_table(),
+             sines: sine_table() }
+}
+
+// ── decibels ──────────────────────────────────────────────────────────
+
+// Levels are log2 in Q16, so 6.02 dB is 65536.
+type Level = i64 where this >= -2097152, this <= 2097152
+
+fn between(a: i64, b: i64, f: i64, of: i64) -> i64
+    requires a >= -2147483648, a <= 2147483648,
+             b >= -2147483648, b <= 2147483648,
+             f >= 0, f <= 65536,
+             of >= 256
+    ensures  result >= -1099511627776, result <= 1099511627776
+    uses     { }
+{
+    let v = a + spread(b - a, f) / of;
+    if v > 1099511627776 { 1099511627776 } else {
+    if v < -1099511627776 { -1099511627776 } else { v } }
+}
+
+fn spread(d: i64, f: i64) -> i64
+    requires d >= -4294967296, d <= 4294967296,
+             f >= 0, f <= 65536
+    ensures  result >= -281474976710656, result <= 281474976710656
+    uses     { }
+{
+    d * f
+}
+
+type Bits30 = u32 where this <= 2147483648
+
+// 2^(x / 65536) as a Q24 gain, from silence up to 64.
+fn gain_of(t: Tables, x: Level) -> Q24
+    uses { }
+{
+    let y: i64 = x;
+    if y >= 393216 { Q24(1073741824) } else {
+    if y < -1572864 { Q24(0) } else {
+        let u = Index(y + 1572864);               // 0 .. 30 octaves
+        let i = u % 65536 / 256;
+        let m = between(t.exps[i].v, t.exps[i + 1].v, Low(u % 256), 256);
+        let b = Bits30(if m < 0 { 0 } else {
+                       if m > 2147483648 { 2147483648 } else { m } });
+        clamp(Word(shr(b, 30 - u / 65536)))
+    } }
+}
+
+type Low  = i64 where this >= 0, this <= 65535
+type Word = i64 where this >= 0, this <= 4294967295
+
+// Which bit is the highest one set.
+fn top_bit(v: u32) -> u32
+    requires v >= 1
+    ensures  result <= 31
+    uses     { }
+{
+    let a = v | shr(v, 1);
+    let b = a | shr(a, 2);
+    let c = b | shr(b, 4);
+    let d = c | shr(c, 8);
+    let e = d | shr(d, 16);
+    let n = popcount(e);
+    if n < 1 { 0 } else { if n > 32 { 31 } else { n - 1 } }
+}
+
+// log2 of a Q24 magnitude.
+fn level_of(t: Tables, v: i64) -> Level
+    requires v >= 0, v <= 1073741824
+    uses     { }
+{
+    if v < 1 { Level(-2097152) } else {
+        let n = Index(v);
+        let top = top_bit(n);
+        let m = shl(n, 31 - top);
+        let i = m / 8388608 % 256;
+        let f = between(t.logs[i].v, t.logs[i + 1].v,
+                        Low(m / 128 % 65536), 65536);
+        let p: i64 = Low(top);
+        let g = f / 16384;
+        let l = (p - 24) * 65536 + g;
+        Level(if l > 2097152 { 2097152 } else {
+              if l < -2097152 { -2097152 } else { l } })
+    }
+}
+
+// ── filters ───────────────────────────────────────────────────────────
+
+// Second-order sections with Q28 coefficients. The `where` is the
+// triangle a1 and a2 must lie in for both poles to be inside the unit
+// circle: a filter that would ring for ever is not a `Biquad`.
+type Biquad = { b0: i32, b1: i32, b2: i32, a1: i32, a2: i32 }
+    where b0 >= -1073741824, b0 <= 1073741824,
+          b1 >= -1073741824, b1 <= 1073741824,
+          b2 >= -1073741824, b2 <= 1073741824,
+          a2 > -268435456, a2 < 268435456,
+          a1 > -536870912, a1 < 536870912,
+          a1 - a2 < 268435456,
+          a1 + a2 > -268435456
+
+// One channel's history. `e` is what the last division dropped, put back
+// into the next: without it a 28 Hz filter turns half a bit of rounding
+// into an offset sixty thousand times that size.
+type Past = { x1: Q24, x2: Q24, y1: Q24, y2: Q24, e: i64 }
+    where e > -268435456, e < 268435456
+
+fn past() -> Past
+    uses { }
+{
+    Past { x1: Q24(0), x2: Q24(0), y1: Q24(0), y2: Q24(0), e: 0 }
+}
+
+fn filter(c: Biquad, s: &mut Past, x: Q24) -> Q24
+    uses { }
+{
+    let sum = mul(c.b0, x) + mul(c.b1, s.x1) + mul(c.b2, s.x2)
+              - mul(c.a1, s.y1) - mul(c.a2, s.y2);
+    out(s, x, sum)
+}
+
+fn out(s: &mut Past, x: Q24, sum: i64) -> Q24
+    requires sum >= -5764607523034234880,
+             sum <= 5764607523034234880
+    uses     { }
+{
+    let v = sum + s.e;
+    let y = clamp(v / 268435456);
+    let was = s.y1;
+    let old = s.x1;
+    s.x2 = old;
+    s.x1 = x;
+    s.y2 = was;
+    s.y1 = y;
+    s.e = v % 268435456;
+    y
+}
+
+type Stereo = { l: Past, r: Past }
+
+fn stereo() -> Stereo
+    uses { }
+{
+    Stereo { l: past(), r: past() }
+}
+
+fn filter2(c: Biquad, s: &mut Stereo, f: Frame) -> Frame
+    uses { }
+{
+    let l = filter(c, s.l, f.l);
+    let r = filter(c, s.r, f.r);
+    Frame { l: l, r: r }
+}
+
+// ── dynamics ──────────────────────────────────────────────────────────
+
+// A one-pole follower, its state Q32 so that a slow one still moves.
+type Rate = i64 where this >= 1, this <= 16777216
+type Env  = i64 where this >= 0, this <= 274877906944
+
+fn follow(y: Env, x: i64, k: Rate) -> Env
+    requires x >= 0, x <= 1073741824
+    uses     { }
+{
+    let was: i64 = y;
+    let n = was + step(x * 256 - was, k) / 16777216;
+    Env(if n < 0 { 0 } else { if n > 274877906944 { 274877906944 } else { n } })
+}
+
+fn step(d: i64, k: i64) -> i64
+    requires d >= -274877906944, d <= 274877906944,
+             k >= 1, k <= 16777216
+    ensures  result >= -4611686018427387904, result <= 4611686018427387904
+    uses     { }
+{
+    d * k
+}
+
+// Threshold and makeup are levels; `slope` is 1 - 1/ratio in Q16. The
+// original measures the whole track to choose its makeup. A live one
+// cannot, so it is part of the setting.
+type Comp = { thresh: Level, slope: i64, attack: Rate, release: Rate,
+              makeup: Level }
+    where slope >= 0, slope <= 65536
+
+type Detector = { fast: Env, slow: Env }
+
+fn detector() -> Detector
+    uses { }
+{
+    Detector { fast: Env(0), slow: Env(0) }
+}
+
+fn compress(t: Tables, c: Comp, d: &mut Detector, f: Frame) -> Q24
+    uses { }
+{
+    let m = magnitude(f);
+    let a = follow(d.fast, m, c.attack);
+    let b = follow(d.slow, m, c.release);
+    d.fast = a;
+    d.slow = b;
+    let x: i64 = a;
+    let y: i64 = b;
+    squash(t, c, (if x > y { x } else { y }) / 256)
+}
+
+fn squash(t: Tables, c: Comp, env: i64) -> Q24
+    requires env >= 0, env <= 1073741824
+    uses     { }
+{
+    let l: i64 = level_of(t, env);
+    let th: i64 = c.thresh;
+    let mk: i64 = c.makeup;
+    let over = if l > th { l - th } else { 0 };
+    let g = mk - over * c.slope / 65536;
+    gain_of(t, Level(if g > 2097152 { 2097152 } else {
+                     if g < -2097152 { -2097152 } else { g } }))
+}
+
+fn gained(f: Frame, g: Q24) -> Frame
+    uses { }
+{
+    Frame { l: scale(f.l, g), r: scale(f.r, g) }
+}
+
+// How far the fast follower stands above the slow one, as extra gain.
+fn attack_gain(d: &mut Detector, f: Frame, fast: Rate, slow: Rate,
+               amount: i64) -> Q24
+    requires amount >= 0, amount <= 262144
+    uses     { }
+{
+    let m = magnitude(f);
+    let a = follow(d.fast, m, fast);
+    let b = follow(d.slow, m, slow);
+    d.fast = a;
+    d.slow = b;
+    let x: i64 = a;
+    let y: i64 = b;
+    let up = (if x > y { x - y } else { 0 }) / 256;
+    // both Q24; the ratio wanted in Q16 is capped at what the gain allows
+    let r = up * 65536 / (y / 256 + 17);
+    let g = 16777216 + (if r > 1048576 { 1048576 } else { r }) * amount / 256;
+    clamp(if g > 67108864 { 67108864 } else { g })
+}
+
+// ── saturation ────────────────────────────────────────────────────────
+
+fn tanh(t: Tables, x: Q24) -> Q24
+    uses { }
+{
+    let v: i64 = x;
+    let m = if v < 0 { 0 - v } else { v };
+    let i = Index(m / 65536);
+    let y = if i >= 2048 { 16777216 } else {
+        between(t.tans[i].v, t.tans[i + 1].v, m % 65536, 65536) };
+    clamp(if v < 0 { 0 - y } else { y })
+}
+
+// `lift` is 1 / tanh(drive), so that full scale still reaches full scale.
+type Drive = { drive: Q24, lift: Q24, wet: Q24, dry: Q24 }
+
+fn saturate(t: Tables, d: Drive, x: Q24) -> Q24
+    uses { }
+{
+    add(scale(x, d.dry), scale(scale(tanh(t, scale(x, d.drive)), d.lift), d.wet))
+}
+
+fn saturate2(t: Tables, d: Drive, f: Frame) -> Frame
+    uses { }
+{
+    Frame { l: saturate(t, d, f.l), r: saturate(t, d, f.r) }
+}
+
+// ── the image ─────────────────────────────────────────────────────────
+
+fn mid(f: Frame) -> Q24
+    uses { }
+{
+    let l: i64 = f.l;
+    let r: i64 = f.r;
+    clamp((l + r) / 2)
+}
+
+fn side(f: Frame) -> Q24
+    uses { }
+{
+    let l: i64 = f.l;
+    let r: i64 = f.r;
+    clamp((l - r) / 2)
+}
+
+// Move the middle and leave the width alone.
+fn place(f: Frame, gl: Q24, gr: Q24) -> Frame
+    uses { }
+{
+    let m = mid(f);
+    let s: i64 = side(f);
+    let a: i64 = scale(m, gl);
+    let b: i64 = scale(m, gr);
+    Frame { l: clamp(a + s), r: clamp(b - s) }
+}
+
+fn widen(f: Frame, w: Q24) -> Frame
+    uses { }
+{
+    let m: i64 = mid(f);
+    let s: i64 = scale(side(f), w);
+    Frame { l: clamp(m + s), r: clamp(m - s) }
+}
+
+fn sum2(a: Frame, b: Frame) -> Frame
+    uses { }
+{
+    Frame { l: add(a.l, b.l), r: add(a.r, b.r) }
+}

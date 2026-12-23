@@ -1,0 +1,184 @@
+// One processor at a time, for dspcheck.py to hold against floating point.
+//
+//     a byte saying which, then stereo Q24 frames as pairs of 32-bit
+//     little-endian numbers; the same comes out.
+
+use io { Byte, read, write }
+use bytes { inside, long }
+use dsp { Frame, Q24, Tables, Biquad, Stereo, Detector, Comp, Level, Rate, Drive, clamp, tables,
+          stereo, filter2, detector, compress, gained, attack_gain,
+          saturate2, place, widen }
+use echo { Echo, Limiter, silence, echo, repeat, limiter, limit }
+use room { Dry, room, impulse, energy, square_root, reverberate }
+
+fn slurp() -> list<Byte>
+    uses { io.read, clock.deadline }
+{
+    let buf: list<Byte> = [];
+    let go = true;
+    while go && len(buf) <= 4294967295 - 1048576
+        invariant true
+        decreases if go { 4294967295 - len(buf) } else { 0 }
+    {
+        go = read(buf, 1048576) > 0
+    };
+    buf
+}
+
+type Word  = i64 where this >= 0, this <= 4294967295
+type Octet = i64 where this >= 0, this <= 255
+type Small = u8 where this <= 255
+
+fn put(out: &mut list<Byte>, v: Q24) -> bool
+    requires len(out) <= 4294960000
+    ensures  len(out) == old(len(out)) + 4
+    uses     { }
+{
+    let w: i64 = v;
+    let u = Word(if w < 0 { w + 4294967296 } else { w });
+    out = append(out, Byte { b: Small(Octet(u % 256)) });
+    out = append(out, Byte { b: Small(Octet(u / 256 % 256)) });
+    out = append(out, Byte { b: Small(Octet(u / 65536 % 256)) });
+    out = append(out, Byte { b: Small(Octet(u / 16777216)) });
+    true
+}
+
+// The settings are grabbag.py's own, one of each kind.
+fn bell() -> Biquad
+    uses { }
+{
+    Biquad { b0: 292067902, b1: -417683266, b2: 163993568,
+             a1: -417683266, a2: 187626015 }
+}
+
+fn rumble() -> Biquad
+    uses { }
+{
+    Biquad { b0: 267679299, b1: -535358599, b2: 267679299,
+             a1: -535356469, a2: 266925273 }
+}
+
+fn dark() -> Biquad
+    uses { }
+{
+    Biquad { b0: 12214250, b1: 24428500, b2: 12214250,
+             a1: -352338851, a2: 132760395 }
+}
+
+fn soft() -> Biquad
+    uses { }
+{
+    Biquad { b0: 30079590, b1: 60159180, b2: 30079590,
+             a1: -229777932, a2: 81660837 }
+}
+
+fn clear() -> Biquad
+    uses { }
+{
+    Biquad { b0: 263611458, b1: -527222916, b2: 263611458,
+             a1: -527136218, a2: 258874158 }
+}
+
+// The room, which takes a block at a time.
+fn convolved(t: Tables, xs: list<Byte>) -> list<Byte>
+    uses { clock.deadline }
+{
+    let a = impulse(t, 7, soft(), clear());
+    let b = impulse(t, 8, soft(), clear());
+    let size = square_root(max(energy(a), energy(b)));
+    let left = room(t, a, size);
+    let right = room(t, b, size);
+    let dry = Dry(silence(512));
+    let out: list<Byte> = [];
+    let i: u32 = 1;
+    while i <= len(xs) && len(xs) - i >= 4096 && len(out) < 4294000000
+        invariant i >= 1, len(out) <= 4294000000 + 4096
+        decreases if i <= len(xs) { len(xs) - i } else { 0 }
+    {
+        let k: u32 = 0;
+        while k < 512
+            invariant k <= 512, i <= len(xs), len(xs) - i >= 4096
+            decreases 512 - k
+        {
+            dry[k].l = clamp(long(xs, i + k * 8));
+            dry[k].r = clamp(long(xs, i + k * 8 + 4));
+            k = k + 1
+        };
+        reverberate(t, left, dry, false);
+        reverberate(t, right, dry, true);
+        k = 0;
+        while k < 512
+            invariant k <= 512, len(out) <= 4294000000 + k * 8
+            decreases 512 - k
+        {
+            put(out, dry[k].l);
+            put(out, dry[k].r);
+            k = k + 1
+        };
+        i = i + 4096
+    };
+    out
+}
+
+type Bench = { s: Stereo, d: Detector, e: Echo, m: Limiter }
+
+fn squeeze() -> Comp
+    uses { }
+{
+    Comp { thresh: Level(-261247), slope: 52429,
+                         attack: Rate(94840), release: Rate(4227),
+                         makeup: Level(125399) }
+}
+
+fn warm() -> Drive
+    uses { }
+{
+    Drive { drive: Q24(36909875), lift: Q24(17194296),
+                       wet: Q24(9227469), dry: Q24(7549747) }
+}
+
+fn apply(t: Tables, b: &mut Bench, which: u8, x: Frame) -> Frame
+    uses { clock.deadline }
+{
+    if which == 0 { filter2(bell(), b.s, x) } else {
+    if which == 1 { filter2(rumble(), b.s, x) } else {
+    if which == 2 { gained(x, compress(t, squeeze(), b.d, x)) } else {
+    if which == 3 { saturate2(t, warm(), x) } else {
+    if which == 4 { gained(x, attack_gain(b.d, x, Rate(189144),
+                                              Rate(7607), 117965)) } else {
+    if which == 5 { place(x, Q24(23373262), Q24(4079287)) } else {
+    if which == 6 { widen(x, Q24(20468204)) } else {
+    if which == 7 { repeat(b.e, x, 11245, Q24(5033165), Q24(2348810), dark()) } else {
+        limit(b.m, x, 1677722) } } } } } } } }
+}
+
+fn each(t: Tables, xs: list<Byte>, which: u8) -> list<Byte>
+    uses { clock.deadline }
+{
+    let b = Bench { s: stereo(), d: detector(), e: echo(), m: limiter() };
+    let out: list<Byte> = [];
+    let i: u32 = 1;
+    while i <= len(xs) && len(xs) - i >= 8 && len(out) < 4294000000
+        invariant i >= 1, len(out) <= 4294000000 + 8
+        decreases if i <= len(xs) { len(xs) - i } else { 0 }
+    {
+        let x = Frame { l: clamp(long(xs, i)), r: clamp(long(xs, i + 4)) };
+        let y = apply(t, b, which, x);
+        put(out, y.l);
+        put(out, y.r);
+        i = i + 8
+    };
+    out
+}
+
+fn main() -> u8
+    uses { io.read, io.write, clock.deadline }
+{
+    let xs = slurp();
+    let t = tables();
+    if len(xs) < 1 { 1 } else {
+        let out = if xs[0].b == 9 { convolved(t, xs) } else { each(t, xs, xs[0].b) };
+        write(out, 0, len(out));
+        0
+    }
+}

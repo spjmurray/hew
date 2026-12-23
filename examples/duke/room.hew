@@ -1,0 +1,565 @@
+// The room: convolution with an impulse 1.9 seconds long, live.
+//
+// chain.py transforms the whole song at once. This cuts the impulse into
+// pieces of 512 and keeps the spectra of the last 165 blocks of input, so
+// each block costs two transforms a side and a sum of products. A block has
+// to be complete before it can be transformed, and those 512 samples come
+// out of the 22 ms the impulse starts with anyway: nothing arrives late.
+
+use dsp { Q24, Frame, Tables, Biquad, Level, Past, past, filter, clamp, scale,
+          gain_of, mul }
+
+type Wide = i64 where this >= -2147483648, this <= 2147483648
+
+// One point of a spectrum.
+type Point = { re: Wide, im: Wide }
+
+type Spectrum = list<Point> where len(this) == 1024
+
+fact BLOCK() -> u32 { 512 }
+fact PARTS() -> u32 { 165 }
+
+fn hold(v: i64) -> Wide
+    uses { }
+{
+    Wide(if v > 2147483648 { 2147483648 } else {
+         if v < -2147483648 { -2147483648 } else { v } })
+}
+
+fn cross(a: Wide, b: i64) -> i64
+    requires b >= -2147483648, b <= 2147483648
+    ensures  result >= -4611686018427387904, result <= 4611686018427387904
+    uses     { }
+{
+    let x: i64 = a;
+    x * b
+}
+
+fn half_cross(a: Wide, b: Wide) -> i64
+    ensures  result >= -2305843009213693952, result <= 2305843009213693952
+    uses     { }
+{
+    let x: i64 = a;
+    x / 2 * b
+}
+
+fn points(n: u32) -> list<Point>
+    ensures len(result) == n
+    uses    { clock.deadline }
+{
+    let xs: list<Point> = [];
+    while len(xs) < n
+        invariant len(xs) <= n
+        decreases n - len(xs)
+    {
+        xs = append(xs, Point { re: Wide(0), im: Wide(0) })
+    };
+    xs
+}
+
+fn spectrum() -> Spectrum
+    uses { clock.deadline }
+{
+    Spectrum(points(1024))
+}
+
+// ── the transform ─────────────────────────────────────────────────────
+
+fn reversed(i: u32) -> u32
+    requires i < 1024
+    ensures  result < 1024
+    uses     { }
+{
+    i % 2 * 512 + i / 2 % 2 * 256 + i / 4 % 2 * 128 + i / 8 % 2 * 64
+        + i / 16 % 2 * 32 + i / 32 % 2 * 16 + i / 64 % 2 * 8
+        + i / 128 % 2 * 4 + i / 256 % 2 * 2 + i / 512 % 2
+}
+
+fn shuffle(xs: &mut Spectrum) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < 1024
+        invariant i <= 1024
+        decreases 1024 - i
+    {
+        let j = reversed(i);
+        if j > i {
+            let a = xs[i];
+            let b = xs[j];
+            put(xs, i, b);
+            put(xs, j, a)
+        } else { true };
+        i = i + 1
+    };
+    true
+}
+
+fn put(xs: &mut Spectrum, i: u32, p: Point) -> bool
+    requires i < 1024
+    uses     { }
+{
+    xs[i].re = p.re;
+    xs[i].im = p.im;
+    true
+}
+
+// One butterfly. `cut` is 2 going out, which divides the whole transform
+// by its length a stage at a time and so cannot overflow, and 1 coming
+// back, which does not and is held instead.
+fn butterfly(xs: &mut Spectrum, i: u32, j: u32, c: Wide, s: Wide, cut: i64) -> bool
+    requires i < 1024,
+             j < 1024,
+             cut >= 1,
+             cut <= 2
+    uses     { }
+{
+    let a = xs[i];
+    let b = xs[j];
+    let re = (half_cross(b.re, c) - half_cross(b.im, s)) / 536870912;
+    let im = (half_cross(b.re, s) + half_cross(b.im, c)) / 536870912;
+    let ar: i64 = a.re;
+    let ai: i64 = a.im;
+    put(xs, i, Point { re: hold((ar + re) / cut), im: hold((ai + im) / cut) });
+    put(xs, j, Point { re: hold((ar - re) / cut), im: hold((ai - im) / cut) })
+}
+
+// One stage: pairs `h` apart, for every pair. The pair's number gives both
+// its places and its angle, so there is one loop and nothing to keep in
+// step.
+fn stage(t: Tables, xs: &mut Spectrum, h: u32, turn: u32, back: bool) -> bool
+    requires h >= 1,
+             h <= 512,
+             turn >= 1,
+             turn <= 512
+    uses     { clock.deadline }
+{
+    let k: u32 = 0;
+    while k < 512
+        invariant k <= 512
+        decreases 512 - k
+    {
+        let w = k % h;
+        let i = k / h * h * 2 + w;
+        let angle = w * turn % 1024;
+        let s: i64 = t.sines[angle].v;
+        let c: i64 = t.sines[(angle + 256) % 1024].v;
+        if i < 1024 && i + h < 1024 {
+            butterfly(xs, i, i + h, hold(c), hold(if back { s } else { 0 - s }),
+                      if back { 1 } else { 2 })
+        } else { true };
+        k = k + 1
+    };
+    true
+}
+
+fn transform(t: Tables, xs: &mut Spectrum, back: bool) -> bool
+    uses { clock.deadline }
+{
+    shuffle(xs);
+    stage(t, xs, 1, 512, back);
+    stage(t, xs, 2, 256, back);
+    stage(t, xs, 4, 128, back);
+    stage(t, xs, 8, 64, back);
+    stage(t, xs, 16, 32, back);
+    stage(t, xs, 32, 16, back);
+    stage(t, xs, 64, 8, back);
+    stage(t, xs, 128, 4, back);
+    stage(t, xs, 256, 2, back);
+    stage(t, xs, 512, 1, back)
+}
+
+// ── the impulse ───────────────────────────────────────────────────────
+
+type Tap = { v: Q24 }
+
+fact LENGTH() -> u32 { 83790 }                    // 1.9 seconds
+
+type Impulse = list<Tap> where len(this) == 84248  // and 458 before it
+
+// Noise, from a generator small enough to say in a line.
+type Seed = u64 where this <= 2147483647
+
+fn next(s: Seed) -> Seed
+    uses { }
+{
+    let n: u64 = s;
+    Seed((n * 1103515245 + 12345) % 2147483648)
+}
+
+type Noise = i64 where this >= 0, this <= 2097151
+
+fn silent() -> Impulse
+    uses { clock.deadline }
+{
+    let xs: list<Tap> = [];
+    while len(xs) < 84248
+        invariant len(xs) <= 84248
+        decreases 84248 - len(xs)
+    {
+        xs = append(xs, Tap { v: Q24(0) })
+    };
+    Impulse(xs)
+}
+
+type Small = i64 where this >= 0, this <= 83790
+
+// Noise falling away by e^-6 over its length.
+fn noise(t: Tables, seed: u32) -> Impulse
+    uses { clock.deadline }
+{
+    let xs = silent();
+    let s = Seed(seed % 65536);
+    let i: u32 = 0;
+    while i < 83790
+        invariant i <= 83790
+        decreases 83790 - i
+    {
+        s = next(s);
+        let v = (Noise(s / 1024) - 1048576) * 8;
+        let fall: i64 = Small(i);
+        xs[458 + i].v = scale(clamp(v), gain_of(t, Level(0 - fall * 567291 / 83790)));
+        i = i + 1
+    };
+    xs
+}
+
+// An early reflection: the impulse again, `d` later, from the end back so
+// that it reads what has not been added to yet.
+fn reflect(xs: &mut Impulse, d: u32, g: Q24) -> bool
+    requires d >= 1,
+             d <= 4000
+    uses     { clock.deadline }
+{
+    let i: u32 = 84248;
+    while i > 458 + d
+        invariant i <= 84248
+        decreases i
+    {
+        i = i - 1;
+        let a: i64 = xs[i].v;
+        let b: i64 = scale(xs[i - d].v, g);
+        xs[i].v = clamp(a + b)
+    };
+    true
+}
+
+fn dull(xs: &mut Impulse, c: Biquad) -> bool
+    uses { clock.deadline }
+{
+    let s = past();
+    let i: u32 = 458;
+    while i < 84248
+        invariant i <= 84248
+        decreases 84248 - i
+    {
+        xs[i].v = filter(c, s, xs[i].v);
+        i = i + 1
+    };
+    true
+}
+
+// Brightness falls from 1 to 0.72 across the tail.
+fn fade(xs: &mut Impulse) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < 83790
+        invariant i <= 83790
+        decreases 83790 - i
+    {
+        let at: i64 = Small(i);
+        xs[458 + i].v = scale(xs[458 + i].v, clamp(16777216 - at * 4697620 / 83789));
+        i = i + 1
+    };
+    true
+}
+
+type Part = u64 where this <= 70368744177664
+
+fn square(v: Q24) -> Part
+    uses { }
+{
+    let x: i64 = v;
+    let y = x / 128;
+    let s = squared(y);
+    Part(if s < 0 { 0 } else { s })
+}
+
+fn squared(y: i64) -> i64
+    requires y >= -8388608, y <= 8388608
+    ensures  result <= 70368744177664
+    uses     { }
+{
+    y * y
+}
+
+fn energy(xs: Impulse) -> u64
+    uses { clock.deadline }
+{
+    let sum: u64 = 0;
+    let i: u32 = 0;
+    let n: u64 = 0;                               // `i`, wide enough to bound a sum
+    while i < 84248
+        invariant i <= 84248,
+                  n == i,
+                  sum <= 70368744177664 * n
+        decreases 84248 - i
+    {
+        let e: u64 = square(xs[i].v);
+        sum = sum + e;
+        n = n + 1;
+        i = i + 1
+    };
+    sum
+}
+
+// The integer square root, a bit at a time.
+fn square_root(n: u64) -> u64
+    ensures result <= 4294967295
+    uses    { clock.deadline }
+{
+    let out: u64 = 0;
+    let bit: u64 = 2147483648;
+    while bit > 0
+        invariant bit <= 2147483648,
+                  out <= 4294967296 - 2 * bit,
+                  bit == 0 ==> out <= 4294967295
+        decreases bit
+    {
+        let up = min(out + bit, 4294967295);
+        if n / up >= up { out = up };
+        bit = bit / 2
+    };
+    min(out, 4294967295)
+}
+
+fn impulse(t: Tables, seed: u32, low: Biquad, high: Biquad) -> Impulse
+    uses { clock.deadline }
+{
+    let xs = noise(t, seed);
+    reflect(xs, 485, Q24(4110418));               // 11 ms
+    reflect(xs, 749, Q24(-3229614));
+    reflect(xs, 1014, Q24(2642412));
+    reflect(xs, 1367, Q24(-2055209));
+    reflect(xs, 1808, Q24(1761608));
+    reflect(xs, 2337, Q24(-1468006));             // 53 ms
+    dull(xs, low);
+    dull(xs, high);
+    fade(xs);
+    xs
+}
+
+// ── the convolution ───────────────────────────────────────────────────
+
+// A side's impulse as spectra, the last PARTS() blocks of input as spectra,
+// and the tail each block leaves for the next.
+type Room = { heard: list<Point>, kept: list<Point>, tail: list<Tap>, at: u32 }
+    where len(heard) == 168960,
+          len(kept) == 168960,
+          len(tail) == 512,
+          at < 165
+
+type Taps = i64 where this >= 1, this <= 34359738368
+
+// `size` is the square root of the energy, so that the loudest side of the
+// room neither adds nor takes away.
+fn room(t: Tables, ir: Impulse, size: u64) -> Room
+    uses { clock.deadline }
+{
+    let by = Taps(if size < 1 { 1 } else {
+                       if size > 268435456 { 34359738368 } else { size * 128 } });
+    let heard: list<Point> = [];
+    let p: u32 = 0;
+    while p < 165
+        invariant p <= 165,
+                  len(heard) == p * 1024
+        decreases 165 - p
+    {
+        let xs = piece(ir, p, by);
+        transform(t, xs, true);
+        conjugate(xs);
+        heard = joined(heard, xs);
+        p = p + 1
+    };
+    let tail: list<Tap> = [];
+    while len(tail) < 512
+        invariant len(tail) <= 512
+        decreases 512 - len(tail)
+    {
+        tail = append(tail, Tap { v: Q24(0) })
+    };
+    Room { heard: heard, kept: points(168960), tail: tail, at: 0 }
+}
+
+// Running the inverse and flipping the sign of what comes out is the
+// forward transform without its division.
+fn conjugate(xs: &mut Spectrum) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < 1024
+        invariant i <= 1024
+        decreases 1024 - i
+    {
+        let v: i64 = xs[i].im;
+        xs[i].im = hold(0 - v);
+        i = i + 1
+    };
+    true
+}
+
+// The impulse's block `p`, in Q28, with as much silence after it.
+fn piece(ir: Impulse, p: u32, by: Taps) -> Spectrum
+    requires p < 165
+    uses     { clock.deadline }
+{
+    let xs = spectrum();
+    let i: u32 = 0;
+    while i < 512
+        invariant i <= 512
+        decreases 512 - i
+    {
+        let j = p * 512 + i;
+        if j < 84248 {
+            let v: i64 = ir[j].v;
+            xs[i].re = hold(v * 268435456 / by)
+        };
+        i = i + 1
+    };
+    xs
+}
+
+fn joined(sofar: list<Point>, xs: Spectrum) -> list<Point>
+    requires len(sofar) <= 200000
+    ensures  len(result) == len(sofar) + 1024
+    uses     { clock.deadline }
+{
+    let out = sofar;
+    let i: u32 = 0;
+    while i < 1024
+        invariant i <= 1024,
+                  len(sofar) <= 200000,
+                  len(out) == len(sofar) + i
+        decreases 1024 - i
+    {
+        out = append(out, xs[i]);
+        i = i + 1
+    };
+    out
+}
+
+type Dry = list<Frame> where len(this) == 512
+
+// Block in, block out, one side of it.
+fn reverberate(t: Tables, r: &mut Room, xs: &mut Dry, right: bool) -> bool
+    uses { clock.deadline }
+{
+    let s = spectrum();
+    let i: u32 = 0;
+    while i < 512
+        invariant i <= 512
+        decreases 512 - i
+    {
+        let v: i64 = if right { xs[i].r } else { xs[i].l };
+        // 64 times up, because the transform divides by 1024
+        s[i].re = hold(v * 64);
+        i = i + 1
+    };
+    transform(t, s, false);
+    remember(r, s);
+    let y = heard_now(r);
+    transform(t, y, true);
+    overlap(r, xs, y, right);
+    r.at = (r.at + 1) % 165;
+    true
+}
+
+fn remember(r: &mut Room, s: Spectrum) -> bool
+    ensures r.at == old(r.at)
+    uses    { clock.deadline }
+{
+    let at = r.at;
+    let i: u32 = 0;
+    while i < 1024
+        invariant i <= 1024,
+                  at < 165,
+                  r.at == at,
+                  at == old(r.at)
+        decreases 1024 - i
+    {
+        let p = s[i];
+        r.kept[at * 1024 + i].re = p.re;
+        r.kept[at * 1024 + i].im = p.im;
+        i = i + 1
+    };
+    true
+}
+
+type Sum = i64 where this >= -1125899906842624, this <= 1125899906842624
+
+// What every block still ringing contributes, newest first. A real signal's
+// spectrum is its own mirror, so half of it is enough.
+fn heard_now(r: Room) -> Spectrum
+    uses { clock.deadline }
+{
+    let y = spectrum();
+    let k: u32 = 0;
+    while k <= 512
+        invariant k <= 513
+        decreases 513 - k
+    {
+        let re: Sum = Sum(0);
+        let im: Sum = Sum(0);
+        let p: u32 = 0;
+        while p < 165
+            invariant p <= 165,
+                      k <= 512
+            decreases 165 - p
+        {
+            let a = r.kept[(r.at + 165 - p) % 165 * 1024 + k];
+            let b = r.heard[p * 1024 + k];
+            re = more(re, half_cross(a.re, b.re) - half_cross(a.im, b.im));
+            im = more(im, half_cross(a.re, b.im) + half_cross(a.im, b.re));
+            p = p + 1
+        };
+        let u = re / 8;
+        let v = im / 8;
+        put(y, k, Point { re: hold(u), im: hold(v) });
+        if k > 0 { put(y, 1024 - k, Point { re: hold(u), im: hold(0 - v) }) }
+        else { true };
+        k = k + 1
+    };
+    y
+}
+
+fn more(s: Sum, v: i64) -> Sum
+    requires v >= -4611686018427387904, v <= 4611686018427387904
+    uses     { }
+{
+    let was: i64 = s;
+    let n = was + v / 16777216;
+    Sum(if n > 1125899906842624 { 1125899906842624 } else {
+        if n < -1125899906842624 { -1125899906842624 } else { n } })
+}
+
+fn overlap(r: &mut Room, xs: &mut Dry, y: Spectrum, right: bool) -> bool
+    ensures r.at == old(r.at)
+    uses    { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < 512
+        invariant i <= 512,
+                  r.at == old(r.at)
+        decreases 512 - i
+    {
+        let a: i64 = y[i].re;
+        let b: i64 = r.tail[i].v;
+        let v = clamp(a / 64 + b);
+        if right { xs[i].r = v } else { xs[i].l = v };
+        let c: i64 = y[i + 512].re;
+        r.tail[i].v = clamp(c / 64);
+        i = i + 1
+    };
+    true
+}
