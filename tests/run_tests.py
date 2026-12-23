@@ -1955,6 +1955,60 @@ shutil.rmtree(d, ignore_errors=True)
 
 # ───────────────────────────────────────────────────────────── summary
 
+# ── the C backend: what it accepts, what it refuses, and that it agrees
+import subprocess                                                    # noqa: E402
+import tempfile                                                      # noqa: E402
+import fuzzc                                                         # noqa: E402
+import hewc                                                          # noqa: E402
+
+FANNKUCH = os.path.join(ROOT, "benchmarks", "fannkuch", "fannkuch.hew")
+with tempfile.TemporaryDirectory() as _t:
+    _exe = os.path.join(_t, "fk")
+    hewc.build(FANNKUCH, "fannkuch", _exe)
+
+    def _run(*a, **env):
+        return subprocess.run([_exe, *a], text=True, capture_output=True,
+                              env={**os.environ, **env})
+    _g = _run("7", "5040")
+    case("compiled fannkuch gives the game's answer",
+         _g.stdout == "fannkuch(7, 5040) = Tally "
+                      "{even: 9368, odd: 9140, max: 16}\n", _g.stdout)
+    _g = _run("13", "5")
+    case("a compiled entry point checks its `requires`",
+         _g.returncode == 1 and "precondition" in _g.stderr, _g.stderr)
+    _g = _run("-1", "5")
+    case("a compiled entry point checks its arguments fit",
+         _g.returncode == 1 and "does not fit" in _g.stderr, _g.stderr)
+    _g = _run("12", "479001600", HEW_DEADLINE_MS="20")
+    case("a compiled loop is interrupted at its back-edge",
+         _g.returncode == 1 and "interrupted" in _g.stderr, _g.stderr)
+
+    for _label, _frag, _src in [
+        ("an unproved program", "not proved",
+         "fn f(n: u32) -> u32 uses { } { n + 1 }"),
+        ("recursion", "recursive",
+         "fn f(n: u32) -> u32 decreases n uses { clock.deadline } "
+         "{ if n == 0 { 0 } else { f(n - 1) } }"),
+        ("a host function", "no body",
+         "fn h() -> u32 fn f(n: u32) -> u32 uses { } { h() }"),
+        ("a function that can fail", "can fail",
+         "fn f(n: u32) -> u32 uses { } fails { Z when n == 0 } "
+         "{ if n == 0 { raise Z } else { n } }"),
+    ]:
+        _p = os.path.join(_t, "r.hew")
+        with open(_p, "w") as _f:
+            _f.write(_src)
+        try:
+            hewc.compile_c(_p, "f")
+            case(f"the backend refuses {_label}", False, "accepted")
+        except hewc.Refused as e:
+            case(f"the backend refuses {_label}", _frag in str(e), str(e))
+
+_tally, _bad = fuzzc.fuzz(30, "suite")
+case("compiled and interpreted programs agree",
+     not _bad and _tally.get("agree", 0) >= 10,
+     f"{_tally} {_bad[0][2] if _bad else ''}")
+
 passed = sum(1 for _, ok, _ in results if ok)
 print(f"\n{passed}/{len(results)} passed")
 sys.exit(0 if passed == len(results) else 1)

@@ -20,8 +20,9 @@ what it promises, and what the compiler has actually proved.
 
 **Status: research prototype.** There is an interpreter, a type checker, a
 borrow checker, a verification-condition generator with a Z3 backend, and a
-module system with a lockfile and a signature-variance law. There is no code
-generator. Nothing here is ready to use for anything.
+module system with a lockfile and a signature-variance law. A C backend
+compiles a subset, and only what is proved. Nothing here is ready to use for
+anything.
 
 ## The name
 
@@ -75,7 +76,8 @@ Eight principles govern every decision, recorded in full in
 
 ```
 interpreter/   lexer, parser, checker, type checker, borrow checker,
-               VC generator, prover driver, module system, lockfile tool
+               VC generator, prover driver, module system, lockfile tool,
+               C backend
 docs/          DESIGN.md (authoritative), GRAMMAR.md (asserted by tests)
 examples/      the corpus, including deliberate rejection suites
 tests/         run_tests.py — the whole suite, one file
@@ -84,7 +86,8 @@ benchmarks/    the measurements that back specific design decisions
 
 ## Running it
 
-Needs Python 3.11+ and `z3-solver` for the prover.
+Needs Python 3.11+, `z3-solver` for the prover, and a C compiler for the
+backend.
 
 ```sh
 pip install z3-solver
@@ -93,6 +96,8 @@ python3 tests/run_tests.py                        # the suite
 python3 interpreter/hew.py check examples/cidr.hew
 python3 interpreter/hew.py run   examples/loop.hew
 python3 interpreter/hewprove.py  examples/loop.hew   # obligations + verdicts
+python3 interpreter/hewc.py benchmarks/fannkuch/fannkuch.hew fannkuch /tmp/fk
+/tmp/fk 10 3628800                                   # compiled, native
 ```
 
 `examples/fact.hew` and `examples/recurse.hew` are rejection suites. They are

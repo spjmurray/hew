@@ -121,6 +121,8 @@ python3 interpreter/hew.py check FILE           # static checks, then proofs
 python3 interpreter/hew.py run FILE FN ARGS
 python3 interpreter/hewprove.py FILE
 python3 interpreter/hewlock.py commit|check FILE
+python3 interpreter/hewc.py FILE FN OUT         # compile; only what is proved
+python3 tests/fuzzc.py [N] [SEED]               # compiled against interpreted
 ```
 
 ## Where things are
@@ -132,6 +134,7 @@ python3 interpreter/hewlock.py commit|check FILE
 | `interpreter/hewtype.py`, `hewborrow.py` | types; ownership |
 | `interpreter/hewvc.py`, `hewnum.py` | the prover; how it writes numbers for the solver |
 | `interpreter/hewprove.py` | its driver |
+| `interpreter/hewc.py` | the C backend |
 | `interpreter/hewmod.py`, `hewlock.py` | the one loader, modules; the variance law |
 | `examples/` | the corpus. `fact.hew` and `recurse.hew` must be refused |
 | `tests/unsound/` | false programs. None may prove |

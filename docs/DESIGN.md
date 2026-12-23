@@ -150,7 +150,8 @@ trusted kernel. Unaddressed.
 | arenas, `Exhausted`, failable alloc | **designed** |
 | fork at trust boundaries | **designed**, cost measured |
 | `refutes`, `lemma`, `assume` | **designed**, Z3-modelled only |
-| codegen | **missing** |
+| codegen: integers, `bool`, records, lists, loops, `fn` and `fact` | **implemented** — `hewc.py`, through C; see §12o |
+| codegen: sums, strings, sets, tuples, `linear`, effects, `fails`, `within`, recursion, quantifiers in code, host functions | **missing** — refused by name |
 
 Fourteen example programs run, including a DPLL SAT solver written in hew.
 294/294 tests pass. Three adversarial reviews (§13) found twenty-six holes
@@ -1790,6 +1791,32 @@ prover's running time.
 `check`, `hewprove` and `hewlock` each loaded a program for themselves, and
 only the last followed `use`. There is one loader now. A line number carries
 its file, so a fault in a dependency is reported there.
+
+### §12o. The C backend
+
+`hewc.py` emits C for one entry function and what it calls. **It compiles
+only a file whose every obligation is PROVED**, so it emits no bounds,
+overflow, contract or measure checks: each was settled first. The entry's
+`requires` is the exception. Its arguments come from outside, so it is
+checked at run time, as are the widths.
+
+- **Lists are values, and that is where the speed goes.** Copied literally,
+  rebinding a list in a loop allocates every pass and building one is
+  quadratic. Storage therefore lives at function scope and is reused, a
+  temporary is moved, and `xs = append(xs, e)` grows in place. There is no
+  general last-use analysis yet: any other dead value is still copied.
+- **Every back-edge still polls** (law 12): one relaxed load, set by a timer
+  from `HEW_DEADLINE_MS`. An interruption ends the process, because nothing
+  the backend accepts could catch it.
+- **C converts silently where hew computes on integers.** Mixed signs are
+  done in a type that holds both, operands are pinned when a later one may
+  write, and a narrowing the checker let through is refused.
+
+Law 6 now has a third party. `tests/fuzzc.py` runs generated programs both
+ways under the address and undefined-behaviour sanitisers, and `--break`
+shows it can find a backend broken on purpose. It bypasses the proof gate,
+which is sound only because a run the interpreter completes has met every
+obligation on that input.
 
 ## 13. Evidence
 
