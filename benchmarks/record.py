@@ -19,6 +19,7 @@ import datetime
 import hashlib
 import os
 import platform
+import re
 import resource
 import subprocess
 import sys
@@ -44,12 +45,16 @@ BENCH = {
     "k-nucleotide": ("knucleotide/knucleotide.hew", "main", [], 25000000,
                      "25000000"),
     "pidigits": ("pidigits/pidigits.hew", "main", [], b"10000\n", "10000"),
+    "binary-trees": ("binarytrees/binarytrees.hew", "main", [], b"21\n", "21"),
 }
 # The hash of an answer known from outside: 10,000 digits of pi, as the game
-# lays them out, checked against a published million.
+# lays them out, checked against a published million. And binary-trees at 21,
+# as the Rust entry with a `Box` for each node prints it.
 KNOWN = {
     "pidigits":
         "bdfa7b6c756d96492f472f97aee9cc139bee954d271eacedfd7ace5d2875f06c",
+    "binary-trees":
+        "341de11a51feab3d8122b4b5d6a68b038a2d14434aa9bc2372f39300bf5f48e1",
 }
 # name: the family's directory in --satlib. A row is the total over its
 # instances, the best of N totals.
@@ -80,6 +85,22 @@ RIVALS = {
         ("Rust #1, num-bigint", "pidigits_rust1", ["10000"]),
         ("Rust #2, ibig", "pidigits_rust2", ["10000"]),
         ("Go #8, math/big", "pidigits_go", ["10000"])],
+    # The game wants every node allocated on its own. A pool breaks that and
+    # threads do something else, so both are labelled: not like for like.
+    # Nor is 2011, when the rules built each tree twice.
+    "binary-trees": [
+        ("C, our transliteration", "bt_c", ["21"]),
+        ("Rust #5, Box", "bt_hanabi_rust5", ["21"]),
+        ("Rust #3, Rc", "bt_hanabi_rust3", ["21"]),
+        ("Rust #4, StaticRc", "bt_hanabi_rust4", ["21"]),
+        ("Go #1, GC", "bt_hanabi_go1", ["21"]),
+        ("Go #2, GC, threads", "bt_hanabi_go2", ["21"]),
+        ("C #2, Zerfas, pool, threads", "bt_hanabi_c2", ["21"]),
+        ("C gcc #1, 2011, 2x trees", "bt_2011_gcc1", ["21"]),
+        ("C++ g++ #2, 2011, 2x trees", "bt_2011_gpp2", ["21"]),
+        ("C gcc #5, 2011, 2x trees, threads", "bt_2011_gcc5", ["21"]),
+        ("C++ g++ #5, 2011, 2x trees, pool", "bt_2011_gpp5", ["21"]),
+        ("C gcc #7, 2011, 2x trees, pool, threads", "bt_2011_gcc7", ["21"])],
     "satlib-uf250": [("MiniSat", "minisat", ["INPUT"])],
     "satlib-uuf250": [("MiniSat", "minisat", ["INPUT"])],
 }
@@ -115,9 +136,34 @@ def once(cmd, inp, out, limit=None):
     return t, use.ru_utime + use.ru_stime, use.ru_maxrss // 1024, status
 
 
+def modern(text):
+    """binary-trees as 2011 printed it, in today's words. Trees came in
+       pairs then, and a check was -1 a tree and not the nodes in it. What
+       does not fit that is left as it is, and so is wrong."""
+    out = []
+    for line in text.splitlines():
+        m = re.fullmatch(r"(\d+\t trees|stretch tree|long lived tree)"
+                         r" of depth (\d+)\t check: -(\d+)", line)
+        if not m:
+            return text
+        what, depth, check = m[1], int(m[2]), int(m[3])
+        n = int(what.split("\t")[0]) if "\t" in what else 1
+        if check != n or "\t" in what and n % 2:
+            return text
+        if "\t" in what:
+            n //= 2
+            what = f"{n}\t trees"
+        out.append(f"{what} of depth {depth}\t check: "
+                   f"{n * (2 ** (depth + 1) - 1)}\n")
+    return "".join(out)
+
+
 def answer(name, path):
     """What the outputs must agree on. fannkuch's formats differ, so there
        it is the checksum and the maximum."""
+    if name == "binary-trees":
+        with open(path) as f:
+            return hashlib.sha256(modern(f.read()).encode()).hexdigest()
     if name == "fannkuch-redux":
         text = open(path).read()
         nums = [int(x) for x in "".join(
@@ -209,7 +255,7 @@ def show(rows):
         print(f"\n{name}, size {last[0]['size']}, at {last[0]['commit']}")
         for r in sorted(last, key=lambda r: float(r["wall_s"])):
             rel = f"{float(r['wall_s']) / hew:5.2f}x" if hew else ""
-            print(f"  {r['implementation']:28} {float(r['wall_s']):7.3f} s "
+            print(f"  {r['implementation']:39} {float(r['wall_s']):7.3f} s "
                   f"{rel}  cpu {float(r['cpu_s']):7.3f} s  "
                   + (f"{r['peak_mb']:>4} MB" if r["peak_mb"] != "" else ""))
 

@@ -301,6 +301,32 @@ fn slow(n: u32) -> u32
 }
 ```
 
+**A type may contain itself**, as long as some variant ends it. A measure
+is an integer, so `decreases t` on a tree is a type error: carry a number
+that falls. Make it one that bounds the answer too and the arithmetic
+proves with it. Here `room` halves at each step, so two halves and one more
+still fit:
+
+```hew
+type Tree = | Leaf | Node(Tree, Tree)
+
+fn nodes(t: Tree, room: u32) -> u32
+    requires  room >= 1
+    ensures   result < room
+    decreases room
+    uses      { clock.deadline }
+{
+    match t {
+        Leaf => 0,
+        Node(l, r) => if room < 2 { 0 } else {
+            1 + nodes(l, room / 2) + nodes(r, room / 2)
+        },
+    }
+}
+```
+
+A `fact` cannot recurse, so a claim about every subtree cannot be written.
+
 ---
 
 ## 5. Failure
@@ -553,7 +579,7 @@ costs you only where you actually write.
 | diagnostic | cause | what to do |
 |---|---|---|
 | `overflow` refuted | an unstated bound, often a `requires` conjunct in the wrong order | state it, earlier |
-| `overflow` refuted on a product you gave a wide type | the operands are narrow, and they decide | widen one first |
+| `overflow` refuted on a product you gave a wide type | the operands are narrow, and they decide | widen one first; in an invariant there is no `let`, so declare the counter wide: `let i: u64 = 0` |
 | `room to append` refuted | nothing bounds the list | relate its length to the loop: `len(out) == i` |
 | `index in range` refuted | nothing bounds the index | `requires i < len(xs)`, or an invariant |
 | `call precondition` refuted | the callee owes what the caller never established | add it to the caller's contract, or carry it in the invariant |

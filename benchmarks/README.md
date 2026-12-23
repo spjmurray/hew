@@ -47,6 +47,19 @@ machines.
   standard input. Safety is proved, the digits are not: they are compared
   with the game's sample in the suite, and `record.py` holds the hash of
   10,000 that matched `one-million.txt` in `eneko/Pi`.
+- `binarytrees/` — binary-trees, as a whole program reading the depth from
+  standard input. `binarytrees.c` is the same program in C, one `malloc` a
+  node: `gcc -O3 -march=native -o DIR/bt_c benchmarks/binarytrees/binarytrees.c`.
+  The rest are from the two repositories below: `3.rs`, `4.rs` (crate
+  `static-rc`), `5.rs`, `1.go`, `2.go` and `2.c` in `bench/algorithm/binarytrees`
+  as `bt_hanabi_rust3` and so on, and `binarytrees.N` in the 2011 archive as
+  `bt_2011_gccN` and `bt_2011_gppN`. The pools need `libapr1-dev` or
+  `libboost-dev`; those with threads, `-fopenmp` or `-pthread`.
+- In that table **only the unlabelled rows are like for like**: one
+  allocation a node, one thread. A pool is what the rules forbid. The 2011
+  rules built each tree twice, so those do double the work. Go is garbage
+  collected, and its collector runs on other threads even in the entry with
+  none of its own.
 - Rivals named `2011` are from the site's own archive, in
   `kragen/shootout`, `website/websites/u64q/code/`, with the HTML removed.
   The k-nucleotide ones are `1.c`, `8.rs` and `7.go` in
@@ -72,5 +85,8 @@ What to look at first, and why it is believed:
   a digit from the top limbs, where the rivals make a library call per
   operation and divide in full. What hew costs over C here is unmeasured:
   that needs a line-for-line C version, as fannkuch has.
+- **binary-trees**: `malloc` and `free` are about 64% of the instructions at
+  depth 14, by `valgrind --tool=callgrind`. The rest is the walk (12%),
+  freeing's own list (9%) and building (8%).
 - **Memory**: a file is read whole into a list that doubles, so the peak is
   above the input's size.

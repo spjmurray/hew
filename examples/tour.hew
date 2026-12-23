@@ -338,3 +338,19 @@ fn halt_at(n: u32, stop: u32) -> u32
     };
     i
 }
+
+type Tree = | Leaf | Node(Tree, Tree)
+
+fn nodes(t: Tree, room: u32) -> u32
+    requires  room >= 1
+    ensures   result < room
+    decreases room
+    uses      { clock.deadline }
+{
+    match t {
+        Leaf => 0,
+        Node(l, r) => if room < 2 { 0 } else {
+            1 + nodes(l, room / 2) + nodes(r, room / 2)
+        },
+    }
+}

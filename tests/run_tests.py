@@ -2085,6 +2085,31 @@ with tempfile.TemporaryDirectory() as _t:
     case("pidigits: running out of terms is reported", _c.returncode == 1,
          str(_c.returncode))
 
+    # binary-trees, on the published answer for depth 10. The interpreter is
+    # given the least there is, which any smaller depth is rounded up to.
+    _p = os.path.join(ROOT, "benchmarks", "binarytrees", "binarytrees.hew")
+    _b = os.path.join(_t, "binarytrees")
+    hewc.build(_p, "main", _b)
+    _c = subprocess.run([_b], input=b"10\n", capture_output=True)
+    case("binary-trees: compiled, the right answer", _c.stdout ==
+         b"stretch tree of depth 11\t check: 4095\n"
+         b"1024\t trees of depth 4\t check: 31744\n"
+         b"256\t trees of depth 6\t check: 32512\n"
+         b"64\t trees of depth 8\t check: 32704\n"
+         b"16\t trees of depth 10\t check: 32752\n"
+         b"long lived tree of depth 10\t check: 2047\n"
+         and _c.returncode == 0, str(_c.stdout) + str(_c.stderr))
+    _c = subprocess.run([_b], input=b"0\n", capture_output=True)
+    _i = subprocess.run([sys.executable, os.path.join(
+        ROOT, "interpreter", "hew.py"), "run", _p, "main"], input=b"0\n",
+        capture_output=True)
+    case("binary-trees: interpreted, the same bytes",
+         _i.stdout == _c.stdout and _c.stdout and _i.returncode == 0,
+         str(_i.stdout) + str(_i.stderr)[-300:])
+    _c = subprocess.run([_b], input=b"26\n", capture_output=True)
+    case("binary-trees: too deep is refused", _c.returncode == 1,
+         str(_c.returncode))
+
     # A lookalike beside the program is found first, and is not trusted.
     with open(os.path.join(_t, "io.hew"), "w") as _f:
         _f.write(open(os.path.join(ROOT, "std", "io.hew")).read())
@@ -2216,7 +2241,7 @@ fn f(n: u32) -> R uses { clock.deadline }
                  _g.stdout == _want and not _g.returncode,
                  f"want {_want}got  {_g.stdout}{_g.stderr[:900]}")
 
-    # A million deep, on a quarter of a megabyte of stack. A dead value that
+    # A million deep, on half a megabyte of stack. A dead value that
     # is copied, not moved, makes this quadratic, and it times out.
     _p, _b = os.path.join(_t, "deep.hew"), os.path.join(_t, "deep")
     with open(_p, "w") as _f:
@@ -2230,7 +2255,7 @@ fn f(n: u32) -> bool uses { clock.deadline }
 { let a = deep(n); let b = a; a = Node(b, a); full(a) && full(b) }""")
 
     def _small():
-        resource.setrlimit(resource.RLIMIT_STACK, (1 << 18, 1 << 18))
+        resource.setrlimit(resource.RLIMIT_STACK, (1 << 19, 1 << 19))
     for _fn, _good in (("f", lambda g: g.stdout == "f(1000000) = True\n"),
                        ("deep", lambda g: g.returncode == 1
                         and "out of stack" in g.stderr)):

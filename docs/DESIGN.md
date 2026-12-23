@@ -1837,6 +1837,13 @@ row a call did not touch kept its length, the trail has room, and a jump
 goes backwards. **Nor is it proved that an answer satisfies the clauses, or
 that CDCL terminates**; it stops after a step budget.
 
+`benchmarks/binarytrees/binarytrees.hew` is the first with a type that
+contains itself. Proved: no count overflows, no list fills, every recursion
+ends. **Not proved: that a tree of depth d has 2^(d + 1) - 1 nodes.** That is
+a claim about every subtree, and a `fact` cannot recurse. Its output is
+compared with a published entry's. A measure being an integer has a cost
+too: the walk carries a bound that C's does not.
+
 Law 6 now has a third party. `tests/fuzzc.py` runs generated programs both
 ways under the address and undefined-behaviour sanitisers, and `--break`
 shows it can find a backend broken on purpose. It bypasses the proof gate,
