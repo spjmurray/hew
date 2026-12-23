@@ -1,0 +1,230 @@
+// pidigits, from the Computer Language Benchmarks Game.
+//
+// The unbounded spigot every entry must use: a term of the series at a
+// time, printing a digit when both bounds on what remains agree on it. The others have a bignum library. This is its own.
+//
+// The others keep an accumulator a, which goes negative. This keeps
+// b = a + 3n, which does not; it is also what a digit is read from. So
+// a = (a + 2n)(2k + 1), n = nk becomes b = b(2k + 1) + n(k - 1), n = nk.
+//
+// The three numbers grow together, so limb i of all three is one record,
+// and one pass does a whole term. A limb is 44 bits, which leaves 20 in a
+// u64 for the multiplier: hence k below 2^17, some 39,000 digits.
+//
+// What is proved is that nothing here can go out of range, overflow or
+// loop forever. That the digits are those of pi is NOT proved: the
+// language cannot yet state the value of a list of limbs. Running out of
+// terms, or a subtraction going below zero, is an exit status of 1.
+
+use io { Byte, read, write }
+
+// Limb i of n, of b and of the denominator.
+type Limb = { n: u64, b: u64, d: u64 }
+    where n < 17592186044416,
+          b < 17592186044416,
+          d < 17592186044416
+
+type Digit = u8 where this <= 9
+
+// Fold in term k: b = b(2k + 1) + n(k - 1), n = nk, d = d(2k + 1).
+fn term(xs: &mut list<Limb>, k: u64) -> bool
+    requires k >= 1,
+             k <= 131071,
+             len(xs) < 4294967295
+    ensures  len(xs) >= old(len(xs)),
+             len(xs) <= old(len(xs)) + 1
+    uses     { clock.deadline }
+{
+    let y: u64 = 2 * k + 1;
+    let cn: u64 = 0;
+    let cb: u64 = 0;
+    let cd: u64 = 0;
+    let i = 0;
+    while i < len(xs)
+        invariant i <= len(xs),
+                  len(xs) == old(len(xs)),
+                  y <= 262143,
+                  k >= 1,
+                  k <= 131071,
+                  cn < 131072,
+                  cb < 393216,
+                  cd < 262144
+        decreases len(xs) - i
+    {
+        let n = xs[i].n * k + cn;
+        let b = xs[i].b * y + xs[i].n * (k - 1) + cb;
+        let d = xs[i].d * y + cd;
+        xs[i].n = n % 17592186044416;
+        xs[i].b = b % 17592186044416;
+        xs[i].d = d % 17592186044416;
+        cn = n / 17592186044416;
+        cb = b / 17592186044416;
+        cd = d / 17592186044416;
+        i = i + 1
+    };
+    if cn + cb + cd > 0 { xs = append(xs, Limb { n: cn, b: cb, d: cd }) };
+    true
+}
+
+// Take digit q off the front: b = 10(b - qd), n = 10n. False if b < qd.
+fn drop(xs: &mut list<Limb>, q: u64) -> bool
+    requires q <= 9,
+             len(xs) < 4294967295
+    ensures  len(xs) >= old(len(xs)),
+             len(xs) <= old(len(xs)) + 1
+    uses     { clock.deadline }
+{
+    let cn: u64 = 0;
+    let cb: u64 = 0;
+    let borrow: u64 = 0;
+    let i = 0;
+    while i < len(xs)
+        invariant i <= len(xs),
+                  len(xs) == old(len(xs)),
+                  q <= 9,
+                  cn < 10,
+                  cb < 10,
+                  borrow <= 10
+        decreases len(xs) - i
+    {
+        let n = xs[i].n * 10 + cn;
+        // Ten limbs lent in advance, so nothing goes below zero.
+        let s = xs[i].b + 175921860444160 - borrow - xs[i].d * q;
+        let b = s % 17592186044416 * 10 + cb;
+        xs[i].n = n % 17592186044416;
+        xs[i].b = b % 17592186044416;
+        cn = n / 17592186044416;
+        cb = b / 17592186044416;
+        borrow = 10 - s / 17592186044416;
+        i = i + 1
+    };
+    if cn + cb > 0 { xs = append(xs, Limb { n: cn, b: cb, d: 0 }) };
+    borrow == 0
+}
+
+// Whether b + mn >= qd, exactly, from the top limb down. Everything below
+// limb i is worth more than -10 and less than 2 of limb i, so the first
+// difference outside that settles it: nearly always the first or second.
+fn at_least(xs: list<Limb>, m: u64, q: u64) -> bool
+    requires m <= 1,
+             q <= 10
+    uses     { clock.deadline }
+{
+    let i = len(xs);
+    let over: u64 = 2;              // the difference so far, plus 2
+    while i > 0 && over > 0 && over < 12
+        invariant i <= len(xs),
+                  m <= 1,
+                  q <= 10
+        decreases i
+    {
+        i = i - 1;
+        // The difference plus 12 limbs, 2 of which `over` already has.
+        let s = over * 17592186044416 + xs[i].n * m + xs[i].b
+                + 175921860444160 - xs[i].d * q;
+        over = if s <= 211106232532990 { 0 }
+               else { min(s - 211106232532990, 12) }
+    };
+    over >= 2
+}
+
+fn put_digit(out: &mut list<Byte>, d: u8) -> bool
+    requires d <= 9,
+             len(out) < 4294967295
+    ensures  len(out) == old(len(out)) + 1
+    uses     { }
+{
+    out = append(out, Byte { b: 48 + d });
+    true
+}
+
+// "\t:i\n". Never more than eight bytes.
+fn put_count(out: &mut list<Byte>, i: u32) -> bool
+    requires i <= 99999,
+             len(out) <= 4294967287
+    ensures  len(out) <= old(len(out)) + 8,
+             len(out) >= old(len(out))
+    uses     { }
+{
+    out = append(out, Byte { b: 9 });
+    out = append(out, Byte { b: 58 });
+    if i >= 10000 { put_digit(out, Digit(i / 10000)) };
+    if i >= 1000 { put_digit(out, Digit(i / 1000 % 10)) };
+    if i >= 100 { put_digit(out, Digit(i / 100 % 10)) };
+    if i >= 10 { put_digit(out, Digit(i / 10 % 10)) };
+    put_digit(out, Digit(i % 10));
+    out = append(out, Byte { b: 10 });
+    true
+}
+
+// The number on standard input. 40,000 stands for anything more, and is
+// itself past where the terms run out.
+fn wanted() -> u32
+    ensures result <= 40000
+    uses    { io.read, clock.deadline }
+{
+    let line: list<Byte> = [];
+    read(line, 16);
+    let v = 0;
+    let i = 0;
+    while i < len(line) && line[i].b >= 48 && line[i].b <= 57
+        invariant i <= len(line),
+                  v <= 40000
+        decreases len(line) - i
+    {
+        v = min(v * 10 + (line[i].b - 48), 40000);
+        i = i + 1
+    };
+    v
+}
+
+fn main() -> u8
+    uses { io.read, io.write, clock.deadline }
+{
+    let want = wanted();
+    let xs: list<Limb> = [Limb { n: 1, b: 3, d: 1 }];
+    let out: list<Byte> = [];
+    let ok = true;
+    let k: u64 = 0;
+    let i = 0;
+    while ok && i < want && k < 131071
+        invariant want <= 40000,
+                  i <= want,
+                  k <= 131071,
+                  len(xs) <= 1 + k + i,
+                  len(out) <= 9 * i
+        decreases 131071 - k
+    {
+        k = k + 1;
+        term(xs, k);
+        let q: u8 = 0;
+        while q < 9 && at_least(xs, 0, q + 1)
+            invariant q <= 9
+            decreases 9 - q
+        {
+            q = q + 1
+        };
+        if !at_least(xs, 1, q + 1) {
+            i = i + 1;
+            put_digit(out, q);
+            if i % 10 == 0 { put_count(out, i) };
+            ok = drop(xs, q)
+        }
+    };
+    let pad = i;
+    let full = (i + 9) / 10 * 10;
+    while pad < full
+        invariant i <= 40000,
+                  full <= i + 9,
+                  pad >= i,
+                  pad <= i + 9,
+                  len(out) <= 9 * i + (pad - i)
+        decreases full - pad
+    {
+        out = append(out, Byte { b: 32 });
+        pad = pad + 1
+    };
+    if i % 10 != 0 { put_count(out, i) };
+    write(out, 0, len(out));
+    if ok && i == want { 0 } else { 1 }
+}

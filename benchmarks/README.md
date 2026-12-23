@@ -43,10 +43,15 @@ machines.
 
 - `revcomp/`, `knucleotide/` — reverse-complement and k-nucleotide, as
   whole programs reading standard input.
+- `pidigits/` — the digits of pi, as a whole program reading how many from
+  standard input. Safety is proved, the digits are not: they are compared
+  with the game's sample in the suite, and `record.py` holds the hash of
+  10,000 that matched `one-million.txt` in `eneko/Pi`.
 - Rivals named `2011` are from the site's own archive, in
   `kragen/shootout`, `website/websites/u64q/code/`, with the HTML removed.
   The k-nucleotide ones are `1.c`, `8.rs` and `7.go` in
-  `hanabi1224/Programming-Language-Benchmarks`. All built with
+  `hanabi1224/Programming-Language-Benchmarks`, and the pidigits ones
+  `1.rs`, `2.rs` and `8.go`. The C pidigits need `-lgmp`. All built with
   `-O3 -march=native`, or the equivalent.
 - The 2011 entries are old. Today's best use SIMD and are faster, so
   beating these is a floor and not the claim.
@@ -62,5 +67,10 @@ What to look at first, and why it is believed:
 - **satlib**: propagation is about 80%, by `gprof` with `-fno-inline` on one
   `uuf250` (it shows `lit_val` as `L18_copy`); the linear scan for the next
   variable is about 7%, so it has no heap yet.
+- **pidigits**: not a comparison of bignum libraries. The steps are the
+  game's, but hew does a term in one pass over all three numbers and reads
+  a digit from the top limbs, where the rivals make a library call per
+  operation and divide in full. What hew costs over C here is unmeasured:
+  that needs a line-for-line C version, as fannkuch has.
 - **Memory**: a file is read whole into a list that doubles, so the peak is
   above the input's size.

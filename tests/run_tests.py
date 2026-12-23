@@ -2036,6 +2036,26 @@ with tempfile.TemporaryDirectory() as _t:
              _i.stdout == _c.stdout and _i.returncode == 0,
              str(_i.stdout) + str(_i.stderr)[-300:])
 
+    # pidigits, on the game's own sample; and more digits than there are
+    # terms for is a failure, not a short answer that looks like success.
+    _p = os.path.join(ROOT, "benchmarks", "pidigits", "pidigits.hew")
+    _b = os.path.join(_t, "pidigits")
+    hewc.build(_p, "main", _b)
+    _want = b"3141592653\t:10\n5897932384\t:20\n6264338   \t:27\n"
+    _c = subprocess.run([_b], input=b"27\n", capture_output=True)
+    case("pidigits: compiled, the right answer",
+         _c.returncode == 0 and _c.stdout == _want,
+         str(_c.stdout) + str(_c.stderr))
+    _i = subprocess.run([sys.executable, os.path.join(
+        ROOT, "interpreter", "hew.py"), "run", _p, "main"], input=b"27\n",
+        capture_output=True)
+    case("pidigits: interpreted, the same bytes",
+         _i.stdout == _want and _i.returncode == 0,
+         str(_i.stdout) + str(_i.stderr)[-300:])
+    _c = subprocess.run([_b], input=b"40000\n", capture_output=True)
+    case("pidigits: running out of terms is reported", _c.returncode == 1,
+         str(_c.returncode))
+
     # A lookalike beside the program is found first, and is not trusted.
     with open(os.path.join(_t, "io.hew"), "w") as _f:
         _f.write(open(os.path.join(ROOT, "std", "io.hew")).read())

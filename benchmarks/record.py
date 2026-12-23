@@ -34,7 +34,8 @@ OUT = os.path.join(HERE, "results.csv")
 COLS = ["batch", "commit", "machine", "benchmark", "size", "implementation",
         "wall_s", "cpu_s", "peak_mb", "runs", "note"]
 
-# name: (hew file, entry, hew arguments, FASTA size or None, size label)
+# name: (hew file, entry, hew arguments, standard input, size label), where
+# the input is a FASTA size, the bytes themselves, or None
 BENCH = {
     "fannkuch-redux": ("fannkuch/fannkuch.hew", "fannkuch",
                        ["11", "39916800"], None, "11"),
@@ -42,6 +43,13 @@ BENCH = {
                            "25000000"),
     "k-nucleotide": ("knucleotide/knucleotide.hew", "main", [], 25000000,
                      "25000000"),
+    "pidigits": ("pidigits/pidigits.hew", "main", [], b"10000\n", "10000"),
+}
+# The hash of an answer known from outside: 10,000 digits of pi, as the game
+# lays them out, checked against a published million.
+KNOWN = {
+    "pidigits":
+        "bdfa7b6c756d96492f472f97aee9cc139bee954d271eacedfd7ace5d2875f06c",
 }
 # name: the family's directory in --satlib. A row is the total over its
 # instances, the best of N totals.
@@ -66,6 +74,12 @@ RIVALS = {
         ("C, Zerfas, threads", "kn_cmp", ["INPUT"]),
         ("Rust #8", "kn_rust", ["INPUT"]),
         ("Go #7, threads", "kn_go", ["INPUT"])],
+    "pidigits": [
+        ("C gcc #1, 2011, GMP", "pidigits_1_gcc", ["10000"]),
+        ("C gcc #4, 2011, GMP", "pidigits_4_gcc", ["10000"]),
+        ("Rust #1, num-bigint", "pidigits_rust1", ["10000"]),
+        ("Rust #2, ibig", "pidigits_rust2", ["10000"]),
+        ("Go #8, math/big", "pidigits_go", ["10000"])],
     "satlib-uf250": [("MiniSat", "minisat", ["INPUT"])],
     "satlib-uuf250": [("MiniSat", "minisat", ["INPUT"])],
 }
@@ -252,17 +266,21 @@ def main():
                     keep(rows, {**head, "note": note}, name, str(len(files)),
                          label, wall, cpu, mb)
                 continue
-            src, entry, args, letters, size = BENCH[name]
+            src, entry, args, given, size = BENCH[name]
             exe, inp = os.path.join(tmp, "hew"), None
-            if letters:
+            if isinstance(given, bytes):
+                inp = os.path.join(tmp, f"{name}.in")
+                with open(inp, "wb") as f:
+                    f.write(given)
+            elif given:
                 if not os.path.exists(fasta):
                     print(f"{name}: needs {fasta or 'fasta_1_gcc'} for input")
                     bad += 1
                     continue
-                inp = os.path.join(tmp, f"fasta{letters}")
+                inp = os.path.join(tmp, f"fasta{given}")
                 if not os.path.exists(inp):
                     with open(inp, "wb") as f:
-                        subprocess.run([fasta, str(letters)], stdout=f,
+                        subprocess.run([fasta, str(given)], stdout=f,
                                        check=True)
             hewc.build(os.path.join(HERE, src), entry, exe)
             field = [("hew", [exe, *args])]
@@ -281,7 +299,7 @@ def main():
                     best[label] = min(best.get(label, r), r)
             # Nobody is trusted to be right alone, hew least of all.
             votes = list(got.values())
-            right = max(votes, key=votes.count)
+            right = KNOWN.get(name) or max(votes, key=votes.count)
             for label, (wall, cpu, mb, _) in best.items():
                 if got[label] is False or got[label] != right:
                     print(f"{name}: {label} gave the wrong answer")
