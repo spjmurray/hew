@@ -187,7 +187,12 @@ fn slurp() -> list<Byte>
 
 // One sounded note, in ticks. Channel 9 is percussion by General MIDI
 // convention, and its key names a drum rather than a pitch.
-type Note = { on: u32, off: u32, chan: u8, key: u8, vel: u8, prog: u8 }
+// A note carries the channel's controllers as they stood when it
+// began. Expression (11) is where a piece's dynamics live — Grabbag
+// uses it 448 times — and a player that ignores it sounds every note
+// flat out, which is a wall rather than music.
+type Note = { on: u32, off: u32, chan: u8, key: u8, vel: u8, prog: u8,
+              vol: u8, expr: u8, cpan: u8 }
 
 // From `tick` onwards a quarter note lasts `uspq` microseconds.
 type Tempo = { tick: u32, uspq: u32 }
@@ -206,10 +211,16 @@ type Song = {
     notes:  list<Note>,
     tempos: list<Tempo>,
     open:   list<Slot>,
-    prog:   list<Slot>
+    prog:   list<Slot>,
+    vol:    list<Slot>,               // controller 7
+    expr:   list<Slot>,               // controller 11
+    cpan:   list<Slot>                // controller 10
 }
 where len(this.open) == 2048,         // 16 channels * 128 keys
-      len(this.prog) == 16
+      len(this.prog) == 16,
+      len(this.vol) == 16,
+      len(this.expr) == 16,
+      len(this.cpan) == 16
 
 // The bound goes in the type. u8 parameters would multiply at u8 width
 // and overflow; unconstrained u32 ones would overflow u32. A channel is
@@ -236,16 +247,29 @@ fn empty_song() -> Song
     {
         open = append(open, Slot { i: NONE() })
     };
-    let prog: list<Slot> = [];
-    while len(prog) < 16
-        invariant len(prog) <= 16
-        decreases 16 - len(prog)
-    {
-        prog = append(prog, Slot { i: 0 })
-    };
+    // the General MIDI defaults: volume 100, expression full, centred
+    let prog = sixteen(0);
+    let vol = sixteen(100);
+    let expr = sixteen(127);
+    let cpan = sixteen(64);
     let notes: list<Note> = [];
     let tempos: list<Tempo> = [];
-    Song { notes: notes, tempos: tempos, open: open, prog: prog }
+    Song { notes: notes, tempos: tempos, open: open, prog: prog,
+           vol: vol, expr: expr, cpan: cpan }
+}
+
+fn sixteen(v: u32) -> list<Slot>
+    ensures len(result) == 16
+    uses    { clock.deadline }
+{
+    let xs: list<Slot> = [];
+    while len(xs) < 16
+        invariant len(xs) <= 16
+        decreases 16 - len(xs)
+    {
+        xs = append(xs, Slot { i: v })
+    };
+    xs
 }
 
 // ── one event ─────────────────────────────────────────────────────────
@@ -305,6 +329,56 @@ fn sysex(xs: list<Byte>, p: u32, stop: u32) -> Step
 
 // A channel event. Note on and off are recorded; program change is
 // remembered per channel; the rest are stepped over.
+// Volume, expression and pan, kept per channel as they go past.
+fn controller(cc: u32, cv: u32, chan: u8, song: &mut Song) -> bool
+    requires chan <= 15
+    uses     { }
+{
+    if cc == 7  { song.vol[chan].i = cv };
+    if cc == 11 { song.expr[chan].i = cv };
+    if cc == 10 { song.cpan[chan].i = cv };
+    true
+}
+
+// A note on or off, with the channel's controllers taken as they stand.
+fn note_event(tick: u32, high: u8, chan: u8, key: u8, d2: u8,
+              song: &mut Song) -> bool
+    requires key <= 127,
+             chan <= 15
+    uses     { }
+{
+    let slot = slot_of(Chan(chan), Key(key));
+    let held = song.open[slot].i;
+
+    if high == 9 && d2 >= 1 {
+        // a note on where one is already sounding closes it first
+        if held != NONE() && held < len(song.notes) {
+            song.notes[held].off = tick
+        } else { };
+        if len(song.notes) < 1048576 {
+            let pr: u32 = song.prog[chan].i;
+            let vl: u32 = song.vol[chan].i;
+            let ex: u32 = song.expr[chan].i;
+            let cp: u32 = song.cpan[chan].i;
+            song.notes = append(song.notes, Note {
+                on: tick, off: tick, chan: chan, key: key,
+                vel: d2, prog: Octet(pr % 256),
+                vol: Octet(vl % 128), expr: Octet(ex % 128),
+                cpan: Octet(cp % 128) });
+            song.open[slot].i = len(song.notes) - 1
+        } else { }
+    } else {
+        if held != NONE() && held < len(song.notes) {
+            song.notes[held].off = tick;
+            song.open[slot].i = NONE()
+        } else { }
+    };
+    true
+}
+
+// A channel event. Split three ways because, written as one, the
+// position contract came back UNKNOWN — the fourth time today that
+// extracting a piece has landed a proof the whole would not carry.
 fn channel(xs: list<Byte>, p: u32, stop: u32, tick: u32, status: u8,
            song: &mut Song) -> Step
     requires p <= stop,
@@ -319,35 +393,15 @@ fn channel(xs: list<Byte>, p: u32, stop: u32, tick: u32, status: u8,
         let high: u8 = status / 16;
         let chan: u8 = status % 16;
         let d1: u8 = xs[p].b;
+        let d2: u8 = if want >= 2 { xs[p + 1].b } else { 0 };
 
-        if high == 12 {
-            song.prog[chan].i = d1
-        } else {
+        // every arm yields a bool, because arms that end in
+        // assignments of different types do not agree
+        if high == 12 { song.prog[chan].i = d1; true } else {
+        if high == 11 && want >= 2 { controller(d1, d2, chan, song) } else {
         if high == 9 || high == 8 {
-            let key: u8 = d1 % 128;
-            let d2: u8 = if want >= 2 { xs[p + 1].b } else { 0 };
-            let slot = slot_of(Chan(chan), Key(key));
-            let held = song.open[slot].i;
-
-            if high == 9 && d2 >= 1 {
-                // a note on where one is already sounding closes it first
-                if held != NONE() && held < len(song.notes) {
-                    song.notes[held].off = tick
-                } else { };
-                if len(song.notes) < 1048576 {
-                    let pr: u32 = song.prog[chan].i;
-                    song.notes = append(song.notes, Note {
-                        on: tick, off: tick, chan: chan, key: key,
-                        vel: d2, prog: Octet(pr % 256) });
-                    song.open[slot].i = len(song.notes) - 1
-                } else { }
-            } else {
-                if held != NONE() && held < len(song.notes) {
-                    song.notes[held].off = tick;
-                    song.open[slot].i = NONE()
-                } else { }
-            }
-        } else { } };
+            note_event(tick, high, chan, d1 % 128, d2, song)
+        } else { true } } };
 
         Step { pos: p + want, live: true }
     }
@@ -1247,8 +1301,10 @@ fn atten_gain(cb: u32) -> u32
 // Its own function because the voice loop with all of this inline was
 // one query too big and its invariants came back UNKNOWN.
 fn mix_one(xs: list<Byte>, sf: Sf2, r: Region, idx64: u64, span: u64,
-           frac: u64, g: u64, o: u32, buf: &mut list<Samp>) -> bool
+           frac: u64, g: u64, pan: u32, o: u32,
+           buf: &mut list<Samp>) -> bool
     requires r.ok,
+             pan <= 1000,
              o < len(buf),
              idx64 < span,
              frac <= 65535,
@@ -1273,8 +1329,8 @@ fn mix_one(xs: list<Byte>, sf: Sf2, r: Region, idx64: u64, span: u64,
     let raw: i64 = Samp16q(a64 + (b64 - a64) * fr / 65536);
     let amp: i64 = raw * Mix(g) / 1024;
 
-    let pl: u64 = 1000 - r.pan;
-    let pr: u64 = r.pan;
+    let pl: u64 = 1000 - pan;
+    let pr: u64 = pan;
     let curl: i32 = buf[o].l;
     let curr: i32 = buf[o].r;
 
@@ -1427,10 +1483,13 @@ fact cap60(v: u64) -> u64
 // indexes the font without owing its bound, and nothing indexes the
 // output buffer without owing its own.
 fn voice(xs: list<Byte>, sf: Sf2, r: Region, key: u32, vel: u32,
-         from: u32, to: u32, buf: &mut list<Samp>) -> bool
+         lvl: u32, cpan: u32, from: u32, to: u32,
+         buf: &mut list<Samp>) -> bool
     requires r.ok,
              key <= 127,
              vel <= 127,
+             lvl <= 127,
+             cpan <= 127,
              from <= to,
              fits(xs, sf.smpl, sf.smpl_b),
              sf.smpl_b >= 2,
@@ -1455,6 +1514,14 @@ fn voice(xs: list<Byte>, sf: Sf2, r: Region, key: u32, vel: u32,
     let rel = if r.release >= 1 { r.release } else { 1 };
     let ag = atten_gain(r.atten);
 
+    // The channel's own placement moves the font's position, rather
+    // than replacing it: the font says where in the instrument this
+    // sample sits, the controller says where the instrument sits.
+    let shift = cpan * 1000 / 127;
+    let pan0 = r.pan + shift;
+    let pan = if pan0 < 500 { 0 } else {
+                  if pan0 - 500 > 1000 { 1000 } else { pan0 - 500 } };
+
     let stop_at = if to <= 4294967295 - rel { to + rel } else { to };
     let live = true;
 
@@ -1478,9 +1545,12 @@ fn voice(xs: list<Byte>, sf: Sf2, r: Region, key: u32, vel: u32,
             // attack, decay to sustain, release — all from the font
             let env: u64 = env_at(o - from, if o >= to { o - to + 1 } else { 0 },
                                   atk, dec, rel, r.sustain);
-            let g: u64 = env * vel * ag / 127 / 1024;
+            // velocity, the font's attenuation, and the channel's
+            // volume and expression — the last of which is where a
+            // piece's dynamics live
+            let g: u64 = env * vel * ag * lvl / 127 / 127 / 1024;
             mix_one(xs, sf, r, idx64, span, pos % 65536,
-                    if g > 1024 { 1024 } else { g }, o, buf);
+                    if g > 1024 { 1024 } else { g }, pan, o, buf);
             pos = pos + step;
             o = o + 1;
             live = true
@@ -1600,7 +1670,13 @@ fn render(xs: list<Byte>, sf: Sf2, song: Song, division: u32,
                 if r.ok && r.stop <= sf.smpl_b / 2 && r.start < r.stop
                        && r.lstart >= r.start && r.lend <= r.stop
                        && r.root <= 127 && r.rate >= 400 && r.rate <= 192000 {
-                    voice(xs, sf, r, key, vel, a, b, buf);
+                    // at u32: two u8 controllers multiplied is not a u8
+                    let v0: u32 = n.vol;
+                    let e0: u32 = n.expr;
+                    let lvl: u32 = v0 * e0 / 127;
+                    voice(xs, sf, r, key, vel,
+                          if lvl > 127 { 127 } else { lvl },
+                          n.cpan % 128, a, b, buf);
                     sounded = if sounded < 4294967295 { sounded + 1 }
                               else { sounded };
                     more = true
@@ -1669,17 +1745,14 @@ fn reverb(buf: &mut list<Samp>) -> bool
     // interleave into a tail instead of landing on top of each other
     // and combing the spectrum. Four gave discrete slaps; the short
     // ones fill the gaps between them.
-    comb(buf, 1557, 1617, 420);
-    comb(buf, 1277, 1301, 360);
-    comb(buf,  911,  929, 300);
-    comb(buf,  557,  563, 240);
-    // The short stages use the same length on both channels: they are
-    // for density, and differing them too pushed the image wider than
-    // any real room.
-    comb(buf,  441,  441, 210);
-    comb(buf,  341,  341, 180);
-    comb(buf,  225,  225, 150);
-    comb(buf,  149,  149, 120);
+    comb(buf, 1557, 1583, 380);
+    comb(buf, 1277, 1289, 330);
+    comb(buf,  911,  911, 280);
+    comb(buf,  557,  557, 230);
+    comb(buf,  441,  441, 200);
+    comb(buf,  341,  341, 170);
+    comb(buf,  225,  225, 140);
+    comb(buf,  149,  149, 110);
     true
 }
 
