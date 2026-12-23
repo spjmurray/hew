@@ -722,14 +722,22 @@ type Region = {
     rate:   u32,
     root:   u32,
     looped: bool,
-    atten:  u32                    // centibels of attenuation
+    atten:  u32,                   // centibels of attenuation
+    pan:    u32,                   // 0 hard left, 1000 hard right, 500 centre
+    attack: u32,                   // samples
+    decay:  u32,
+    sustain: u32,                  // 0..1000, a fraction of peak
+    release: u32
 }
+where this.pan <= 1000, this.sustain <= 1000
 
 fn no_region() -> Region
     uses { }
 {
     Region { ok: false, start: 0, stop: 0, lstart: 0, lend: 0,
-             rate: 44100, root: 60, looped: false, atten: 0 }
+             rate: 44100, root: 60, looped: false, atten: 0,
+             pan: 500, attack: 64, decay: 44100, sustain: 1000,
+             release: 8820 }
 }
 
 // Scan the generators of one zone. Returns the value of generator
@@ -887,6 +895,11 @@ fn region_of_inst(xs: list<Byte>, sf: Sf2, inst_i: u32, key: u32) -> Region
             let root  = NONE();
             let modes = 0;
             let atten = 0;
+            let pan   = NONE();
+            let atk   = NONE();
+            let dec   = NONE();
+            let sus   = NONE();
+            let rel   = NONE();
             let z = is.from;
             while z < is.to && sid == NONE()
                 invariant z >= is.from,
@@ -905,18 +918,31 @@ fn region_of_inst(xs: list<Byte>, sf: Sf2, inst_i: u32, key: u32) -> Region
                         modes = zone_gen(xs, sf.igen, sf.igen_b,
                                          gs.from, gs.to, key, 54);
                         atten = zone_gen(xs, sf.igen, sf.igen_b,
-                                         gs.from, gs.to, key, 48)
+                                         gs.from, gs.to, key, 48);
+                        pan   = zone_gen(xs, sf.igen, sf.igen_b,
+                                         gs.from, gs.to, key, 17);
+                        atk   = zone_gen(xs, sf.igen, sf.igen_b,
+                                         gs.from, gs.to, key, 34);
+                        dec   = zone_gen(xs, sf.igen, sf.igen_b,
+                                         gs.from, gs.to, key, 36);
+                        sus   = zone_gen(xs, sf.igen, sf.igen_b,
+                                         gs.from, gs.to, key, 37);
+                        rel   = zone_gen(xs, sf.igen, sf.igen_b,
+                                         gs.from, gs.to, key, 38)
                     }
                 };
                 z = z + 1
             };
-            if sid == NONE() { none } else { shdr(xs, sf, sid, root, modes, atten) }
+            if sid == NONE() { none }
+            else { shdr(xs, sf, sid, root, modes, atten, pan,
+                        atk, dec, sus, rel) }
         }
     }
 }
 
 fn shdr(xs: list<Byte>, sf: Sf2, sid: u32, root: u32, modes: u32,
-        atten: u32) -> Region
+        atten: u32, pan: u32, atk: u32, dec: u32, sus: u32,
+        rel: u32) -> Region
     requires sid <= 65535,
              fits(xs, sf.shdr, sf.shdr_b)
     uses     { }
@@ -941,13 +967,27 @@ fn shdr(xs: list<Byte>, sf: Sf2, sid: u32, root: u32, modes: u32,
             if lstart > lend || lend > stop || lstart < start { none } else {
                 let r = if root != NONE() && root <= 127 { root }
                         else { if orig <= 127 { orig } else { 60 } };
+                // pan is tenths of a percent either side of centre,
+                // signed; sustain is centibels of attenuation, which
+                // this turns into a plain fraction of the peak
+                let pn = if pan == NONE() { 500 } else {
+                    if pan <= 500 { 500 + pan / 2 } else {
+                        if pan >= 65036 { (pan - 65036) / 2 } else { 500 } } };
+                let su = if sus == NONE() || sus > 1000 { 1000 }
+                         else { 1000 - sus };
+
                 Region {
                     ok: true, start: start, stop: stop,
                     lstart: lstart, lend: lend,
                     rate: if rate >= 400 && rate <= 192000 { rate } else { 44100 },
                     root: r,
                     looped: (modes == 1 || modes == 3) && lend > lstart,
-                    atten: if atten != NONE() && atten <= 1440 { atten } else { 0 }
+                    atten: if atten != NONE() && atten <= 1440 { atten } else { 0 },
+                    pan: if pn > 1000 { 1000 } else { pn },
+                    attack:  timecents(atk, 64),
+                    decay:   timecents(dec, 44100),
+                    sustain: su,
+                    release: timecents(rel, 8820)
                 }
             } }
         }
@@ -961,7 +1001,9 @@ fact SR() -> u32 { 44100 }
 // One output sample, wide enough to take the sum of many voices before
 // anything is clipped. The range is in the type, so every write has to
 // re-establish it and the next addition has something to stand on.
-type Samp = { v: i32 } where this.v >= -1073741824, this.v <= 1073741823
+type Samp = { l: i32, r: i32 }
+where this.l >= -1073741824, this.l <= 1073741823,
+      this.r >= -1073741824, this.r <= 1073741823
 
 // 2^(n/12) in Q16, for n from 0 to 11. The twelfth root of two is not a
 // rational number, so this is a table rather than a computation, which
@@ -1039,6 +1081,136 @@ fn pow2(n: u32) -> u64
     if n == 9 { 512 } else {
     if n == 10 { 1024 } else {
     if n == 11 { 2048 } else { 4096 } } } } } } } } } } } }
+}
+
+// SoundFont times are timecents: 1200 of them to a doubling, and zero
+// means one second. 2^(tc/1200) is not rational, so this goes through
+// the same twelfth-root table the pitch does — a hundred cents IS a
+// semitone, which is the whole reason that table is twelve long.
+//
+// The raw generator value is a signed 16-bit; above 32767 it is
+// negative. Anything outside a sane range falls back to `fallback`.
+fn timecents(raw: u32, fallback: u32) -> u32
+    requires fallback >= 1,
+             fallback <= 4410000
+    ensures  result >= 1,
+             result <= 4410000
+    uses     { }
+{
+    if raw == NONE() || raw > 65535 { fallback } else {
+        // -12000 tc is a millisecond; +4800 is about twenty seconds
+        let signed_ok = raw >= 53536 || raw <= 4800;
+        if !signed_ok { fallback } else {
+            let tc = if raw >= 32768 { raw } else { raw + 65536 };
+            // shift so the smallest value we accept lands at zero
+            let n = tc - 53536;                  // 0 .. 16800
+            let oct = n / 100;                   // in semitones now
+            if oct > 168 { fallback } else {
+                let sem = oct % 12;
+                let o = oct / 12;                // 0 .. 14
+                let ratio: u64 = semitone(sem);
+                // 2^(n/1200) seconds, where n/100 semitones below is
+                // ten octaves down from one second
+                let sr: u64 = SR();
+                let v: u64 = ratio * sr * pow2(if o > 12 { 12 } else { o })
+                             / 65536 / 1024;
+                if v < 1 { 1 } else {
+                    if v > 4410000 { 4410000 } else { U32v(v) }
+                }
+            }
+        }
+    }
+}
+
+// Centibels of attenuation as a plain multiplier in 1024ths. An octave
+// of amplitude is a halving, which is 60.2 cB and twelve semitones, so
+// a semitone is almost exactly 5 cB — the same table again.
+fn atten_gain(cb: u32) -> u32
+    ensures result <= 1024
+    uses    { }
+{
+    if cb == NONE() || cb > 1440 { 1024 } else {
+        let semis = cb / 5;
+        let o = semis / 12;
+        if o > 10 { 0 } else {
+            let down: u64 = semitone(semis % 12);
+            // divide by 2^o and by the within-octave ratio
+            let v: u64 = 1024 * 65536 / down / pow2(o);
+            if v > 1024 { 1024 } else { U32v(v) }
+        }
+    }
+}
+
+// Read one interpolated sample and add it into the mix at `o`, panned.
+// Its own function because the voice loop with all of this inline was
+// one query too big and its invariants came back UNKNOWN.
+fn mix_one(xs: list<Byte>, sf: Sf2, r: Region, idx64: u64, span: u64,
+           frac: u64, g: u64, o: u32, buf: &mut list<Samp>) -> bool
+    requires r.ok,
+             o < len(buf),
+             idx64 < span,
+             frac <= 65535,
+             g <= 1024,
+             fits(xs, sf.smpl, sf.smpl_b),
+             sf.smpl_b >= 2,
+             r.stop <= sf.smpl_b / 2,
+             r.start < r.stop,
+             span == r.stop - r.start
+    ensures  len(buf) == old(len(buf))
+    uses     { }
+{
+    let base: u64 = r.start;
+    let idx: u32 = U32v(base + idx64);
+    let nxt: u32 = if idx64 + 1 < span { U32v(base + idx64 + 1) } else { idx };
+    let a64: i64 = sample_at(xs, sf, idx);
+    let b64: i64 = sample_at(xs, sf, nxt);
+    let fr: i64 = Frac(frac);
+
+    // A point between two samples that are both in range is in range;
+    // saying so is what lets the mix below be bounded.
+    let raw: i64 = Samp16q(a64 + (b64 - a64) * fr / 65536);
+    let amp: i64 = raw * Mix(g) / 1024;
+
+    let pl: u64 = 1000 - r.pan;
+    let pr: u64 = r.pan;
+    let curl: i32 = buf[o].l;
+    let curr: i32 = buf[o].r;
+
+    // a whole record is not an assignable place; the fields are, and
+    // both were read before either is written
+    buf[o].l = clampi(curl + Add16(amp * Pan(pl) / 1000));
+    buf[o].r = clampi(curr + Add16(amp * Pan(pr) / 1000));
+    true
+}
+
+// Where the volume envelope stands, in 1024ths. `age` is samples since
+// the note began, `past` samples since the key came up, zero while it
+// is still held. Worked out at u64 because an age times 1024 leaves a
+// u32 after about forty-seven seconds of note.
+fn env_at(age: u32, past: u32, atk: u32, dec: u32, rel: u32,
+          sustain: u32) -> u32
+    requires atk >= 1,
+             dec >= 1,
+             rel >= 1,
+             sustain <= 1000
+    ensures  result <= 1024
+    uses     { }
+{
+    let a: u64 = age;
+    let ka: u64 = atk;
+    let kd: u64 = dec;
+    let sus: u64 = sustain * 1024 / 1000;
+
+    let e1: u64 = if a < ka { a * 1024 / ka } else {
+        if a - ka < kd { 1024 - (1024 - sus) * (a - ka) / kd } else { sus } };
+
+    let p: u64 = past;
+    let kr: u64 = rel;
+    let e2: u64 = if p == 0 { 1024 } else {
+        if p >= kr { 0 } else { 1024 - p * 1024 / kr } };
+
+    let v = e1 * e2 / 1024;
+    if v > 1024 { 1024 } else { U32v(v) }
 }
 
 // A signed 16-bit sample, read from the font's sample chunk.
@@ -1156,21 +1328,21 @@ fn voice(xs: list<Byte>, sf: Sf2, r: Region, key: u32, vel: u32,
     let span: u64 = r.stop - r.start;
     let o = from;
 
-    // a short linear attack, then a release once the key is up
-    let rel: u32 = 2200;
-    let stop_at = if to <= 4294967295 - rel { to + rel } else { to };
+    // the font's own envelope, in samples, and its own attenuation
+    let atk = if r.attack >= 1 { r.attack } else { 1 };
+    let dec = if r.decay >= 1 { r.decay } else { 1 };
+    let rel = if r.release >= 1 { r.release } else { 1 };
+    let ag = atten_gain(r.atten);
 
+    let stop_at = if to <= 4294967295 - rel { to + rel } else { to };
     let live = true;
+
     while live && o < stop_at && o < len(buf)
         invariant o >= from,
                   o <= 4294967295,
                   len(buf) == old(len(buf))
         decreases if live { 4294967295 - o } else { 0 }
     {
-        // Wrap first, then emit, so the output index advances on every
-        // iteration. Wrapping in an iteration of its own left the
-        // measure unchanged, which is an infinite loop and exactly what
-        // the prover refused.
         let can_loop = r.looped && r.lend > r.lstart && r.lstart >= r.start;
         if pos / 65536 >= span && can_loop {
             let loop_len: u64 = r.lend - r.lstart;
@@ -1182,24 +1354,12 @@ fn voice(xs: list<Byte>, sf: Sf2, r: Region, key: u32, vel: u32,
         if idx64 >= span {
             live = false
         } else {
-            let base: u64 = r.start;
-            let idx: u32 = U32v(base + idx64);
-            let raw = sample_at(xs, sf, idx);
-
-            // velocity, then a two-millisecond fade in and a fade out
-            // after the key is up, all integer
-            let age = o - from;
-            let atk: u32 = 88;
-            let g1: u32 = if age < atk { age * 64 / atk } else { 64 };
-            let g2: u32 = if o >= to {
-                               if o - to >= rel { 0 } else { 64 - (o - to) * 64 / rel }
-                           } else { 64 };
-            let g: i32 = Gain(vel * g1 * g2 / 64);
-
-            let cur: i32 = buf[o].v;
-            let add: i32 = raw * g / 8128;
-            buf[o].v = clampi(cur + add);
-
+            // attack, decay to sustain, release — all from the font
+            let env: u64 = env_at(o - from, if o >= to { o - to + 1 } else { 0 },
+                                  atk, dec, rel, r.sustain);
+            let g: u64 = env * vel * ag / 127 / 1024;
+            mix_one(xs, sf, r, idx64, span, pos % 65536,
+                    if g > 1024 { 1024 } else { g }, o, buf);
             pos = pos + step;
             o = o + 1;
             live = true
@@ -1209,6 +1369,16 @@ fn voice(xs: list<Byte>, sf: Sf2, r: Region, key: u32, vel: u32,
 }
 
 type Gain = i32 where this >= 0 && this <= 8128
+
+// The fraction of the way between two samples, and the interpolated
+// result, both crossing between widths and so both constructions.
+type Frac   = i64 where this >= 0, this <= 65535
+type Env10  = u64 where this <= 1024
+type Samp16q = i64 where this >= -32768, this <= 32767
+type Mix    = i64 where this >= 0, this <= 1024
+type Pan    = i64 where this >= 0, this <= 1000
+type Add16  = i32 where this >= -33554432, this <= 33554432
+type Samp16 = i32 where this >= -32768, this <= 32767
 type U32v = u32 where this <= 4294967295
 
 fact clampi(v: i32) -> i32
@@ -1229,7 +1399,7 @@ fn silence(n: u32) -> list<Samp>
         invariant len(buf) <= n
         decreases n - len(buf)
     {
-        buf = append(buf, Samp { v: 0 })
+        buf = append(buf, Samp { l: 0, r: 0 })
     };
     buf
 }
@@ -1326,8 +1496,11 @@ fn peak(buf: list<Samp>) -> u32
                   m <= 1073741824
         decreases len(buf) - i
     {
-        let v = buf[i].v;
-        let a: u32 = Mag(if v < 0 { 0 - v } else { v });
+        let l = buf[i].l;
+        let r = buf[i].r;
+        let al: u32 = Mag(if l < 0 { 0 - l } else { l });
+        let ar: u32 = Mag(if r < 0 { 0 - r } else { r });
+        let a = if al > ar { al } else { ar };
         if a > m && a <= 1073741824 { m = a };
         i = i + 1
     };
@@ -1350,17 +1523,24 @@ fn emit(buf: list<Samp>, gain: u32) -> list<Byte>
     let i: u32 = 0;
     while i < len(buf)
         invariant i <= len(buf),
-                  len(out) <= i * 2
+                  len(out) <= i * 4
         decreases len(buf) - i
     {
         let g: i64 = Gain20(gain);
-        let v64: i64 = buf[i].v;
-        let v = v64 * g / 65536;
-        let c: i64 = if v > 32767 { 32767 } else {
-                         if v < -32768 { -32768 } else { v } };
-        let u: u32 = U16from(if c < 0 { c + 65536 } else { c });
-        out = append(out, Byte { b: Octet(u % 256) });
-        out = append(out, Byte { b: Octet(u / 256 % 256) });
+        let l64: i64 = buf[i].l;
+        let r64: i64 = buf[i].r;
+        let lv = l64 * g / 65536;
+        let rv = r64 * g / 65536;
+        let cl: i64 = if lv > 32767 { 32767 } else {
+                          if lv < -32768 { -32768 } else { lv } };
+        let cr: i64 = if rv > 32767 { 32767 } else {
+                          if rv < -32768 { -32768 } else { rv } };
+        let ul: u32 = U16from(if cl < 0 { cl + 65536 } else { cl });
+        let ur: u32 = U16from(if cr < 0 { cr + 65536 } else { cr });
+        out = append(out, Byte { b: Octet(ul % 256) });
+        out = append(out, Byte { b: Octet(ul / 256 % 256) });
+        out = append(out, Byte { b: Octet(ur % 256) });
+        out = append(out, Byte { b: Octet(ur / 256 % 256) });
         i = i + 1
     };
     out
