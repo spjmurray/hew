@@ -1,0 +1,29 @@
+// PALETTE.DAT: 256 colours at six bits a gun, a count of shade tables, the
+// tables, and a 256 by 256 table of which two colours blend to which.
+
+use io { Byte }
+use bytes { inside, le16 }
+
+type Palette = { ok: bool, colours: u32, shades: u32, shade_at: u32, blend_at: u32 }
+
+fn palette_open(xs: list<Byte>, at: u32, size: u32) -> Palette
+    requires inside(at, size, len(xs))
+    ensures  result.ok ==> inside(result.colours, 768, len(xs)),
+             result.ok ==> result.shades >= 1,
+             result.ok ==> result.shades <= 256,
+             result.ok ==> inside(result.shade_at, result.shades * 256, len(xs)),
+             result.ok ==> inside(result.blend_at, 65536, len(xs))
+    uses     { }
+{
+    let bad = Palette { ok: false, colours: 0, shades: 0, shade_at: 0, blend_at: 0 };
+    if size < 770 { bad } else {
+        let n = le16(xs, at + 768);
+        if n < 1 || n > 256 { bad } else {
+            let tables = n * 256;
+            if size - 770 < tables || size - 770 - tables < 65536 { bad } else {
+                Palette { ok: true, colours: at, shades: n, shade_at: at + 770,
+                          blend_at: at + 770 + tables }
+            }
+        }
+    }
+}

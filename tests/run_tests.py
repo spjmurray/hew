@@ -2143,6 +2143,7 @@ for _label, _want, _body in (
 
 # ── the C backend: what it accepts, what it refuses, and that it agrees
 import resource                                                      # noqa: E402
+import struct                                                        # noqa: E402
 import subprocess                                                    # noqa: E402
 import tempfile                                                      # noqa: E402
 import fuzzc                                                         # noqa: E402
@@ -2750,6 +2751,115 @@ with tempfile.TemporaryDirectory() as _t:
     _wrong, _tangled = _sorts(_x)
     case("heap: the comparison catches wrong items that are in order",
          bool(_wrong) and not _tangled, f"{_wrong} {_tangled}")
+
+# The Duke Nukem 3D asset readers. No game data is in this repository, so
+# the archive is made here, one of each thing; ref.py reads it with none of
+# the same code, and the two have to print the same.
+DUKE = os.path.join(ROOT, "examples", "duke")
+REPORT = os.path.join(DUKE, "report.hew")
+
+
+def _grp(files):
+    return (b"KenSilverman" + struct.pack("<I", len(files))
+            + b"".join(struct.pack("<12sI", n, len(b)) for n, b in files)
+            + b"".join(b for _, b in files))
+
+
+def _level(point2=0, wall_x=-512, walls=3, sector=0, start=0, version=7):
+    """One triangle, with a sprite where E1L6 has one: off the map."""
+    return (struct.pack("<iiiihH", version, 64, -64, -8192, 512, start)
+            + struct.pack("<H", 1)
+            + struct.pack("<HHiiHHHhb3BHhb3BBxhhh", 0, 3, -9000, 9000, 1, 64,
+                          89, -300, -5, 1, 2, 3, 181, 300, 7, 4, 5, 6, 239,
+                          -1, 32767, -1)
+            + struct.pack("<H", walls)
+            + b"".join(struct.pack("<iiHhhHHHb5Bhhh", x, y, p, -1, -1, 1, 2, 3,
+                                   -1, 5, 6, 7, 8, 9, -2, 10, -1)
+                       for x, y, p in ((wall_x, 0, 1), (512, 0, 2),
+                                       (0, 131072, point2)))
+            + struct.pack("<H", 1)
+            + struct.pack("<iiiHHbBBxBBbbH6hhhh", 536868862, -7, 8, 32768, 1405,
+                          -3, 4, 32, 40, 41, -1, 1, sector, 0, 2047, -1, 1, 2,
+                          -3, 4, 5, -1))
+
+
+def _tiles(last=2, w=(3, 0, 2)):
+    return (struct.pack("<4i", 1, 2816, 0, last)
+            + struct.pack("<3h3h3I", *w, 5, 9, 4, 0, 1, 0x80000001)
+            + bytes(range(100, 123)))
+
+
+_colours = (bytes(i % 64 for i in range(768)) + struct.pack("<H", 2)
+            + bytes(range(256)) * 2 + bytes(65536))
+_whole = [(b"E1L1.MAP", _level()), (b"TILES000.ART", _tiles()),
+          (b"PALETTE.DAT", _colours), (b"A.MID", b"MThd"), (b"NONE.VOC", b"")]
+with tempfile.TemporaryDirectory() as _t:
+    _rd, _rc = hewc.program(REPORT)
+    _obs = hewvc.verify(_rc)
+    _bad = [(o.owner, o.kind, o.result.kind) for o in _obs
+            if o.result.kind != "PROVED"]
+    case("duke: every obligation is proved", not _bad, f"{_bad}")
+    case("duke: and there are enough of them", len(_obs) >= 700,
+         f"{len(_obs)} obligations")
+    _spent = sum(max(o.result.cost, 0) for o in _obs)
+    case("duke: and cheaply", _spent < 6_000_000, f"{_spent} steps")
+    _b, _g = os.path.join(_t, "report"), os.path.join(_t, "x.grp")
+    compiled(_rd, _rc, REPORT, "main", _b)
+
+    def _report(blob):
+        r = subprocess.run([_b], input=blob, capture_output=True)
+        return r.returncode, r.stdout.decode()
+    with open(_g, "wb") as _f:
+        _f.write(_grp(_whole))
+    _want = subprocess.run([sys.executable, os.path.join(DUKE, "ref.py"), _g],
+                           capture_output=True, text=True).stdout
+    _got = _report(_grp(_whole))
+    case("duke: a report is what the reference reads",
+         _got == (0, _want) and _want.count("\n") == 271, f"{_got[0]}")
+
+    # Files that lie, each about one thing.
+    _all = _grp(_whole)
+    for _label, _blob, _says in [
+            ("not a GRP", b"PWAD" + _all[4:], (1, "")),
+            ("cut short", _all[:-1], (1, "")),
+            ("more files than it holds",
+             _all[:12] + b"\xff\xff\xff\xff" + _all[16:], (1, "")),
+            ("a size that wraps",
+             _all[:28] + b"\xf0\xff\xff\xff" + _all[32:], (1, ""))]:
+        case(f"duke: refused, {_label}", _report(_blob) == _says,
+             f"{_report(_blob)[0]}")
+    for _label, _name, _body, _says in [
+            ("a version it does not know", b"M.MAP", _level(version=6), "E 0 2 6"),
+            ("more walls than there are", b"M.MAP", _level(walls=4), "E 0 3 0"),
+            ("more walls than the engine holds", b"M.MAP", _level(walls=8193),
+             "E 0 3 0"),
+            ("a start in no sector", b"M.MAP", _level(start=1), "E 0 4 1"),
+            ("a wall leading nowhere", b"M.MAP", _level(point2=3), "E 0 6 2"),
+            ("a wall off the grid", b"M.MAP", _level(wall_x=-131073), "E 0 6 0"),
+            ("a sprite in no sector", b"M.MAP", _level(sector=1), "E 0 7 0"),
+            ("a tile past the end", b"T.ART", _tiles(w=(3, 1, 2)), "X 0"),
+            ("a negative width", b"T.ART", _tiles(w=(3, -1, 2)), "X 0"),
+            ("more tiles than the engine holds", b"T.ART", _tiles(last=6144),
+             "X 0"),
+            ("a palette cut short", b"PALETTE.DAT", _colours[:-1], "X 0")]:
+        _got = _report(_grp([(_name, _body)]))
+        case(f"duke: refused, {_label}",
+             _got[0] == 2 and _says in _got[1].splitlines(), f"{_got}")
+
+    # Without its check the read is refuted, not merely untested.
+    for _file, _old, _new, _fn in [
+            ("grp.hew", "size > len(xs) - at", "size > len(xs)", "entries"),
+            ("art.hew", "t.size > stop - p", "t.size > stop", "tiles"),
+            ("map.hew", "go = wall_ok(v, sectors, n)", "go = true", "walls")]:
+        _dir = os.path.join(_t, _fn)
+        shutil.copytree(DUKE, _dir)
+        _src = open(os.path.join(_dir, _file), encoding="utf-8").read()
+        with open(os.path.join(_dir, _file), "w", encoding="utf-8") as _f:
+            _f.write(_src.replace(_old, _new))
+        _kinds = {o.result.kind for o in hewvc.verify(
+            hewc.program(os.path.join(_dir, _file))[1], {_fn})}
+        case(f"duke: `{_fn}` without its check is refuted",
+             _src.count(_old) == 1 and "REFUTED" in _kinds, f"{_kinds}")
 
 _tally, _bad = fuzzc.fuzz(30, "suite")
 case("compiled and interpreted programs agree",

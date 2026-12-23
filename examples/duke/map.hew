@@ -1,0 +1,306 @@
+// MAP version 7: a start position, then sectors, walls and sprites, each a
+// 16-bit count and an array of C structs.
+//
+// The original reads the count and then that many structs into sector[1024],
+// wall[8192] and sprite[4096] without comparing the two, and afterwards
+// indexes by whatever the structs said. Here a map whose links leave its own
+// arrays is not a `Map`: the type says so, and there is no other way to
+// have one.
+
+use io { Byte }
+use bytes { inside, le16, le32, short, long, char, byte }
+
+fact NONE() -> u32 { 4294967295 }
+
+type Sector = {
+    wall: u32, walls: u32,
+    ceil_z: i32, floor_z: i32,
+    ceil_stat: u32, floor_stat: u32,
+    ceil_pic: u32, ceil_slope: i32, ceil_shade: i32,
+    ceil_pal: u32, ceil_x: u32, ceil_y: u32,
+    floor_pic: u32, floor_slope: i32, floor_shade: i32,
+    floor_pal: u32, floor_x: u32, floor_y: u32,
+    visibility: u32,
+    lotag: i32, hitag: i32, extra: i32
+}
+
+// `next_wall` and `next_sector` are the far side of a portal, or both NONE.
+type Wall = {
+    x: i32, y: i32,
+    point2: u32, next_wall: u32, next_sector: u32,
+    stat: u32, pic: u32, over_pic: u32,
+    shade: i32, pal: u32,
+    x_repeat: u32, y_repeat: u32, x_pan: u32, y_pan: u32,
+    lotag: i32, hitag: i32, extra: i32
+}
+
+// A sprite's position is NOT bounded: E1L6 ships one at 536868862.
+type Sprite = {
+    x: i32, y: i32, z: i32,
+    stat: u32, pic: u32, shade: i32, pal: u32, clip: u32,
+    x_repeat: u32, y_repeat: u32, x_off: i32, y_off: i32,
+    sector: u32, status: i32, angle: i32, owner: i32,
+    x_vel: i32, y_vel: i32, z_vel: i32,
+    lotag: i32, hitag: i32, extra: i32
+}
+
+fact sector_ok(s: Sector, walls: u32) -> bool
+{
+    s.walls >= 3 && inside(s.wall, s.walls, walls)
+}
+
+fact link_ok(link: u32, n: u32) -> bool { link == NONE() || link < n }
+
+// Wall coordinates stay within the editor's grid. A side is then at most
+// 2^18 and a product of two at most 2^36, so the sign test that traversal
+// rests on is exact in an i64.
+fact on_grid(v: i32) -> bool { v >= -131072 && v <= 131072 }
+
+fact wall_ok(w: Wall, sectors: u32, walls: u32) -> bool
+{
+    on_grid(w.x) && on_grid(w.y) && w.point2 < walls && link_ok(w.next_wall, walls)
+        && link_ok(w.next_sector, sectors)
+        && (w.next_wall == NONE()) == (w.next_sector == NONE())
+}
+
+type Map = {
+    x: i32, y: i32, z: i32, angle: i32, start: u32,
+    sectors: list<Sector>, walls: list<Wall>, sprites: list<Sprite>
+}
+where len(sectors) <= 1024,
+      len(walls) <= 8192,
+      len(sprites) <= 4096,
+      start < len(sectors),
+      all i in 0 .. len(sectors) :: sector_ok(sectors[i], len(walls)),
+      all i in 0 .. len(walls) :: wall_ok(walls[i], len(sectors), len(walls)),
+      all i in 0 .. len(sprites) :: sprites[i].sector < len(sectors)
+
+// What was wrong, and which one: the version found, or an index.
+type Fault = | Header | Version | Count | Start | BadSector | BadWall | BadSprite
+
+type Level = | Loaded(Map) | Refused(Fault, u32)
+
+// ── one struct each ───────────────────────────────────────────────────
+
+fn sector(xs: list<Byte>, at: u32) -> Sector
+    requires inside(at, 40, len(xs))
+    uses     { }
+{
+    Sector {
+        wall: le16(xs, at), walls: le16(xs, at + 2),
+        ceil_z: long(xs, at + 4), floor_z: long(xs, at + 8),
+        ceil_stat: le16(xs, at + 12), floor_stat: le16(xs, at + 14),
+        ceil_pic: le16(xs, at + 16), ceil_slope: short(xs, at + 18),
+        ceil_shade: char(xs, at + 20), ceil_pal: byte(xs, at + 21),
+        ceil_x: byte(xs, at + 22), ceil_y: byte(xs, at + 23),
+        floor_pic: le16(xs, at + 24), floor_slope: short(xs, at + 26),
+        floor_shade: char(xs, at + 28), floor_pal: byte(xs, at + 29),
+        floor_x: byte(xs, at + 30), floor_y: byte(xs, at + 31),
+        visibility: byte(xs, at + 32),
+        lotag: short(xs, at + 34), hitag: short(xs, at + 36),
+        extra: short(xs, at + 38)
+    }
+}
+
+// -1 is no link. Any other negative is past every array, and is refused
+// by the bound rather than by a case of its own.
+fn link(xs: list<Byte>, at: u32) -> u32
+    requires inside(at, 2, len(xs))
+    uses     { }
+{
+    let v = le16(xs, at);
+    if v == 65535 { NONE() } else { v }
+}
+
+fn wall(xs: list<Byte>, at: u32) -> Wall
+    requires inside(at, 32, len(xs))
+    uses     { }
+{
+    Wall {
+        x: long(xs, at), y: long(xs, at + 4),
+        point2: le16(xs, at + 8),
+        next_wall: link(xs, at + 10), next_sector: link(xs, at + 12),
+        stat: le16(xs, at + 14),
+        pic: le16(xs, at + 16), over_pic: le16(xs, at + 18),
+        shade: char(xs, at + 20), pal: byte(xs, at + 21),
+        x_repeat: byte(xs, at + 22), y_repeat: byte(xs, at + 23),
+        x_pan: byte(xs, at + 24), y_pan: byte(xs, at + 25),
+        lotag: short(xs, at + 26), hitag: short(xs, at + 28),
+        extra: short(xs, at + 30)
+    }
+}
+
+fn sprite(xs: list<Byte>, at: u32) -> Sprite
+    requires inside(at, 44, len(xs))
+    uses     { }
+{
+    Sprite {
+        x: long(xs, at), y: long(xs, at + 4), z: long(xs, at + 8),
+        stat: le16(xs, at + 12), pic: le16(xs, at + 14),
+        shade: char(xs, at + 16), pal: byte(xs, at + 17),
+        clip: byte(xs, at + 18),
+        x_repeat: byte(xs, at + 20), y_repeat: byte(xs, at + 21),
+        x_off: char(xs, at + 22), y_off: char(xs, at + 23),
+        sector: le16(xs, at + 24), status: short(xs, at + 26),
+        angle: short(xs, at + 28), owner: short(xs, at + 30),
+        x_vel: short(xs, at + 32), y_vel: short(xs, at + 34),
+        z_vel: short(xs, at + 36),
+        lotag: short(xs, at + 38), hitag: short(xs, at + 40),
+        extra: short(xs, at + 42)
+    }
+}
+
+// ── the arrays ────────────────────────────────────────────────────────
+
+// Each stops at the first struct it will not have, so a short list is a
+// refusal and its length is which one.
+
+fn sectors(xs: list<Byte>, at: u32, n: u32, walls: u32) -> list<Sector>
+    requires n <= 1024,
+             inside(at, n * 40, len(xs))
+    ensures  len(result) <= n,
+             all i in 0 .. len(result) :: sector_ok(result[i], walls)
+    uses     { clock.deadline }
+{
+    let out: list<Sector> = [];
+    let go = true;
+    while go && len(out) < n
+        invariant len(out) <= n,
+                  n <= 1024,
+                  inside(at, n * 40, len(xs)),
+                  all i in 0 .. len(out) :: sector_ok(out[i], walls)
+        decreases if go { n - len(out) } else { 0 }
+    {
+        let v = sector(xs, at + len(out) * 40);
+        go = sector_ok(v, walls);
+        if go { out = append(out, v) }
+    };
+    out
+}
+
+fn walls(xs: list<Byte>, at: u32, n: u32, sectors: u32) -> list<Wall>
+    requires n <= 8192,
+             inside(at, n * 32, len(xs))
+    ensures  len(result) <= n,
+             all i in 0 .. len(result) :: wall_ok(result[i], sectors, n)
+    uses     { clock.deadline }
+{
+    let out: list<Wall> = [];
+    let go = true;
+    while go && len(out) < n
+        invariant len(out) <= n,
+                  n <= 8192,
+                  inside(at, n * 32, len(xs)),
+                  all i in 0 .. len(out) :: wall_ok(out[i], sectors, n)
+        decreases if go { n - len(out) } else { 0 }
+    {
+        let v = wall(xs, at + len(out) * 32);
+        go = wall_ok(v, sectors, n);
+        if go { out = append(out, v) }
+    };
+    out
+}
+
+fn sprites(xs: list<Byte>, at: u32, n: u32, sectors: u32) -> list<Sprite>
+    requires n <= 4096,
+             inside(at, n * 44, len(xs))
+    ensures  len(result) <= n,
+             all i in 0 .. len(result) :: result[i].sector < sectors
+    uses     { clock.deadline }
+{
+    let out: list<Sprite> = [];
+    let go = true;
+    while go && len(out) < n
+        invariant len(out) <= n,
+                  n <= 4096,
+                  inside(at, n * 44, len(xs)),
+                  all i in 0 .. len(out) :: out[i].sector < sectors
+        decreases if go { n - len(out) } else { 0 }
+    {
+        let v = sprite(xs, at + len(out) * 44);
+        go = v.sector < sectors;
+        if go { out = append(out, v) }
+    };
+    out
+}
+
+// ── the file ──────────────────────────────────────────────────────────
+
+// A count, if it is one the engine has room for and the structs it
+// promises are all there. Otherwise NONE.
+fn how_many(xs: list<Byte>, at: u32, stop: u32, each: u32, most: u32) -> u32
+    requires at <= stop,
+             stop <= len(xs),
+             each <= 44,
+             most <= 8192
+    ensures  result == NONE() || result <= most,
+             result != NONE() ==> stop - at >= 2,
+             result != NONE() ==> inside(at + 2, result * each, stop)
+    uses     { }
+{
+    if stop - at < 2 { NONE() } else {
+        let n = le16(xs, at);
+        if n > most { NONE() } else {
+        if n * each > stop - at - 2 { NONE() } else { n } }
+    }
+}
+
+// Where each array is. All three are placed before any is read, because a
+// sector is checked against how many walls there are.
+type Plan = { ok: bool, sector_at: u32, sectors: u32, wall_at: u32, walls: u32,
+              sprite_at: u32, sprites: u32 }
+
+fn plan(xs: list<Byte>, at: u32, stop: u32) -> Plan
+    requires at <= stop,
+             stop <= len(xs)
+    ensures  result.sectors <= 1024,
+             result.walls <= 8192,
+             result.sprites <= 4096,
+             inside(result.sector_at, result.sectors * 40, len(xs)),
+             inside(result.wall_at, result.walls * 32, len(xs)),
+             inside(result.sprite_at, result.sprites * 44, len(xs))
+    uses     { }
+{
+    let bad = Plan { ok: false, sector_at: 0, sectors: 0, wall_at: 0, walls: 0,
+                     sprite_at: 0, sprites: 0 };
+    let ns = how_many(xs, at, stop, 40, 1024);
+    if ns == NONE() { bad } else {
+        let w_at = at + 2 + ns * 40;
+        let nw = how_many(xs, w_at, stop, 32, 8192);
+        if nw == NONE() { bad } else {
+            let p_at = w_at + 2 + nw * 32;
+            let np = how_many(xs, p_at, stop, 44, 4096);
+            if np == NONE() { bad } else {
+                Plan { ok: true, sector_at: at + 2, sectors: ns,
+                       wall_at: w_at + 2, walls: nw,
+                       sprite_at: p_at + 2, sprites: np }
+            }
+        }
+    }
+}
+
+fn map_open(xs: list<Byte>, at: u32, size: u32) -> Level
+    requires inside(at, size, len(xs))
+    uses     { clock.deadline }
+{
+    if size < 20 { Refused(Header, size) } else {
+        let v = le32(xs, at);
+        let p = plan(xs, at + 20, at + size);
+        let start = le16(xs, at + 18);
+        if v != 7 { Refused(Version, v) } else {
+        if !p.ok { Refused(Count, 0) } else {
+        if start >= p.sectors { Refused(Start, start) } else {
+            let ss = sectors(xs, p.sector_at, p.sectors, p.walls);
+            let ws = walls(xs, p.wall_at, p.walls, p.sectors);
+            let ps = sprites(xs, p.sprite_at, p.sprites, p.sectors);
+            if len(ss) < p.sectors { Refused(BadSector, len(ss)) } else {
+            if len(ws) < p.walls { Refused(BadWall, len(ws)) } else {
+            if len(ps) < p.sprites { Refused(BadSprite, len(ps)) } else {
+                Loaded(Map {
+                    x: long(xs, at + 4), y: long(xs, at + 8),
+                    z: long(xs, at + 12), angle: short(xs, at + 16),
+                    start: start, sectors: ss, walls: ws, sprites: ps })
+            } } }
+        } } }
+    }
+}

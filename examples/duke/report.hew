@@ -1,0 +1,324 @@
+// What a GRP contains, one line a thing: every file, tile, colour, sector,
+// wall and sprite, with every field. Text, so that `ref.py` can print the
+// same from an independent reader and the two can be compared line by line.
+//
+//     report < DUKE3D.GRP
+//
+//     F index name offset size checksum         a file in the archive
+//     A file first tiles end                    an ART file
+//     T number width height anim offset sum     a tile with pixels in it
+//     L file shades shade-sum blend-sum         PALETTE.DAT
+//     C index r g b                             a colour, six bits a gun
+//     M file x y z angle start sectors walls sprites
+//     S, W, P file index fields...              as they are in the struct
+//     E file fault which                        why a map was refused: `code`
+//     X file                                    a file that was refused
+//
+// Exit status: 0, 1 if this is not a GRP, 2 if a file in it was refused.
+
+use io { Byte, read, write }
+use bytes { inside, checksum, Sum }
+use grp { Entry, Grp, grp_open, kind }
+use art { art_open, tile_sum }
+use palette { palette_open }
+use map { Map, Sector, Wall, Sprite, Level, Fault, NONE, map_open }
+
+fn slurp() -> list<Byte>
+    uses { io.read, clock.deadline }
+{
+    let buf: list<Byte> = [];
+    let go = true;
+    while go && len(buf) <= 4294967295 - 1048576
+        invariant true
+        decreases if go { 4294967295 - len(buf) } else { 0 }
+    {
+        go = read(buf, 1048576) > 0
+    };
+    buf
+}
+
+// ── text ──────────────────────────────────────────────────────────────
+
+type Digit = u8 where this <= 9
+type Mag   = u64 where this <= 9223372036854775808
+
+fn letter(c: u8) -> bool
+    uses { io.write }
+{
+    let out: list<Byte> = [Byte { b: c }];
+    write(out, 0, 1)
+}
+
+fn newline() -> bool
+    uses { io.write }
+{
+    letter(10)
+}
+
+// A space, then the number. Digits come out least significant first, so
+// they are gathered and then written backwards.
+fn num(v: u64) -> bool
+    uses { io.write, clock.deadline }
+{
+    let ds: list<Byte> = [];
+    let x = v;
+    let more = true;
+    while more
+        invariant len(ds) <= 20,
+                  more ==> len(ds) < 20
+        decreases if more { 21 - len(ds) } else { 0 }
+    {
+        ds = append(ds, Byte { b: 48 + Digit(x % 10) });
+        x = x / 10;
+        more = x > 0 && len(ds) < 20
+    };
+    let out: list<Byte> = [Byte { b: 32 }];
+    let i = len(ds);
+    while i > 0
+        invariant i <= len(ds),
+                  len(ds) <= 20,
+                  len(out) == 1 + (len(ds) - i)
+        decreases i
+    {
+        i = i - 1;
+        out = append(out, ds[i])
+    };
+    write(out, 0, len(out))
+}
+
+fn int(v: i32) -> bool
+    uses { io.write, clock.deadline }
+{
+    let w: i64 = v;
+    if w < 0 {
+        letter(32);
+        letter(45);
+        bare(Mag(0 - w))
+    } else {
+        num(Mag(w))
+    }
+}
+
+// The number without its space, for after a minus sign.
+fn bare(v: u64) -> bool
+    uses { io.write, clock.deadline }
+{
+    let scale: u64 = 1;
+    while scale <= v / 10
+        invariant scale >= 1,
+                  scale <= 9223372036854775808 || scale <= v
+        decreases if scale <= v { v - scale } else { 0 }
+    {
+        scale = scale * 10
+    };
+    while scale > 0
+        invariant true
+        decreases scale
+    {
+        letter(48 + Digit(v / scale % 10));
+        scale = scale / 10
+    };
+    true
+}
+
+// NONE is how a link says -1.
+fn link(v: u32) -> bool
+    uses { io.write, clock.deadline }
+{
+    if v == NONE() { int(-1) } else { num(v) }
+}
+
+fn name(xs: list<Byte>, at: u32) -> bool
+    requires inside(at, 12, len(xs))
+    uses     { io.write, clock.deadline }
+{
+    letter(32);
+    let i: u32 = 0;
+    while i < 12 && xs[at + i].b != 0
+        invariant i <= 12,
+                  inside(at, 12, len(xs))
+        decreases 12 - i
+    {
+        i = i + 1
+    };
+    write(xs, at, at + i)
+}
+
+// ── the contents ──────────────────────────────────────────────────────
+
+fn show_art(xs: list<Byte>, f: u32, at: u32, size: u32) -> bool
+    requires inside(at, size, len(xs))
+    uses     { io.write, clock.deadline }
+{
+    let a = art_open(xs, at, size);
+    if a.ok {
+        letter(65); num(f); num(a.first); num(len(a.tiles)); num(a.end); newline();
+        let i: u32 = 0;
+        while i < len(a.tiles)
+            invariant all j in 0 .. len(a.tiles) ::
+                          inside(a.tiles[j].at, a.tiles[j].size, len(xs))
+            decreases if i < len(a.tiles) { len(a.tiles) - i } else { 0 }
+        {
+            let t = a.tiles[i];
+            if t.size > 0 {
+                letter(84); num(t.num); num(t.w); num(t.h); num(t.anim);
+                num(t.at); num(tile_sum(xs, t)); newline()
+            } else { true };
+            i = i + 1
+        };
+        true
+    } else { false }
+}
+
+fn show_palette(xs: list<Byte>, f: u32, at: u32, size: u32) -> bool
+    requires inside(at, size, len(xs))
+    uses     { io.write, clock.deadline }
+{
+    let p = palette_open(xs, at, size);
+    if p.ok {
+        letter(76); num(f); num(p.shades);
+        num(checksum(xs, p.shade_at, p.shades * 256));
+        num(checksum(xs, p.blend_at, 65536)); newline();
+        let i: u32 = 0;
+        while i < 256
+            invariant i <= 256,
+                      inside(p.colours, 768, len(xs))
+            decreases 256 - i
+        {
+            letter(67); num(i);
+            num(xs[p.colours + i * 3].b);
+            num(xs[p.colours + i * 3 + 1].b);
+            num(xs[p.colours + i * 3 + 2].b); newline();
+            i = i + 1
+        };
+        true
+    } else { false }
+}
+
+fn show_sector(s: Sector) -> bool
+    uses { io.write, clock.deadline }
+{
+    num(s.wall); num(s.walls); int(s.ceil_z); int(s.floor_z);
+    num(s.ceil_stat); num(s.floor_stat);
+    num(s.ceil_pic); int(s.ceil_slope); int(s.ceil_shade);
+    num(s.ceil_pal); num(s.ceil_x); num(s.ceil_y);
+    num(s.floor_pic); int(s.floor_slope); int(s.floor_shade);
+    num(s.floor_pal); num(s.floor_x); num(s.floor_y);
+    num(s.visibility); int(s.lotag); int(s.hitag); int(s.extra);
+    newline()
+}
+
+fn show_wall(w: Wall) -> bool
+    uses { io.write, clock.deadline }
+{
+    int(w.x); int(w.y); num(w.point2); link(w.next_wall); link(w.next_sector);
+    num(w.stat); num(w.pic); num(w.over_pic); int(w.shade); num(w.pal);
+    num(w.x_repeat); num(w.y_repeat); num(w.x_pan); num(w.y_pan);
+    int(w.lotag); int(w.hitag); int(w.extra);
+    newline()
+}
+
+fn show_sprite(p: Sprite) -> bool
+    uses { io.write, clock.deadline }
+{
+    int(p.x); int(p.y); int(p.z); num(p.stat); num(p.pic); int(p.shade);
+    num(p.pal); num(p.clip); num(p.x_repeat); num(p.y_repeat);
+    int(p.x_off); int(p.y_off); num(p.sector); int(p.status);
+    int(p.angle); int(p.owner); int(p.x_vel); int(p.y_vel); int(p.z_vel);
+    int(p.lotag); int(p.hitag); int(p.extra);
+    newline()
+}
+
+fn show_map(m: Map, f: u32) -> bool
+    uses { io.write, clock.deadline }
+{
+    letter(77); num(f); int(m.x); int(m.y); int(m.z); int(m.angle); num(m.start);
+    num(len(m.sectors)); num(len(m.walls)); num(len(m.sprites)); newline();
+    let i: u32 = 0;
+    while i < len(m.sectors)
+        invariant true
+        decreases if i < len(m.sectors) { len(m.sectors) - i } else { 0 }
+    {
+        letter(83); num(f); num(i); show_sector(m.sectors[i]);
+        i = i + 1
+    };
+    i = 0;
+    while i < len(m.walls)
+        invariant true
+        decreases if i < len(m.walls) { len(m.walls) - i } else { 0 }
+    {
+        letter(87); num(f); num(i); show_wall(m.walls[i]);
+        i = i + 1
+    };
+    i = 0;
+    while i < len(m.sprites)
+        invariant true
+        decreases if i < len(m.sprites) { len(m.sprites) - i } else { 0 }
+    {
+        letter(80); num(f); num(i); show_sprite(m.sprites[i]);
+        i = i + 1
+    };
+    true
+}
+
+fact code(why: Fault) -> u32
+{
+    match why {
+        Header => 1, Version => 2, Count => 3, Start => 4,
+        BadSector => 5, BadWall => 6, BadSprite => 7,
+    }
+}
+
+fn show_level(xs: list<Byte>, f: u32, at: u32, size: u32) -> bool
+    requires inside(at, size, len(xs))
+    uses     { io.write, clock.deadline }
+{
+    match map_open(xs, at, size) {
+        Loaded(m) => show_map(m, f),
+        Refused(why, i) => {
+            letter(69); num(f); num(code(why)); num(i); newline();
+            false
+        },
+    }
+}
+
+fn show_file(xs: list<Byte>, i: u32, e: Entry) -> bool
+    requires inside(e.name, 12, len(xs)),
+             inside(e.at, e.size, len(xs))
+    uses     { io.write, clock.deadline }
+{
+    letter(70); num(i); name(xs, e.name); num(e.at); num(e.size);
+    num(checksum(xs, e.at, e.size)); newline();
+    let good = match kind(xs, e.name) {
+        Art => show_art(xs, i, e.at, e.size),
+        Map => show_level(xs, i, e.at, e.size),
+        Palette => show_palette(xs, i, e.at, e.size),
+        Midi => true,
+        Voice => true,
+        Other => true,
+    };
+    if !good { letter(88); num(i); newline() } else { true };
+    good
+}
+
+fn main() -> u8
+    uses { io.read, io.write, clock.deadline }
+{
+    let xs = slurp();
+    let g = grp_open(xs);
+    if !g.ok { 1 } else {
+        let status: u8 = 0;
+        let i: u32 = 0;
+        while i < len(g.files)
+            invariant all j in 0 .. len(g.files) ::
+                          inside(g.files[j].at, g.files[j].size, len(xs)),
+                      all j in 0 .. len(g.files) ::
+                          inside(g.files[j].name, 12, len(xs))
+            decreases if i < len(g.files) { len(g.files) - i } else { 0 }
+        {
+            if !show_file(xs, i, g.files[i]) { status = 2 };
+            i = i + 1
+        };
+        status
+    }
+}
