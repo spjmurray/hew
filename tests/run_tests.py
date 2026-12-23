@@ -116,7 +116,6 @@ case("want < pool.prefix rejected by precondition",
 
 print("identity.hew")
 expect_static("identity.hew", [
-    "unsatisfied effect obligation for authority.store in bulk_attach_roles",
     "sneaky calls create_group",
     "`requires false` in vacuous",
     "Forbidden in unreachable_arm is unreachable",
@@ -1528,6 +1527,72 @@ fn sum_to(n: u32) -> u32
         _o = [(o.kind, o.result.kind) for o in hewvc.verify(_c, {"lies"})]
         case(f"{_n}: is refuted",
              any(k == "REFUTED" for _, k in _o), f"{_o}")
+
+    # An effect's precondition is a call's precondition like any other. It
+    # used to be matched as text by the static checks, which refused true
+    # programs; the prover owes it now, so `check` has to run the prover
+    # or the RBAC bypass would pass.
+    print("check proves")
+    import io, contextlib, tempfile                                # noqa: E402
+    import hew                                                     # noqa: E402
+
+    def _check(src):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "x"))
+            p = os.path.join(d, "x", "p.hew")
+            open(p, "w", encoding="utf-8").write(src)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = hew.main(["hew", "check", p])
+            return code, out.getvalue()
+
+    _id = open(ex("identity.hew"), encoding="utf-8").read()
+    _good = _id[:_id.index("// The injected route")]
+    _bypass = _id[:_id.index("// Undeclared effect")]
+    _r = _check(_good)
+    case("the org-scoped route to authority.store passes",
+         _r[0] == 0, _r[1])
+    _r = _check(_bypass)
+    case("the project-scoped one is refused, and named",
+         _r[0] == 1 and "bulk_attach_roles calls authority.store" in _r[1]
+         and "REFUTED" in _r[1], _r[1])
+    _eff = ("effect store {{ put(n: u32) -> bool requires n <= 10 }}\n"
+            "fn f(n: u32) -> bool requires n <= {} uses {{ store.put }} "
+            "{{ store.put(n) }}\n")
+    case("a stronger bound than the effect asks for is enough",
+         _check(_eff.format(5))[0] == 0, _check(_eff.format(5))[1])
+    case("a weaker one is not", _check(_eff.format(11))[0] == 1)
+    _keep = sys.modules["z3"]
+    sys.modules["z3"] = None                    # as if not installed
+    try:
+        _r = _check(_good)
+    finally:
+        sys.modules["z3"] = _keep
+    case("without a solver, check fails",
+         _r[0] == 1 and "nothing is proved" in _r[1], _r[1])
+
+    # A verdict is a function of the question. Queries once shared a solver
+    # context, so answering some from the snapshot changed the others.
+    from hewprove import prove                                     # noqa: E402
+    def _verdicts(cache, only=None):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(os.path.join(d, "x"))
+            out = []
+            for _ in range(2):                  # cold, then all hits
+                c = Checker(parse(open(ex("dpll.hew"),
+                                       encoding="utf-8").read(), "d"), "d")
+                c.check()
+                out.append([(o.owner, o.kind, o.line, o.result.kind,
+                             o.result.cost)
+                            for o in prove(os.path.join(d, "x", "p"), c,
+                                           only, cache)])
+            return out
+    _cold, _warm = _verdicts(True)
+    case("a snapshot changes no verdict and no cost", _cold == _warm,
+         f"{set(_cold) ^ set(_warm)}")
+    _alone = _verdicts(False, {"propagate"})[0]
+    case("nor does what was asked before",
+         _alone == [o for o in _cold if o[0] == "propagate"])
 
     # Law 6. A short run of the fuzzer; `tests/fuzz.py` runs a long one,
     # and `--break` shows it can see what it is looking for.

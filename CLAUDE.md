@@ -113,7 +113,7 @@ pip install z3-solver
 python3 tests/run_tests.py [-v]                 # the suite, all of it
 python3 tests/fuzz.py [N] [SEED]                # look for a falsehood that proves
 python3 tests/fuzz.py 200 t --break             # show the fuzzer can find one
-python3 interpreter/hew.py check FILE           # static checks
+python3 interpreter/hew.py check FILE           # static checks, then proofs
 python3 interpreter/hew.py run FILE FN ARGS
 python3 interpreter/hewprove.py FILE [--no-cache]
 python3 interpreter/hewlock.py commit|check FILE

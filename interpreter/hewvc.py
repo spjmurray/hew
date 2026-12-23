@@ -1294,21 +1294,25 @@ def writes(nodes, g):
 
 # ── the solver ──────────────────────────────────────────────────────────
 
-def solver(z3, rlimit):
+def solver(z3, rlimit, facts):
+    """A solver holding these facts, in a context of its own. A verdict is
+       then a function of the question; in a shared context it also
+       depended on what had been asked before, so a snapshot hit on one
+       query could change the answer to the next."""
     z3.set_param("smt.random_seed", SEED)
     z3.set_param("sat.random_seed", SEED)
-    s = z3.Solver()
+    ctx = z3.Context()
+    s = z3.Solver(ctx=ctx)
     s.set("rlimit", rlimit)
     s.set("random_seed", SEED)
+    s.add(*[f.translate(ctx) for f in facts])
     return s
 
 
 def discharge(z3, facts, goal):
     """One query, bounded by step count and pinned, hashed so the proof is
        an artefact someone else can re-check."""
-    s = solver(z3, RLIMIT)
-    s.add(*facts)
-    s.add(z3.Not(goal))
+    s = solver(z3, RLIMIT, tuple(facts) + (z3.Not(goal),))
     query = "\n".join(sorted(str(h) for h in s.assertions()))
     digest = hashlib.sha256(query.encode()).hexdigest()[:16]
     if SNAPSHOT is not None:
@@ -1336,9 +1340,7 @@ def discharge(z3, facts, goal):
 
 
 def satisfiable(z3, facts, rlimit=RLIMIT):
-    s = solver(z3, rlimit)
-    s.add(*facts)
-    return str(s.check())                       # sat | unsat | unknown
+    return str(solver(z3, rlimit, facts).check())                       # sat | unsat | unknown
 
 
 # ── declarations ────────────────────────────────────────────────────────

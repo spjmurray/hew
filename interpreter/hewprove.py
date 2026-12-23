@@ -29,6 +29,25 @@ MARK = {"PROVED": "proved", "REFUTED": "REFUTED", "UNKNOWN": "unknown",
         "UNMODELLED": "unmodelled"}
 
 
+def prove(path, checker, only=None, cache=True):
+    """Every obligation, with its verdict, through the snapshot unless
+       refused. The digest covers every assertion, so a hit is this exact
+       proof and not a near one."""
+    snap = None
+    if cache:
+        snap = hewcache.Snapshot(os.path.join(os.path.dirname(
+            os.path.dirname(os.path.abspath(path))), "proofs.lock"),
+            rlimit=hewvc.RLIMIT)
+    hewvc.SNAPSHOT = snap
+    try:
+        obs = hewvc.verify(checker, only)
+    finally:
+        hewvc.SNAPSHOT = None
+    if snap is not None:
+        snap.save()
+    return obs
+
+
 def main(argv):
     if len(argv) < 2:
         print(__doc__)
@@ -38,14 +57,6 @@ def main(argv):
     path = args[0]
     only = set(args[1:]) or None
 
-    # A proof snapshot, unless refused. The digest covers every
-    # assertion, so a hit is this exact proof and not a near one.
-    snap = None
-    if "--no-cache" not in flags:
-        snap = hewcache.Snapshot(os.path.join(os.path.dirname(
-            os.path.dirname(os.path.abspath(path))), "proofs.lock"),
-            rlimit=hewvc.RLIMIT)
-        hewvc.SNAPSHOT = snap
     try:
         decls = parse(open(path, encoding="utf-8").read(), path)
     except (ParseError, LexError) as e:
@@ -60,9 +71,7 @@ def main(argv):
             print(f"  error: {e.split(': ', 1)[-1].splitlines()[0]}")
         return 1
 
-    obs = hewvc.verify(c, only)
-    if snap is not None:
-        snap.save()
+    obs = prove(path, c, only, "--no-cache" not in flags)
     tally = {}
     print(f"{path}: {len(obs)} obligations\n")
     for o in obs:

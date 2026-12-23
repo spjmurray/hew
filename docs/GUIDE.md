@@ -340,7 +340,8 @@ helper you write.
 ## 10. The loop you should follow
 
 1. Write the signature, including the bounds you think you need.
-2. `python3 interpreter/hew.py check FILE` — fix static errors.
+2. `python3 interpreter/hew.py check FILE` — fix the static errors. It
+   then runs the prover, and passes only when everything is proved.
 3. `python3 interpreter/hewprove.py FILE --no-cache`. **Read the tally
    line first.** Count the obligations. A function you expected to
    generate ten and that generated none is unmodelled, which is a worse

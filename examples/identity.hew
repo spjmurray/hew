@@ -1,5 +1,6 @@
-// The RBAC path. This file must NOT pass the checker: bulk_attach_roles
-// stores authority behind a project-scope guard.
+// The RBAC path. This file must NOT pass `check`. Three functions fail the
+// static checks; bulk_attach_roles, which stores authority behind a
+// project-scope guard, is refuted by the prover once they are gone.
 
 type Acl = { org: set<tuple<string, string>>,
              proj: set<tuple<string, string, string>> }

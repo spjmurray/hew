@@ -1,8 +1,15 @@
 #!/usr/bin/env python3
 """hew command line.
 
-    python3 interpreter/hew.py check FILE.hew      static checks only
+    python3 interpreter/hew.py check FILE.hew      static checks, then the proofs
     python3 interpreter/hew.py run   FILE.hew FN [ARGS...]   check, then call FN
+
+`check` passes only if every obligation is PROVED. Without a solver it
+fails: a program nobody could check has not been checked. `hewprove.py`
+lists every obligation; this lists the ones that are not proved.
+
+`run` needs only the static checks, because it traps on any obligation
+that does not hold.
 
 ARGS are parsed as Python literals (ints, strings, lists). Records and
 variants must be constructed by a host driver; see tests/run_tests.py.
@@ -21,7 +28,20 @@ from hewrun import Checker, Interp, HewError, Raised     # noqa: E402
 def load(path):
     src = open(path, encoding="utf-8").read()
     decls = parse(src, path)
-    return decls, Checker(decls, path).check()
+    c = Checker(decls, path)
+    return decls, c, c.check()
+
+
+def unproved(path, checker):
+    """What stands between this program and a pass."""
+    try:
+        import z3                                        # noqa: F401
+        from hewprove import prove
+    except ImportError:
+        return ["no solver, so nothing is proved: pip install z3-solver"]
+    return [f"{path}:{o.line}: {o.result.kind} {o.kind} in {o.owner}"
+            + (f": {o.note}" if o.note else "")
+            for o in prove(path, checker) if o.result.kind != "PROVED"]
 
 
 def main(argv):
@@ -30,7 +50,7 @@ def main(argv):
         return 2
     cmd, path = argv[1], argv[2]
     try:
-        decls, errs = load(path)
+        decls, checker, errs = load(path)
     except (ParseError, LexError) as e:
         print(f"parse error: {e}")
         return 1
@@ -46,7 +66,13 @@ def main(argv):
     for e in errs:
         print(f"  error: {e}")
     if cmd == "check":
-        return 1 if errs else 0
+        if errs:
+            return 1
+        bad = unproved(path, checker)
+        for b in bad:
+            print(f"  error: {b}")
+        print("  not proved" if bad else "  proved")
+        return 1 if bad else 0
     if errs:
         print("refusing to run: static errors")
         return 1

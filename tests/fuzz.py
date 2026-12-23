@@ -90,6 +90,11 @@ class Gen:
         return (f"t = within 0 {{ {p}.v = Low({v}); let k = down(3); "
                 f"{p}.v = Low({v + 9}); k }} else {{ {self.num(1)} }}")
 
+    def shadowed(self, v):
+        """The same names, bound again in a block that then ends."""
+        return (f"if {self.cond()} {{ let t = 0 + {v}; "
+                f"let q = In {{ v: Low({v}) }}; t < 60 }} else {{ true }}")
+
     def place(self):
         return self.r.choice(["o.a", "o.b", "q"])
 
@@ -136,6 +141,7 @@ class Gen:
                         f"{self.place()}, {r.randint(0, 4)}) }} else "
                         f"{{ {e(1)} }}",
                 lambda: self.interrupted(self.place(), r.randint(21, 30)),
+                lambda: self.shadowed(r.randint(13, 31)),
                 lambda: f"t = match pick({e(1)}) {{ Nil => {e(1)}, One(m) => "
                         f"min(m, {e(1)}), Two(i) => i.v }}",
                 lambda: f"let j = 0; while j < {r.randint(0, 3)} invariant "
@@ -147,7 +153,7 @@ class Gen:
     def make(self):
         self.body = "; ".join(self.stmt()
                               for _ in range(self.r.randint(1, 4)))
-        self.tail = self.num(1)
+        self.tail = self.r.choice(["t", "q.v", self.num(1)])
 
     def program(self, args, claim):
         o, x, y = args

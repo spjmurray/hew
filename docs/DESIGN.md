@@ -120,7 +120,8 @@ trusted kernel. Unaddressed.
 | solver / VC generation | **implemented** — one call rule, see §12l |
 | `match`, handlers, and calls in a loop guard, in proofs | **implemented** — §12l |
 | recursive measures, a raise's `when`, a `fact`'s `ensures`, in proofs | **implemented** — §12l |
-| an effect operation's `requires` | **implemented** twice: matched as text by `check`, proved by the prover. The text match refuses some true programs |
+| an effect operation's `requires` | **implemented** — owed at the call and proved, like any other (§8) |
+| `check` passes only when everything is PROVED; no solver, no pass | **implemented** |
 | modules, lockfile, variance law | **implemented** — see §17 |
 | deadline interrupt at `decreases` safepoints | **implemented** — a timeout, not preemption; there is no scheduler to switch to |
 | linear discharge on the failure path | **implemented** |
@@ -425,16 +426,15 @@ effect authority {
 
 **Implemented:** effect-row containment (a callee's effects must be in the
 caller's row) and **call-site effect obligations** — the effect's `requires`,
-with actual arguments substituted, must be entailed by the caller's own
-preconditions.
+at the actual arguments, is owed at the call and proved like any other
+precondition.
 
-**Finding: call-site obligation checking needs no solver.** Substitute the
-arguments into the effect's precondition and check syntactic entailment against
-the caller's preconditions. Sound but incomplete — it rejects anything it
-cannot see, never the reverse. The security property the identity analysis was
-about is enforced by about forty lines. The solver's job is the arithmetic, not
-the security structure. The incompleteness is real: a precondition phrased
-differently from the obligation it implies is rejected.
+This was once done without a solver, by matching the obligation as text
+against the caller's preconditions. That was sound, but it was a second
+implementation of the call rule and a weaker one: a caller with `n <= 5`
+was refused where `n <= 10` was asked. It is gone, so **`check` runs the
+prover**; the static checks alone no longer catch a guard at the wrong
+scope.
 
 **No ambient authority.** Authority must be a value threaded from the boundary,
 not read from request context. With the ACL read from `FromContext(ctx)`, an
@@ -1741,6 +1741,10 @@ nothing, and also found nothing when the core was broken on purpose: it was
 blunt, not reassuring. `--break` now undoes seven things the laws ask for,
 one at a time, and the fuzzer has to catch each.
 
+Each query runs in a solver context of its own. They used to share one, and
+a verdict could change with what had been asked before it, snapshot hits
+included, which made §12e's "identical verdicts" false.
+
 It covers `&mut`, raises, handlers, `within`, `match`, loops, scoping,
 copying, indexed writes and unsigned arithmetic. It does **not** cover
 signed arithmetic, linear values, effects, quantifiers or `the`. Those rest
@@ -1770,7 +1774,7 @@ functions reach `rbac.AllowRole` via seven entry routes, every one behind an
 organization-scope check — the doc comment enumerating them is **correct**. A
 plausible injected route guarded only by project scope is caught by nothing in
 that repository: not its tests, not its Lean model (which has no notion of call
-sites). In hew it is a static error (`examples/identity.hew`). One boundary
+sites). In hew `check` refutes it (`examples/identity.hew`). One boundary
 remains outside any compiler: ACL construction reads Group and Role custom
 resources straight from Kubernetes, so authority is conferred by a resource
 existing. That is a genuine `assume`.
@@ -1814,7 +1818,7 @@ empty row reaches no safepoint and needs none.
 **The interpreter found twenty-two design errors** that reasoning did not:
 
 1. `.` as quantifier separator is ambiguous with field access → `::`.
-2. Call-site effect obligations need no solver.
+2. Call-site effect obligations need no solver. *(Since reversed: §8.)*
 3. A `when` cannot mention `result`.
 4. Without `&mut` the trail-shaped solver is quadratic.
 5. Specifications must observe, never consume.
@@ -2063,6 +2067,7 @@ Kept so the same ground is not retaken.
 
 | rejected | why | replaced by |
 |---|---|---|
+| Matching an effect's precondition as text, without a solver | A second implementation of the call rule that refused true programs | The call rule, and `check` runs the prover (§8) |
 | A term builder and a precondition generator, side by side | Each construct was described twice, and the two drifted. Every fix in §12b to §12k was to one of the copies | One executor and one call rule (§12l) |
 | Assuming a callee's `ensures` as a global axiom | It holds only where the call happened. Elsewhere it can contradict, and a contradiction proves everything | Assumptions live on the path |
 | A loop flag inside its own measure | A workaround for owing the measure on a pass that ends the loop | The measure is owed at the back-edge |

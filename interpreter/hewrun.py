@@ -565,30 +565,6 @@ class Checker:
         if opname not in declared:
             self.err(node.line,
                      f"{fn.name} performs {opname} without declaring it in `uses`")
-            return
-        self.check_effect_obligation(node, opname, fn)
-
-    def check_effect_obligation(self, node, opname, fn):
-        effname, op = opname.split(".", 1)
-        eff = self.effects[effname]
-        opd = next((o for o in eff.ops if o.name == op), None)
-        if opd is None or not opd.requires:
-            return
-        m = {}
-        for p, a in zip(opd.params, node.args):
-            m[p.name] = a
-            if isinstance(a, RecordLit):
-                for fname, fval in a.fields:
-                    m[f"{p.name}.{fname}"] = fval
-        for req in opd.requires:
-            want = subst(req, m)
-            if not entails(fn.requires, want):
-                self.err(node.line,
-                         f"unsatisfied effect obligation for {opname} in "
-                         f"{fn.name}:\n"
-                         f"        needs:    {show(want)}\n"
-                         f"        in scope: "
-                         + (" ; ".join(show(x) for x in fn.requires) or "(nothing)"))
 
     # ── specification position, as an allow-list ────────────────────────
 
@@ -960,45 +936,6 @@ def eq(a, b) -> bool:
     return False
 
 
-
-def subst(node, m):
-    """Replace names and field-gets per the map m (name -> AST, 'x.f' -> AST)."""
-    if isinstance(node, Name):
-        return m.get(node.id, node)
-    if isinstance(node, FieldGet):
-        if isinstance(node.obj, Name):
-            key = f"{node.obj.id}.{node.name}"
-            if key in m:
-                return m[key]
-        return FieldGet(subst(node.obj, m), node.name, node.line)
-    if isinstance(node, Bin):
-        return Bin(node.op, subst(node.l, m), subst(node.r, m), node.line)
-    if isinstance(node, Un):
-        return Un(node.op, subst(node.e, m), node.line)
-    if isinstance(node, Call):
-        return Call(subst(node.fn, m), [subst(a, m) for a in node.args], node.line)
-    if isinstance(node, Index):
-        return Index(subst(node.obj, m), subst(node.key, m), node.line)
-    return node
-
-
-def entails(haves, want):
-    """Syntactic entailment: sound, deliberately incomplete.
-       A precondition entails an obligation if it IS the obligation, or a
-       conjunct of one, or the obligation is a disjunct of one it contains."""
-    for h in haves:
-        for c in conjuncts(h):
-            if eq(c, want):
-                return True
-    return False
-
-
-def conjuncts(n):
-    if isinstance(n, Bin) and n.op == "&&":
-        yield from conjuncts(n.l)
-        yield from conjuncts(n.r)
-    else:
-        yield n
 
 def children(node):
     for k, v in vars(node).items():
