@@ -353,10 +353,12 @@ fn impulse(t: Tables, seed: u32, low: Biquad, high: Biquad) -> Impulse
 // ── the convolution ───────────────────────────────────────────────────
 
 // A side's impulse as spectra, the last PARTS() blocks of input as spectra,
-// and the tail each block leaves for the next.
+// and the tail each block leaves for the next. A real signal's spectrum is
+// its own mirror, so 513 points of it are kept, and they are kept by
+// frequency: everything one sum reads lies together.
 type Room = { heard: list<Point>, kept: list<Point>, tail: list<Tap>, at: u32 }
-    where len(heard) == 168960,
-          len(kept) == 168960,
+    where len(heard) == 84645,
+          len(kept) == 84645,
           len(tail) == 512,
           at < 165
 
@@ -369,17 +371,16 @@ fn room(t: Tables, ir: Impulse, size: u64) -> Room
 {
     let by = Taps(if size < 1 { 1 } else {
                        if size > 268435456 { 34359738368 } else { size * 128 } });
-    let heard: list<Point> = [];
+    let heard = Half(points(84645));
     let p: u32 = 0;
     while p < 165
-        invariant p <= 165,
-                  len(heard) == p * 1024
+        invariant p <= 165
         decreases 165 - p
     {
         let xs = piece(ir, p, by);
         transform(t, xs, true);
         conjugate(xs);
-        heard = joined(heard, xs);
+        file(heard, p, xs);
         p = p + 1
     };
     let tail: list<Tap> = [];
@@ -389,7 +390,7 @@ fn room(t: Tables, ir: Impulse, size: u64) -> Room
     {
         tail = append(tail, Tap { v: Q24(0) })
     };
-    Room { heard: heard, kept: points(168960), tail: tail, at: 0 }
+    Room { heard: heard, kept: points(84645), tail: tail, at: 0 }
 }
 
 // Running the inverse and flipping the sign of what comes out is the
@@ -430,23 +431,22 @@ fn piece(ir: Impulse, p: u32, by: Taps) -> Spectrum
     xs
 }
 
-fn joined(sofar: list<Point>, xs: Spectrum) -> list<Point>
-    requires len(sofar) <= 200000
-    ensures  len(result) == len(sofar) + 1024
+type Half = list<Point> where len(this) == 84645
+
+fn file(ps: &mut Half, p: u32, xs: Spectrum) -> bool
+    requires p < 165
     uses     { clock.deadline }
 {
-    let out = sofar;
-    let i: u32 = 0;
-    while i < 1024
-        invariant i <= 1024,
-                  len(sofar) <= 200000,
-                  len(out) == len(sofar) + i
-        decreases 1024 - i
+    let k: u32 = 0;
+    while k < 513
+        invariant k <= 513, p < 165
+        decreases 513 - k
     {
-        out = append(out, xs[i]);
-        i = i + 1
+        ps[k * 165 + p].re = xs[k].re;
+        ps[k * 165 + p].im = xs[k].im;
+        k = k + 1
     };
-    out
+    true
 }
 
 type Dry = list<Frame> where len(this) == 512
@@ -481,16 +481,16 @@ fn remember(r: &mut Room, s: Spectrum) -> bool
 {
     let at = r.at;
     let i: u32 = 0;
-    while i < 1024
-        invariant i <= 1024,
+    while i < 513
+        invariant i <= 513,
                   at < 165,
                   r.at == at,
                   at == old(r.at)
-        decreases 1024 - i
+        decreases 513 - i
     {
         let p = s[i];
-        r.kept[at * 1024 + i].re = p.re;
-        r.kept[at * 1024 + i].im = p.im;
+        r.kept[i * 165 + at].re = p.re;
+        r.kept[i * 165 + at].im = p.im;
         i = i + 1
     };
     true
@@ -498,8 +498,7 @@ fn remember(r: &mut Room, s: Spectrum) -> bool
 
 type Sum = i64 where this >= -1125899906842624, this <= 1125899906842624
 
-// What every block still ringing contributes, newest first. A real signal's
-// spectrum is its own mirror, so half of it is enough.
+// What every block still ringing contributes, newest first.
 fn heard_now(r: Room) -> Spectrum
     uses { clock.deadline }
 {
@@ -512,13 +511,16 @@ fn heard_now(r: Room) -> Spectrum
         let re: Sum = Sum(0);
         let im: Sum = Sum(0);
         let p: u32 = 0;
+        let q = r.at;
         while p < 165
             invariant p <= 165,
+                      q < 165,
                       k <= 512
             decreases 165 - p
         {
-            let a = r.kept[(r.at + 165 - p) % 165 * 1024 + k];
-            let b = r.heard[p * 1024 + k];
+            let a = r.kept[k * 165 + q];
+            let b = r.heard[k * 165 + p];
+            q = if q > 0 { q - 1 } else { 164 };
             re = more(re, half_cross(a.re, b.re) - half_cross(a.im, b.im));
             im = more(im, half_cross(a.re, b.im) + half_cross(a.im, b.re));
             p = p + 1
