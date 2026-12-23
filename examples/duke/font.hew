@@ -335,33 +335,46 @@ fn worth(t: Tables, m: Mod, key: u32, vel: u32) -> i64
     if m.abs == 2 && r < 0 { 0 - r } else { r }
 }
 
-// Move the generators, and hand back what is owed to attenuation, which is
-// finer than a generator.
-fn modulated(t: Tables, g: &mut Gens, ms: Mods, key: u32, vel: u32) -> i64
-    requires key <= 127, vel <= 127
+// What modulators owe attenuation and tuning, in 256ths. Half a cent is a
+// beat between two detuned layers, so these are not rounded into generators.
+type Fine = { quiet: i64, tune: i64 }
+    where quiet >= -1073741824, quiet <= 1073741824,
+          tune >= -1073741824, tune <= 1073741824
+
+fn topped(v: i64) -> i64
+    requires v >= -1090519040, v <= 1090519040
     ensures  result >= -1073741824, result <= 1073741824
+    uses     { }
+{
+    // sixty-four of the largest there can be come to exactly this
+    max(-1073741824, min(1073741824, v))
+}
+
+// Move the generators, and hand back the rest.
+fn modulated(t: Tables, g: &mut Gens, ms: Mods, key: u32, vel: u32) -> Fine
+    requires key <= 127, vel <= 127
     uses     { clock.deadline }
 {
     let quiet: i64 = 0;
+    let tune: i64 = 0;
     let i: u32 = 0;
     while i < len(ms)
-        invariant quiet >= -1073741824, quiet <= 1073741824
+        invariant quiet >= -1073741824, quiet <= 1073741824,
+                  tune >= -1073741824, tune <= 1073741824
         decreases if i < len(ms) { len(ms) - i } else { 0 }
     {
         let w = worth(t, ms[i], key, vel);
         let d = ms[i].dest;
-        if d == 48 {
-            // sixty-four of the largest there can be come to exactly this
-            quiet = max(-1073741824, min(1073741824, quiet + w))
-        } else {
+        if d == 48 { quiet = topped(quiet + w) } else {
+        if d == 52 { tune = topped(tune + w) } else {
             if d < 61 {
                 let was: i64 = g[d].v;
                 g[d].v = bounded(was + w / 256)
             }
-        };
+        } };
         i = i + 1
     };
-    quiet
+    Fine { quiet: quiet, tune: tune }
 }
 
 // ── a patch ───────────────────────────────────────────────────────────
@@ -372,8 +385,9 @@ type Shape = { delay: u32, attack: u32, hold: u32, decay: u32, release: u32 }
           hold <= 2822400, decay >= 1, decay <= 2822400,
           release >= 1, release <= 2822400
 
-// One sample and everything about how to play it. Pitch is in cents,
-// `atten` in 256ths of a centibel below full, `drop` the centibels a held
+// One sample and everything about how to play it. Pitch is in 256ths
+// of a cent, `atten` in 256ths of a centibel below full, which a font may
+// ask to be above it, `drop` the centibels a held
 // note falls to.
 type Patch = {
     start: u32, stop: u32, lstart: u32, lend: u32,
@@ -391,8 +405,8 @@ where start < stop,
       lstart >= start, lstart <= lend, lend <= stop,
       loops ==> lstart < lend,
       rate >= 400, rate <= 192000,
-      cents >= -100000, cents <= 100000,
-      atten >= 0, atten <= 368640,
+      cents >= -25600000, cents <= 25600000,
+      atten >= -368640, atten <= 368640,
       pan >= -500, pan <= 500,
       drop >= 0, drop <= 1440,
       sag >= 0, sag <= 1000,
@@ -499,8 +513,20 @@ fn pitch(g: Gens, key: u32, orig: u32, correct: i32) -> i32
     held_to(v, -100000, 100000)
 }
 
-fn patch(xs: list<Byte>, sf: Sf2, t: Tables, g: Gens, key: u32, soft: i64) -> Found
-    requires key <= 127, soft >= -1073741824, soft <= 1073741824,
+type Fines = i32 where this >= -25600000, this <= 25600000
+
+fn tuning(cents: i32, by: i64) -> Fines
+    requires cents >= -100000, cents <= 100000,
+             by >= -1073741824, by <= 1073741824
+    uses     { }
+{
+    let c: i64 = cents;
+    let v = c * 256 + by;
+    Fines(max(-25600000, min(25600000, v)))
+}
+
+fn patch(xs: list<Byte>, sf: Sf2, t: Tables, g: Gens, key: u32, soft: Fine) -> Found
+    requires key <= 127,
              fits(xs, sf.shdr, sf.shdr_b)
     uses     { }
 {
@@ -526,11 +552,11 @@ fn patch(xs: list<Byte>, sf: Sf2, t: Tables, g: Gens, key: u32, soft: i64) -> Fo
     } }
 }
 
-type Quiet = i32 where this >= 0, this <= 368640
+type Quiet = i32 where this >= -368640, this <= 368640
 
 fn finish(t: Tables, g: Gens, key: u32, start: u32, stop: u32, lstart: u32,
-          lend: u32, fair: bool, rate: u32, tuned: u32, soft: i64) -> Patch
-    requires key <= 127, soft >= -1073741824, soft <= 1073741824,
+          lend: u32, fair: bool, rate: u32, tuned: u32, soft: Fine) -> Patch
+    requires key <= 127,
              start < stop, lstart >= start, lstart < lend, lend <= stop,
              rate >= 400, rate <= 192000, tuned <= 65535
     ensures  result.stop == stop
@@ -541,13 +567,14 @@ fn finish(t: Tables, g: Gens, key: u32, start: u32, stop: u32, lstart: u32,
     // FluidSynth, and the hardware these fonts were made on, give a
     // centibel of a font's own attenuation four tenths of its value
     let own: i64 = g[48].v;
-    let q = own * 1024 / 10 + soft;
-    let quiet = Quiet(if q < 0 { 0 } else { if q > 368640 { 368640 } else { q } });
+    let q = own * 1024 / 10 + soft.quiet;
+    let quiet = Quiet(if q < -368640 { -368640 } else { if q > 368640 { 368640 } else { q } });
     Patch {
         start: start, stop: stop, lstart: lstart, lend: lend,
         loops: fair && (mode == 1 || mode == 3), until: mode == 3,
         rate: rate,
-        cents: pitch(g, key, tuned % 256, if c >= 128 { c - 256 } else { c }),
+        cents: tuning(pitch(g, key, tuned % 256, if c >= 128 { c - 256 } else { c }),
+                      soft.tune),
         atten: quiet, pan: held_to(g[17].v, -500, 500),
         drop: held_to(g[37].v, 0, 1440),
         amp: amp_shape(t, g, key), shape: mod_shape(t, g, key),

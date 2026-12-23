@@ -157,7 +157,7 @@ fn wobble(t: Tables, cents: i32, after: u32, age: u32) -> i64
 }
 
 type Move = { cents: i64, open: i64, level: Level }
-    where cents >= -200000, cents <= 200000,
+    where cents >= -51200000, cents <= 51200000,
           open >= -200000, open <= 200000
 
 fn share(amount: i32, of: i64) -> i64
@@ -214,12 +214,13 @@ fn moves(t: Tables, v: Voice, c: Channel) -> Move
     let cb: i64 = v.p.atten;
     let level: i64 = envelope(t, v);
     Move {
-        cents: base + bend + share(v.p.bend_env, e) + share(v.p.bend_lfo, l)
-               + share(v.p.vibrato, w) + wheel * 50 * w / 65536 / 127,
+        cents: base + 256 * (bend + share(v.p.bend_env, e)
+                             + share(v.p.bend_lfo, l) + share(v.p.vibrato, w))
+               + wheel * 50 * w / 256 / 127,
         open: cut + share(v.p.open_env, e) + share(v.p.open_lfo, l),
-        level: as_level(level - cb * 108854 / 25600 + centibels(share(v.p.loud_lfo, l))
-                        + touch(t, c.volume)
-                        + touch(t, c.expression))
+        level: as_level(level + centibels(share(v.p.loud_lfo, l))
+                        + limited(touch(t, c.volume) + touch(t, c.expression)
+                                  - cb * 108854 / 25600, -10000000, 0))
     }
 }
 
@@ -315,13 +316,13 @@ fn between(a: i64, b: i64, c: i64, d: i64, f: i64) -> Q24
 type Frac = i64 where this >= 0, this <= 32767
 type Hop = u64 where this <= 1099511627776
 
-// How far to move for each frame, 2^-32ths of a sample. Above 256 samples a
+// How far to move for each frame, 2^-32ths of a sample, `cents` being 256ths. Above 256 samples a
 // frame there is nothing left to hear.
 fn hop(t: Tables, cents: i64, rate: u32) -> Hop
-    requires cents >= -200000, cents <= 200000, rate >= 400, rate <= 192000
+    requires cents >= -51200000, cents <= 51200000, rate >= 400, rate <= 192000
     uses     { }
 {
-    let g: i64 = gain_of(t, as_level(cents * 65536 / 1200));
+    let g: i64 = gain_of(t, as_level(cents * 64 / 300));
     let r = Wide(rate);
     Hop(limited(g * r / 441 * 64 / 25, 1, 1099511627776))
 }
