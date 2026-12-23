@@ -21,39 +21,10 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import hewmod                                                       # noqa: E402
-import hewcache
 import hewvc                                                        # noqa: E402
 
 MARK = {"PROVED": "proved", "REFUTED": "REFUTED", "UNKNOWN": "unknown",
         "UNMODELLED": "unmodelled"}
-
-
-def snapshot_for(path):
-    """The nearest `proofs.lock` above the file, or a new one beside it."""
-    here = first = os.path.dirname(os.path.abspath(path))
-    while not os.path.exists(os.path.join(here, "proofs.lock")):
-        up = os.path.dirname(here)
-        if up == here:
-            return os.path.join(first, "proofs.lock")
-        here = up
-    return os.path.join(here, "proofs.lock")
-
-
-def prove(path, checker, only=None, cache=True):
-    """Every obligation, with its verdict, through the snapshot unless
-       refused. The digest covers every assertion, so a hit is this exact
-       proof and not a near one."""
-    snap = None
-    if cache:
-        snap = hewcache.Snapshot(snapshot_for(path), rlimit=hewvc.RLIMIT)
-    hewvc.SNAPSHOT = snap
-    try:
-        obs = hewvc.verify(checker, only)
-    finally:
-        hewvc.SNAPSHOT = None
-    if snap is not None:
-        snap.save()
-    return obs
 
 
 def main(argv):
@@ -61,7 +32,6 @@ def main(argv):
         print(__doc__)
         return 2
     args = [a for a in argv[1:] if not a.startswith("--")]
-    flags = {a for a in argv[1:] if a.startswith("--")}
     path = args[0]
     only = set(args[1:]) or None
 
@@ -78,7 +48,7 @@ def main(argv):
             print(f"  error: {e.split(': ', 1)[-1].splitlines()[0]}")
         return 1
 
-    obs = prove(path, c, only, "--no-cache" not in flags)
+    obs = hewvc.verify(c, only)
     tally = {}
     print(f"{path}: {len(obs)} obligations\n")
     for o in obs:

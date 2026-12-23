@@ -119,7 +119,7 @@ python3 tests/fuzz.py [N] [SEED]                # look for a falsehood that prov
 python3 tests/fuzz.py 200 t --break             # show the fuzzer can find one
 python3 interpreter/hew.py check FILE           # static checks, then proofs
 python3 interpreter/hew.py run FILE FN ARGS
-python3 interpreter/hewprove.py FILE [--no-cache]
+python3 interpreter/hewprove.py FILE
 python3 interpreter/hewlock.py commit|check FILE
 ```
 
@@ -131,7 +131,7 @@ python3 interpreter/hewlock.py commit|check FILE
 | `interpreter/hewrun.py` | static checks, and the evaluator |
 | `interpreter/hewtype.py`, `hewborrow.py` | types; ownership |
 | `interpreter/hewvc.py`, `hewnum.py` | the prover; how it writes numbers for the solver |
-| `interpreter/hewprove.py`, `hewcache.py` | its driver, its snapshot |
+| `interpreter/hewprove.py` | its driver |
 | `interpreter/hewmod.py`, `hewlock.py` | the one loader, modules; the variance law |
 | `examples/` | the corpus. `fact.hew` and `recurse.hew` must be refused |
 | `tests/unsound/` | false programs. None may prove |

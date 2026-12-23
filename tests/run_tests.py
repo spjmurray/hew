@@ -1597,28 +1597,16 @@ fn sum_to(n: u32) -> u32
     case("without a solver, check fails",
          _r[0] == 1 and "nothing is proved" in _r[1], _r[1])
 
-    # A verdict is a function of the question. Queries once shared a solver
-    # context, so answering some from the snapshot changed the others.
-    from hewprove import prove                                     # noqa: E402
-    def _verdicts(cache, only=None):
-        with tempfile.TemporaryDirectory() as d:
-            os.mkdir(os.path.join(d, "x"))
-            out = []
-            for _ in range(2):                  # cold, then all hits
-                c = Checker(parse(open(ex("dpll.hew"),
-                                       encoding="utf-8").read(), "d"), "d")
-                c.check()
-                out.append([(o.owner, o.kind, o.line, o.result.kind,
-                             o.result.cost)
-                            for o in prove(os.path.join(d, "x", "p"), c,
-                                           only, cache)])
-            return out
-    _cold, _warm = _verdicts(True)
-    case("a snapshot changes no verdict and no cost", _cold == _warm,
-         f"{set(_cold) ^ set(_warm)}")
-    _alone = _verdicts(False, {"propagate"})[0]
-    case("nor does what was asked before",
-         _alone == [o for o in _cold if o[0] == "propagate"])
+    # A verdict is a function of the question, not of what was asked before.
+    def _verdicts(only=None):
+        c = Checker(parse(open(ex("dpll.hew"), encoding="utf-8").read(),
+                          "d"), "d")
+        c.check()
+        return [(o.owner, o.kind, o.line, o.result.kind, o.result.cost)
+                for o in hewvc.verify(c, only)]
+    case("asking alone or among others gives the same verdict and cost",
+         _verdicts({"propagate"})
+         == [o for o in _verdicts() if o[0] == "propagate"])
 
     # Numbers have one meaning and two renderings. Both must raise the same
     # obligations, and neither may prove what the other refutes.
@@ -1635,7 +1623,7 @@ fn sum_to(n: u32) -> u32
                          for (_, a), (_, b) in zip(*_two)), f"{_two}")
 
     # A digest is of the whole query. These two differ only deep inside a
-    # long formula; the first is true, and the second once had its proof.
+    # long formula, and once shared one.
     def _deep(k):
         steps = "; ".join(f"if n == {i} {{ r = 1; true }} else {{ true }}"
                           for i in range(40))
@@ -1643,11 +1631,8 @@ fn sum_to(n: u32) -> u32
                           f"{{ let r = 0 + {k}; {steps}; r }}", "<d>"), "<d>")
         c.check()
         return c
-    with tempfile.TemporaryDirectory() as _t:
-        os.mkdir(os.path.join(_t, "x"))
-        _two = [prove(os.path.join(_t, "x", "p"), _deep(k))[-1].result
-                for k in (2, 9)]
-    case("a snapshot never lends one query's proof to another",
+    _two = [hewvc.verify(_deep(k))[-1].result for k in (2, 9)]
+    case("two different queries have two digests",
          [r.kind for r in _two] == ["PROVED", "REFUTED"]
          and _two[0].digest != _two[1].digest, f"{[r.kind for r in _two]}")
 

@@ -282,7 +282,7 @@ encoding's cost. None of the three is a complaint about the algorithm.
 
 1. Write the signature, including the bounds you expect to need.
 2. `python3 interpreter/hew.py check FILE` — fix static errors.
-3. `python3 interpreter/hewprove.py FILE --no-cache`. **Read the tally
+3. `python3 interpreter/hewprove.py FILE`. **Read the tally
    first.** A function you expected to generate ten obligations and that
    generated none is UNMODELLED — worse than a refutation, and far
    quieter.

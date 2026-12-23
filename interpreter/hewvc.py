@@ -52,10 +52,6 @@ SMOKE_RLIMIT = 200_000
 SEED = 0
 MAX_UNFOLD = 8
 
-# A proof snapshot, when one is in use (hewcache.Snapshot). Set by the
-# driver; None means every query is run.
-SNAPSHOT = None
-
 
 class Unmodelled(Exception):
     """This cannot be expressed. It is NOT proved."""
@@ -1262,8 +1258,7 @@ def writes(nodes, g):
 def solver(z3, rlimit, facts):
     """A solver holding these facts, in a context of its own. A verdict is
        then a function of the question; in a shared context it also
-       depended on what had been asked before, so a snapshot hit on one
-       query could change the answer to the next."""
+       depended on what had been asked before."""
     z3.set_param("smt.random_seed", SEED)
     z3.set_param("sat.random_seed", SEED)
     ctx = z3.Context()
@@ -1280,17 +1275,8 @@ def discharge(z3, facts, goal):
     s = solver(z3, RLIMIT, tuple(facts) + (z3.Not(goal),))
     # The whole query, in the solver's own words. Printing it for a reader
     # shortens a long formula to `...`, and two different queries then
-    # hashed the same: the snapshot gave a false one the other's proof.
+    # had one digest.
     query = s.to_smt2()
-    digest = hashlib.sha256(query.encode()).hexdigest()
-    if SNAPSHOT is not None:
-        hit = SNAPSHOT.get(digest)
-        if hit is not None:
-            return Result(hit[0], {
-                "PROVED": "from snapshot",
-                "REFUTED": "from snapshot; --no-cache for the counterexample",
-                "UNKNOWN": "from snapshot; did not finish at this budget",
-            }[hit[0]], query, int(hit[1]))
     r = s.check()
     try:
         cost = int(s.statistics().get_key_value("rlimit count"))
@@ -1302,8 +1288,6 @@ def discharge(z3, facts, goal):
         out = Result("REFUTED", str(s.model())[:160], query, cost)
     else:
         out = Result("UNKNOWN", str(s.reason_unknown())[:80], query, cost)
-    if SNAPSHOT is not None:
-        SNAPSHOT.put(digest, out.kind, cost)
     return out
 
 

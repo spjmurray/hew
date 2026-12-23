@@ -1449,7 +1449,7 @@ and the digest is bit-identical across runs — so re-deriving a proof
 that nothing has invalidated buys nothing but minutes, and a check that
 costs minutes is a check people skip.
 
-`proofs.lock` records the verdict against the digest. The digest covers
+*(Deleted: see §14.)* `proofs.lock` records the verdict against the digest. The digest covers
 every assertion — axioms, hypotheses, negated goal — so any change to
 the program, its contracts or the generator changes it, and a stale
 entry cannot be hit by accident. An entry from a different solver
@@ -2154,6 +2154,7 @@ Kept so the same ground is not retaken.
 | Tracking linearity only at run time | A double move was caught when it happened, so a path no test took was a path nobody checked — against an adversarial author that is the whole exposure | A flow pass over places (§7a), with the runtime checks kept as the backstop |
 | Two states for ownership, moved and live | At a branch join the move rule and the consume rule want opposite answers, so either collapse loses a real error | Three states: `maybe` is its own, and both rules reject it |
 | Bitvectors as the *meaning* of an integer | Chosen because unbounded integers would prove what the hardware does not do. True while overflow was unchecked; every operation now owes that it fits, so integers are sound and the solver can do sums (reverses an earlier entry) | An integer is an integer; bits are a rendering, for masks (§12m) |
+| A proof snapshot, `proofs.lock` | `check` believed it, so whoever could edit it could prove anything: a trusted file nobody had listed. It was there because proving was slow, and once a query was no longer pretty-printed to be hashed it saved a fraction of a second a file | Prove it again |
 | A digest of the pretty-printed query | The printer abbreviates, so different queries shared a digest and a proof | The solver's own text, all of it |
 | Axiomatising a `fact` as a recursive function | Rig 1 found Z3 stalling on exactly that shape | Inlining, which is safe because the fact call graph is acyclic — the specification-position rule paying for itself twice |
 | A heap model for field writes | Not needed: records are datatypes, so a field write is a functional update, and static ownership already proved no two live `&mut` reach the same place | A functional update |
