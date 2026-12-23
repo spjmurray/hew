@@ -33,6 +33,9 @@ design's constraints buy when applied to Go code. See DESIGN §13.
   from `agurfinkel/minisat` with `g++ -O3 -march=native -DNDEBUG`; instances
   from `--satlib DIR`. A row is the total for 100 instances, one stopped at
   10 s counting as 10 s.
+- `vacid/` — the sparse array of VACID-0 in hew, partly proved: see below.
+  `sparse.hew` is the structure and the paper's harness; `replay.hew` drives
+  it, and the suite compares that with a Python model.
 
 ## The record
 
@@ -93,3 +96,68 @@ What to look at first, and why it is believed:
   same C freeing parent, right, left, beat hew by about 4% at depth 20.
 - **Memory**: a file is read whole into a list that doubles, so the peak is
   above the input's size.
+
+### VACID-0: the sparse array
+
+Leino and Moskal, VACID-0, 2010, section 2 (KRML 209,
+<https://microsoft.com/en-us/research/uploads/prod/2008/12/krml209.pdf>).
+`vacid/sparse.hew` is the structure and the paper's harness;
+`vacid/replay.hew` is a driver that the suite compares with a Python model.
+`put` is the paper's `set`, a name hew keeps for the type.
+
+Proved, which is the paper's Task 0:
+
+- `create` reads as 0, the paper's default, at every slot, for arrays of
+  any contents.
+- `get` returns the slot's value.
+- `put` makes slot i read `v`, every other slot as before, size unchanged.
+- The harness, with arrays of 10 and 20.
+- All indices in range, no overflow, termination.
+
+Not proved, or different:
+
+- Task 1, that there is always room when a slot is new. `put` requires it:
+  `is_set(s, i) || used(s) < size(s)`. The counting argument itself does
+  prove in hew, as an ordinary `fn` with a loop, but hew has no way to use
+  it without a comparison left in the compiled program, so it is not in the
+  file.
+- The paper wants all three operations in constant time. `get` and `put`
+  are; `create` copies its three arrays, because a list is a value, so
+  compiled it is linear. Complexity is not something hew states or proves.
+- A caller's proof unfolds facts, so the harness is not verified against a
+  hidden representation, as the paper asks: hew has no abstract types.
+
+Three broken versions of `put` (a skipped write, a wrong index, `n` not
+advanced) are each refuted and each trap when run. `tests/run_tests.py`
+makes them from the source by replacement.
+
+Lines are non-blank and non-comment. "Spec and proof" is contracts,
+invariants, facts and predicates, ghost code and lemmas. Harness and
+allocators are apart.
+
+| | Task 1 | code | spec and proof | obligations | checking |
+|---|---|---|---|---|---|
+| hew `sparse.hew`, structure | no | 23 | 39 | 107 for the whole file | 0.9 s wall for the whole file (426,827 solver steps) |
+| Dafny `SparseArray.dfy` | yes | 33 | 57 | 7 verified (136 assertions in the log) | 3.3 s wall, Dafny 4.9.0 |
+| Why3 `vacid_0_sparse_array.mlw` | yes | 31 | 43 | 18 goals incl. harness | 3.4 s total prover time |
+
+- hew's harness and junk arrays add 31 lines of code and 11 of spec.
+  Dafny's array allocator adds 11 of code and 3 of spec; it has no harness.
+- hew and Dafny were timed on the same 2-core machine, best of three. The
+  Why3 time is as recorded in its session file, on their machine, with the
+  best prover for each goal.
+- hew's count excludes the hard step, which the other two include, so the
+  rows are not like for like. Each tool counts obligations differently.
+- Dafny's proof uses ghost fields holding a permutation, and Why3's a
+  library lemma (`MapInjection.surjective`). Neither survives into the
+  compiled program.
+- Sources:
+  [SparseArray.dfy](https://github.com/dafny-lang/dafny/blob/master/Source/IntegrationTests/TestFiles/LitTests/LitTest/vacid0/SparseArray.dfy);
+  the [Why3 gallery entry](https://toccata.lri.fr/gallery/vacid_0_sparse_array.en.html),
+  and `examples/vacid_0_sparse_array.mlw` with its `why3session.xml` in
+  <https://github.com/AdaCore/why3>.
+
+To reproduce hew's figures (the tally comes last; the `r` figures are
+steps):
+
+    time python3 interpreter/hewprove.py benchmarks/vacid/sparse.hew

@@ -2354,6 +2354,118 @@ fn slim(n: u32) -> u32 decreases n uses { clock.deadline }
         except hewc.Refused as e:
             case(f"the backend refuses {_label}", _frag in str(e), str(e))
 
+# The sparse array of VACID-0: proved, refuted when broken, and run.
+import random                                                        # noqa: E402
+
+VACID = os.path.join(ROOT, "benchmarks", "vacid")
+SPARSE = os.path.join(VACID, "sparse.hew")
+REPLAY = os.path.join(VACID, "replay.hew")
+
+
+def replayed(n, ops):
+    """What `replay` must return, by a dictionary with default 0."""
+    a, reads = {}, []
+    for op in ops:
+        i, w = op // 2 % n, op // 65536 % 1000
+        if op % 2:
+            a[i] = w if w < 500 else 500 - w
+        else:
+            reads.append(a.get(i, 0))
+
+    def ints(xs):
+        return "[" + ", ".join(f"Int {{v: {x}}}" for x in xs) + "]"
+    return (f"Out {{reads: {ints(reads)}, "
+            f"last: {ints(a.get(i, 0) for i in range(n))}, refused: 0}}",
+            len(a) == n)
+
+
+for _path, _least, _most in ((SPARSE, 100, 900_000),
+                             (REPLAY, 150, 3_000_000)):
+    _obs = hewvc.verify(hewc.program(_path)[1])
+    _name = os.path.basename(_path)
+    _bad = [(o.owner, o.kind, o.result.kind) for o in _obs
+            if o.result.kind != "PROVED"]
+    case(f"{_name}: every obligation is proved", not _bad, f"{_bad}")
+    case(f"{_name}: and there are enough of them", len(_obs) >= _least,
+         f"{len(_obs)} obligations")
+    _spent = sum(max(o.result.cost, 0) for o in _obs)
+    case(f"{_name}: and cheaply", _spent < _most, f"{_spent} steps")
+
+with tempfile.TemporaryDirectory() as _t:
+    _b = os.path.join(_t, "h")
+    hewc.build(SPARSE, "harness", _b)
+    _g = subprocess.run([_b, "5"], text=True, capture_output=True)
+    case("sparse array: the paper's harness holds, compiled",
+         _g.stdout == "harness(5) = True\n", _g.stdout + _g.stderr)
+
+    # `put` broken three ways: each refuted, and each trapping when run.
+    _src = open(SPARSE, encoding="utf-8").read()
+    _write = "        s.back[s.n].p = i;\n"
+    _broken = os.path.join(_t, "sparse.hew")
+    for _label, _old, _new in (
+            ("skips a write", _write, ""),
+            ("writes the wrong index", _write, "        s.back[i].p = i;\n"),
+            ("forgets n", "        s.n = s.n + 1;\n", "")):
+        case(f"sparse array: the text to break, to make `put` that {_label}, "
+             "occurs once", _src.count(_old) == 1, str(_src.count(_old)))
+        with open(_broken, "w") as _f:
+            _f.write(_src.replace(_old, _new))
+        _d, _c = hewc.program(_broken)
+        _kinds = [o.result.kind for o in hewvc.verify(_c, {"put"})]
+        case(f"sparse array: `put` that {_label} is refuted",
+             "REFUTED" in _kinds, f"{_kinds}")
+        try:
+            _r = Interp(_d, _broken).call("harness", [9])
+            case(f"sparse array: `put` that {_label} traps", False, f"{_r}")
+        except HewError:
+            case(f"sparse array: `put` that {_label} traps", True)
+    try:
+        hewc.compile_c(_broken, "harness")
+        case("sparse array: a broken one is not compiled", False, "accepted")
+    except hewc.Refused as e:
+        case("sparse array: a broken one is not compiled",
+             "not proved" in str(e), str(e))
+
+    # Compiled, against the model, on arrays of junk.
+    _b = os.path.join(_t, "replay")
+    hewc.build(REPLAY, "replay", _b)
+    _r = random.Random(2010)
+    _runs = [(n, _r.randrange(2 ** 32),
+              [_r.randrange(2 ** 32) for _ in range(600)])
+             for n in (1, 2, 7, 32, 100) for _ in range(3)]
+
+    def _differs(exe):
+        bad = []
+        for n, seed, ops in _runs:
+            g = subprocess.run([exe, str(n), str(seed), str(ops)], text=True,
+                               capture_output=True)
+            want = replayed(n, ops)[0]
+            if g.returncode or g.stdout.partition(" = ")[2] != want + "\n":
+                bad.append((n, seed))
+        return bad
+    _wrong = _differs(_b)
+    case("sparse array: compiled as the model",
+         not _wrong, f"(n, seed): {_wrong}")
+    case("sparse array: and some of those runs fill the array",
+         any(replayed(n, ops)[1] for n, _, ops in _runs))
+    _n, _seed, _ops = 3, 1, _runs[0][2][:40]
+    _d, _ = hewc.program(REPLAY)
+    _got = str(Interp(_d, REPLAY).call("replay", [_n, _seed, list(_ops)]))
+    case("sparse array: interpreted as the model",
+         _got == replayed(_n, _ops)[0], _got)
+
+    # The comparison can fail: a broken `put`, compiled without its proof.
+    with open(_broken, "w") as _f:
+        _f.write(_src.replace(_write, "        s.back[i].p = i;\n"))
+    _p = os.path.join(_t, "replay.hew")
+    with open(_p, "w") as _f:
+        _f.write(open(REPLAY, encoding="utf-8").read())
+    _d, _c = hewc.program(_p)
+    _x = os.path.join(_t, "wrong")
+    subprocess.run(hewc.CC + ["-x", "c", "-", "-o", _x], check=True,
+                   input=hewc.emit(_d, _c, _p, "replay"), text=True)
+    case("sparse array: the comparison catches a broken `put`", _differs(_x))
+
 _tally, _bad = fuzzc.fuzz(30, "suite")
 case("compiled and interpreted programs agree",
      not _bad and _tally.get("agree", 0) >= 10,

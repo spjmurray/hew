@@ -1,0 +1,57 @@
+// Drives sparse.hew with a list of operations, to be compared with a model.
+//
+// One u32 is one operation on slot (op / 2) % n: odd writes, even reads. The
+// value written is from the top half, 0 .. 999, the upper 500 read as negative.
+
+use sparse { Sparse, Int, Pos, create, get, put, junk, junk_values, size, used, is_set }
+
+type Value = i32 where this <= 1000
+type Out = { reads: list<Int>, last: list<Int>, refused: u32 }
+
+fn replay(n: u32, seed: u32, ops: list<u32>) -> Out
+    requires n >= 1
+    ensures  len(result.last) == n,
+             len(result.reads) <= len(ops)
+    uses     { clock.deadline }
+{
+    let s = create(junk_values(n), junk(n, seed), junk(n, seed / 7));
+    let reads: list<Int> = [];
+    // Puts not made for want of room. A full array has every slot set, so
+    // this stays 0.
+    let refused: u32 = 0;
+    let k: u32 = 0;
+    while k < len(ops)
+        invariant k <= len(ops),
+                  size(s) == n,
+                  len(reads) <= k,
+                  refused <= k
+        decreases len(ops) - k
+    {
+        let op = ops[k];
+        let i = (op / 2) % n;
+        if op % 2 == 0 {
+            reads = append(reads, Int { v: get(s, i) });
+            true
+        } else {
+            let w = (op / 65536) % 1000;
+            let v: i32 = if w < 500 { Value(w) } else { 0 - Value(w - 500) };
+            if is_set(s, i) || used(s) < size(s) {
+                put(s, i, v);
+                true
+            } else {
+                refused = refused + 1;
+                true
+            }
+        };
+        k = k + 1
+    };
+    let last: list<Int> = [];
+    while len(last) < n
+        invariant len(last) <= n,
+                  size(s) == n
+        decreases n - len(last)
+    {
+        last = append(last, Int { v: get(s, len(last)) })
+    };
+    Out { reads: reads, last: last, refused: refused }
+}

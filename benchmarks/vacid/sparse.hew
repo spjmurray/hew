@@ -1,9 +1,11 @@
 // The sparse array of VACID-0 (Leino and Moskal, 2010), section 2: an array
-// whose create, get and set each take constant time, though the memory it is
-// given holds anything at all.
+// that need not be cleared before use, though the memory it is given holds
+// anything at all.
 //
 // Slot i is set when idx[i] < n and back[idx[i]] == i. The paper lets the
 // constructor take the arrays, so that nobody can lean on their being zeroed.
+// It also wants every operation in constant time. `get` and `put` are;
+// `create` copies what it is given, because a list is a value.
 
 type Int = { v: i32 }
 type Pos = { p: u32 }
