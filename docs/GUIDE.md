@@ -38,6 +38,8 @@ only because that `requires` proves it fits in `u32`.
 
 A block is an expression and its last expression is its value.
 Comments are `//` to end of line; there is no block comment.
+`let` binds, and a `let` binding can be reassigned — there is no
+`let mut`, and writing one is a parse error.
 
 ---
 
@@ -300,7 +302,10 @@ fn bump(b: &mut Bag, i: u32) -> bool
 }
 ```
 
-`append(xs, x)` returns a new list. Binding a list copies it, so
+The collection builtins are `len(xs)` and `append(xs, x)`, and that is
+all of them: **nothing removes or truncates**. A bounded collection is
+therefore a fixed backing store plus a live count, not a list you
+shorten. `append(xs, x)` returns a new list. Binding a list copies it, so
 `let xs = h.cells` then writing `xs[i].v` does not touch `h`; write back
 explicitly.
 
@@ -438,6 +443,26 @@ discharge `s.n >= 1`. Either test the result, or guard the use:
 if s.n >= 1 { pop(s) } else { 0 }
 ```
 
+**A write to any part of a record forgets the whole record.** This is
+the most common reason a loop will not prove. Granularity is the
+record, not the field: a body that writes `q.cells[i].v` loses `q.n`
+too, even though nothing touched it, so a postcondition about `q.n` is
+REFUTED until the invariant pins it:
+
+```hew
+while i < q.n
+    invariant i <= q.n,
+              q.n == old(q.n)     // without this, `ensures q.n == old(q.n)` fails
+    decreases q.n - i
+{
+    q.cells[i].v = 0;
+    i = i + 1
+}
+```
+
+A body that writes nothing of `q` needs no such invariant — the rule
+costs you only where you actually write.
+
 **`fact` is transparent, `fn` is opaque.** This decides loop guards:
 `while more(s, k)` tells the prover nothing if `more` is a `fn` with no
 `ensures`, and everything if it is a `fact`.
@@ -511,7 +536,10 @@ hypothesis.
 
 1. Write the signature, including the bounds you expect to need.
 2. `python3 interpreter/hew.py check FILE` — fix static errors.
-3. `python3 interpreter/hewprove.py FILE` when you want the detail.
+3. `python3 interpreter/hew.py run FILE FN ARGS…` to execute one
+   function — proving says it meets its contract, running says what it
+   does.
+4. `python3 interpreter/hewprove.py FILE` when you want the detail.
    `check` runs the prover too and prints `proved` or the obligations
    that are not; `hewprove` lists every obligation with its verdict and
    cost, and prints the tally. Use `check` as the gate and `hewprove`

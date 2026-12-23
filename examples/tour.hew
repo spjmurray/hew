@@ -6,6 +6,8 @@
 // ── Types ────────────────────────────────────────────────────────────
 
 // A record. Fields are named and typed; nothing is inferred.
+type Queue = { cells: list<Cell>, n: u32 } where this.n <= len(this.cells)
+
 type Point = { x: u32, y: u32 }
 
 // A refinement. `where` states what is true of EVERY value of the type,
@@ -211,6 +213,25 @@ fn bump(b: &mut Bag, i: u32) -> bool
     uses     { clock.deadline }
 {
     b[i].v = b[i].v + 1;
+    true
+}
+
+// A write to ANY part of a record forgets the WHOLE record. The body
+// below writes only `q.cells[i].v`, and that is enough to lose `q.n` —
+// so the invariant has to pin it, even though nothing touches it.
+fn zero_all(q: &mut Queue) -> bool
+    ensures q.n == old(q.n)
+    uses    { clock.deadline }
+{
+    let i = 0;
+    while i < q.n
+        invariant i <= q.n,
+                  q.n == old(q.n)     // without this, the ensures is REFUTED
+        decreases q.n - i
+    {
+        q.cells[i].v = 0;
+        i = i + 1
+    };
     true
 }
 
