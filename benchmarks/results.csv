@@ -1,0 +1,15 @@
+batch,commit,machine,benchmark,size,implementation,wall_s,cpu_s,peak_mb,runs,note
+2026-12-23T13:48Z,2009955,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",fannkuch-redux,11,hew,2.1962,2.1928,,3,first record
+2026-12-23T13:48Z,2009955,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",fannkuch-redux,11,"C, our transliteration",1.9804,1.9779,,3,first record
+2026-12-23T13:48Z,2009955,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",fannkuch-redux,11,"C gcc #1, 2011",2.4283,2.4220,,3,first record
+2026-12-23T13:48Z,2009955,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",reverse-complement,25000000,hew,0.3384,0.3368,275,3,first record
+2026-12-23T13:48Z,2009955,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",reverse-complement,25000000,"C gcc #1, 2011, threads",0.2354,0.3007,482,3,first record
+2026-12-23T13:48Z,2009955,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",reverse-complement,25000000,"C gcc #2, 2011",0.3311,0.3302,152,3,first record
+2026-12-23T13:48Z,2009955,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",reverse-complement,25000000,"C gcc #4, 2011",0.4181,0.4177,208,3,first record
+2026-12-23T13:48Z,2009955,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",reverse-complement,25000000,"C++ g++ #3, 2011",0.3341,0.3332,124,3,first record
+2026-12-23T13:48Z,2009955,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",reverse-complement,25000000,"C++ g++ #4, 2011, threads",0.1979,0.2917,242,3,first record
+2026-12-23T13:48Z,2009955,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",k-nucleotide,25000000,hew,4.3983,4.3718,394,3,first record
+2026-12-23T13:48Z,2009955,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",k-nucleotide,25000000,"C, Zerfas",3.2950,3.2919,152,3,first record
+2026-12-23T13:48Z,2009955,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",k-nucleotide,25000000,"C, Zerfas, threads",2.1582,3.9731,158,3,first record
+2026-12-23T13:48Z,2009955,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",k-nucleotide,25000000,Rust #8,4.0556,4.0445,153,3,first record
+2026-12-23T13:48Z,2009955,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",k-nucleotide,25000000,"Go #7, threads",7.5209,14.2472,243,3,first record
