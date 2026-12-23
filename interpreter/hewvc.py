@@ -539,9 +539,7 @@ class Engine:
         ok = self.below(ix, self.length(ln(xs.term)))
         self.owe(st, ok, "index in range", line, "the index is in the list")
         el = Val(at(xs.term, ix), rep.args[0])
-        if not self.bound:
-            st = self.typed(el, st.know(ok, mem(el.term, xs.term)))
-        return el, ix, st
+        return el, ix, self.typed(el, st.know(ok, mem(el.term, xs.term)))
 
     # ── joining paths
     def merge(self, c, a, b, base):
@@ -760,7 +758,7 @@ class Engine:
             raise Unmodelled(f"field {n.name} on {rep}")
         acc = getattr(self.e.datatypes[rep.name], f"{rep.name}_{n.name}")
         v = Val(acc(o.term), self.tc.field_ty[(rep.name, n.name)])
-        return v, st if self.bound else self.ranged(v, st)
+        return v, self.ranged(v, st)
 
     def x_Index(self, n, st, want):
         xs, st = self.run(n.obj, st)
@@ -1448,14 +1446,14 @@ def verify_fn(g, fn):
         try:
             if fn.body is None:         # nobody else will prove it defined
                 p, after = g.clause(e, exit_env, after, env)
-                after = after.know(p)
+                known, after = some, after.know(p)
             else:
                 with g.quietly():
-                    p, _ = g.clause(e, exit_env, some, env)
+                    p, known = g.clause(e, exit_env, some, env)
         except Unmodelled as u:
             g.cannot("postcondition non-trivial", line, str(u))
             continue
-        r = discharge(z3, tuple(g.defs) + some.path, p)
+        r = discharge(z3, tuple(g.defs) + known.path, p)
         extra.append(Obligation(
             "postcondition non-trivial", owner, line,
             "an `ensures` that is a tautology claims nothing",

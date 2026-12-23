@@ -24,12 +24,9 @@ fact size(s: Sparse) -> u32
     len(s.val)
 }
 
-// `0 <= s.idx[i].p` is true of any u32, and has to be said: under a
-// quantifier the prover does not know the bounds of an element's type.
 fact is_set(s: Sparse, i: u32) -> bool
 {
-    i < len(s.val) && 0 <= s.idx[i].p && s.idx[i].p < s.n
-        && s.back[s.idx[i].p].p == i
+    i < len(s.val) && s.idx[i].p < s.n && s.back[s.idx[i].p].p == i
 }
 
 // What slot i reads as. This is the abstraction: every contract below is
@@ -92,8 +89,8 @@ fn full(s: Sparse, i: u32) -> bool
         invariant k <= s.n,
                   len(d) == s.n,
                   len(e) == s.n,
-                  all x in 0 .. s.n :: 0 <= d[x].p && d[x].p < s.n && e[d[x].p].p == x,
-                  all x in 0 .. s.n :: 0 <= e[x].p && e[x].p < s.n && d[e[x].p].p == x,
+                  all x in 0 .. s.n :: d[x].p < s.n && e[d[x].p].p == x,
+                  all x in 0 .. s.n :: e[x].p < s.n && d[e[x].p].p == x,
                   all x in 0 .. k :: d[x].p == s.back[x].p
         decreases s.n - k
     {

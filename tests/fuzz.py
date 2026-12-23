@@ -120,6 +120,15 @@ class Gen:
         return (f"t = within 0 {{ {p}.v = Low({v}); let k = down(3); "
                 f"{p}.v = Low({v + 9}); k }} else {{ {self.num(1)} }}")
 
+    def untaken(self):
+        """A write that fits only on the side that makes it, after which
+           something is asked of every element."""
+        a, k = self.num(0), self.r.randint(0, 12)
+        return (f"if {a} > {k} {{ o.xs[{self.r.randint(0, 1)}].v = "
+                f"Low(({a} - {k}) % 16); "
+                f"all e in 0 .. len(o.xs) :: o.xs[e].v <= 60 }} "
+                "else { true }")
+
     def shadowed(self, v):
         """The same names, bound again in a block that then ends."""
         return (f"if {self.cond()} {{ let t = 0 + {v}; "
@@ -157,6 +166,7 @@ class Gen:
             lambda: f"o.c = {e(1)} {self.low(32)}",
             lambda: f"o.xs[{r.randint(0, 1)}].v = Low({e(1)} {self.low(16)})",
             lambda: f"let z = {self.cond(1)}",
+            lambda: self.untaken(),
             lambda: f"let q = {self.place()}",
             lambda: f"let t = 0 + {e(1)}",
             lambda: f"o.{r.choice('ab')} = {self.place()}",
@@ -213,6 +223,18 @@ def observe(o):
             "o.xs[1].v": f["xs"][1].fields["v"]}
 
 
+def elementwise(xs, r):
+    """Falsehoods about every element, or some element, of a list that
+       ended up holding `xs`."""
+    vs = [x.fields["v"] for x in xs]
+    gone = r.choice([v for v in range(61) if v not in vs])
+    span = f"i in 0 .. {len(vs)} :: o.xs[i].v"
+    return r.choice([
+        (f"any {span} == {gone}", f"no element was {gone}"),
+        (f"all {span} < {max(vs)}", f"an element was {max(vs)}"),
+        (f"all {span} > {min(vs)}", f"an element was {min(vs)}")])
+
+
 def inputs(r):
     def i():
         return Record("In", {"v": r.randint(0, 20)})
@@ -262,8 +284,11 @@ def fuzz(n, seed, verbose=False, numbers=(Integers, Bits),
             # What moved is where a mistake would show.
             before = observe(was)
             moved = [x for x in seen if seen[x] != before.get(x)]
-            for what in r.sample(moved, min(CLAIMS, len(moved))):
-                src = g.program(given, f"{what} != {seen[what]}")
+            claims = [(f"{x} != {seen[x]}", f"{x} was {seen[x]}")
+                      for x in r.sample(moved, min(CLAIMS, len(moved)))]
+            claims.append(elementwise(o.fields["xs"], r))
+            for claim, why in claims:
+                src = g.program(given, claim)
                 c = Checker(parse(src, "<fuzz>"), "<fuzz>")
                 c.check()
                 tried += 1
@@ -274,8 +299,7 @@ def fuzz(n, seed, verbose=False, numbers=(Integers, Bits),
                        and q.kind not in ("precondition consistent",
                                           "the exit is reachable")]
                 if not bad:
-                    holes.append((k, f"{what} was {seen[what]}",
-                                  src[len(LIB):]))
+                    holes.append((k, why, src[len(LIB):]))
                     if first:
                         return holes, tried
                 elif verbose:
@@ -327,6 +351,14 @@ def breakages():
                 del self.scoped
         return handled
 
+    def everywhere(orig):
+        def element(self, xs, key, st, line):
+            el, ix, out = orig(self, xs, key, st, line)
+            for f in self.ranged(el, hewvc.State({})).path:
+                self.define(f)
+            return el, ix, out
+        return element
+
     @contextmanager
     def leaking(env, names):
         env.update(names)
@@ -342,6 +374,7 @@ def breakages():
 
     return [
         ("5: facts leak out of their branch", E, "merge", leaky),
+        ("5: an element's type is a global fact", E, "element", everywhere),
         ("1: a lent field is not handed back", E, "write", no_writeback),
         ("2: a fallback starts from before", E, "havoc", rollback),
         ("1: a condition's writes are lost", E, "x_If", blind_if),

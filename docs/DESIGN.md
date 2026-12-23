@@ -117,6 +117,7 @@ trusted kernel. Unaddressed.
 | the trusted surface declared in the source | **implemented** — a body-less `fn`, reported by `check` |
 | the lowering keystone | **tested** — `tools/lowering.py`: the row is sound and beats a body-only analysis; recursive suspendable frames are unbounded |
 | solver / VC generation | **implemented** — one call rule, see §12l |
+| an element's type, known under a quantifier | **implemented** — §12p |
 | `match`, handlers, and calls in a loop guard, in proofs | **implemented** — §12l |
 | recursive measures, a raise's `when`, a `fact`'s `ensures`, in proofs | **implemented** — §12l |
 | an effect operation's `requires` | **implemented** — owed at the call and proved, like any other (§8) |
@@ -1739,17 +1740,17 @@ never previously checked, was proved.
 **Why believe it.** `tests/fuzz.py` runs a random program, then asks the
 prover to accept that what just happened did not. Its first version found
 nothing, and also found nothing when the core was broken on purpose: it was
-blunt, not reassuring. `--break` now undoes seven things the laws ask for,
-one at a time, and the fuzzer has to catch each.
+blunt, not reassuring. `--break` undoes what the laws ask for, one thing
+at a time, and the fuzzer has to catch each.
 
 Each query runs in a solver context of its own. They used to share one, and
 a verdict could change with what had been asked before it, snapshot hits
 included, which made §12e's "identical verdicts" false.
 
 It covers `&mut`, raises, handlers, `within`, `match`, loops, scoping,
-copying, indexed writes and unsigned arithmetic. It does **not** cover
-signed arithmetic, linear values, effects, quantifiers or `the`. Those rest
-on the suite and the corpus.
+copying, indexed writes, claims about every or some element of a list, and
+unsigned arithmetic. It does **not** cover signed arithmetic, linear values,
+effects, other quantifiers or `the`. Those rest on the suite and the corpus.
 
 ### §12m. A number is an integer
 
@@ -1849,6 +1850,19 @@ ways under the address and undefined-behaviour sanitisers, and `--break`
 shows it can find a backend broken on purpose. It bypasses the proof gate,
 which is sound only because a run the interpreter completes has met every
 obligation on that input.
+
+### §12p. What is known of a list
+
+**An element is a value of its type, under a quantifier too.** It was known
+only outside one, so a u32 could be -1 in a witness, and a specification had
+to say `0 <= xs[i].v`. The reason to withhold it was law 5: said globally,
+"every element of `c` fits" is false of a list built on a branch not taken,
+and a false global fact proves everything. It is not said globally. Reading
+`xs[i]` teaches the path it is read on, as a read anywhere does, and a
+quantifier hands back what its body learned as `all i in range :: learned`,
+on the enclosing path. Every value in a list got there through a
+construction, which owed that it fits. `tests/unsound/element_bounds.hew` is
+the program the global version proves.
 
 ## 13. Evidence
 

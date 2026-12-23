@@ -1545,6 +1545,7 @@ fn sum_to(n: u32) -> u32
         "copy_operand": lambda: [_box(1)],
         "copy_binding": lambda: [_box(1)], "scope": lambda: [True],
         "missing_when_payload": lambda: [200],
+        "element_bounds": lambda: [[Record("Cell", {"v": 0})], 4294967295],
     }
     _dir = os.path.join(ROOT, "tests", "unsound")
     case("every false program is run",
@@ -1561,6 +1562,63 @@ fn sum_to(n: u32) -> u32
                   for o in hewvc.verify(_c, {"lies"}, _how)]
             case(f"{_n}: is refuted, in {_how[0].__name__.lower()}",
                  any(k == "REFUTED" for _, k in _o), f"{_o}")
+
+    # What a list's elements are known to be. Each claim is the whole of an
+    # `ensures`; `b` holds u32s, `s` i32s, `t` a u8 and a record of u32,
+    # `w` a type with a `where`. The false ones sit next to the true ones.
+    _EL = ("type C = {{ v: u32 }}\ntype S = {{ v: i32 }}\n"
+           "type T = {{ c: C, n: u8 }}\ntype W = {{ v: u32 }} where v <= 9\n"
+           "fact under(b: list<C>, i: u32, n: u32) -> bool "
+           "{{ i < len(b) && b[i].v < n }}\n"
+           "fn f(b: list<C>, s: list<S>, t: list<T>, w: list<W>, "
+           "x: list<u32>, n: u32) -> bool\n"
+           "    ensures {}\n    uses {{ clock.deadline }} {{ true }}\n")
+
+    def _claim(text, src=_EL, only="f"):
+        """The verdicts on one claim, in each rendering: PROVED only if
+           all of the function is."""
+        c = Checker(parse(src.format(text), "<el>"), "<el>")
+        assert c.check() == [], c.errors
+        out = []
+        for how in ((Integers, Bits), (Bits,)):
+            ks = {o.result.kind for o in hewvc.verify(c, {only}, how)}
+            out.append("PROVED" if ks == {"PROVED"} else
+                       "REFUTED" if "REFUTED" in ks else "UNKNOWN")
+        return out
+
+    for _what, _verdict, _texts in (
+        ("known", "PROVED", [
+            "n == 0 ==> all i in 0 .. len(b) :: result == !under(b, i, n)",
+            "all i in 0 .. len(b) :: result == (b[i].v <= 4294967295)",
+            "all c in b :: result == (c.v >= 0)",
+            "all i in 0 .. len(x) :: result == (x[i] >= 0)",
+            "all i in 0 .. len(s) :: result == (s[i].v >= -2147483648)",
+            "all i in 0 .. len(t) :: "
+            "result == (t[i].n <= 255 && t[i].c.v >= 0)",
+            "all i in 0 .. len(w) :: result == (w[i].v <= 9)",
+            "all i in 0 .. len(b) :: all j in 0 .. len(t) :: "
+            "result == (b[i].v >= 0 && t[j].n >= 0)"]),
+        ("not claimed", "REFUTED", [
+            "n == 1 ==> all i in 0 .. len(b) :: result == !under(b, i, n)",
+            "all i in 0 .. len(b) :: result == (b[i].v < 4294967295)",
+            "all c in b :: result == (c.v > 0)",
+            "all i in 0 .. len(x) :: result == (x[i] > 0)",
+            "all i in 0 .. len(s) :: result == (s[i].v >= 0)",
+            "all i in 0 .. len(t) :: result == (t[i].n < 255)",
+            "all i in 0 .. len(w) :: result == (w[i].v < 9)",
+            "all i in 0 .. n :: result == (b[i].v >= 0)"])):
+        for _text in _texts:
+            _v = _claim(_text)
+            case(f"an element's bounds are {_what}: {_text}",
+                 _v == [_verdict] * 2, f"{_v}")
+    # So a claim that only repeats the type says nothing.
+    _v = [(o.kind, o.result.kind) for o in hewvc.verify((lambda c: (
+        c.check(), c)[1])(Checker(parse(
+            "type C = { v: u32 } fn f(b: &mut list<C>) -> bool "
+            "ensures all i in 0 .. len(b) :: b[i].v >= 0 "
+            "uses { clock.deadline } { true }", "<el>"), "<el>")))]
+    case("an `ensures` that repeats an element's type is a tautology",
+         ("postcondition non-trivial", "REFUTED") in _v, f"{_v}")
 
     # An effect's precondition is a call's precondition like any other. It
     # used to be matched as text by the static checks, which refused true

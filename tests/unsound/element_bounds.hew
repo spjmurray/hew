@@ -1,0 +1,18 @@
+// "Every element of a list is in its type" is false of a list built on a
+// branch not taken: here n + 1 may not fit. Said globally it contradicts the
+// write, which rules out the other branch and proves anything. Law 5.
+type Cell = { v: u32 }
+
+fn lies(b: list<Cell>, n: u32) -> u32
+    requires len(b) == 1
+    ensures  result == 7
+    uses     { clock.deadline }
+{
+    let c = b;
+    if n < 4294967295 {
+        c[0].v = n + 1;
+        if all i in 0 .. len(c) :: c[i].v >= 0 { 7 } else { 7 }
+    } else {
+        3
+    }
+}

@@ -357,12 +357,11 @@ fn nodes(t: Tree, room: u32) -> u32
 
 // ── Elements, under a quantifier and in a grown list ─────────────────
 
-// Under a quantifier an element's type says nothing: `b[i].v` is a u32, and
-// the prover will still try -1. So a fact used there states the bound.
-// Without `0 <= b[i].v` the `ensures` of `none_under` is REFUTED.
+// An element is a value of its type, under a quantifier as anywhere else:
+// `b[i].v` is a u32, so none is below 0.
 fact under(b: Bag, i: u32, n: u32) -> bool
 {
-    i < len(b) && 0 <= b[i].v && b[i].v < n
+    i < len(b) && b[i].v < n
 }
 
 fn none_under(b: Bag, n: u32) -> bool

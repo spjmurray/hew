@@ -509,22 +509,15 @@ at run time. A quantified `where` is re-checked on **every field write**
 to that record: a dozen operations can run several hundred dynamic
 checks.
 
-**Under a quantifier the prover does not know an element's type
-bounds.** `b[i].v` may be a u32 and the witness will still have -1 in it,
-so `n == 0` does not rule out `b[i].v < n`. Outside a quantifier the
-bounds are known. A `where` on the element's type does not help. Say the
-bound in the fact:
+**An element is a value of its type**, under a quantifier as anywhere
+else, so `n == 0` rules out `b[i].v < n` when `v` is a u32:
 
 ```hew
 fact under(b: Bag, i: u32, n: u32) -> bool
 {
-    i < len(b) && 0 <= b[i].v && b[i].v < n
+    i < len(b) && b[i].v < n
 }
-```
 
-With it this proves; without `0 <= b[i].v` the `ensures` is refuted:
-
-```hew
 fn none_under(b: Bag, n: u32) -> bool
     requires n == 0
     ensures  all i in 0 .. len(b) :: !under(b, i, n)
@@ -534,7 +527,7 @@ fn none_under(b: Bag, n: u32) -> bool
 }
 ```
 
-The tell is an impossible number in the witness, such as `mk_Pos(-1)`.
+An `ensures` that says only that is a tautology, and refused as one.
 
 ---
 
@@ -651,7 +644,6 @@ costs you only where you actually write.
 | `loop invariant preserved` refuted | the body can leave a state the invariant forbids | strengthen the guard or weaken the invariant |
 | `postcondition non-trivial` refuted | the `ensures` is a tautology | say something |
 | `variant reachable` refuted | a `fails` row names a variant the contract makes impossible | delete it |
-| refuted, with an impossible number in the witness, such as `mk_Pos(-1)` | under a quantifier an element's type bounds are not known | say the bound in the fact: `0 <= b[i].v && ...` |
 | refuted about where an appended element sits | `append` promises only the length and membership | grow the list first, then write by index |
 | `not an assignable place` (static) | `xs[i] = v` on a list of scalars | hold records: `xs[i].f = v` |
 | `two live borrows` (static) | one call takes the same place twice, one `&mut` | read the value into a local first |
