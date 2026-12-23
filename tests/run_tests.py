@@ -2375,11 +2375,11 @@ def replayed(n, ops):
     def ints(xs):
         return "[" + ", ".join(f"Int {{v: {x}}}" for x in xs) + "]"
     return (f"Out {{reads: {ints(reads)}, "
-            f"last: {ints(a.get(i, 0) for i in range(n))}, refused: 0}}",
+            f"last: {ints(a.get(i, 0) for i in range(n))}}}",
             len(a) == n)
 
 
-for _path, _least, _most in ((SPARSE, 100, 900_000),
+for _path, _least, _most in ((SPARSE, 150, 1_700_000),
                              (REPLAY, 150, 3_000_000)):
     _obs = hewvc.verify(hewc.program(_path)[1])
     _name = os.path.basename(_path)
@@ -2400,12 +2400,12 @@ with tempfile.TemporaryDirectory() as _t:
 
     # `put` broken three ways: each refuted, and each trapping when run.
     _src = open(SPARSE, encoding="utf-8").read()
-    _write = "        s.back[s.n].p = i;\n"
+    _write = "            s.back[s.n].p = i;\n"
     _broken = os.path.join(_t, "sparse.hew")
     for _label, _old, _new in (
             ("skips a write", _write, ""),
-            ("writes the wrong index", _write, "        s.back[i].p = i;\n"),
-            ("forgets n", "        s.n = s.n + 1;\n", "")):
+            ("writes the wrong index", _write, "            s.back[i].p = i;\n"),
+            ("forgets n", "            s.n = s.n + 1;\n", "")):
         case(f"sparse array: the text to break, to make `put` that {_label}, "
              "occurs once", _src.count(_old) == 1, str(_src.count(_old)))
         with open(_broken, "w") as _f:
@@ -2425,6 +2425,16 @@ with tempfile.TemporaryDirectory() as _t:
     except hewc.Refused as e:
         case("sparse array: a broken one is not compiled",
              "not proved" in str(e), str(e))
+
+    # That there is always room rests on `full`, and on nothing else.
+    case("sparse array: the lemma is used once",
+         _src.count("            full(s, i)\n") == 1)
+    with open(_broken, "w") as _f:
+        _f.write(_src.replace("            full(s, i)\n", "            true\n"))
+    _kinds = [o.result.kind for o in hewvc.verify(
+        hewc.program(_broken)[1], {"put"})]
+    case("sparse array: without the counting argument `put` does not prove",
+         any(k != "PROVED" for k in _kinds), f"{_kinds}")
 
     # Compiled, against the model, on arrays of junk.
     _b = os.path.join(_t, "replay")
@@ -2456,7 +2466,7 @@ with tempfile.TemporaryDirectory() as _t:
 
     # The comparison can fail: a broken `put`, compiled without its proof.
     with open(_broken, "w") as _f:
-        _f.write(_src.replace(_write, "        s.back[i].p = i;\n"))
+        _f.write(_src.replace(_write, "            s.back[i].p = i;\n"))
     _p = os.path.join(_t, "replay.hew")
     with open(_p, "w") as _f:
         _f.write(open(REPLAY, encoding="utf-8").read())

@@ -33,7 +33,7 @@ design's constraints buy when applied to Go code. See DESIGN §13.
   from `agurfinkel/minisat` with `g++ -O3 -march=native -DNDEBUG`; instances
   from `--satlib DIR`. A row is the total for 100 instances, one stopped at
   10 s counting as 10 s.
-- `vacid/` — the sparse array of VACID-0 in hew, partly proved: see below.
+- `vacid/` — the sparse array of VACID-0 in hew, proved: see below.
   `sparse.hew` is the structure and the paper's harness; `replay.hew` drives
   it, and the suite compares that with a Python model.
 
@@ -105,22 +105,22 @@ Leino and Moskal, VACID-0, 2010, section 2 (KRML 209,
 `vacid/replay.hew` is a driver that the suite compares with a Python model.
 `put` is the paper's `set`, a name hew keeps for the type.
 
-Proved, which is the paper's Task 0:
+Proved, which is the paper's Tasks 0 and 1:
 
 - `create` reads as 0, the paper's default, at every slot, for arrays of
   any contents.
 - `get` returns the slot's value.
 - `put` makes slot i read `v`, every other slot as before, size unchanged.
+- There is always room when a slot is new, so `put` asks only that i is in
+  range. `full` is the counting argument: an ordinary `fn`, by a loop.
 - The harness, with arrays of 10 and 20.
 - All indices in range, no overflow, termination.
 
 Not proved, or different:
 
-- Task 1, that there is always room when a slot is new. `put` requires it:
-  `is_set(s, i) || used(s) < size(s)`. The counting argument itself does
-  prove in hew, as an ordinary `fn` with a loop, but hew has no way to use
-  it without a comparison left in the compiled program, so it is not in the
-  file.
+- hew cannot erase proof-only code, so using `full` leaves a comparison in
+  the compiled program, `s.n < size(s)`, once for each new slot. It is
+  always true. The `else` that calls `full` is never reached.
 - The paper wants all three operations in constant time. `get` and `put`
   are; `create` copies its three arrays, because a list is a value, so
   compiled it is linear. Complexity is not something hew states or proves.
@@ -137,7 +137,7 @@ allocators are apart.
 
 | | Task 1 | code | spec and proof | obligations | checking |
 |---|---|---|---|---|---|
-| hew `sparse.hew`, structure | no | 23 | 39 | 107 for the whole file | 0.9 s wall for the whole file (426,827 solver steps) |
+| hew `sparse.hew`, structure | yes | 27 | 78, of which the counting argument 47 | 164 for the whole file | 1.3 s wall for the whole file (828,388 solver steps) |
 | Dafny `SparseArray.dfy` | yes | 33 | 57 | 7 verified (136 assertions in the log) | 3.3 s wall, Dafny 4.9.0 |
 | Why3 `vacid_0_sparse_array.mlw` | yes | 31 | 43 | 18 goals incl. harness | 3.4 s total prover time |
 
@@ -146,11 +146,11 @@ allocators are apart.
 - hew and Dafny were timed on the same 2-core machine, best of three. The
   Why3 time is as recorded in its session file, on their machine, with the
   best prover for each goal.
-- hew's count excludes the hard step, which the other two include, so the
-  rows are not like for like. Each tool counts obligations differently.
+- Each tool counts obligations differently.
 - Dafny's proof uses ghost fields holding a permutation, and Why3's a
   library lemma (`MapInjection.surjective`). Neither survives into the
-  compiled program.
+  compiled program. Why3 is given the counting argument; hew has no library
+  of lemmas and proves it here.
 - Sources:
   [SparseArray.dfy](https://github.com/dafny-lang/dafny/blob/master/Source/IntegrationTests/TestFiles/LitTests/LitTest/vacid0/SparseArray.dfy);
   the [Why3 gallery entry](https://toccata.lri.fr/gallery/vacid_0_sparse_array.en.html),
