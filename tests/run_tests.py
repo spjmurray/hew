@@ -2161,6 +2161,25 @@ fn f(n: u32) -> J uses { clock.deadline }
     j = Two(P2 { l: Arr(xs), r: Obj([KV { k: i, v: j, xs: ns }]) }); i = i + 1 };
   let k = j; match k { Two(p) => { p.l = Null; j = p.r; 0 }, _ => 1 };
   Two(P2 { l: j, r: k }) }""", ([4],)),
+        ("recursion, alone and in pairs",
+         """type T = | Leaf | Node(T, u32, T)
+type R = { a: T, b: T, c: list<bool> }
+fn make(d: u32) -> T decreases d uses { clock.deadline }
+{ if d == 0 { Leaf } else { let l = make(d - 1); Node(l, d, make(d - 1)) } }
+fn flip(t: T, d: u32) -> T decreases d uses { clock.deadline }
+{ if d == 0 { t } else { match t { Leaf => Leaf,
+  Node(l, v, r) => Node(flip(r, d - 1), v, flip(l, d - 1)) } } }
+fn put(t: &mut T, d: u32) -> bool decreases d uses { clock.deadline }
+{ if d == 0 { false } else { match t {
+  Leaf => { t = Node(Leaf, d, Leaf); true },
+  Node(l, v, r) => { let k = put(l, d - 1); t = Node(l, v, r); k } } } }
+fn even(n: u32) -> bool decreases n uses { clock.deadline }
+{ if n == 0 { true } else { odd(n - 1) } }
+fn odd(n: u32) -> bool decreases n uses { clock.deadline }
+{ if n == 0 { false } else { even(n - 1) } }
+fn f(n: u32) -> R uses { clock.deadline }
+{ let t = make(3); let u = flip(t, 2); let k = put(u, 5);
+  R { a: t, b: u, c: [k, even(n), odd(n)] } }""", ([4], [5])),
     ]:
         _p, _b = os.path.join(_t, "b.hew"), os.path.join(_t, "b")
         with open(_p, "w") as _f:
@@ -2203,12 +2222,49 @@ fn f(n: u32) -> bool uses { clock.deadline }
         case("a deep tree is " + ("copied and freed" if _fn == "f" else
              "refused printing") + " without overflowing the stack", _ok, _why)
 
+    # Recursion that runs out of stack says so, at any size of stack, and
+    # polls for the deadline on the way. `wide` has a frame of kilobytes.
+    _p, _b = os.path.join(_t, "rec.hew"), os.path.join(_t, "rec")
+    with open(_p, "w") as _f:
+        _f.write("""type W = { a: u64, b: u64, c: u64, d: u64 }
+type X = { a: W, b: W, c: W, d: W }
+type Y = { a: X, b: X, c: X, d: X }
+fn turn(y: Y, n: u64) -> Y uses { } { let q = y; q.a.a.a = n; q.b = y.a; q }
+fn wide(y: Y, n: u32) -> Y decreases n uses { clock.deadline }
+{ if n == 0 { y } else { let k = turn(y, n); let j = wide(k, n - 1); j.d = k.a; j } }
+fn g(n: u32) -> u64 uses { clock.deadline }
+{ let w = W { a: 1, b: 2, c: 3, d: 4 }; let x = X { a: w, b: w, c: w, d: w };
+  wide(Y { a: x, b: x, c: x, d: x }, n).d.a.a }
+fn slim(n: u32) -> u32 decreases n uses { clock.deadline }
+{ if n == 0 { 0 } else { slim(n - 1) % 7 ^ n % 5 } }""")
+    for _fn, _small_n in (("g", "9"), ("slim", "9")):
+        hewc.build(_p, _fn, _b)
+        for _pre in (None, _small):
+            _g = subprocess.run([_b, _small_n], text=True, preexec_fn=_pre,
+                                capture_output=True)
+            _h = subprocess.run([_b, "4000000000"], text=True, preexec_fn=_pre,
+                                capture_output=True)
+            case(f"{_fn} recurses, and stops cleanly out of stack"
+                 + " on a small one" * bool(_pre),
+                 _g.returncode == 0 and _h.returncode == 1
+                 and "out of stack" in _h.stderr,
+                 f"{_g.stderr} {_h.returncode} {_h.stderr}")
+
+    def _endless_stack():
+        resource.setrlimit(resource.RLIMIT_STACK, (
+            resource.getrlimit(resource.RLIMIT_STACK)[1],) * 2)
+    _g = subprocess.run([_b, "4000000000"], text=True, capture_output=True,
+                        preexec_fn=_endless_stack,
+                        env={**os.environ, "HEW_DEADLINE_MS": "1"})
+    case("a compiled recursive call is interrupted", _g.returncode == 1
+         and "interrupted" in _g.stderr, _g.stderr)
+
     for _label, _frag, _src in [
         ("an unproved program", "not proved",
          "fn f(n: u32) -> u32 uses { } { n + 1 }"),
-        ("recursion", "recursive",
+        ("recursion whose measure does not fall", "recursive measure falls",
          "fn f(n: u32) -> u32 decreases n uses { clock.deadline } "
-         "{ if n == 0 { 0 } else { f(n - 1) } }"),
+         "{ if n == 0 { 0 } else { f(n) } }"),
         ("comparing sums", "`==` on S and S",
          "type S = | A | B(u32) fn f(n: u32) -> bool uses { } { B(n) == A }"),
         ("a record inside itself with no sum between", "no sum type between",

@@ -150,8 +150,8 @@ trusted kernel. Unaddressed.
 | arenas, `Exhausted`, failable alloc | **designed** |
 | fork at trust boundaries | **designed**, cost measured |
 | `refutes`, `lemma`, `assume` | **designed**, Z3-modelled only |
-| codegen: integers, `bool`, records, sums, `match`, types that contain themselves, lists, loops, `fn` and `fact` | **implemented** — `hewc.py`, through C; see §12o |
-| codegen: a record inside itself with no sum between, comparing sums or records, strings, sets, tuples, `linear`, effects, `fails`, `within`, recursion, quantifiers in code, a program's own host functions | **missing** — refused by name |
+| codegen: integers, `bool`, records, sums, `match`, types that contain themselves, lists, loops, recursion, `fn` and `fact` | **implemented** — `hewc.py`, through C; see §12o |
+| codegen: a record inside itself with no sum between, comparing sums or records, strings, sets, tuples, `linear`, effects, `fails`, `within`, quantifiers in code, a program's own host functions | **missing** — refused by name |
 | `std/io.hew`: bytes in and out; `fn main() -> u8` | **implemented** — two trusted functions, in the interpreter and the backend |
 
 Fourteen example programs run, including a DPLL SAT solver written in hew.
@@ -1820,6 +1820,12 @@ checked at run time, as are the widths.
 - **Every back-edge still polls** (law 12): one relaxed load, set by a timer
   from `HEW_DEADLINE_MS`. An interruption ends the process, because nothing
   the backend accepts could catch it.
+- **A recursive function checks its stack on the way in**, against what it
+  and everything it calls before the next check could use, worked out from
+  the sizes of their variables with room to spare. Out of stack is an error
+  and an exit status, never a fault. Finding the limit needs glibc's
+  `pthread_getattr_np`, so programs that recurse or hold trees are Linux
+  only.
 - **C converts silently where hew computes on integers.** Mixed signs are
   done in a type that holds both, operands are pinned when a later one may
   write, and a narrowing the checker let through is refused.
