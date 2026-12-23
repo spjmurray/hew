@@ -20,16 +20,9 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hewast import parse, ParseError, LexError          # noqa: E402
-from hewast import FnDecl
-from hewrun import Checker, Interp, HewError, Raised     # noqa: E402
-
-
-def load(path):
-    src = open(path, encoding="utf-8").read()
-    decls = parse(src, path)
-    c = Checker(decls, path)
-    return decls, c, c.check()
+from hewast import FnDecl, at                            # noqa: E402
+from hewmod import ModuleError, program                  # noqa: E402
+from hewrun import Interp, HewError, Raised              # noqa: E402
 
 
 def unproved(path, checker):
@@ -39,7 +32,7 @@ def unproved(path, checker):
         from hewprove import prove
     except ImportError:
         return ["no solver, so nothing is proved: pip install z3-solver"]
-    return [f"{path}:{o.line}: {o.result.kind} {o.kind} in {o.owner}"
+    return [f"{at(path, o.line)}: {o.result.kind} {o.kind} in {o.owner}"
             + (f": {o.note}" if o.note else "")
             for o in prove(path, checker) if o.result.kind != "PROVED"]
 
@@ -50,10 +43,11 @@ def main(argv):
         return 2
     cmd, path = argv[1], argv[2]
     try:
-        decls, checker, errs = load(path)
-    except (ParseError, LexError) as e:
-        print(f"parse error: {e}")
+        decls, checker = program(path)
+    except ModuleError as e:
+        print(f"error: {e}")
         return 1
+    errs = checker.errors
     print(f"{path}: {len(decls)} declarations, {len(errs)} static errors")
     # The trusted surface, stated. A body-less `fn` is host-provided and
     # nobody verifies it; DESIGN section 3 says the trusted set is the

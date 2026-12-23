@@ -39,7 +39,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any, Optional
 
+import operator
+
 import hewtype as T
+from hewnum import Bits, Integers, NeedsBits, limits
 from hewast import (Lit, Name, Bin, Un, Call, FieldGet, Index, RecordLit,
                     Quant, Let, Try, Raise, Match, If, Block, While, Assign,
                     Return, Within, Range)
@@ -71,7 +74,7 @@ class Result:
 
     @property
     def digest(self):
-        return hashlib.sha256(self.query.encode()).hexdigest()[:16] \
+        return hashlib.sha256(self.query.encode()).hexdigest() \
             if self.query else ""
 
 
@@ -153,9 +156,15 @@ class Encoder:
        write is a functional update and no heap is needed. Lists, sets and
        strings are opaque, with functions over them."""
 
-    def __init__(self, checker):
+    def __init__(self, checker, numbers=Integers):
         import z3
         self.z3 = z3
+        # A context of its own. Solver types are known by name, so in a
+        # shared one a second program's `Cell`, or this one's rendered the
+        # other way, silently replaced the first, and what had been said
+        # of the first became a contradiction.
+        self.ctx = z3.Context()
+        self.num = numbers(z3, self.ctx)
         self.c = checker
         self.tc = checker.tc
         self.sorts = {}
@@ -169,7 +178,7 @@ class Encoder:
                  if d.kind in ("record", "sum")]
         if not names:
             return
-        decls = {n: z3.Datatype(n) for n in names}
+        decls = {n: z3.Datatype(n, self.ctx) for n in names}
         for n in names:
             d = self.c.types[n]
             if d.kind == "record":
@@ -199,12 +208,12 @@ class Encoder:
             raise Unmodelled("no type")
         ty = T.underlying(T.strip(ty), self.c.types)
         if ty is T.INT_LIT:
-            return z3.BitVecSort(32)
+            return self.num.sort(32, False)
         if isinstance(ty, T.Prim):
             if ty.name == "bool":
-                return z3.BoolSort()
+                return z3.BoolSort(self.ctx)
             if ty.name in T.INTS:
-                return z3.BitVecSort(T.INTS[ty.name])
+                return self.num.sort(T.INTS[ty.name], ty.name in T.SIGNED)
             return self._opaque("String")
         if isinstance(ty, T.App):
             return self._opaque(str(ty))
@@ -215,7 +224,7 @@ class Encoder:
     def _opaque(self, name):
         key = f"sort::{name}"
         if key not in self.sorts:
-            self.sorts[key] = self.z3.DeclareSort(name)
+            self.sorts[key] = self.z3.DeclareSort(name, self.ctx)
         return self.sorts[key]
 
     def uf(self, name, args, ret):
@@ -228,8 +237,10 @@ class Encoder:
 # ── the executor ────────────────────────────────────────────────────────
 
 class Engine:
-    def __init__(self, checker):
-        self.e = Encoder(checker)
+    def __init__(self, checker, numbers=Integers):
+        self.e = Encoder(checker, numbers)
+        self.ctx = self.e.ctx
+        self.u32 = self.e.sort(T.U32)
         self.z3 = self.e.z3
         self.c = checker
         self.tc = checker.tc
@@ -371,7 +382,10 @@ class Engine:
         return st
 
     def typed(self, v, st, depth=0):
-        """What a value's type says about it."""
+        """What a value's type says about it: that it is one, and that
+           its `where` holds."""
+        if depth == 0:
+            st = self.ranged(v, st)
         d, base = self.refines(v.ty)
         if d is None or depth > 4:
             return st
@@ -386,79 +400,73 @@ class Engine:
         return st
 
     # ── numbers
+    #
+    # A number is computed exactly and then owes that it fits. `exact` and
+    # `fit` are the way out of a type and the way back in.
     def num(self, ty):
-        """(width, signed). A literal not yet given a width is carried in
-           64 signed bits, which holds any it could be used at."""
+        """(width, signed), or None if it is not a number. A literal not
+           yet given a type is held in one that any other fits inside."""
         rep = T.underlying(T.strip(ty), self.types)
         if rep is T.INT_LIT:
-            return 64, True
+            return 66, True
         if isinstance(rep, T.Prim) and rep.name in T.INTS:
             return T.INTS[rep.name], rep.name in T.SIGNED
         return None
 
-    def extend(self, term, signed, w):
-        d = w - term.size()
-        if d == 0:
-            return term
-        return self.z3.SignExt(d, term) if signed \
-            else self.z3.ZeroExt(d, term)
+    def exact(self, v):
+        """The integer this value is."""
+        if v.lit is not None:
+            return self.e.num.const(v.lit)
+        return self.e.num.load(v.term, *self.num(v.ty))
+
+    def fit(self, x, ty, st, line, note):
+        """Give an integer a type, which requires that it fits."""
+        w, signed = self.num(ty)
+        self.owe(st, self.e.num.within(x, *limits(w, signed)), "overflow",
+                 line, note)
+        return Val(self.e.num.store(x, w, signed), ty)
+
+    def literal(self, n):
+        return Val(self.e.num.store(self.e.num.const(n), *self.num(T.INT_LIT)),
+                   T.INT_LIT, n)
+
+    def ranged(self, v, st, depth=0):
+        """That a value is one its type can hold, `where` aside. Every
+           number in it is within its width."""
+        k = self.num(v.ty)
+        if k is not None:
+            fact = self.e.num.in_type(v.term, *k)
+            return st if fact is None else st.know(fact)
+        rep = T.underlying(T.strip(v.ty), self.types)
+        d = self.types.get(getattr(rep, "name", None))
+        if d is not None and d.kind == "record" and depth <= 4:
+            env = self.where_env(d, v.term)
+            for f in d.fields:
+                st = self.ranged(env[f.name], st, depth + 1)
+        return st
 
     def coerce(self, v, ty, st, line):
-        """Use a value at a type. Widening is free; anything else owes
-           that the value fits."""
+        """Use a value at a type. Free if every value of its own type fits."""
         if v is None:
             raise Unmodelled("no value here")
-        z3, ty = self.z3, concrete(T.strip(ty))
-        want = self.num(ty)
-        if want is None:
-            if v.term.sort() != self.e.sort(ty):
+        ty = concrete(T.strip(ty))
+        want, have = self.num(ty), self.num(v.ty)
+        if want is None or have is None:
+            if (want is None) != (have is None) \
+                    or v.term.sort() != self.e.sort(ty):
                 raise Unmodelled(f"a {v.ty} used as a {ty}")
             return Val(v.term, ty)
-        w, signed = want
-        if v.lit is not None:
-            lo, hi = limits(w, signed)
-            if not lo <= v.lit <= hi:
-                self.owe(st, z3.BoolVal(False), "overflow", line,
-                         f"{v.lit} fits {ty}")
-            return Val(z3.BitVecVal(v.lit, w), ty, v.lit)
-        have = self.num(v.ty)
-        if have is None:
-            raise Unmodelled(f"a {v.ty} used as a {ty}")
-        vw, vs = have
-        if (vw, vs) == want or (vw < w and (vs == signed or not vs)):
-            return Val(self.extend(v.term, vs, w), ty)
-        wide = max(w, vw) + 1
-        big = self.extend(v.term, vs, wide)
-        lo, hi = limits(w, signed)
-        self.owe(st, z3.And(big >= z3.BitVecVal(lo, wide),
-                            big <= z3.BitVecVal(hi, wide)),
-                 "overflow", line, f"the value fits {ty}")
-        return Val(z3.Extract(w - 1, 0, big), ty)
+        if want == have:
+            return Val(v.term, ty)
+        lo, hi = limits(*want)
+        a, b = (v.lit, v.lit) if v.lit is not None else limits(*have)
+        x = self.exact(v)
+        if lo <= a and b <= hi:
+            return Val(self.e.num.store(x, *want), ty, v.lit)
+        return self.fit(x, ty, st, line, f"the value fits {ty}")
 
-    def pair(self, a, b):
-        """Two numbers in one width that holds both exactly, and whether
-           to read it as signed."""
-        z3 = self.z3
-        if a.lit is not None and b.lit is None:
-            y, x, s = self.pair(b, a)
-            return x, y, s
-        aw, as_ = self.num(a.ty)
-        if b.lit is not None:
-            lo, hi = limits(aw, as_)
-            if lo <= b.lit <= hi:
-                return a.term, z3.BitVecVal(b.lit, aw), as_
-            w = max(aw, b.lit.bit_length()) + 2
-            return self.extend(a.term, as_, w), z3.BitVecVal(b.lit, w), True
-        bw, bs = self.num(b.ty)
-        w = max(aw, bw) + (as_ != bs)
-        return (self.extend(a.term, as_, w), self.extend(b.term, bs, w),
-                as_ or bs)
-
-    def less(self, a, b, strict=True):
-        x, y, signed = self.pair(a, b)
-        if signed:
-            return x < y if strict else x <= y
-        return (self.z3.ULT if strict else self.z3.ULE)(x, y)
+    def compare(self, op, a, b):
+        return self.e.num.compare(op, self.exact(a), self.exact(b))
 
     # ── places
     def write(self, place, val, st, line):
@@ -485,7 +493,7 @@ class Engine:
                             cur.term.sort())(cur.term, ix, inner.term)
             j = z3.Const("j!st", ix.sort())
             self.define(ln(out) == ln(cur.term))
-            self.define(z3.Implies(z3.ULT(ix, ln(cur.term)),
+            self.define(z3.Implies(self.below(ix, ln(cur.term)),
                                    at(out, ix) == inner.term))
             self.define(z3.ForAll([j], z3.Implies(
                 j != ix, at(out, j) == at(cur.term, j))))
@@ -510,9 +518,19 @@ class Engine:
         if not (isinstance(rep, T.App) and rep.name in ("list", "set")):
             raise Unmodelled(f"{rep} as a collection")
         z3, s, el = self.z3, self.e.sort(rep), self.e.sort(rep.args[0])
-        return (self.e.uf(f"at!{rep}", [s, z3.BitVecSort(32)], el),
-                self.e.uf(f"len!{rep}", [s], z3.BitVecSort(32)),
-                self.e.uf(f"member!{rep}", [el, s], z3.BoolSort()))
+        return (self.e.uf(f"at!{rep}", [s, self.u32], el),
+                self.e.uf(f"len!{rep}", [s], self.u32),
+                self.e.uf(f"member!{rep}", [el, s], z3.BoolSort(self.ctx)))
+
+    def below(self, i, n):
+        return self.compare(operator.lt, Val(i, T.U32), Val(n, T.U32))
+
+    def length(self, term):
+        """A length is a u32, of any list whatever."""
+        fact = self.e.num.in_type(term, 32, False)
+        if fact is not None:
+            self.define(fact)
+        return term
 
     def element(self, xs, key, st, line):
         """`xs[i]`, which requires `i < len(xs)`."""
@@ -522,7 +540,7 @@ class Engine:
             raise Unmodelled(f"indexing a {rep}")
         ix, st = self.run(key, st)
         ix = self.coerce(ix, T.U32, st, line).term
-        ok = self.z3.ULT(ix, ln(xs.term))
+        ok = self.below(ix, self.length(ln(xs.term)))
         self.owe(st, ok, "index in range", line, "the index is in the list")
         el = Val(at(xs.term, ix), rep.args[0])
         if not self.bound:
@@ -555,18 +573,12 @@ class Engine:
         z3 = self.z3
         na, nb = self.num(a.ty), self.num(b.ty)
         ty = a.ty
-        if na and nb:
-            la, lb = a.lit is not None, b.lit is not None
-            if la and lb:
-                return Val(z3.If(c, z3.BitVecVal(a.lit, 64),
-                                 z3.BitVecVal(b.lit, 64)), T.INT_LIT)
-            if a.ty != b.ty:
-                ty = T.unify_num(*[T.underlying(T.strip(t), self.types)
-                                   for t in (a.ty, b.ty)])
-                if ty is T.INT_LIT:
-                    ty = T.U32
-            a, b = self.coerce(a, ty, sa, self.line), \
-                self.coerce(b, ty, sb, self.line)
+        if na and nb and a.ty != b.ty:
+            ty = T.unify_num(*[T.underlying(T.strip(t), self.types)
+                               for t in (a.ty, b.ty)])
+            if ty is not T.INT_LIT:
+                a, b = self.coerce(a, ty, sa, self.line), \
+                    self.coerce(b, ty, sb, self.line)
         if a.term.sort() != b.term.sort():
             raise Unmodelled(f"a {a.ty} or a {b.ty}")
         return Val(z3.If(c, a.term, b.term), ty)
@@ -658,10 +670,9 @@ class Engine:
             self.in_spec -= 1
 
     def falls(self, now, was, st, kind, line, note):
-        goal = self.less(now, was)
-        if self.num(now.ty)[1] and now.lit is None:
-            goal = self.z3.And(goal, now.term >= 0)
-        self.owe(st, goal, kind, line, note)
+        self.owe(st, self.z3.And(
+            self.compare(operator.lt, now, was),
+            self.compare(operator.ge, now, self.literal(0))), kind, line, note)
 
     # ── execution
     def run(self, n, st, want=None):
@@ -674,9 +685,9 @@ class Engine:
 
     def x_Lit(self, n, st, want):
         if isinstance(n.value, bool):
-            return Val(self.z3.BoolVal(n.value), T.BOOL), st
+            return Val(self.z3.BoolVal(n.value, self.ctx), T.BOOL), st
         if isinstance(n.value, int):
-            v = Val(self.z3.BitVecVal(n.value, 64), T.INT_LIT, n.value)
+            v = self.literal(n.value)
             if want is not None and self.num(want):
                 v = self.coerce(v, T.underlying(T.strip(want), self.types),
                                 st, n.line)
@@ -699,11 +710,8 @@ class Engine:
         if n.op == "!":
             return Val(self.z3.Not(v.term), T.BOOL), st
         if v.lit is not None:
-            return Val(self.z3.BitVecVal(-v.lit, 64), T.INT_LIT, -v.lit), st
-        w, signed = self.num(v.ty)
-        self.owe(st, v.term != (1 << (w - 1)) if signed else v.term == 0,
-                 "overflow", n.line, "`-` stays inside its width")
-        return Val(-v.term, T.underlying(T.strip(v.ty), self.types)), st
+            return self.literal(-v.lit), st
+        return self.arith("-", self.literal(0), v, st, n.line), st
 
     def x_Bin(self, n, st, want):
         z3, op = self.z3, n.op
@@ -713,7 +721,7 @@ class Engine:
             a, st = self.run(n.l, st)
             go = z3.Not(a.term) if op == "||" else a.term
             r = self.branch(n.r, st.know(go), None)
-            skip = Val(z3.BoolVal(op != "&&"), T.BOOL)
+            skip = Val(z3.BoolVal(op != "&&", self.ctx), T.BOOL)
             if r is None:
                 return skip, st.know(z3.Not(go))
             join = {"&&": z3.And, "||": z3.Or, "==>": z3.Implies}[op]
@@ -733,52 +741,20 @@ class Engine:
                 raise Unmodelled(f"`{op}` on {a.ty} and {b.ty}")
             eq = a.term == b.term
             return Val(eq if op == "==" else z3.Not(eq), T.BOOL), st
-        if op in ("==", "!="):
-            x, y, _ = self.pair(a, b)
-            return Val(x == y if op == "==" else x != y, T.BOOL), st
-        if op in ("<", "<=", ">", ">="):
-            x, y = (a, b) if op[0] == "<" else (b, a)
-            return Val(self.less(x, y, len(op) == 1), T.BOOL), st
+        if op in COMPARE:
+            return Val(self.compare(COMPARE[op], a, b), T.BOOL), st
         return self.arith(op, a, b, st, n.line), st
 
     def arith(self, op, a, b, st, line):
-        """The result is the exact one, and it fits: that is what the
-           operation requires. Division also requires a divisor."""
-        z3 = self.z3
-        ty = T.unify_num(*[T.underlying(T.strip(v.ty), self.types)
-                           for v in (a, b)])
-        if ty is T.INT_LIT:
-            ty = T.U32
-        w, signed = self.num(ty)
-        for v in (a, b):
-            if v.ty is not T.INT_LIT and self.num(v.ty)[1] != signed:
-                raise Unmodelled(f"`{op}` on mixed signs")
-        x = self.coerce(a, ty, st, line).term
-        y = self.coerce(b, ty, st, line).term
+        """The exact result, which fits: that is what an operation
+           requires. Division also requires a divisor."""
+        ty = concrete(T.unify_num(*[T.underlying(T.strip(v.ty), self.types)
+                                    for v in (a, b)]))
         if op in ("/", "%"):
-            self.owe(st, y != 0, "division", line, "the divisor is not zero")
-        fits = {
-            ("+", False): lambda: [z3.BVAddNoOverflow(x, y, False)],
-            ("-", False): lambda: [z3.BVSubNoUnderflow(x, y, False)],
-            ("*", False): lambda: [z3.BVMulNoOverflow(x, y, False)],
-            ("+", True): lambda: [z3.BVAddNoOverflow(x, y, True),
-                                  z3.BVAddNoUnderflow(x, y)],
-            ("-", True): lambda: [z3.BVSubNoOverflow(x, y),
-                                  z3.BVSubNoUnderflow(x, y, True)],
-            ("*", True): lambda: [z3.BVMulNoOverflow(x, y, True),
-                                  z3.BVMulNoUnderflow(x, y)],
-            ("/", True): lambda: [z3.BVSDivNoOverflow(x, y)],
-        }.get((op, signed))
-        if fits is not None:
-            self.owe(st, conj(z3, fits()), "overflow", line,
-                     f"`{op}` stays inside {ty}")
-        ops = {"+": lambda: x + y, "-": lambda: x - y, "*": lambda: x * y,
-               "/": lambda: x / y if signed else z3.UDiv(x, y),
-               "%": lambda: z3.SRem(x, y) if signed else z3.URem(x, y),
-               "&": lambda: x & y, "|": lambda: x | y, "^": lambda: x ^ y}
-        if op not in ops:
-            raise Unmodelled(f"operator {op}")
-        return Val(ops[op](), ty)
+            self.owe(st, self.compare(operator.ne, b, self.literal(0)),
+                     "division", line, "the divisor is not zero")
+        return self.fit(self.e.num.exact(op, self.exact(a), self.exact(b)),
+                        ty, st, line, f"`{op}` stays inside {ty}")
 
     def x_FieldGet(self, n, st, want):
         o, st = self.run(n.obj, st)
@@ -787,7 +763,8 @@ class Engine:
                 (rep.name, n.name) not in self.tc.field_ty:
             raise Unmodelled(f"field {n.name} on {rep}")
         acc = getattr(self.e.datatypes[rep.name], f"{rep.name}_{n.name}")
-        return Val(acc(o.term), self.tc.field_ty[(rep.name, n.name)]), st
+        v = Val(acc(o.term), self.tc.field_ty[(rep.name, n.name)])
+        return v, st if self.bound else self.ranged(v, st)
 
     def x_Index(self, n, st, want):
         xs, st = self.run(n.obj, st)
@@ -832,7 +809,7 @@ class Engine:
         outs, seen, depth = [], [], len(st.shadow)
         for vn, binds, body in n.arms:
             c = self.z3.Not(self.z3.Or(*seen)) if vn == "_" and seen else \
-                self.z3.BoolVal(True) if vn == "_" else \
+                self.z3.BoolVal(True, self.ctx) if vn == "_" else \
                 getattr(dt, f"is_{vn}")(v.term)
             seen.append(c)
             s = st.know(c)
@@ -899,7 +876,7 @@ class Engine:
         outer, self.raised = self.raised, []
         depth = len(st.shadow)
         try:
-            outs = [(self.z3.BoolVal(True), self.branch(n.value, st, want))]
+            outs = [(None, self.branch(n.value, st, want))]
         finally:
             mine, self.raised = self.raised, outer
         for x in mine:
@@ -915,7 +892,7 @@ class Engine:
                 s = s.bind(nm, x.payload[key])
             outs.append((None, self.scoped(body, s, depth, want)))
         # Which way it went is the callee's business, not ours.
-        return self.join([(self.fresh("exit", self.z3.BoolSort()), o)
+        return self.join([(self.fresh("exit", self.z3.BoolSort(self.ctx)), o)
                           for _, o in outs], st)
 
     def x_Raise(self, n, st, want):
@@ -988,7 +965,7 @@ class Engine:
            from whatever the body had written by then."""
         ms, st = self.run(n.ms, st)
         self.coerce(ms, T.U32, st, n.line)
-        fired = self.fresh("budget!exhausted", self.z3.BoolSort())
+        fired = self.fresh("budget!exhausted", self.z3.BoolSort(self.ctx))
         no = self.z3.Not(fired)
         return self.join([
             (no, self.branch(n.body, st.know(no), want)),
@@ -1014,7 +991,7 @@ class Engine:
                             replace(st, env={**st.env, **st.entry}))
             return v, replace(st, path=s.path)
         if name in ("__list", "set"):
-            return self.literal(name, n, st, want)
+            return self.collection(name, n, st, want)
         builtin = getattr(self, "b_" + name, None)
         if builtin is not None:
             args, st = self.args(n.args, [None] * len(n.args), st)
@@ -1064,7 +1041,7 @@ class Engine:
             self.in_spec -= 1
         return v, replace(st, path=s.path)
 
-    def literal(self, kind, n, st, want):
+    def collection(self, kind, n, st, want):
         """A list or set written out: exactly these, in this order."""
         z3 = self.z3
         rep = T.underlying(T.strip(want), self.types) if want else None
@@ -1081,21 +1058,23 @@ class Engine:
         out = self.fresh("lit", self.e.sort(rep))
         at, ln, mem = self.listy(rep)
         y = z3.Const("y!lit", self.e.sort(ety))
-        self.define(z3.ForAll([y], mem(y, out) ==
-                              z3.Or(*[y == a for a in args])))
+        self.define(z3.ForAll([y], mem(y, out) == z3.Or(
+            [z3.BoolVal(False, self.ctx)] + [y == a for a in args])))
         if kind == "__list":
             self.define(ln(out) == len(args))
             for i, a in enumerate(args):
-                self.define(at(out, z3.BitVecVal(i, 32)) == a)
+                self.define(at(out, self.coerce(self.literal(i), T.U32,
+                                                st, n.line).term) == a)
         return Val(out, rep), st
 
     # ── builtins: each one's contract, in a line or two
     def b_len(self, n, a, st):
         rep = T.underlying(T.strip(a[0].ty), self.types)
         if rep == T.STR:
-            return Val(self.e.uf("len!string", [a[0].term.sort()],
-                                 self.z3.BitVecSort(32))(a[0].term), T.U32)
-        return Val(self.listy(rep)[1](a[0].term), T.U32)
+            ln = self.e.uf("len!string", [a[0].term.sort()], self.u32)
+        else:
+            ln = self.listy(rep)[1]
+        return Val(self.length(ln(a[0].term)), T.U32)
 
     def b_empty(self, n, a, st):
         return Val(self.b_len(n, a, st).term == 0, T.BOOL)
@@ -1108,8 +1087,12 @@ class Engine:
         out = self.e.uf(f"append!{rep}", [xs.sort(), x.sort()],
                         xs.sort())(xs, x)
         y = z3.Const("y!app", x.sort())
-        self.define(z3.Implies(z3.ULT(ln(xs), 0xFFFFFFFF),
-                               ln(out) == ln(xs) + 1))
+        n, m = Val(self.length(ln(xs)), T.U32), Val(ln(out), T.U32)
+        self.length(ln(out))
+        self.define(z3.Implies(
+            self.compare(operator.lt, n, self.literal(limits(32, False)[1])),
+            self.e.num.compare(operator.eq, self.exact(m), self.e.num.exact(
+                "+", self.exact(n), self.e.num.const(1)))))
         self.define(z3.ForAll([y], mem(y, out) == z3.Or(mem(y, xs), y == x)))
         return Val(out, rep)
 
@@ -1121,55 +1104,33 @@ class Engine:
 
     b_triple = b_pair
 
-    def shift(self, n, a, st):
-        """Total: past the end of a u32 there is nothing left."""
-        z3 = self.z3
-        x = self.coerce(a[0], T.U32, st, n.line).term
-        w, signed = self.num(a[1].ty)
-        b = z3.BitVecVal(a[1].lit, 64) if a[1].lit is not None else a[1].term
-        far = z3.UGE(b, z3.BitVecVal(32, b.size()))
-        b = z3.Extract(31, 0, b) if b.size() > 32 \
-            else self.extend(b, False, 32)
-        return x, b, far
-
     def b_shl(self, n, a, st):
-        x, b, far = self.shift(n, a, st)
-        return Val(self.z3.If(far, self.z3.BitVecVal(0, 32), x << b), T.U32)
+        x = self.coerce(a[0], T.U32, st, n.line)
+        out = self.e.num.shift(n.fn.id, self.exact(x), self.exact(a[1]))
+        return Val(self.e.num.store(out, 32, False), T.U32)
 
-    def b_shr(self, n, a, st):
-        x, b, far = self.shift(n, a, st)
-        return Val(self.z3.If(far, self.z3.BitVecVal(0, 32),
-                              self.z3.LShR(x, b)), T.U32)
+    b_shr = b_shl
 
     def b_min(self, n, a, st):
         if len(a) != 2:
             raise Unmodelled("min and max take two")
-        return self.choose(self.less(a[0], a[1], False), a[0], a[1], st, st)
+        op = operator.le if n.fn.id == "min" else operator.ge
+        return self.choose(self.compare(op, *a), a[0], a[1], st, st)
 
-    def b_max(self, n, a, st):
-        if len(a) != 2:
-            raise Unmodelled("min and max take two")
-        return self.choose(self.less(a[1], a[0], False), a[0], a[1], st, st)
+    b_max = b_min
 
     def b_abs(self, n, a, st):
         v = self.coerce(a[0], concrete(a[0].ty), st, n.line)
-        w, signed = self.num(v.ty)
-        if not signed:
+        if not self.num(v.ty)[1]:
             return v
-        self.owe(st, v.term != (1 << (w - 1)), "overflow", n.line,
-                 "`abs` stays inside its width")
-        return Val(self.z3.If(v.term >= 0, v.term, -v.term), v.ty)
+        neg = self.compare(operator.lt, v, self.literal(0))
+        minus = self.arith("-", self.literal(0), v, st.know(neg), n.line)
+        return Val(self.z3.If(neg, minus.term, v.term), v.ty)
 
     def b_popcount(self, n, a, st):
-        v = self.coerce(a[0], concrete(a[0].ty), st, n.line).term
-        # Its definition: the sum of the bits. An uninterpreted function
-        # with a bound on it could not prove anything the corpus says.
-        z3, sums = self.z3, []
-        for i in range(v.size()):
-            sums.append(z3.ZeroExt(31, z3.Extract(i, i, v)))
-        while len(sums) > 1:
-            sums = [z3.Sum(*sums[i:i + 2]) for i in range(0, len(sums), 2)]
-        return Val(sums[0], T.U32)
+        v = self.coerce(a[0], concrete(a[0].ty), st, n.line)
+        return Val(self.e.num.store(self.e.num.popcount(v.term), 32, False),
+                   T.U32)
 
     # ── quantifiers
     def x_Quant(self, n, st, want):
@@ -1189,7 +1150,8 @@ class Engine:
 
             def inside(v):
                 x = Val(v, ty)
-                return z3.And(self.less(lo, x, False), self.less(x, hi))
+                return z3.And(self.compare(operator.le, lo, x),
+                              self.compare(operator.lt, x, hi))
         else:
             xs, st = self.run(n.src, st)
             rep = T.underlying(T.strip(xs.ty), self.types)
@@ -1197,7 +1159,10 @@ class Engine:
             ty = rep.args[0]
 
             def inside(v):
-                return mem(v, xs.term)
+                k = self.num(ty)
+                small = self.e.num.in_type(v, *k) if k else None
+                m = mem(v, xs.term)
+                return m if small is None else z3.And(m, small)
 
         # Named by position, not by a counter, so the same quantifier is
         # the same term wherever it is written.
@@ -1238,7 +1203,12 @@ class Engine:
             self.choices[key] = (some, w)
             self.define(z3.Implies(some, z3.And(
                 inside(w), z3.substitute(p, (v, w)))))
-        return Val(self.choices[key][1], ty), st
+        v = Val(self.choices[key][1], ty)
+        return v, st if self.bound else self.ranged(v, st)
+
+
+COMPARE = {"==": operator.eq, "!=": operator.ne, "<": operator.lt,
+           "<=": operator.le, ">": operator.gt, ">=": operator.ge}
 
 
 # ── small things ────────────────────────────────────────────────────────
@@ -1246,11 +1216,6 @@ class Engine:
 def concrete(ty):
     """A literal's type, once it has to be one."""
     return T.U32 if ty is T.INT_LIT else ty
-
-
-def limits(w, signed):
-    return (-(1 << (w - 1)), (1 << (w - 1)) - 1) if signed \
-        else (0, (1 << w) - 1)
 
 
 def conj(z3, fs):
@@ -1313,8 +1278,11 @@ def discharge(z3, facts, goal):
     """One query, bounded by step count and pinned, hashed so the proof is
        an artefact someone else can re-check."""
     s = solver(z3, RLIMIT, tuple(facts) + (z3.Not(goal),))
-    query = "\n".join(sorted(str(h) for h in s.assertions()))
-    digest = hashlib.sha256(query.encode()).hexdigest()[:16]
+    # The whole query, in the solver's own words. Printing it for a reader
+    # shortens a long formula to `...`, and two different queries then
+    # hashed the same: the snapshot gave a false one the other's proof.
+    query = s.to_smt2()
+    digest = hashlib.sha256(query.encode()).hexdigest()
     if SNAPSHOT is not None:
         hit = SNAPSHOT.get(digest)
         if hit is not None:
@@ -1345,18 +1313,36 @@ def satisfiable(z3, facts, rlimit=RLIMIT):
 
 # ── declarations ────────────────────────────────────────────────────────
 
-def verify(checker, only=None):
+def verify(checker, only=None, numbers=(Integers, Bits)):
     """Every obligation in the program, with a verdict for each."""
-    g = Engine(checker)
+    render = Renderings(checker, numbers)
     out = []
     for name, d in sorted(checker.types.items()):
         if not only and (d.where or d.linear):
-            out += guarded(g, f"type {name}", d.line, None,
-                           lambda: verify_type(g, d))
+            out += render(lambda g: guarded(
+                g, f"type {name}", d.line, None, lambda: verify_type(g, d)))
     for name, fn in sorted(checker.fns.items()):
         if not only or name in only:
-            out += guarded(g, name, fn.line, fn, lambda: verify_fn(g, fn))
+            out += render(lambda g: guarded(
+                g, name, fn.line, fn, lambda: verify_fn(g, fn)))
     return out
+
+
+class Renderings:
+    """Do something with the first rendering of numbers that can."""
+
+    def __init__(self, checker, numbers=(Integers, Bits)):
+        self.checker, self.numbers, self.made = checker, numbers, {}
+
+    def __call__(self, go):
+        for k in self.numbers:
+            if k not in self.made:
+                self.made[k] = Engine(self.checker, k)
+            try:
+                return go(self.made[k])
+            except NeedsBits:
+                if k is self.numbers[-1]:
+                    raise
 
 
 def guarded(g, owner, line, fn, go):
@@ -1399,7 +1385,7 @@ def verify_type(g, d):
        the runtime calls it on the way out, so nobody else can owe its
        precondition."""
     v = Val(g.fresh("this", g.e.sort(T.Named(d.name))), T.Named(d.name))
-    st = State({})
+    st = g.ranged(v, State({}))
     env = g.where_env(d, v.term)
     for w in d.where:
         try:
@@ -1466,7 +1452,11 @@ def verify_fn(g, fn):
     if ret is not None:
         exit_env["result"] = Val(g.fresh("result", g.e.sort(ret)),
                                  concrete(ret))
-    after = st
+    # Whatever they are, they are values of their types.
+    some = State({})
+    for x in [*env.values(), *exit_env.values()]:
+        some = g.ranged(x, some)
+    after = st.know(*some.path)
     for e in fn.ensures:
         try:
             if fn.body is None:         # nobody else will prove it defined
@@ -1474,11 +1464,11 @@ def verify_fn(g, fn):
                 after = after.know(p)
             else:
                 with g.quietly():
-                    p, _ = g.clause(e, exit_env, State({}), env)
+                    p, _ = g.clause(e, exit_env, some, env)
         except Unmodelled as u:
             g.cannot("postcondition non-trivial", line, str(u))
             continue
-        r = discharge(z3, tuple(g.defs), p)
+        r = discharge(z3, tuple(g.defs) + some.path, p)
         extra.append(Obligation(
             "postcondition non-trivial", owner, line,
             "an `ensures` that is a tautology claims nothing",
@@ -1533,7 +1523,10 @@ def implies(checker, fn, hyps, goals):
        function's parameters? What the variance law asks."""
     if not goals:
         return "PROVED", ""
-    g = Engine(checker)
+    return Renderings(checker)(lambda g: _implies(g, fn, hyps, goals))
+
+
+def _implies(g, fn, hyps, goals):
     g.begin(fn.name, fn.line, fn)
     try:
         ps, ret = g.tc.fn_sig[fn.name]

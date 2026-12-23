@@ -13,15 +13,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hewrun import Checker                                          # noqa: E402
 import hewmod                                                       # noqa: E402
-
-
-def prepare(path):
-    decls = hewmod.load(path)
-    c = Checker(decls, path)
-    errs = c.check()
-    return decls, c, errs
 
 
 def main(argv):
@@ -32,10 +24,11 @@ def main(argv):
     lock = argv[3] if len(argv) > 3 else os.path.join(
         os.path.dirname(os.path.abspath(path)), hewmod.LOCK)
     try:
-        decls, c, errs = prepare(path)
+        decls, c = hewmod.program(path)
     except hewmod.ModuleError as e:
         print(f"module error: {e}")
         return 1
+    errs = c.errors
     if errs:
         print(f"{path}: {len(errs)} static errors; "
               f"a program that does not check promises nothing")

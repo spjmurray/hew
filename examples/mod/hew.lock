@@ -5,9 +5,9 @@
       "signature": "type Quota = { used: u32, cap: u32 }\n  where used <= cap"
     },
     "admit": {
-      "digest": "198554e66b223a6afeee90f2",
+      "digest": "9c514215198c36eae05475ca",
       "scc": [],
-      "signature": "fn admit(q: Quota, want: u32) -> u32\n  requires fits(q, want)\n  fails { Over when want > q.cap }\n  body yes"
+      "signature": "fn admit(q: Quota, want: u32) -> u32\n  requires fits(q, want)\n  body yes"
     },
     "fits": {
       "digest": "3e3e2542fbb537538f038d2e",
@@ -15,9 +15,9 @@
       "signature": "fact fits(q: Quota, want: u32) -> bool\n  body yes"
     },
     "reserve": {
-      "digest": "fd0cee77aa612d3c9e6885ad",
+      "digest": "62b51e651800364a3d1963e6",
       "scc": [],
-      "signature": "fn reserve(q: Quota, want: u32) -> u32\n  requires fits(q, want)\n  ensures result <= q.cap\n  fails { Over when want > q.cap }\n  body yes"
+      "signature": "fn reserve(q: Quota, want: u32) -> u32\n  requires fits(q, want)\n  ensures result <= q.cap\n  body yes"
     },
     "room": {
       "digest": "583178352572b909b869bcdd",

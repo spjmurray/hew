@@ -126,7 +126,7 @@ def read_module(path):
 
 def collect(path, root=None, mods=None, order=None):
     """Read a module and everything it uses, keeping them separate."""
-    root = root or os.path.dirname(os.path.abspath(path))
+    root = os.path.dirname(path) if root is None else root
     mods = mods if mods is not None else {}
     order = order if order is not None else []
     key = os.path.splitext(os.path.basename(path))[0]
@@ -203,6 +203,17 @@ def load(path):
             if not isinstance(d, UseDecl):
                 out.append(rename(d, view))
     return out
+
+
+def program(path):
+    """A file and everything it uses, checked. The one way in: every tool
+       that takes a FILE takes it through here, so none can see less of a
+       program than another. Raises ModuleError."""
+    from hewrun import Checker
+    decls = load(path)
+    c = Checker(decls, path)
+    c.check()
+    return decls, c
 
 
 RENAMEABLE = ("Name", "Call", "RecordLit", "TypeRef", "TypeDecl", "FnDecl",

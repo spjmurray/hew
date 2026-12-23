@@ -106,6 +106,10 @@ quote the command that produces them.
 A rejected idea goes in DESIGN §14 with why, and what replaced it. Do not
 reopen one without new evidence.
 
+**23. Nobody uses a slow compiler.**
+Proof cost is a tested property: the suite fails if the corpus takes more
+solver steps than its budget.
+
 ## Commands
 
 ```sh
@@ -126,8 +130,9 @@ python3 interpreter/hewlock.py commit|check FILE
 | `interpreter/hewast.py` | lexer, parser, syntax tree |
 | `interpreter/hewrun.py` | static checks, and the evaluator |
 | `interpreter/hewtype.py`, `hewborrow.py` | types; ownership |
-| `interpreter/hewvc.py`, `hewprove.py`, `hewcache.py` | the prover, its driver, its snapshot |
-| `interpreter/hewmod.py`, `hewlock.py` | modules and the variance law |
+| `interpreter/hewvc.py`, `hewnum.py` | the prover; how it writes numbers for the solver |
+| `interpreter/hewprove.py`, `hewcache.py` | its driver, its snapshot |
+| `interpreter/hewmod.py`, `hewlock.py` | the one loader, modules; the variance law |
 | `examples/` | the corpus. `fact.hew` and `recurse.hew` must be refused |
 | `tests/unsound/` | false programs. None may prove |
 | `sketches/`, `rigs/` | pre-implementation. Evidence of consistency, not correctness |

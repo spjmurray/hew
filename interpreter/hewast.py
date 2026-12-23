@@ -42,6 +42,23 @@ class Tok:
         return f"{self.kind}:{self.text!r}@{self.line}"
 
 
+class Line(int):
+    """A line number that knows its file. A program is several files, so a
+       position without one names the wrong place as soon as it is merged."""
+    file = None
+
+    @classmethod
+    def of(cls, n, file):
+        out = cls(n)
+        out.file = file
+        return out
+
+
+def at(file, line):
+    """`file:line`, preferring the file the line itself came from."""
+    return f"{getattr(line, 'file', None) or file}:{int(line or 0)}"
+
+
 class LexError(Exception):
     pass
 
@@ -877,4 +894,7 @@ class Parser:
 
 
 def parse(src: str, filename="<hew>"):
-    return Parser(lex(src), filename).parse()
+    toks = lex(src)
+    for t in toks:
+        t.line = Line.of(t.line, filename)
+    return Parser(toks, filename).parse()

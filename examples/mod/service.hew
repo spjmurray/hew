@@ -7,7 +7,6 @@ use quota { Quota, fits, reserve }
 
 fn admit(q: Quota, want: u32) -> u32
     requires fits(q, want)
-    fails    { Over when want > q.cap }
 {
     reserve(q, want)
 }

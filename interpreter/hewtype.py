@@ -289,15 +289,20 @@ def unify_num(a, b):
 
 T, U, V = Var("t"), Var("u"), Var("v")
 
+# Some integer type, the same wherever it appears. An integer literal's
+# type used to stand in for this, so `abs(n)` on an i32 came back with no
+# type at all and was then taken for a u32.
+N = Var("int")
+
 BUILTIN_SIGS = {
     "len":      ([Var("c")], U32),
     "empty":    ([Var("c")], BOOL),
-    "abs":      ([INT_LIT], INT_LIT),
-    "popcount": ([INT_LIT], U32),
-    "min":      ([INT_LIT, INT_LIT], INT_LIT),
-    "max":      ([INT_LIT, INT_LIT], INT_LIT),
-    "shl":      ([U32, INT_LIT], U32),
-    "shr":      ([U32, INT_LIT], U32),
+    "abs":      ([N], N),
+    "popcount": ([N], U32),
+    "min":      ([N, N], N),
+    "max":      ([N, N], N),
+    "shl":      ([U32, N], U32),
+    "shr":      ([U32, N], U32),
     "append":   ([App("list", (T,)), T], App("list", (T,))),
     # `old(e)` is e's value on entry, so it has e's type.
     "old":      ([T], T),
@@ -314,6 +319,14 @@ def instantiate(sig, args, types):
     binding = {}
 
     def bind(p, a):
+        if p is N:
+            a = underlying(strip(a), types) if a is not None else None
+            if a is None or not is_int(a):
+                return a is None
+            was = binding.get(p.name, a)
+            binding[p.name] = unify_num(was, a)
+            return assignable(was, binding[p.name], types) \
+                and assignable(a, binding[p.name], types)
         if isinstance(p, Var):
             if p.name in binding:
                 return assignable(a, binding[p.name], types) or \

@@ -20,13 +20,23 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hewast import parse, ParseError, LexError                     # noqa: E402
-from hewrun import Checker                                          # noqa: E402
+import hewmod                                                       # noqa: E402
 import hewcache
 import hewvc                                                        # noqa: E402
 
 MARK = {"PROVED": "proved", "REFUTED": "REFUTED", "UNKNOWN": "unknown",
         "UNMODELLED": "unmodelled"}
+
+
+def snapshot_for(path):
+    """The nearest `proofs.lock` above the file, or a new one beside it."""
+    here = first = os.path.dirname(os.path.abspath(path))
+    while not os.path.exists(os.path.join(here, "proofs.lock")):
+        up = os.path.dirname(here)
+        if up == here:
+            return os.path.join(first, "proofs.lock")
+        here = up
+    return os.path.join(here, "proofs.lock")
 
 
 def prove(path, checker, only=None, cache=True):
@@ -35,9 +45,7 @@ def prove(path, checker, only=None, cache=True):
        proof and not a near one."""
     snap = None
     if cache:
-        snap = hewcache.Snapshot(os.path.join(os.path.dirname(
-            os.path.dirname(os.path.abspath(path))), "proofs.lock"),
-            rlimit=hewvc.RLIMIT)
+        snap = hewcache.Snapshot(snapshot_for(path), rlimit=hewvc.RLIMIT)
     hewvc.SNAPSHOT = snap
     try:
         obs = hewvc.verify(checker, only)
@@ -58,12 +66,11 @@ def main(argv):
     only = set(args[1:]) or None
 
     try:
-        decls = parse(open(path, encoding="utf-8").read(), path)
-    except (ParseError, LexError) as e:
-        print(f"parse error: {e}")
+        _, c = hewmod.program(path)
+    except hewmod.ModuleError as e:
+        print(f"error: {e}")
         return 1
-    c = Checker(decls, path)
-    errs = c.check()
+    errs = c.errors
     if errs:
         print(f"{path}: {len(errs)} static errors; refusing to prove a "
               f"program that does not check")
@@ -81,7 +88,7 @@ def main(argv):
         if o.result.detail:
             bits.append(f"— {o.result.detail}")
         if o.result.digest:
-            bits.append(f"[{o.result.digest} r{o.result.cost}]")
+            bits.append(f"[{o.result.digest[:16]} r{o.result.cost}]")
         print(" ".join(bits))
     print("\n  " + "  ".join(f"{MARK[k]}: {v}" for k, v in sorted(tally.items())))
     if tally.get("UNMODELLED"):

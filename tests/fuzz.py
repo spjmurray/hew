@@ -26,6 +26,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "interpreter"))
 import hewrun                                                      # noqa: E402
 import hewvc                                                       # noqa: E402
+from hewnum import Bits, Integers                                  # noqa: E402
 from hewast import parse                                           # noqa: E402
 from hewrun import (Checker, Interp, Record, HewError, Raised,     # noqa: E402
                     snapshot)
@@ -33,7 +34,9 @@ from hewrun import (Checker, Interp, Record, HewError, Raised,     # noqa: E402
 LIB = """
 type Low = u32 where this <= 60
 type In  = { v: Low }
-type Out = { a: In, b: In, c: u32, xs: list<In> } where c <= 60
+type Out = { a: In, b: In, c: u32, xs: list<In>,
+            t: u32, q: In, n: i32 }
+    where c <= 60
 type S   = | Nil | One(u32) | Two(In)
 
 fact twice(n: Low) -> u32 { n * 2 }
@@ -57,9 +60,34 @@ fn down(n: u32) -> u32 ensures result == 0 decreases n uses { clock.deadline }
 """
 
 
+CLAIMS = 3                      # falsehoods offered about each program
+
+
 class Gen:
     def __init__(self, r):
         self.r = r
+        self.masks = r.random() < 0.25
+
+    def low(self, n):
+        """The low part of a number: as a remainder, or as a mask, which
+           is what decides how the prover renders the whole function."""
+        return f"& {n - 1}" if self.masks else f"% {n}"
+
+    def signed(self):
+        r = self.r
+        k, a = r.randint(1, 7), r.randint(-9, 9)
+        return r.choice([
+            f"n = n / {r.choice([k, -k])}", f"n = (n - {k}) / 2",
+            f"n = n % {r.choice([k, -k])}",
+            f"n = n - {k}", f"n = {a} - n", f"n = n * {r.randint(-2, 2)}",
+            f"n = max(n, {a})", f"n = abs(n) - {k}"])
+
+    def signed_cond(self):
+        r = self.r
+        k, a = r.randint(2, 5), r.randint(-6, 6)
+        op = r.choice(["==", "<", ">", "<=", "!="])
+        return r.choice([f"n {op} {a}", f"n / {k} {op} {a}",
+                         f"n % {k} {op} {a}", f"-n {op} {a}"])
 
     def num(self, d=2):
         r = self.r
@@ -68,13 +96,15 @@ class Gen:
                              "o.xs[0].v", str(r.randint(0, 12))])
         e = self.num
         return r.choice([
-            lambda: f"(({e(d-1)} + {e(d-1)}) & 31)",
-            lambda: f"({e(d-1)} & {r.choice([1, 3, 7])})",
+            lambda: f"(({e(d-1)} + {e(d-1)}) {self.low(32)})",
+            lambda: f"({e(d-1)} {self.low(r.choice([2, 4, 8]))})",
             lambda: f"min({e(d-1)}, {e(d-1)})",
             lambda: f"max({e(d-1)}, {e(d-1)})",
             lambda: f"({e(d-1)} / {r.randint(1, 4)})",
             lambda: f"(if {self.cond(d-1)} {{ {e(d-1)} }} else {{ {e(d-1)} }})",
             lambda: self.guarded(e(0)),
+            lambda: f"(if {self.signed_cond()} {{ {e(0)} }} else "
+                    f"{{ {r.randint(21, 31)} }})",
             lambda: self.guarded(r.choice(["x", "y"])),
             lambda: f"down({r.randint(0, 3)})",
             lambda: e(0), lambda: e(0),
@@ -104,7 +134,8 @@ class Gen:
             return f"{e(0)} {r.choice(['==', '<', '>', '<=', '!='])} {e(0)}"
         return r.choice([
             lambda: self.cond(0),
-            lambda: f"put({self.place()}, Low({e(0)} & 31))",
+            lambda: self.signed_cond(),
+            lambda: f"put({self.place()}, Low({e(0)} {self.low(32)}))",
             lambda: f"flip({self.place()})",
             lambda: f"({self.cond(d-1)} && {self.cond(d-1)})",
             lambda: f"({self.cond(0)} || flip({self.place()}))",
@@ -120,9 +151,11 @@ class Gen:
         r, e = self.r, self.num
         opts = [
             lambda: f"t = {e(2)}",
-            lambda: f"{self.place()}.v = Low({e(1)} & 31)",
-            lambda: f"o.c = {e(1)} & 31",
-            lambda: f"o.xs[{r.randint(0, 1)}].v = Low({e(1)} & 15)",
+            lambda: f"{self.place()}.v = Low({e(1)} {self.low(32)})",
+            lambda: self.signed(),
+            lambda: self.signed(),
+            lambda: f"o.c = {e(1)} {self.low(32)}",
+            lambda: f"o.xs[{r.randint(0, 1)}].v = Low({e(1)} {self.low(16)})",
             lambda: f"let z = {self.cond(1)}",
             lambda: f"let q = {self.place()}",
             lambda: f"let t = 0 + {e(1)}",
@@ -130,7 +163,7 @@ class Gen:
             lambda: f"let w = risky({self.place()}, "
                     f"{r.choice([e(1), f'max({e(0)}, 10)'])}) else "
                     f"{{ Big => {{ t = {e(1)}; {e(1)} }} }}",
-            lambda: f"t = twice(Low({e(1)} & 15))",
+            lambda: f"t = twice(Low({e(1)} {self.low(16)}))",
         ]
         if d:
             opts += [
@@ -153,25 +186,30 @@ class Gen:
     def make(self):
         self.body = "; ".join(self.stmt()
                               for _ in range(self.r.randint(1, 4)))
-        self.tail = self.r.choice(["t", "q.v", self.num(1)])
+        self.tail = self.num(1)
 
     def program(self, args, claim):
-        o, x, y = args
+        o, x, y, n = args
         at = observe(o)
-        given = ", ".join([f"x == {x}", f"y == {y}", "len(o.xs) == 2"]
+        given = ", ".join([f"x == {x}", f"y == {y}", f"n == {n}",
+                           "len(o.xs) == 2"]
                           + [f"{k} == {v}" for k, v in at.items()])
         return LIB + (
-            "fn main(o: &mut Out, x: u32, y: u32) -> u32\n"
+            "fn main(o: &mut Out, x: u32, y: u32, n: i32) -> u32\n"
             f"    requires {given}\n    ensures {claim}\n"
             "    uses { clock.deadline }\n"
             f"{{ let t = 0 + x; let q = In {{ v: Low(3) }}; {self.body};\n"
+            "  o.t = t; o.q = q; o.n = n;"
             f"  {self.tail} }}\n")
 
 
 def observe(o):
+    """Everything the program ends with, its locals included. What cannot
+       be seen cannot be caught."""
     f = o.fields
     return {"o.a.v": f["a"].fields["v"], "o.b.v": f["b"].fields["v"],
-            "o.c": f["c"], "o.xs[0].v": f["xs"][0].fields["v"],
+            "o.c": f["c"], "o.n": f["n"], "o.t": f["t"],
+            "o.q.v": f["q"].fields["v"], "o.xs[0].v": f["xs"][0].fields["v"],
             "o.xs[1].v": f["xs"][1].fields["v"]}
 
 
@@ -179,8 +217,10 @@ def inputs(r):
     def i():
         return Record("In", {"v": r.randint(0, 20)})
     return [Record("Out", {"a": i(), "b": i(), "c": r.randint(0, 20),
+                           "n": r.randint(-20, 20), "t": 0, "q": i(),
                            "xs": [i(), i()]}),
-            r.choice([0, 1, 2, 9, 10, 20]), r.choice([0, 1, 5, 20])]
+            r.choice([0, 1, 2, 9, 10, 20]), r.choice([0, 1, 5, 20]),
+            r.randint(-20, 20)]
 
 
 def attempt(decls, args):
@@ -193,8 +233,10 @@ def attempt(decls, args):
         return "trap", str(e), args[0]
 
 
-def fuzz(n, seed, verbose=False):
-    """(holes, falsehoods offered)"""
+def fuzz(n, seed, verbose=False, numbers=(Integers, Bits),
+         first=False):
+    """(holes, falsehoods offered). `numbers` is how the prover may render
+       them; each way has to be sound alone."""
     holes, tried = [], 0
     hewvc.RLIMIT, keep = 300_000, hewvc.RLIMIT
     try:
@@ -220,20 +262,24 @@ def fuzz(n, seed, verbose=False):
             # What moved is where a mistake would show.
             before = observe(was)
             moved = [x for x in seen if seen[x] != before.get(x)]
-            what = r.choice(moved)
-            src = g.program(given, f"{what} != {seen[what]}")
-            c = Checker(parse(src, "<fuzz>"), "<fuzz>")
-            c.check()
-            tried += 1
-            obs = hewvc.verify(c, {"main"})
-            # The program did return, so a contradiction at its exit is a
-            # hole too, not a reason to excuse one.
-            bad = [q for q in obs if q.result.kind != "PROVED"
-                   and q.kind != "the exit is reachable"]
-            if not bad:
-                holes.append((k, f"{what} was {seen[what]}", src[len(LIB):]))
-            elif verbose:
-                print(bad[0].result.kind, bad[0].kind)
+            for what in r.sample(moved, min(CLAIMS, len(moved))):
+                src = g.program(given, f"{what} != {seen[what]}")
+                c = Checker(parse(src, "<fuzz>"), "<fuzz>")
+                c.check()
+                tried += 1
+                obs = hewvc.verify(c, {"main"}, numbers)
+                # It started and it returned, so calling either impossible
+                # is a hole too, not a reason to excuse one.
+                bad = [q for q in obs if q.result.kind != "PROVED"
+                       and q.kind not in ("precondition consistent",
+                                          "the exit is reachable")]
+                if not bad:
+                    holes.append((k, f"{what} was {seen[what]}",
+                                  src[len(LIB):]))
+                    if first:
+                        return holes, tried
+                elif verbose:
+                    print(bad[0].result.kind, bad[0].kind)
     finally:
         hewvc.RLIMIT = keep
     return holes, tried
@@ -286,6 +332,14 @@ def breakages():
         env.update(names)
         yield env.__setitem__
 
+    def downwards(orig):
+        return lambda self, op, x, y: \
+            x / y if op == "/" else orig(self, op, x, y)
+
+    def sign_lost(orig):
+        return lambda self, term, w, signed: \
+            self.z3.ZeroExt(1, term)
+
     return [
         ("5: facts leak out of their branch", E, "merge", leaky),
         ("1: a lent field is not handed back", E, "write", no_writeback),
@@ -296,6 +350,8 @@ def breakages():
          lambda _: lambda v, types: v),
         ("6: the interpreter leaks lets", hewrun, "scope",
          lambda _: leaking),
+        ("6: integers divide downwards", Integers, "exact", downwards),
+        ("6: bits lose the sign", Bits, "load", sign_lost),
     ]
 
 
@@ -308,11 +364,13 @@ def teeth(n, seed, only=None):
         orig = getattr(where, name)
         setattr(where, name, wrap(orig))
         try:
-            holes, tried = fuzz(n, seed)
+            holes, tried = fuzz(
+                n, seed, numbers=(Bits,) if where is Bits
+                else (Integers, Bits), first=True)
         finally:
             setattr(where, name, orig)
         print(f"  {'caught' if holes else 'MISSED'}  law {label}: "
-              f"{len(holes)} of {tried}")
+              f"after {tried} claims", flush=True)
         if not holes:
             missed.append(label)
     return missed
@@ -324,7 +382,8 @@ if __name__ == "__main__":
     seed = a[1] if len(a) > 1 else "hew"
     if "--break" in sys.argv:
         sys.exit(1 if teeth(n, seed, a[2] if len(a) > 2 else None) else 0)
-    holes, tried = fuzz(n, seed, "-v" in sys.argv)
+    only = (Bits,) if "--bits" in sys.argv else (Integers, Bits)
+    holes, tried = fuzz(n, seed, "-v" in sys.argv, only)
     for k, why, src in holes[:5]:
         print(f"── program {k}: {why}, and the prover disagrees\n{src}\n")
     print(f"{tried} falsehoods offered, {len(holes)} proved")

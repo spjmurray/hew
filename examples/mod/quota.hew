@@ -18,7 +18,6 @@ fact fits(q: Quota, want: u32) -> bool
 fn reserve(q: Quota, want: u32) -> u32
     requires fits(q, want)
     ensures  result <= q.cap
-    fails    { Over when want > q.cap }
 {
     q.used + want
 }

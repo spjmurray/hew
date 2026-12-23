@@ -159,7 +159,7 @@ class Checker:
         self._graph = None
 
     def err(self, line, msg):
-        m = f"{self.file}:{line}: {msg}"
+        m = f"{at(self.file, line)}: {msg}"
         if m not in self.errors:
             self.errors.append(m)
 
@@ -1034,7 +1034,7 @@ class Interp:
             self.checks["refinement"] += 1
             if not truthy(self.spec(lambda: self.eval(pred, env))):
                 raise HewError(
-                    f"{self.file}:{line}: refinement violated constructing "
+                    f"{at(self.file, line)}: refinement violated constructing "
                     f"{tyname}: {show(pred)}  [value {value!r}]")
         return value
 
@@ -1111,12 +1111,12 @@ class Interp:
         interruption."""
         fn = self.fns.get(name)
         if fn is None:
-            raise HewError(f"{self.file}:{line}: no such function {name!r}")
+            raise HewError(f"{at(self.file, line)}: no such function {name!r}")
         if len(args) != len(fn.params):
-            raise HewError(f"{self.file}:{line}: {name} expects "
+            raise HewError(f"{at(self.file, line)}: {name} expects "
                            f"{len(fn.params)} args, got {len(args)}")
         if self.depth >= self.max_depth:
-            raise Interrupted(f"{self.file}:{fn.line}: call depth "
+            raise Interrupted(f"{at(self.file, fn.line)}: call depth "
                               f"{self.max_depth} reached at {name}", "depth")
         self.depth += 1
         try:
@@ -1135,7 +1135,7 @@ class Interp:
             for e in fn.ensures:
                 self.checks["ensures"] += 1
                 if not truthy(self.spec(lambda: self.eval(e, env))):
-                    raise HewError(f"{self.file}:{fn.line}: fact {name} does "
+                    raise HewError(f"{at(self.file, fn.line)}: fact {name} does "
                                    f"not satisfy its own `ensures`: {show(e)}")
             return result
 
@@ -1168,7 +1168,7 @@ class Interp:
         for p, a in zip(fn.params, args):
             borrowed = p.ty.name.startswith("&")
             if isinstance(a, Record) and a.moved:
-                raise HewError(f"{self.file}:{line}: use of moved value "
+                raise HewError(f"{at(self.file, line)}: use of moved value "
                                f"({a.ty}) passed to {name}")
             if isinstance(a, Record) and not borrowed and self.in_spec == 0:
                 # Every linear value REACHABLE from the argument, not just
@@ -1182,7 +1182,7 @@ class Interp:
         if fn.body is None:
             h = self.host.get(name)
             if h is None:
-                raise HewError(f"{self.file}:{fn.line}: {name} is declared "
+                raise HewError(f"{at(self.file, fn.line)}: {name} is declared "
                                f"without a body and no host implementation "
                                f"is installed")
             return h(*args)
@@ -1196,13 +1196,13 @@ class Interp:
             if fn.decreases is not None:
                 self.safepoints += 1
                 if self.deadline is not None and self.now() > self.deadline:
-                    raise Interrupted(f"{self.file}:{fn.line}: the deadline "
+                    raise Interrupted(f"{at(self.file, fn.line)}: the deadline "
                                       f"passed at the recursive call to {name}")
                 group = self.group_of.get(name, frozenset([name]))
                 cur = self.spec(lambda: self.eval(fn.decreases, env))
                 self.checks["decreases"] = self.checks.get("decreases", 0) + 1
                 if cur < 0:
-                    raise HewError(f"{self.file}:{fn.line}: `decreases` on {name} "
+                    raise HewError(f"{at(self.file, fn.line)}: `decreases` on {name} "
                                    f"is negative: {show(fn.decreases)} = {cur}")
                 for i in range(len(self.measures) - 1, -1, -1):
                     g, prev, who = self.measures[i]
@@ -1210,7 +1210,7 @@ class Interp:
                         continue
                     if cur >= prev:
                         raise HewError(
-                            f"{self.file}:{fn.line}: `decreases` did not fall on "
+                            f"{at(self.file, fn.line)}: `decreases` did not fall on "
                             f"the recursive call {who} -> {name}: "
                             f"{show(fn.decreases)} went {prev} -> {cur}")
                     break
@@ -1225,7 +1225,7 @@ class Interp:
             for r in fn.requires:
                 self.checks["requires"] += 1
                 if not truthy(self.spec(lambda: self.eval(r, env))):
-                    raise HewError(f"{self.file}:{fn.line}: precondition "
+                    raise HewError(f"{at(self.file, fn.line)}: precondition "
                                    f"failed in {name}: {show(r)}")
             result = self.eval(fn.body, env)
         except Interrupted:
@@ -1240,7 +1240,7 @@ class Interp:
             self.discharge_live(owned, r.variant, fn)
             fv = next((f for f in fn.fails if f.name == r.variant), None)
             if fv is None:
-                raise HewError(f"{self.file}:{fn.line}: {name} raised "
+                raise HewError(f"{at(self.file, fn.line)}: {name} raised "
                                f"{r.variant}, not in its `fails` row")
             if fv.when is not None:
                 self.checks["when"] += 1
@@ -1248,7 +1248,7 @@ class Interp:
                 e2.update(r.payload)
                 if not truthy(self.spec(lambda: self.eval(fv.when, e2))):
                     raise HewError(
-                        f"{self.file}:{fv.line}: {name} raised {r.variant} but "
+                        f"{at(self.file, fv.line)}: {name} raised {r.variant} but "
                         f"its `when` does not hold: {show(fv.when)}")
             raise
         finally:
@@ -1270,7 +1270,7 @@ class Interp:
                 v.moved = True
                 continue
             raise HewError(
-                f"{self.file}:{fn.line}: {name} does not consume the linear "
+                f"{at(self.file, fn.line)}: {name} does not consume the linear "
                 f"{v.ty} it was given as {pname!r}; a linear value must be "
                 f"passed on or discharged")
         pass  # `result.moved = False` deleted: it laundered a consumed
@@ -1283,7 +1283,7 @@ class Interp:
         for e in fn.ensures:
             self.checks["ensures"] += 1
             if not truthy(self.spec(lambda: self.eval_post(e, post, entry))):
-                raise HewError(f"{self.file}:{fn.line}: postcondition failed in "
+                raise HewError(f"{at(self.file, fn.line)}: postcondition failed in "
                                f"{name}: {show(e)}")
         return result
 
@@ -1325,7 +1325,7 @@ class Interp:
         self.edepth += 1
         try:
             if self.edepth >= self.max_edepth:
-                raise Interrupted(f"{self.file}:{getattr(n, 'line', 0)}: "
+                raise Interrupted(f"{at(self.file, getattr(n, 'line', 0))}: "
                                   f"evaluation depth {self.max_edepth} "
                                   f"reached", "depth")
             return self._eval(n, env)
@@ -1340,7 +1340,7 @@ class Interp:
                 return env[n.id]
             if n.id in self.variant_owner:
                 return Variant(n.id, {})
-            raise HewError(f"{self.file}:{n.line}: unbound name {n.id!r}")
+            raise HewError(f"{at(self.file, n.line)}: unbound name {n.id!r}")
         if isinstance(n, Block):
             v = None
             with scope(env, {}) as bind:
@@ -1364,7 +1364,7 @@ class Interp:
                 return o.payload[n.name]
             if isinstance(o, dict):
                 return o[n.name]
-            raise HewError(f"{self.file}:{n.line}: no field {n.name!r} on {o!r}")
+            raise HewError(f"{at(self.file, n.line)}: no field {n.name!r} on {o!r}")
         if isinstance(n, Index):
             o = self.eval(n.obj, env)
             k = self.eval(n.key, env)
@@ -1412,7 +1412,7 @@ class Interp:
             for inv in n.invariants:
                 self.checks["invariant"] = self.checks.get("invariant", 0) + 1
                 if not truthy(self.spec(lambda: self.eval(inv, env))):
-                    raise HewError(f"{self.file}:{n.line}: loop invariant "
+                    raise HewError(f"{at(self.file, n.line)}: loop invariant "
                                    f"{when}: {show(inv)}")
 
         def safepoint():
@@ -1420,7 +1420,7 @@ class Interp:
             # measure, hence no un-preemptable loop. No signals required.
             self.safepoints += 1
             if self.deadline is not None and self.now() > self.deadline:
-                raise Interrupted(f"{self.file}:{n.line}: the deadline "
+                raise Interrupted(f"{at(self.file, n.line)}: the deadline "
                                   f"passed at a loop back-edge")
 
         def measure():
@@ -1440,11 +1440,11 @@ class Interp:
             cur = measure()
             if cur is not None and cur < 0:
                 raise HewError(
-                    f"{self.file}:{n.line}: `decreases` measure is "
+                    f"{at(self.file, n.line)}: `decreases` measure is "
                     f"negative: {show(n.decreases)} = {cur}")
             if prev is not None and cur >= prev:
                 raise HewError(
-                    f"{self.file}:{n.line}: `decreases` did not fall between "
+                    f"{at(self.file, n.line)}: `decreases` did not fall between "
                     f"iterations: {show(n.decreases)} went {prev} -> {cur}")
             prev = cur
             v = self.eval(n.body, env)
@@ -1511,16 +1511,16 @@ class Interp:
         t = n.target
         if isinstance(t, Name):
             if t.id not in env:
-                raise HewError(f"{self.file}:{n.line}: assign to unbound {t.id!r}")
+                raise HewError(f"{at(self.file, n.line)}: assign to unbound {t.id!r}")
             env[t.id] = val
             return val
         if isinstance(t, FieldGet):
             obj = self.eval(t.obj, env)
             if not isinstance(obj, Record):
-                raise HewError(f"{self.file}:{n.line}: cannot assign a field of "
+                raise HewError(f"{at(self.file, n.line)}: cannot assign a field of "
                                f"{obj!r}")
             if obj.moved:
-                raise HewError(f"{self.file}:{n.line}: use of moved value "
+                raise HewError(f"{at(self.file, n.line)}: use of moved value "
                                f"({obj.ty})")
             obj.fields[t.name] = val
             # Every record the write reaches through, not just the one
@@ -1533,10 +1533,10 @@ class Interp:
                 self.check_refinement(rec.ty, rec, n.line)
             return val
         if isinstance(t, Index):
-            raise HewError(f"{self.file}:{n.line}: cannot assign through "
+            raise HewError(f"{at(self.file, n.line)}: cannot assign through "
                            f"`[]`: a list is a value. Build a new one with "
                            f"`append` and assign the field")
-        raise HewError(f"{self.file}:{n.line}: bad assignment target")
+        raise HewError(f"{at(self.file, n.line)}: bad assignment target")
 
     def exec_stmt(self, s, env, bind=None):
         if isinstance(s, Let):
@@ -1582,7 +1582,7 @@ class Interp:
                             got[b] = own(v.payload[b], self.types)
                 with scope(env, got):
                     return self.eval(body, env)
-        raise HewError(f"{self.file}:{n.line}: no match arm for {name}")
+        raise HewError(f"{at(self.file, n.line)}: no match arm for {name}")
 
     def do_call(self, n, env):
         if isinstance(n.fn, Name):
@@ -1592,7 +1592,7 @@ class Interp:
             if name == "old":
                 # The entry state, which only a postcondition has.
                 if self.old_entry is None:
-                    raise HewError(f"{self.file}:{n.line}: `old` outside a "
+                    raise HewError(f"{at(self.file, n.line)}: `old` outside a "
                                    f"postcondition")
                 e2 = dict(env)
                 e2.update(self.old_entry)
@@ -1625,13 +1625,13 @@ class Interp:
                         self.checks["requires"] += 1
                         if not truthy(self.spec(lambda: self.eval(r, e2))):
                             raise HewError(
-                                f"{self.file}:{n.line}: effect obligation failed "
+                                f"{at(self.file, n.line)}: effect obligation failed "
                                 f"for {opname}: {show(r)}")
             h = self.handlers.get(opname)
             if h is None:
-                raise HewError(f"{self.file}:{n.line}: no handler for {opname}")
+                raise HewError(f"{at(self.file, n.line)}: no handler for {opname}")
             return h(*args)
-        raise HewError(f"{self.file}:{n.line}: cannot call {n.fn!r}")
+        raise HewError(f"{at(self.file, n.line)}: cannot call {n.fn!r}")
 
     def quant(self, n, env):
         if isinstance(n.src, Range):
@@ -1644,7 +1644,7 @@ class Interp:
                 # interruptible — the row already has to declare it.
                 self.safepoints += 1
                 if self.deadline is not None and self.now() > self.deadline:
-                    raise Interrupted(f"{self.file}:{n.line}: the deadline "
+                    raise Interrupted(f"{at(self.file, n.line)}: the deadline "
                                       f"passed inside a range quantifier")
                 e2 = dict(env)
                 e2[n.var] = i
@@ -1659,7 +1659,7 @@ class Interp:
 
     def _quant_coll(self, n, env):
         if n.over_type:
-            raise HewError(f"{self.file}:{n.line}: quantification over a type "
+            raise HewError(f"{at(self.file, n.line)}: quantification over a type "
                            f"is static-only; no finite domain at run time")
         src = self.eval(n.src, env)
         items = list(src) if not isinstance(src, dict) else list(src.keys())
@@ -1674,7 +1674,7 @@ class Interp:
             if self.deadline is not None and self.now() > self.deadline:
                 self.spec_rejections += 1
                 raise Interrupted(
-                    f"{self.file}:{n.line}: gave up evaluating "
+                    f"{at(self.file, n.line)}: gave up evaluating "
                     f"`{show(n)}` after the deadline ({len(items)} items)")
             e2 = dict(env)
             e2[n.var] = it
@@ -1700,7 +1700,7 @@ class Interp:
             # and a failure is a hole in the proof, not a program error.
             if hits != 1:
                 raise HewError(
-                    f"{self.file}:{n.line}: `{show(n)}` is not well defined: "
+                    f"{at(self.file, n.line)}: `{show(n)}` is not well defined: "
                     f"{hits} of {len(items)} items satisfy it, not exactly 1.\n"
                     f"        `the` is only usable where a `one` holds")
             return witness
@@ -1723,7 +1723,7 @@ class Interp:
             return v
         kind = "overflowed" if v > hi else "underflowed"
         raise HewError(
-            f"{self.file}:{n.line}: `{show(n)}` {kind} "
+            f"{at(self.file, n.line)}: `{show(n)}` {kind} "
             f"{'i' if n.signed else 'u'}{n.width}: {v} is outside "
             f"[{lo}, {hi}].\n"
             f"        The no-overflow obligation on this operation was "
@@ -1745,7 +1745,7 @@ class Interp:
             return a in b
         if op in ("/", "%"):
             if b == 0:
-                raise HewError(f"{self.file}:{n.line}: `{show(n)}` divides "
+                raise HewError(f"{at(self.file, n.line)}: `{show(n)}` divides "
                                f"by zero")
             # Towards zero, as the hardware and the prover do it. Python
             # rounds down, which differs for a negative operand.

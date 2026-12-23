@@ -1332,7 +1332,7 @@ if HAVE_Z3:
     import collections, glob                                       # noqa: E402
 
     tally = collections.Counter()
-    refuted = []
+    refuted, spent = [], 0
     for _p in sorted(glob.glob(os.path.join(ROOT, "examples", "*.hew"))):
         _d = parse(open(_p, encoding="utf-8").read(), _p)
         _c = Checker(_d, _p)
@@ -1340,6 +1340,7 @@ if HAVE_Z3:
             continue                       # the rejection suites
         for o in hewvc.verify(_c):
             tally[o.result.kind] += 1
+            spent += max(o.result.cost, 0)
             if o.result.kind == "REFUTED":
                 refuted.append((os.path.basename(_p), o.owner, o.kind))
 
@@ -1356,9 +1357,11 @@ if HAVE_Z3:
          f"{sorted(set(refuted) - EXPECTED_REFUTED)}")
     case("and the corpus states enough to be worth proving",
          sum(tally.values()) >= 70, f"{sum(tally.values())} obligations")
-    case("most obligations are proved",
-         tally["PROVED"] * 2 > sum(tally.values()),
-         f"{tally['PROVED']}/{sum(tally.values())}")
+    case("everything else is proved",
+         tally["PROVED"] + len(refuted) == sum(tally.values()), f"{tally}")
+    # Nobody uses a slow compiler. Counted in solver steps, so it says the
+    # same on any machine; the whole corpus is a few seconds.
+    case("and cheaply", spent < 8_000_000, f"{spent} steps")
 
     # Indexing in a specification is allowed and OBLIGATED. The ban it
     # replaced made the ordering property of every array-backed
@@ -1500,6 +1503,7 @@ fn sum_to(n: u32) -> u32
     # the interpreter once made true. Each must trap when run, and must not
     # prove. Adding one is the first step of fixing a soundness bug.
     print("unsound")
+    from hewnum import Bits, Integers                              # noqa: E402
     _box = lambda v: Record("Box", {"v": v})
     UNSOUND = {
         "branch_fact": lambda: [0], "field_write":
@@ -1524,9 +1528,11 @@ fn sum_to(n: u32) -> u32
         case(f"{_n}: is well formed", _c.check() == [], f"{_c.errors}")
         _r = call(Interp(_d, _n), "lies", _args())
         case(f"{_n}: traps when run", _r[0] == "error", f"{_r}")
-        _o = [(o.kind, o.result.kind) for o in hewvc.verify(_c, {"lies"})]
-        case(f"{_n}: is refuted",
-             any(k == "REFUTED" for _, k in _o), f"{_o}")
+        for _how in ((Integers, Bits), (Bits,)):
+            _o = [(o.kind, o.result.kind)
+                  for o in hewvc.verify(_c, {"lies"}, _how)]
+            case(f"{_n}: is refuted, in {_how[0].__name__.lower()}",
+                 any(k == "REFUTED" for _, k in _o), f"{_o}")
 
     # An effect's precondition is a call's precondition like any other. It
     # used to be matched as text by the static checks, which refused true
@@ -1548,6 +1554,26 @@ fn sum_to(n: u32) -> u32
 
     _id = open(ex("identity.hew"), encoding="utf-8").read()
     _good = _id[:_id.index("// The injected route")]
+
+    # Every tool sees the whole program, and says which file is at fault.
+    for _f in ("quota", "service"):
+        _out = io.StringIO()
+        with contextlib.redirect_stdout(_out):
+            _code = hew.main(["hew", "check",
+                              os.path.join(ROOT, "examples", "mod",
+                                           _f + ".hew")])
+        case(f"mod/{_f}.hew passes check", _code == 0, _out.getvalue())
+    with tempfile.TemporaryDirectory() as _t:
+        open(os.path.join(_t, "dep.hew"), "w").write(
+            "// one\n// two\nfn bad(n: u32) -> u32 { n + 1 }\n")
+        open(os.path.join(_t, "app.hew"), "w").write(
+            "use dep { bad }\nfn f(n: u32) -> u32 { bad(n) }\n")
+        _out = io.StringIO()
+        with contextlib.redirect_stdout(_out):
+            _code = hew.main(["hew", "check", os.path.join(_t, "app.hew")])
+    case("a fault in a dependency is reported in the dependency",
+         _code == 1 and "dep.hew:3: REFUTED overflow" in _out.getvalue(),
+         _out.getvalue())
     _bypass = _id[:_id.index("// Undeclared effect")]
     _r = _check(_good)
     case("the org-scoped route to authority.store passes",
@@ -1593,6 +1619,83 @@ fn sum_to(n: u32) -> u32
     _alone = _verdicts(False, {"propagate"})[0]
     case("nor does what was asked before",
          _alone == [o for o in _cold if o[0] == "propagate"])
+
+    # Numbers have one meaning and two renderings. Both must raise the same
+    # obligations, and neither may prove what the other refutes.
+    for _n in ("batch", "chan", "deadline", "loop"):
+        _c = Checker(parse(open(ex(_n + ".hew"), encoding="utf-8").read(),
+                           _n), _n)
+        _c.check()
+        _two = [[((o.owner, o.kind, o.line, o.note), o.result.kind)
+                 for o in hewvc.verify(_c, None, (_how,))]
+                for _how in (Integers, Bits)]
+        case(f"{_n}: integers and bits agree",
+             [k for k, _ in _two[0]] == [k for k, _ in _two[1]]
+             and not any({a, b} == {"PROVED", "REFUTED"}
+                         for (_, a), (_, b) in zip(*_two)), f"{_two}")
+
+    # A digest is of the whole query. These two differ only deep inside a
+    # long formula; the first is true, and the second once had its proof.
+    def _deep(k):
+        steps = "; ".join(f"if n == {i} {{ r = 1; true }} else {{ true }}"
+                          for i in range(40))
+        c = Checker(parse("fn f(n: u32) -> u32 ensures result <= 5 "
+                          f"{{ let r = 0 + {k}; {steps}; r }}", "<d>"), "<d>")
+        c.check()
+        return c
+    with tempfile.TemporaryDirectory() as _t:
+        os.mkdir(os.path.join(_t, "x"))
+        _two = [prove(os.path.join(_t, "x", "p"), _deep(k))[-1].result
+                for k in (2, 9)]
+    case("a snapshot never lends one query's proof to another",
+         [r.kind for r in _two] == ["PROVED", "REFUTED"]
+         and _two[0].digest != _two[1].digest, f"{[r.kind for r in _two]}")
+
+    # Two renderings of one type, side by side. Sharing a solver context,
+    # the second replaced the first, and `put` was found to contradict
+    # itself: a contradiction proves anything, so this must not prove.
+    _c = Checker(parse("""
+type Cell = { v: u32 }
+type Box = { cells: list<Cell> }
+fn mask(c: Cell) -> u32 { c.v & 7 }
+fn put(b: &mut Box, i: u32, x: u32) -> u32
+    requires i < len(b.cells)
+    ensures  result == 5
+{ b.cells[i].v = x; x }""", "<c>"), "<c>")
+    _c.check()
+    _bad = [(o.owner, o.kind, o.result.kind) for o in hewvc.verify(_c)
+            if o.result.kind != "PROVED"]
+    case("one rendering cannot contradict the other",
+         _bad == [("put", "body satisfies its contract", "REFUTED")],
+         f"{_bad}")
+
+    # A builtin over "some integer" gives back that integer's type.
+    for _label, _src, _ok in [
+        ("abs of an i32 is an i32",
+         "fn f(n: i32) -> i32 requires n > -9, n < 9 { abs(n) - 5 }", True),
+        ("min of two u32s is not a u8",
+         "fn f(a: u32, b: u32) -> u8 { min(a, b) }", False),
+        ("min does not mix signs",
+         "fn f(a: u32, b: i32) -> u32 { min(a, b) }", False),
+    ]:
+        _d = parse(_src, "<n>")
+        case(_label, (Checker(_d, "<n>").check() == []) == _ok,
+             f"{Checker(_d, '<n>').check()}")
+    _it = Interp(parse("fn f(n: i32) -> i32 { abs(n) - 5 }", "<n>"), "<n>")
+    case("...at run time too", call(_it, "f", [-1]) == ("ok", -4),
+         f"{call(_it, 'f', [-1])}")
+    # A sum no bitvector solver finished, and a mask no integer one did.
+    for _label, _src in [
+        ("a sum proves", "fn f(n: u32, r: u32, d: u32) -> u32\n"
+         "    requires n > 0, n <= 65535, r <= 65535, d <= (n - 1) * 65535\n"
+         "    ensures result <= n * 65535\n{ r + d }"),
+        ("a mask proves", "fn f(a: u32) -> u32 ensures result % 8 == 0\n"
+         "{ a & 4294967288 }"),
+    ]:
+        _c = Checker(parse(_src, "<n>"), "<n>")
+        case(_label, not _c.check() and all(
+            o.result.kind == "PROVED" for o in hewvc.verify(_c)),
+            f"{[(o.kind, o.result) for o in hewvc.verify(_c)]}")
 
     # Law 6. A short run of the fuzzer; `tests/fuzz.py` runs a long one,
     # and `--break` shows it can see what it is looking for.

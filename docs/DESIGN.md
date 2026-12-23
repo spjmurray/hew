@@ -61,11 +61,10 @@ Ordered. When two conflict, the lower number wins.
    numbers admission control reads (§11), not in a severity level.
 
 A constraint, not a principle: obligations stay inside what an SMT solver does
-well — **linear** arithmetic, including over bitvectors, plus uninterpreted
-functions and bounded quantification. Nonlinear bitvector arithmetic is
-outside it, measured: `i * (i + 1)` leaves an obligation unknown at 2M
-solver steps and at 20M (§12a). This is a fact about current tooling and would change if
-solvers did.
+well — arithmetic, uninterpreted functions and bounded quantification. Sums
+and products are reasoned about as integers and masks as bits; one function
+that needs both hard is outside it (§12m). This is a fact about current
+tooling and would change if solvers did.
 
 **Not goals:** ergonomics for human authors, full functional correctness,
 general-purpose breadth, novel type theory.
@@ -1081,7 +1080,7 @@ interpreter is wrong — and every integer property the corpus states was
 being checked against a semantics the language does not have. This is
 now open question 2.
 
-**A measured limit.** Nonlinear bitvector arithmetic is a hard wall, not
+*(Since lifted: §12m.)* **A measured limit.** Nonlinear bitvector arithmetic is a hard wall, not
 a budget problem: `sum_to`'s preservation obligation stays UNKNOWN at
 2M solver steps and at 20M, and removing the division to help it does
 not change that. §2's standing constraint says obligations stay inside
@@ -1750,6 +1749,48 @@ copying, indexed writes and unsigned arithmetic. It does **not** cover
 signed arithmetic, linear values, effects, quantifiers or `the`. Those rest
 on the suite and the corpus.
 
+### §12m. A number is an integer
+
+The last unknowns in the corpus were school arithmetic: that `n * 65535`
+covers one more term, that the Gauss sum steps. They stalled because a u32
+was *modelled* as 32 bits. §14 had rejected integers because they would
+prove what the hardware does not do. That was right when overflow was
+unchecked. Since §12b every operation owes that its result fits, so there is
+nothing left for the bits to say: a hew integer is an integer, computed
+exactly, which then has to fit.
+
+That is said once, in the executor. It deleted a table of overflow
+predicates, the sign cases and the refusal to mix signs.
+
+**One meaning, two renderings.** No solver theory does both jobs: integers
+stall on `cidr`'s masks under every encoding tried, and bits stall on sums.
+So `hewnum.py` can write a number either way, and a declaration is written
+in integers unless it works on bits. This is a choice of solver, not of
+semantics, and is tested as one: both must raise the same obligations, and
+neither may prove what the other refutes.
+
+Each rendering has a solver context of its own. The solver knows a type by
+name, so when both declared a `Cell` in one context the second replaced the
+first, and what had been said of the first became a contradiction. An example
+in the guide caught it.
+
+**What it exposed.** `abs`, `min` and `max` were typed as an untyped literal
+for want of a way to say "the type of the argument", so `abs(n)` on an i32
+was taken for a u32. They have a type variable now.
+
+**And one that was not about numbers.** The digest that keys the proof
+snapshot was taken of a query as printed for a reader, and the printer
+shortens a long formula to `...`. Two queries differing past that point
+shared a digest, and a false program was given a true one's proof. The digest
+is now of the solver's own text, in full. It had also been most of the
+prover's running time.
+
+### §12n. One way in
+
+`check`, `hewprove` and `hewlock` each loaded a program for themselves, and
+only the last followed `use`. There is one loader now. A line number carries
+its file, so a fault in a dependency is reported there.
+
 ## 13. Evidence
 
 **Z3 rigs** (`rigs/`). Run under a deterministic harness. Discount them: the
@@ -2112,7 +2153,8 @@ Kept so the same ground is not retaken.
 | Abstraction over functions — arrow types, lambdas, row polymorphism | **The decision the keystone test forced.** Rust's colouring pain is that `map`, `retry` and `with_timeout` must exist twice, and it is a *human* cost: a machine author writes each one out and does not mind, which is principle 5. But the real reason is sharper. The row is more informative than a body-only analysis only because every callee is known statically (§11, H4) — the one property this design has tested positive on. Row polymorphism turns a call site's row from a set you look up into a constraint you solve, and every hole three adversarial reviews found was a check that approximated. A monomorphic call graph is why the checks are exact | Nothing. Each combinator is written out, per row and per error row it accepts. **Reopen only on evidence**: a corpus where the same combinator exists in enough copies that they demonstrably drift, which content addressing and the variance law are supposed to prevent |
 | Tracking linearity only at run time | A double move was caught when it happened, so a path no test took was a path nobody checked — against an adversarial author that is the whole exposure | A flow pass over places (§7a), with the runtime checks kept as the backstop |
 | Two states for ownership, moved and live | At a branch join the move rule and the consume rule want opposite answers, so either collapse loses a real error | Three states: `maybe` is its own, and both rules reject it |
-| Mathematical integers in the VC generator | Modelling `u32` as an unbounded integer would prove properties the hardware does not have. The unsound direction is the convenient one | Bitvectors of the declared width — which immediately refuted two corpus invariants that no test could reach |
+| Bitvectors as the *meaning* of an integer | Chosen because unbounded integers would prove what the hardware does not do. True while overflow was unchecked; every operation now owes that it fits, so integers are sound and the solver can do sums (reverses an earlier entry) | An integer is an integer; bits are a rendering, for masks (§12m) |
+| A digest of the pretty-printed query | The printer abbreviates, so different queries shared a digest and a proof | The solver's own text, all of it |
 | Axiomatising a `fact` as a recursive function | Rig 1 found Z3 stalling on exactly that shape | Inlining, which is safe because the fact call graph is acyclic — the specification-position rule paying for itself twice |
 | A heap model for field writes | Not needed: records are datatypes, so a field write is a functional update, and static ownership already proved no two live `&mut` reach the same place | A functional update |
 | Skipping an obligation the generator cannot express | It launders ignorance into a tick, which is worse than having no verifier | UNMODELLED, counted separately, non-zero exit |
