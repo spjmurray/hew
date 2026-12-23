@@ -1,0 +1,7 @@
+// The same, through a `let`. Law 11.
+type Box = { v: u32 }
+
+fn lies(b: Box) -> u32
+    requires b.v == 1
+    ensures  result == 9
+{ let c = b; c.v = 9; b.v }

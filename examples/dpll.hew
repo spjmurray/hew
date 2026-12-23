@@ -128,12 +128,9 @@ fn propagate(s: &mut Solver) -> bool
                   s.decisions == old(s.decisions),
                   s.limit == old(s.limit),
                   s.nvars == old(s.nvars)
-        // On an iteration that makes progress the trail grows; on the
-        // last one it does not, and the flag is the only thing that
-        // falls. A measure that ignores it is wrong, not merely
-        // unproved. The `+ 1` fits: nvars is bounded above, so
-        // `nvars * 2 - len + 1` is at most u32's largest value.
-        decreases (if progress { s.nvars * 2 - len(s.trail) + 1 } else { 0 })
+        // Owed only when the loop goes round again, and it does that only
+        // when progress was made, which is when the trail grew.
+        decreases s.nvars * 2 - len(s.trail)
     {
         // Propagation stops when the trail is full. That was always
         // true of a correct run and was never written down; step now
@@ -220,10 +217,7 @@ fn solve(s: &mut Solver) -> bool
     let more = true;
     while more && s.decisions < s.limit
         invariant s.decisions <= s.limit
-        // The guard gives `decisions < limit`, so the measure is at
-        // least 1 on entry to the body and dropping to 0 is a strict
-        // fall. No `+ 1`, so nothing to overflow.
-        decreases (if more { s.limit - s.decisions } else { 0 })
+        decreases s.limit - s.decisions
     {
         propagate(s);
         if len(s.trail) < s.nvars * 2 {

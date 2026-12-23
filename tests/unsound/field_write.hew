@@ -1,0 +1,8 @@
+// A field write did not owe the type's `where`, though every reader of the
+// type assumed it. Laws 1 and 4.
+type Small = { v: u32 }
+    where v <= 10
+
+fn lies(s: &mut Small) -> u32
+    ensures result == 1
+{ s.v = 99; 1 }

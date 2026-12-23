@@ -1,0 +1,12 @@
+// Lending a field changed it, and the caller was not told. Law 1.
+type Inner = { v: u32 }
+type Outer = { a: Inner }
+
+fn bump(s: &mut Inner) -> bool
+    ensures s.v == 5
+{ s.v = 5; true }
+
+fn lies(o: &mut Outer) -> u32
+    requires o.a.v == 1
+    ensures  result == 1
+{ let b = bump(o.a); o.a.v }

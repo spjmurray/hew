@@ -1497,6 +1497,92 @@ fn sum_to(n: u32) -> u32
          all(o.result.kind == "PROVED" for o in hewvc.verify(_c)),
          f"{[(o.kind, o.result.kind) for o in hewvc.verify(_c)]}")
 
+    # Law 18. False programs, each of which the prover once accepted or
+    # the interpreter once made true. Each must trap when run, and must not
+    # prove. Adding one is the first step of fixing a soundness bug.
+    print("unsound")
+    _box = lambda v: Record("Box", {"v": v})
+    UNSOUND = {
+        "branch_fact": lambda: [0], "field_write":
+            lambda: [Record("Small", {"v": 1})],
+        "recursion": lambda: [3], "raise_when": lambda: [2],
+        "condition_writes": lambda: [_box(1)],
+        "lent_field":
+            lambda: [Record("Outer", {"a": Record("Inner", {"v": 1})})],
+        "fallback": lambda: [_box(1)], "fact_ensures": lambda: [1],
+        "divide": lambda: [5, 0], "wide_literal": lambda: [4294967296],
+        "copy_argument": lambda: [_box(1)],
+        "copy_binding": lambda: [_box(1)], "scope": lambda: [True],
+        "missing_when_payload": lambda: [200],
+    }
+    _dir = os.path.join(ROOT, "tests", "unsound")
+    case("every false program is run",
+         {f[:-4] for f in os.listdir(_dir)} == set(UNSOUND))
+    for _n, _args in sorted(UNSOUND.items()):
+        _d = parse(open(os.path.join(_dir, _n + ".hew"),
+                        encoding="utf-8").read(), _n)
+        _c = Checker(_d, _n)
+        case(f"{_n}: is well formed", _c.check() == [], f"{_c.errors}")
+        _r = call(Interp(_d, _n), "lies", _args())
+        case(f"{_n}: traps when run", _r[0] == "error", f"{_r}")
+        _o = [(o.kind, o.result.kind) for o in hewvc.verify(_c, {"lies"})]
+        case(f"{_n}: is refuted",
+             any(k == "REFUTED" for _, k in _o), f"{_o}")
+
+    # Law 6. A short run of the fuzzer; `tests/fuzz.py` runs a long one,
+    # and `--break` shows it can see what it is looking for.
+    sys.path.insert(0, os.path.join(ROOT, "tests"))
+    import fuzz                                                    # noqa: E402
+    _holes, _tried = fuzz.fuzz(40, "suite")
+    case("no falsehood proves, over random programs",
+         not _holes and _tried > 30, f"{_tried} tried: {_holes[:1]}")
+
+    # What one call rule bought: things that needed a workaround, or could
+    # not be said, and now simply hold.
+    print("one rule")
+    for _label, _src in [
+        ("a loop ended by a flag needs no flag in its measure", """
+fn f(n: u32) -> u32 requires n < 100 uses { clock.deadline }
+{ let i = 0; let go = true;
+  while go invariant i <= n decreases n - i
+  { if i < n { i = i + 1; true } else { go = false; true } }; i }"""),
+        ("a measure need not be defined where the loop never runs", """
+fn f(cap: u32) -> u32 requires cap < 100 uses { clock.deadline }
+{ let i = 1; while i < cap invariant i >= 1 decreases cap - i
+  { i = i + 1 }; i }"""),
+        ("a call in a loop guard is a call", """
+type C = { n: u32 } where n <= 9
+fn take(c: &mut C) -> bool ensures result ==> c.n < old(c.n), c.n <= old(c.n)
+{ if c.n > 0 { c.n = c.n - 1; true } else { false } }
+fn f(c: &mut C) -> bool uses { clock.deadline }
+{ while take(c) decreases c.n { let k = 0 }; true }"""),
+        ("a handled raise is an exit like any other", """
+fn g(x: u32) -> u32 ensures result == x, x <= 9 fails { Big when x > 9 }
+{ if x > 9 { raise Big } else { x } }
+fn f(x: u32) -> u32 ensures result <= 9
+{ let y = g(x) else { Big => 0 }; y }"""),
+        ("a match knows which arm it is in", """
+type S = | A(u32) | B
+fn f(s: S) -> u32 ensures s == B ==> result == 0
+{ match s { A(n) => n, B => 0 } }"""),
+    ]:
+        _d = parse(_src, "<one>")
+        _c = Checker(_d, "<one>")
+        _e = _c.check()
+        _o = [(o.owner, o.kind, o.note, o.result.kind)
+              for o in hewvc.verify(_c) if o.result.kind != "PROVED"]
+        case(_label, not _e and not _o, f"{_e} {_o}")
+    _it = Interp(parse("""
+fn f(cap: u32) -> u32 uses { clock.deadline }
+{ let i = 1; while i < cap decreases cap - i { i = i + 1 }; i }""", "<m>"),
+                 "<m>")
+    case("...and the interpreter agrees", call(_it, "f", [0]) == ("ok", 1))
+    _it = Interp(parse("fn f(a: i32, b: i32) -> i32 requires b != 0 "
+                       "{ (a / b) * 100 + a % b }", "<d>"), "<d>")
+    case("division is towards zero, as the prover has it",
+         call(_it, "f", [-7, 2]) == ("ok", -301),
+         f"{call(_it, 'f', [-7, 2])}")
+
 # ─────────────────────────── modules and the variance law (hewmod.py)
 #
 # A language without a way to collaborate is a toy, and one that lets a

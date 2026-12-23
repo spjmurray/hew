@@ -1,0 +1,19 @@
+// A `within` that runs out leaves its writes behind. The prover started
+// the fallback from before them. Law 2.
+type Box = { v: u32 }
+
+fn lies(s: &mut Box) -> u32
+    requires s.v == 1
+    ensures  result == 1
+    uses     { clock.deadline }
+{
+    within 1 {
+        s.v = 9;
+        let i = 0;
+        while i < 100000000
+            invariant i <= 100000000
+            decreases 100000000 - i
+        { i = i + 1 };
+        1
+    } else { s.v }
+}

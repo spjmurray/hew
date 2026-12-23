@@ -1,0 +1,6 @@
+// A recursive call owed no measure to the prover; only a loop did. Law 12.
+fn lies(n: u32) -> u32
+    ensures   result == 42
+    decreases n
+    uses      { clock.deadline }
+{ lies(n) }

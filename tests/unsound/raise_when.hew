@@ -1,0 +1,5 @@
+// A raise did not owe its `when`. Law 2.
+fn lies(x: u32) -> u32
+    ensures result == x
+    fails   { Big when x > 100 }
+{ if x < 5 { raise Big } else { x } }

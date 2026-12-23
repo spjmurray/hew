@@ -1,0 +1,6 @@
+// A `let` in an inner block replaced the outer one for good. The
+// interpreter was wrong. Law 6.
+fn lies(c: bool) -> u32
+    requires c
+    ensures  result == 2
+{ let x = 1; let k = if c { let x = 2; x } else { 3 }; x }

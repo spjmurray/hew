@@ -1,0 +1,4 @@
+// A payload has to be the one the `when` describes. Law 2.
+fn lies(x: u32) -> u32
+    fails { Big { at: u32 } when x > 100 && at == x }
+{ if x > 100 { raise Big { at: 0 } } else { x } }

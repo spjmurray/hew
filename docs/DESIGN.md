@@ -117,7 +117,10 @@ trusted kernel. Unaddressed.
 | formal grammar | **implemented** — `docs/GRAMMAR.md`, asserted against the parser |
 | the trusted surface declared in the source | **implemented** — a body-less `fn`, reported by `check` |
 | the lowering keystone | **tested** — `tools/lowering.py`: the row is sound and beats a body-only analysis; recursive suspendable frames are unbounded |
-| solver / VC generation | **implemented** — see §12a. 79 obligations over the corpus, 50 proved |
+| solver / VC generation | **implemented** — one call rule, see §12l |
+| `match`, handlers, and calls in a loop guard, in proofs | **implemented** — §12l |
+| recursive measures, a raise's `when`, a `fact`'s `ensures`, in proofs | **implemented** — §12l |
+| an effect operation's `requires` | **implemented** twice: matched as text by `check`, proved by the prover. The text match refuses some true programs |
 | modules, lockfile, variance law | **implemented** — see §17 |
 | deadline interrupt at `decreases` safepoints | **implemented** — a timeout, not preemption; there is no scheduler to switch to |
 | linear discharge on the failure path | **implemented** |
@@ -1693,6 +1696,56 @@ someone who had not already internalised its limits, and the limits
 showed up immediately as things they could not say. Four holes, none of
 which a review had found in three adversarial passes.
 
+### §12l. One call rule
+
+**The prover described in §12a to §12k has been replaced.** Those sections
+stand as the record of how it was found wanting. The encoding choices in
+§12a still hold; the generator does not.
+
+The worry was that rules were being stacked rather than folded. It was
+tested by writing small false programs, one for each place where two
+constructs do the same thing. Twelve of them passed `check`, proved in
+full, and trapped when run. All are in `tests/unsound/`. They
+had three causes:
+
+- **Something that owes a contract was not treated as a call.** A raise did
+  not owe its `when`, a recursive call its measure, a `fact` its `ensures`,
+  or `/` its divisor.
+- **State was dropped on the way out.** What a condition wrote, what a lent
+  field became, and what an interrupted `within` had already done.
+- **An assumption outlived its branch.** A callee's `ensures` was asserted
+  everywhere, including where the call never happens. §12d had fixed this
+  for `the` alone.
+
+Four of the twelve disagreed with the interpreter in a way that was the
+interpreter's fault or a literal's: plain records were shared where §7 says
+they are copied, a `let` escaped its block, and a wide literal was cut to
+32 bits.
+
+**The replacement is one rule** — owe the precondition, replace what may be
+written, assume the postcondition on this path — and a signature for each
+construct. The table at the head of `hewvc.py` is the whole of it. Bodies
+and specifications go through one executor, so nothing can mean two things.
+Assumptions live on the path; only definitions are global.
+
+**What fell out, unasked.** `match`, error handlers and calls in a loop
+guard became provable, because each is a choice between exits and exits are
+now ordinary. A loop's measure is owed at the back-edge, as recursion's
+always was, which deleted the flag term §12j defended as correct. It was a
+workaround. `popcount` gained a definition, and `netmask`'s `ensures`,
+never previously checked, was proved.
+
+**Why believe it.** `tests/fuzz.py` runs a random program, then asks the
+prover to accept that what just happened did not. Its first version found
+nothing, and also found nothing when the core was broken on purpose: it was
+blunt, not reassuring. `--break` now undoes seven things the laws ask for,
+one at a time, and the fuzzer has to catch each.
+
+It covers `&mut`, raises, handlers, `within`, `match`, loops, scoping,
+copying, indexed writes and unsigned arithmetic. It does **not** cover
+signed arithmetic, linear values, effects, quantifiers or `the`. Those rest
+on the suite and the corpus.
+
 ## 13. Evidence
 
 **Z3 rigs** (`rigs/`). Run under a deterministic harness. Discount them: the
@@ -2010,6 +2063,10 @@ Kept so the same ground is not retaken.
 
 | rejected | why | replaced by |
 |---|---|---|
+| A term builder and a precondition generator, side by side | Each construct was described twice, and the two drifted. Every fix in §12b to §12k was to one of the copies | One executor and one call rule (§12l) |
+| Assuming a callee's `ensures` as a global axiom | It holds only where the call happened. Elsewhere it can contradict, and a contradiction proves everything | Assumptions live on the path |
+| A loop flag inside its own measure | A workaround for owing the measure on a pass that ends the loop | The measure is owed at the back-edge |
+| A fuzzer that asks whether a proved claim ever fails | Missed six of seven deliberate breakages: random claims are too rarely both provable and false | Offer the prover a known falsehood (`tests/fuzz.py`) |
 | Mandatory static space bounds | Unstateable for real code: peak depends on state, not request size; amortised structures force worst-case bounds | Failable allocation against a charged arena |
 | Admission control before work starts | Fell with static bounds — **partly reversed**: it needs a *current* measure (in-flight count, arena occupancy, observed lateness), not a static per-request bound | Runtime-measured admission, paired with EDF |
 | Handlers resume *exactly* once | The multi-shot half only protected static bounds | At least once |

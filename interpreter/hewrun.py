@@ -9,6 +9,7 @@ Dynamic: type refinements at construction, preconditions on entry,
 postconditions on exit, and the `when` condition of every raised variant.
 """
 from __future__ import annotations
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Optional
 from hewast import *
@@ -1066,6 +1067,7 @@ class Interp:
         self.group_of = Checker(decls, file).sccs()
         self.checks = {"refinement": 0, "requires": 0, "ensures": 0, "when": 0}
         self.old_entry = None       # entry snapshot, while in a postcondition
+        self._written = {}
         self.variant_owner = {}
         for t in self.types.values():
             for vn, _ in t.variants:
@@ -1225,6 +1227,7 @@ class Interp:
             self.old_entry = prev_entry
 
     def _body_inner(self, fn, name, args, env, owned, line, entry):
+        written = self.written(fn)
         for p, a in zip(fn.params, args):
             borrowed = p.ty.name.startswith("&")
             if isinstance(a, Record) and a.moved:
@@ -1236,7 +1239,8 @@ class Interp:
                 for path, v in linear_within(a, p.name, self.types):
                     v.moved = False
                     owned.append((path, v))
-            env[p.name] = a
+            env[p.name] = own(a, self.types) \
+                if not borrowed and p.name in written else a
 
         if fn.body is None:
             h = self.host.get(name)
@@ -1346,6 +1350,26 @@ class Interp:
                                f"{name}: {show(e)}")
         return result
 
+    def written(self, fn):
+        """The parameters this function may write, by assignment or by
+           lending. Only those need a copy of their own."""
+        if fn.name not in self._written:
+            out = set()
+            for n in (walk(fn.body) if fn.body is not None else ()):
+                places = [n.target] if isinstance(n, Assign) else []
+                if isinstance(n, Call) and isinstance(n.fn, Name) \
+                        and n.fn.id in self.fns:
+                    places = [a for p, a in zip(self.fns[n.fn.id].params,
+                                                n.args)
+                              if p.ty.name.startswith("&mut")]
+                for t in places:
+                    while isinstance(t, (FieldGet, Index)):
+                        t = t.obj
+                    if isinstance(t, Name):
+                        out.add(t.id)
+            self._written[fn.name] = out
+        return self._written[fn.name]
+
     def eval_post(self, e, post, entry):
         """A postcondition, where `old(x)` names what was handed in."""
         prev = self.old_entry
@@ -1382,8 +1406,9 @@ class Interp:
             raise HewError(f"{self.file}:{n.line}: unbound name {n.id!r}")
         if isinstance(n, Block):
             v = None
-            for s in n.stmts:
-                v = self.exec_stmt(s, env)
+            with scope(env, {}) as bind:
+                for s in n.stmts:
+                    v = self.exec_stmt(s, env, bind)
             return v
         if isinstance(n, Un):
             v = self.eval(n.e, env)
@@ -1410,7 +1435,8 @@ class Interp:
                 return o.get(k, set())
             return o[k]
         if isinstance(n, RecordLit):
-            fields = {k: self.eval(v, env) for k, v in n.fields}
+            fields = {k: own(self.eval(v, env), self.types)
+                      for k, v in n.fields}
             rec = Record(n.ty, fields)
             self.check_refinement(n.ty, rec, n.line)
             # Ownership follows the value. A linear value a function CREATES
@@ -1452,43 +1478,41 @@ class Interp:
                     raise HewError(f"{self.file}:{n.line}: loop invariant "
                                    f"{when}: {show(inv)}")
 
-        def measure():
-            # SAFEPOINT. The measure is evaluated on every back-edge
-            # because termination demands it, so scheduling gets the
-            # same point for free: there is no loop without a measure,
-            # hence no un-preemptable loop. No signals required.
+        def safepoint():
+            # Every back-edge passes here: there is no loop without a
+            # measure, hence no un-preemptable loop. No signals required.
             self.safepoints += 1
             if self.deadline is not None and self.now() > self.deadline:
                 raise Interrupted(f"{self.file}:{n.line}: the deadline "
                                   f"passed at a loop back-edge")
+
+        def measure():
             if n.decreases is None:
                 return None
             self.checks["decreases"] = self.checks.get("decreases", 0) + 1
             return self.spec(lambda: self.eval(n.decreases, env))
 
+        # The measure belongs to the back-edge. It is evaluated when a pass
+        # is about to start, where the invariant and the guard both hold,
+        # so it need not be defined — or fall — for a pass that never
+        # happens. Recursion has always worked this way.
         check_invs("does not hold on entry")
-        prev = measure()
-        if prev is not None and prev < 0:
-            raise HewError(f"{self.file}:{n.line}: `decreases` measure is "
-                           f"negative on entry: {show(n.decreases)} = {prev}")
-        v = None
+        prev, v = None, None
+        safepoint()
         while truthy(self.eval(n.cond, env)):
+            cur = measure()
+            if cur is not None and cur < 0:
+                raise HewError(
+                    f"{self.file}:{n.line}: `decreases` measure is "
+                    f"negative: {show(n.decreases)} = {cur}")
+            if prev is not None and cur >= prev:
+                raise HewError(
+                    f"{self.file}:{n.line}: `decreases` did not fall between "
+                    f"iterations: {show(n.decreases)} went {prev} -> {cur}")
+            prev = cur
             v = self.eval(n.body, env)
             check_invs("violated after an iteration")
-            cur = measure()
-            # The obligation is owed only if another iteration follows: a
-            # measure that stalls on the last pass cannot cause divergence.
-            if cur is not None and truthy(self.spec(lambda: self.eval(n.cond, env))):
-                if cur >= prev:
-                    raise HewError(
-                        f"{self.file}:{n.line}: `decreases` did not fall between "
-                        f"iterations: {show(n.decreases)} went {prev} -> {cur}")
-                if cur < 0:
-                    raise HewError(
-                        f"{self.file}:{n.line}: `decreases` measure went "
-                        f"negative: {show(n.decreases)} = {cur}")
-            if cur is not None:
-                prev = cur
+            safepoint()
         return v
 
     def do_within(self, n, env):
@@ -1546,7 +1570,7 @@ class Interp:
         return out
 
     def do_assign(self, n, env):
-        val = self.eval(n.value, env)
+        val = own(self.eval(n.value, env), self.types)
         t = n.target
         if isinstance(t, Name):
             if t.id not in env:
@@ -1577,53 +1601,31 @@ class Interp:
                            f"`append` and assign the field")
         raise HewError(f"{self.file}:{n.line}: bad assignment target")
 
-    @staticmethod
-    def value_copy(v, depth=0):
-        """A list is a VALUE, so binding one copies it.
-
-        Without this, `let xs = b.cells` aliases the collection inside a
-        refined record, and `xs[i].f = x` mutates it while nothing
-        re-runs that record's `where` — the write path never reaches
-        `b`. §14 retired in-place list mutation for exactly this reason,
-        and indexed writes reintroduced it until the semantics were made
-        to match the claim."""
-        if depth > 16:
-            return v
-        if isinstance(v, list):
-            return [Interp.value_copy(x, depth + 1) for x in v]
-        # A record is NOT copied at the top level: it is a place with
-        # identity, and copying one duplicates a linear value — `let a
-        # = t; burn(a); burn(t)` burned the same token twice. Records
-        # reached THROUGH a list are copied, because the list itself is
-        # the value being copied.
-        if depth > 0 and isinstance(v, Record):
-            return Record(v.ty, {k: Interp.value_copy(x, depth + 1)
-                                 for k, x in v.fields.items()}, v.moved)
-        return v
-
-    def exec_stmt(self, s, env):
+    def exec_stmt(self, s, env, bind=None):
         if isinstance(s, Let):
+            bind = bind or env.__setitem__
             try:
-                v = self.value_copy(self.eval(s.value, env))
+                v = own(self.eval(s.value, env), self.types)
             except Raised as r:
                 if s.handler is None:
                     raise
                 for vn, binds, body in s.handler:
                     if vn == r.variant:
-                        e2 = dict(env)
+                        got = {}
                         for b in (binds or []):
                             key = b[0] if isinstance(b, tuple) else b
                             asname = b[1] if isinstance(b, tuple) else b
                             if key in r.payload:
-                                e2[asname] = r.payload[key]
+                                got[asname] = r.payload[key]
                         # the arm's value is what the `let` binds: an arm is an
                         # expression, not an early exit. (mid-body `return` was
                         # deleted from the language; this is the consequence.)
-                        v = self.eval(body, e2)
-                        env[s.name] = v
+                        with scope(env, got):
+                            v = own(self.eval(body, env), self.types)
+                        bind(s.name, v)
                         return v
                 raise
-            env[s.name] = v
+            bind(s.name, v)
             return v
         return self.eval(s, env)
 
@@ -1632,23 +1634,24 @@ class Interp:
         name = v.name if isinstance(v, Variant) else str(v)
         for vn, binds, body in n.arms:
             if vn == name or vn == "_":
-                e2 = dict(env)
+                got = {}
                 if isinstance(v, Variant):
                     for b in binds:
                         if isinstance(b, tuple):
                             slot, asname = b
                             if slot in v.payload:
-                                e2[asname] = v.payload[slot]
+                                got[asname] = own(v.payload[slot], self.types)
                         elif b in v.payload:
-                            e2[b] = v.payload[b]
-                return self.eval(body, e2)
+                            got[b] = own(v.payload[b], self.types)
+                with scope(env, got):
+                    return self.eval(body, env)
         raise HewError(f"{self.file}:{n.line}: no match arm for {name}")
 
     def do_call(self, n, env):
         if isinstance(n.fn, Name):
             name = n.fn.id
             if name == "__list":
-                return [self.eval(a, env) for a in n.args]
+                return [own(self.eval(a, env), self.types) for a in n.args]
             if name == "old":
                 # The entry state, which only a postcondition has.
                 if self.old_entry is None:
@@ -1658,9 +1661,12 @@ class Interp:
                 e2.update(self.old_entry)
                 return self.eval(n.args[0], e2)
             args = [self.eval(a, env) for a in n.args]
+            if name == "append":
+                args[1] = own(args[1], self.types)
             if name in BUILTINS:
                 return BUILTINS[name](*args)
             if name in self.variant_owner:
+                args = [own(a, self.types) for a in args]
                 owner = self.types[self.variant_owner[name]]
                 spec = next(p for vn, p in owner.variants if vn == name)
                 var = Variant(name, {f.name: a for f, a in zip(spec, args)})
@@ -1800,9 +1806,17 @@ class Interp:
             if isinstance(b, dict):
                 return a in b
             return a in b
+        if op in ("/", "%"):
+            if b == 0:
+                raise HewError(f"{self.file}:{n.line}: `{show(n)}` divides "
+                               f"by zero")
+            # Towards zero, as the hardware and the prover do it. Python
+            # rounds down, which differs for a negative operand.
+            q = abs(a) // abs(b)
+            q = q if (a < 0) == (b < 0) else -q
+            return self.fit(n, q if op == "/" else a - q * b)
         return self.fit(n, {
             "+": lambda: a + b, "-": lambda: a - b, "*": lambda: a * b,
-            "/": lambda: a // b, "%": lambda: a % b,
             "==": lambda: a == b, "!=": lambda: a != b,
             "<": lambda: a < b, ">": lambda: a > b,
             "<=": lambda: a <= b, ">=": lambda: a >= b,
@@ -1829,6 +1843,9 @@ def snapshot(v, depth=0):
     if isinstance(v, Record):
         return Record(v.ty, {k: snapshot(x, depth + 1)
                              for k, x in v.fields.items()}, v.moved)
+    if isinstance(v, Variant):
+        return Variant(v.name, {k: snapshot(x, depth + 1)
+                                for k, x in v.payload.items()})
     if isinstance(v, list):
         return [snapshot(x, depth + 1) for x in v]
     if isinstance(v, (set, frozenset)):
@@ -1836,6 +1853,40 @@ def snapshot(v, depth=0):
     if isinstance(v, dict):
         return {k: snapshot(x, depth + 1) for k, x in v.items()}
     return v
+
+
+def own(v, types):
+    """A plain value is copied; a linear one moves (law 11).
+
+    Called wherever a value comes to be held under another name: a
+    binding, an assignment, a field of a new record, an element of a
+    list, a parameter its function writes. Without it a write through one
+    name changes what another holds, no `where` is re-run for it, and
+    the prover — which has only ever had values — proves something the
+    program does not do."""
+    if isinstance(v, Record) and any(True for _ in linear_within(v, "", types)):
+        return v
+    return snapshot(v)
+
+
+@contextmanager
+def scope(env, names):
+    """Names bound in here end here. Assignments to outer ones stay."""
+    saved, missing = [], object()
+
+    def bind(name, v):
+        saved.append((name, env.get(name, missing)))
+        env[name] = v
+    for name, v in names.items():
+        bind(name, v)
+    try:
+        yield bind
+    finally:
+        for name, prev in reversed(saved):
+            if prev is missing:
+                env.pop(name, None)
+            else:
+                env[name] = prev
 
 
 def truthy(v):

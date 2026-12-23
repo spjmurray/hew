@@ -87,8 +87,9 @@ a type. Change the algorithm only if it is wrong.
 
 **18. A rising proved count is a symptom until shown otherwise.**
 Twice it meant the prover had become unsound. `tests/unsound/` holds
-false programs, each of which must trap when run and must not prove. Any
-prover change runs it; any soundness bug adds to it first.
+false programs, each of which must trap when run and must not prove; any
+soundness bug adds to it first. A prover change also runs `tests/fuzz.py`,
+and a check that finds nothing must be shown able to find something.
 
 **19. Every feature ships with a program it accepts and one it rejects.**
 Tests are the contract. Changing an expectation needs its reason in the
@@ -110,6 +111,8 @@ reopen one without new evidence.
 ```sh
 pip install z3-solver
 python3 tests/run_tests.py [-v]                 # the suite, all of it
+python3 tests/fuzz.py [N] [SEED]                # look for a falsehood that proves
+python3 tests/fuzz.py 200 t --break             # show the fuzzer can find one
 python3 interpreter/hew.py check FILE           # static checks
 python3 interpreter/hew.py run FILE FN ARGS
 python3 interpreter/hewprove.py FILE [--no-cache]

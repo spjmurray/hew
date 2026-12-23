@@ -1,0 +1,4 @@
+// A `fact` was never held to its own `ensures`. Law 4.
+fact lies(n: u32) -> u32
+    ensures result == 5
+{ 6 }

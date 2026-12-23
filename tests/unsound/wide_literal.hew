@@ -1,0 +1,5 @@
+// A literal was cut to 32 bits, so 2^32 was 0. Law 6.
+fn lies(a: u64) -> bool
+    requires a == 4294967296
+    ensures  result
+{ a == 0 }

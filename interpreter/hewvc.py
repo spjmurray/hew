@@ -1,48 +1,43 @@
-"""hew — verification conditions, discharged by SMT.
+"""hew — the prover. One rule, and the solver behind it.
 
-Until now nothing was *proved*. Every obligation was a dynamic assertion
-or a syntactic match: `entails` returned true only when a precondition
-WAS the obligation or one of its conjuncts, so it rejected everything it
-could not literally see. This turns the obligations into queries.
+**Every operation is a call with a contract, and a contract covers every
+exit.** Executing a call owes its precondition, replaces whatever it may
+write, and assumes its postcondition on that path. Everything else here
+is a signature for that rule:
 
-THE VERIFIER FAILS CLOSED, which matters more than anything else here. An
-obligation whose term cannot be built is reported **UNMODELLED**, never
-proved. A verifier that silently skips what it cannot express is worse
-than no verifier, because it launders ignorance into a tick.
+| construct | requires | writes | leaves behind |
+|---|---|---|---|
+| `f(x)` | its `requires`; a measure, if recursive | `&mut` places | `ensures`, or a variant and its `when` |
+| `eff.op(x)` | its `requires` | nothing | a value of its type |
+| `a + b` | the result fits the width | nothing | the result |
+| `a / b` | `b != 0`, and it fits | nothing | the result |
+| `xs[i]` | `i < len(xs)` | nothing | the element |
+| `the x in xs :: P` | exactly one | nothing | that one |
+| `T { .. }`, `T(x)`, a variant | T's `where` | nothing | the value |
+| `p.f = v` | the `where` of every type on the path | `p` | nothing |
+| `while` | its invariant; a measure if it goes round | what its body writes | the invariant, and the guard false |
+| `within` | nothing | what its body writes, if it fires | either arm |
 
-Encoding choices, and why:
+A `fact` is transparent: its contract is its body, proved well defined
+once at its declaration and unfolded at each use.
 
-- **Integers are bitvectors of their declared width.** `u32` means 32
-  bits. Modelling it as a mathematical integer would be *unsound* —
-  the VC would prove properties the hardware does not have. Soundness
-  over convenience, and it surfaces the arithmetic-semantics gap rather
-  than hiding it (see `docs/DESIGN.md` §6a on overflow).
-- **A `fact` is inlined, not axiomatised.** Rig 1 found Z3's recursive
-  function support stalling on exactly this shape. Facts are total and
-  their call graph is acyclic — the rule added for specification
-  position — so inlining terminates and gives complete reasoning with
-  no trigger problems. The acyclicity rule pays for itself twice.
-- **Records and sums are Z3 datatypes**, so field access and variant
-  tests are decidable rather than axiomatised.
-- **Lists, sets and strings are uninterpreted sorts with uninterpreted
-  functions.** Enough for membership and length obligations, honest
-  about everything else: an obligation needing the theory of sequences
-  comes back UNMODELLED.
-- **Calls are summarised by their contracts**, not inlined: modular
-  verification, so a change to one body cannot invalidate another
-  function's proof.
+There is one executor. Specifications and bodies go through the same
+code, so a construct cannot mean two things. It runs forwards, carrying a
+`State`: what each name holds, and the PATH — what is known because
+execution got here. Assumptions live on the path and nowhere else, so a
+fact cannot leak out of the branch that established it. The only global
+facts are DEFINITIONS, which are true in every program.
 
-Determinism, per the rule rig 1b established: every query is bounded by
-solver step count rather than wall clock, seeds are pinned, and the
-SMT-LIB form is hashed so a proof is an artefact a third party can
-re-check.
+It fails closed. What cannot be expressed is UNMODELLED, never proved.
+
+Every query is bounded by solver steps rather than wall clock, seeds are
+pinned, and the query is hashed, so a proof can be re-checked.
 """
 from __future__ import annotations
 import hashlib
-from dataclasses import dataclass, field
-from typing import Any, Optional
-
 from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from typing import Any, Optional
 
 import hewtype as T
 from hewast import (Lit, Name, Bin, Un, Call, FieldGet, Index, RecordLit,
@@ -50,7 +45,9 @@ from hewast import (Lit, Name, Bin, Un, Call, FieldGet, Index, RecordLit,
                     Return, Within, Range)
 
 RLIMIT = 2_000_000
+SMOKE_RLIMIT = 200_000
 SEED = 0
+MAX_UNFOLD = 8
 
 # A proof snapshot, when one is in use (hewcache.Snapshot). Set by the
 # driver; None means every query is run.
@@ -58,7 +55,11 @@ SNAPSHOT = None
 
 
 class Unmodelled(Exception):
-    """This obligation cannot be expressed. It is NOT proved."""
+    """This cannot be expressed. It is NOT proved."""
+
+
+class Diverged(Exception):
+    """No normal exit from here: every path raised."""
 
 
 @dataclass
@@ -83,9 +84,75 @@ class Obligation:
     result: Optional[Result] = None
 
 
+@dataclass(frozen=True)
+class Val:
+    """A term and the hew type it has. `lit` is set for an integer
+       literal, which has no width until it is used."""
+    term: Any
+    ty: Any
+    lit: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class State:
+    """What the names hold, and what is known because we are here."""
+    env: dict
+    path: tuple = ()
+    entry: Optional[dict] = None    # what `old` names
+    shadow: tuple = ()              # bindings to restore on leaving a scope
+
+    def know(self, *facts):
+        return replace(self, path=self.path + facts)
+
+    def set(self, name, val):
+        return replace(self, env={**self.env, name: val})
+
+    def bind(self, name, val):
+        return replace(self, env={**self.env, name: val},
+                       shadow=self.shadow + ((name, self.env.get(name)),))
+
+    def unwind(self, depth):
+        """Leave a scope: its bindings go, its assignments stay."""
+        if len(self.shadow) == depth:
+            return self
+        env = dict(self.env)
+        for name, prev in reversed(self.shadow[depth:]):
+            if prev is None:
+                env.pop(name, None)
+            else:
+                env[name] = prev
+        return replace(self, env=env, shadow=self.shadow[:depth])
+
+
+@dataclass(frozen=True)
+class Exit:
+    """A raise on its way out, with the state it leaves behind."""
+    variant: str
+    payload: dict
+    state: State
+    line: int
+
+
+@dataclass(frozen=True)
+class Contract:
+    """What a call needs to know. A function and an effect operation both
+       have one, and the call rule does not ask which it was given."""
+    name: str
+    params: tuple                   # (name, type)
+    ret: Any
+    requires: tuple = ()
+    ensures: tuple = ()
+    fails: tuple = ()
+    decreases: Any = None
+
+
 # ── sorts ───────────────────────────────────────────────────────────────
 
 class Encoder:
+    """hew types as solver sorts. Records and sums are datatypes, so a
+       write is a functional update and no heap is needed. Lists, sets and
+       strings are opaque, with functions over them."""
+
     def __init__(self, checker):
         import z3
         self.z3 = z3
@@ -94,18 +161,9 @@ class Encoder:
         self.sorts = {}
         self.datatypes = {}
         self.ufs = {}
-        self.axioms = []
-        self._n = 0
         self._build_datatypes()
 
-    def fresh(self, base, sort):
-        self._n += 1
-        return self.z3.Const(f"{base}!{self._n}", sort)
-
     def _build_datatypes(self):
-        """Records and sums become Z3 datatypes, declared together so a
-           record holding another record works whatever order they are
-           written in."""
         z3 = self.z3
         names = [n for n, d in self.c.types.items()
                  if d.kind in ("record", "sum")]
@@ -115,28 +173,22 @@ class Encoder:
         for n in names:
             d = self.c.types[n]
             if d.kind == "record":
-                fields = []
-                for f in d.fields:
-                    ty = self.tc.field_ty.get((n, f.name))
-                    fields.append((f"{n}_{f.name}", self._sort_ref(ty, decls)))
-                decls[n].declare(f"mk_{n}", *fields)
+                decls[n].declare(f"mk_{n}", *[
+                    (f"{n}_{f.name}",
+                     self._sort_ref(self.tc.field_ty.get((n, f.name)), decls))
+                    for f in d.fields])
             else:
-                for vn, payload in d.variants:
-                    args = []
-                    for i, p in enumerate(payload):
-                        ty = T.resolve(p.ty, self.c.types, "", [])
-                        args.append((f"{vn}_{i}", self._sort_ref(ty, decls)))
-                    decls[n].declare(vn, *args)
-        created = z3.CreateDatatypes(*[decls[n] for n in names])
-        for n, dt in zip(names, created):
-            self.datatypes[n] = dt
-            self.sorts[n] = dt
+                for vn, _ in d.variants:
+                    decls[n].declare(vn, *[
+                        (f"{vn}_{i}", self._sort_ref(ty, decls))
+                        for i, ty in enumerate(self.tc.variant_payload[vn])])
+        for n, dt in zip(names, z3.CreateDatatypes(*decls.values())):
+            self.datatypes[n] = self.sorts[n] = dt
 
     def _sort_ref(self, ty, pending):
-        """A sort, possibly referring to a datatype still being built."""
         if ty is None:
             raise Unmodelled("a type that did not resolve")
-        ty = T.strip(ty)
+        ty = T.underlying(T.strip(ty), self.c.types)
         if isinstance(ty, T.Named) and ty.name in pending:
             return pending[ty.name]
         return self.sort(ty)
@@ -145,7 +197,7 @@ class Encoder:
         z3 = self.z3
         if ty is None:
             raise Unmodelled("no type")
-        ty = T.strip(ty)
+        ty = T.underlying(T.strip(ty), self.c.types)
         if ty is T.INT_LIT:
             return z3.BitVecSort(32)
         if isinstance(ty, T.Prim):
@@ -153,18 +205,11 @@ class Encoder:
                 return z3.BoolSort()
             if ty.name in T.INTS:
                 return z3.BitVecSort(T.INTS[ty.name])
-            if ty.name == "string":
-                return self._opaque("String")
-            raise Unmodelled(f"primitive {ty}")
+            return self._opaque("String")
         if isinstance(ty, T.App):
             return self._opaque(str(ty))
-        if isinstance(ty, T.Named):
-            if ty.name in self.sorts:
-                return self.sorts[ty.name]
-            base = T.underlying(ty, self.c.types)
-            if base != ty:
-                return self.sort(base)
-            return self._opaque(ty.name)
+        if ty.name in self.sorts:
+            return self.sorts[ty.name]
         raise Unmodelled(f"type {ty}")
 
     def _opaque(self, name):
@@ -173,1320 +218,1107 @@ class Encoder:
             self.sorts[key] = self.z3.DeclareSort(name)
         return self.sorts[key]
 
-    def uf(self, name, arg_sorts, ret_sort):
-        key = (name, tuple(map(str, arg_sorts)), str(ret_sort))
+    def uf(self, name, args, ret):
+        key = (name, tuple(map(str, args)), str(ret))
         if key not in self.ufs:
-            self.ufs[key] = self.z3.Function(name, *arg_sorts, ret_sort)
+            self.ufs[key] = self.z3.Function(name, *args, ret)
         return self.ufs[key]
 
 
-# ── terms ───────────────────────────────────────────────────────────────
+# ── the executor ────────────────────────────────────────────────────────
 
-class Terms:
-    """hew expression -> Z3 term, in an environment of Z3 constants."""
+class Engine:
+    def __init__(self, checker):
+        self.e = Encoder(checker)
+        self.z3 = self.e.z3
+        self.c = checker
+        self.tc = checker.tc
+        self.types = checker.types
+        self.sccs = checker.sccs()
+        self.begin("", 0)
 
-    MAX_INLINE = 8
+    def begin(self, owner, line, me=None):
+        """Start a declaration. Everything it owes collects here."""
+        self.owner, self.line, self.me = owner, line, me
+        self.owed = []              # (kind, line, note, assertions, goal)
+        self.defs = []              # true in every program
+        self.def_ids = set()
+        self.raised = []            # exits not yet handled
+        self.bound = []             # quantified variables in scope
+        self.choices = {}           # what each `the` names
+        self.m0 = None              # this function's measure, on entry
+        self.muted = 0
+        self.in_spec = 0
+        self.unfolding = 0
+        self.n = 0
 
-    def __init__(self, enc: Encoder):
-        self.e = enc
-        self.z3 = enc.z3
-        self.c = enc.c
-        self.tc = enc.tc
-        # The type a value is expected to have, when a binding declares
-        # one. Only an empty collection literal needs it — it carries no
-        # element type of its own.
-        self.expected = None
-        # The entry state, while a postcondition is being built.
-        self.old_env = None
-        self.old_ty = None
-        # No-overflow obligations found while building terms. Terms are
-        # built in both specification and body position, so the side
-        # channel lives here and the caller drains it.
-        self.side = []
-        # What may be assumed where a term is being built: a loop's
-        # invariant and guard, a branch's condition. An obligation
-        # discharged without them is being asked to hold on entry to the
-        # function, which is not what the program promises — that is
-        # strictly stronger than the truth and refutes correct code.
-        self.assume = []
+    # ── owing and knowing
+    def owe(self, st, goal, kind, line, note=""):
+        """Owe `goal` here, and know it from here on."""
+        if not self.muted:
+            self.owed.append((kind, line, note,
+                              tuple(self.defs) + st.path, goal))
+        return st
 
-    def ty_of(self, n, env_ty):
-        from hewrun import Region
-        r = Region("requires", "<vc>", n, set(env_ty), 0)
-        return self.tc.infer(n, env_ty, r)
-
-    def t(self, n, env, env_ty, depth=0):
-        z3 = self.z3
-        if isinstance(n, Lit):
-            if isinstance(n.value, bool):
-                return z3.BoolVal(n.value)
-            if isinstance(n.value, int):
-                return z3.BitVecVal(n.value, 32)
-            s = self.e._opaque("String")
-            k = self.e.uf(f"str!{n.value}", [], s)
-            return k()
-        if isinstance(n, Name):
-            if n.id in env:
-                return env[n.id]
-            if n.id in self.c.variant_owner:
-                owner = self.c.variant_owner[n.id]
-                dt = self.e.datatypes.get(owner)
-                if dt is None:
-                    raise Unmodelled(f"variant {n.id}")
-                return getattr(dt, n.id)
-            raise Unmodelled(f"free name {n.id}")
-        if isinstance(n, Un):
-            v = self.t(n.e, env, env_ty, depth)
-            return z3.Not(v) if n.op == "!" else -v
-        if isinstance(n, Index):
-            # `xs[i]` as a term, with its well-definedness owed rather
-            # than the construct banned. Refusing it made the central
-            # property of every array-backed structure unstateable —
-            # `slots[i / 2].v <= slots[i].v` is a claim about positions
-            # and there was no way to write it anywhere.
-            xs = self.t(n.obj, env, env_ty, depth)
-            ix = self.t(n.key, env, env_ty, depth)
-            sty = T.underlying(T.strip(self.ty_of(n.obj, env_ty)),
-                               self.c.types)
-            if not (isinstance(sty, T.App) and sty.name == "list"):
-                raise Unmodelled("indexing something that is not a list")
-            esort = self.e.sort(sty.args[0])
-            at = self.e.uf(f"at!{sty}", [xs.sort(), ix.sort()], esort)
-            ln = self.e.uf(f"len!{xs.sort()}", [xs.sort()],
-                           z3.BitVecSort(32))
-            w = ix.size() if z3.is_bv(ix) else 32
-            bound = ln(xs) if w == 32 else z3.Extract(w - 1, 0, ln(xs))
-            self.side.append((z3.ULT(ix, bound), "index in range", n.line,
-                              "the index is inside the list",
-                              tuple(self.assume)))
-            return at(xs, ix)
-        if isinstance(n, Bin):
-            return self.bin(n, env, env_ty, depth)
-        if isinstance(n, If):
-            # Both arms are built, but only one is reached. Anything an
-            # arm records — an overflow obligation, the existence of
-            # what `the` names — holds only under the condition that
-            # selects it. Recording it unconditionally made a guarded
-            # `the` assert that a match exists even on the branch taken
-            # because none does, which is a contradiction, and a
-            # contradiction proves everything.
-            c = self.t(n.cond, env, env_ty, depth)
-            with WPAssume(self, [c]):
-                a = self.t(n.then, env, env_ty, depth)
-            with WPAssume(self, [z3.Not(c)]):
-                b = self.t(n.els, env, env_ty, depth)
-            return z3.If(c, a, b)
-        if isinstance(n, Block):
-            # a pure block: lets, then a value
-            env = dict(env)
-            env_ty = dict(env_ty)
-            last = None
-            for s in n.stmts:
-                if isinstance(s, Let):
-                    if s.handler is not None:
-                        raise Unmodelled("an error handler inside a term")
-                    v = self.t(s.value, env, env_ty, depth)
-                    env[s.name] = v
-                    env_ty[s.name] = self.ty_of(s.value, env_ty)
-                    last = v
-                else:
-                    last = self.t(s, env, env_ty, depth)
-            if last is None:
-                raise Unmodelled("an empty block")
-            return last
-        if isinstance(n, FieldGet):
-            o = self.t(n.obj, env, env_ty, depth)
-            oty = T.underlying(T.strip(self.ty_of(n.obj, env_ty)), self.c.types)
-            if isinstance(oty, T.Named) and oty.name in self.e.datatypes:
-                acc = getattr(self.e.datatypes[oty.name], f"{oty.name}_{n.name}",
-                              None)
-                if acc is None:
-                    raise Unmodelled(f"field {n.name}")
-                return acc(o)
-            raise Unmodelled(f"field access on {oty}")
-        if isinstance(n, RecordLit):
-            dt = self.e.datatypes.get(n.ty)
-            if dt is None:
-                raise Unmodelled(f"record {n.ty}")
-            decl = self.c.types[n.ty]
-            given = dict(n.fields)
-            args = []
-            for f in decl.fields:
-                if f.name not in given:
-                    raise Unmodelled(f"{n.ty} built short")
-                args.append(self.t(given[f.name], env, env_ty, depth))
-            val = getattr(dt, f"mk_{n.ty}")(*args)
-            # The generator ASSUMES a `where` holds of every value of the
-            # type (see `refinement`). Nothing discharged it at the one
-            # place it could be false. Assuming without obligating is
-            # fail-open at the proof level, whatever the runtime does.
-            self.obligate_where(decl, val,
-                               {f.name: a for f, a in zip(decl.fields, args)},
-                               n.line)
-            return val
-        if isinstance(n, Call):
-            return self.call(n, env, env_ty, depth)
-        if isinstance(n, Quant):
-            return self.quant(n, env, env_ty, depth)
-        if isinstance(n, Return):
-            return self.t(n.e, env, env_ty, depth)
-        raise Unmodelled(type(n).__name__)
-
-    def bin(self, n, env, env_ty, depth):
-        z3 = self.z3
-        if n.op in ("&&", "||", "==>"):
-            # The right operand is only evaluated when the left allows
-            # it, so what it owes is owed only under that condition.
-            # The WP already desugared these in statement position; in a
-            # term they were built flat, so `i < len(xs) && xs[i].v > 0`
-            # had its index obligation discharged without the bound
-            # sitting right next to it.
-            l = self.t(n.l, env, env_ty, depth)
-            guard = z3.Not(l) if n.op == "||" else l
-            with WPAssume(self, [guard]):
-                r = self.t(n.r, env, env_ty, depth)
-            if n.op == "&&":
-                return z3.And(l, r)
-            if n.op == "||":
-                return z3.Or(l, r)
-            return z3.Implies(l, r)
-        op = n.op
-        if op in ("&&", "||", "==>"):
-            a = self.t(n.l, env, env_ty, depth)
-            b = self.t(n.r, env, env_ty, depth)
-            return {"&&": z3.And, "||": z3.Or, "==>": z3.Implies}[op](a, b)
-        a = self.t(n.l, env, env_ty, depth)
-        b = self.t(n.r, env, env_ty, depth)
-        a, b = self.widen(a, b)
-        if op == "in":
-            bty = T.underlying(T.strip(self.ty_of(n.r, env_ty)), self.c.types)
-            mem = self.e.uf(f"member!{bty}", [a.sort(), b.sort()],
-                            z3.BoolSort())
-            return mem(a, b)
-        signed = self.is_signed(n.l, env_ty) or self.is_signed(n.r, env_ty)
-        table = {
-            "==": lambda: a == b, "!=": lambda: a != b,
-            "<": lambda: (a < b) if signed else z3.ULT(a, b),
-            ">": lambda: (a > b) if signed else z3.UGT(a, b),
-            "<=": lambda: (a <= b) if signed else z3.ULE(a, b),
-            ">=": lambda: (a >= b) if signed else z3.UGE(a, b),
-            "+": lambda: a + b, "-": lambda: a - b, "*": lambda: a * b,
-            "/": lambda: (a / b) if signed else z3.UDiv(a, b),
-            "%": lambda: z3.SRem(a, b) if signed else z3.URem(a, b),
-            "&": lambda: a & b, "|": lambda: a | b, "^": lambda: a ^ b,
-        }
-        if op not in table:
-            raise Unmodelled(f"operator {op}")
-        self.no_overflow(n, a, b, signed)
-        return table[op]()
-
-    def obligate_where(self, decl, val, fields, line):
-        """Constructing a value of a refined type owes its `where`.
-
-        Conjuncts are ordered, as a loop's invariants are: each may
-        assume the ones before it."""
-        if not decl.where:
-            return
-        env = dict(fields, this=val)
-        env_ty = dict.fromkeys(fields, None)
-        env_ty["this"] = T.Named(decl.name)
-        for nm in fields:
-            env_ty[nm] = self.tc.field_ty.get((decl.name, nm))
-        done = []
-        for w in decl.where:
-            try:
-                with WPAssume(self, done):
-                    pred = self.t(w, env, env_ty)
-            except Unmodelled:
-                return              # not expressible: reported, never ticked
-            self.side.append((pred, f"{decl.name} refinement", line,
-                              "holds at construction", tuple(self.assume)))
-            done.append(pred)
-
-    def no_overflow(self, n, a, b, signed):
-        """Every arithmetic operation owes a proof that it does not
-           leave the width its type declares.
-
-        Z3's bitvectors wrap, so without this the prover was silently
-        reasoning about a different program than the one that runs: it
-        would happily prove an invariant that only holds modulo 2^32.
-        It already caught three invariants in the corpus this way — the
-        obligation makes the disagreement an obligation instead of a
-        surprise.
-
-        The obligation is also what buys the fast code. A reduction
-        whose per-element check cannot be elided loses SIMD
-        reassociation and runs 20-30x slower (benchmarks/overflow);
-        discharged, the check is gone and the loop vectorises."""
-        z3 = self.z3
-        if not getattr(n, "width", 0) or n.op not in ("+", "-", "*"):
-            return
-        if not z3.is_bv(a) or not z3.is_bv(b):
-            return
-        if a.size() != b.size():
-            return
-        # Z3 states each direction only where it is reachable: adding
-        # two unsigned numbers cannot go below zero, subtracting them
-        # cannot go above the top, and so on. The one-sided predicates
-        # take no `signed` argument, which is the shape below.
-        if signed:
-            parts = {
-                "+": lambda: [z3.BVAddNoOverflow(a, b, True),
-                              z3.BVAddNoUnderflow(a, b)],
-                "-": lambda: [z3.BVSubNoOverflow(a, b),
-                              z3.BVSubNoUnderflow(a, b, True)],
-                "*": lambda: [z3.BVMulNoOverflow(a, b, True),
-                              z3.BVMulNoUnderflow(a, b)],
-            }[n.op]()
-        else:
-            parts = {
-                "+": lambda: [z3.BVAddNoOverflow(a, b, False)],
-                "-": lambda: [z3.BVSubNoUnderflow(a, b, False)],
-                "*": lambda: [z3.BVMulNoOverflow(a, b, False)],
-            }[n.op]()
-        w = "i" if signed else "u"
-        self.side.append((z3.And(*parts) if len(parts) > 1 else parts[0],
-                          "overflow", n.line,
-                          f"`{n.op}` stays inside {w}{a.size()}",
-                          tuple(self.assume)))
-
-    def is_signed(self, n, env_ty):
-        try:
-            ty = T.underlying(T.strip(self.ty_of(n, env_ty)), self.c.types)
-        except Exception:
-            return False
-        return isinstance(ty, T.Prim) and ty.name in T.SIGNED
-
-    def widen(self, a, b):
-        """Bitvector operands must agree in width. A literal is 32-bit by
-           default, so narrow it rather than widening the other side,
-           which would change the semantics of a comparison."""
-        z3 = self.z3
-        if not (z3.is_bv(a) and z3.is_bv(b)):
-            return a, b
-        wa, wb = a.size(), b.size()
-        if wa == wb:
-            return a, b
-        if wa < wb:
-            return z3.ZeroExt(wb - wa, a), b
-        return a, z3.ZeroExt(wa - wb, b)
+    def cannot(self, kind, line, why):
+        if not self.muted:
+            self.owed.append((kind, line, why, None, None))
 
     @contextmanager
-    def at_entry(self, env, env_ty):
-        """Make an entry state available to `old` while building."""
-        prev = self.old_env, self.old_ty
-        self.old_env, self.old_ty = env, env_ty
+    def quietly(self):
+        """Evaluate something whose well-definedness is owed elsewhere:
+           a clause is proved well defined where it is declared."""
+        self.muted += 1
         try:
             yield
         finally:
-            self.old_env, self.old_ty = prev
+            self.muted -= 1
 
-    def call(self, n, env, env_ty, depth):
+    def define(self, f):
+        """A fact true in every program. Closed over the quantified
+           variables in scope, because it is global."""
+        if self.bound:
+            f = self.z3.ForAll(list(self.bound), f)
+        if f.get_id() not in self.def_ids:
+            self.def_ids.add(f.get_id())
+            self.defs.append(f)
+
+    def fresh(self, base, sort):
+        """An unknown. Under a quantifier it may depend on the variable,
+           so it is a function of it; a constant there would claim one
+           value served for all of them."""
+        self.n += 1
+        name = f"{base}!{self.n}"
+        if self.bound:
+            return self.z3.Function(name, *[b.sort() for b in self.bound],
+                                    sort)(*self.bound)
+        return self.z3.Const(name, sort)
+
+    def unknown(self, base, ty, st):
+        """A value about which only its type is known."""
+        v = Val(self.fresh(base, self.e.sort(ty)), concrete(T.strip(ty)))
+        return v, self.typed(v, st)
+
+    # ── clauses
+    def clause(self, node, env, st, entry=None):
+        """A specification, evaluated in `env` on this path. Returns its
+           truth, and the path with anything its evaluation taught us."""
+        self.in_spec += 1
+        try:
+            v, s = self.run(node, State(env, st.path, entry))
+            return v.term, replace(st, path=s.path)
+        except Diverged:
+            raise Unmodelled("a specification that does not return")
+        finally:
+            self.in_spec -= 1
+
+    def owe_clause(self, node, env, st, kind, line, note, entry=None,
+                   declared=True):
+        """Owe a clause. `declared` means it was proved well defined where
+           it was written, so only its truth is owed here."""
+        try:
+            if declared:
+                with self.quietly():
+                    p, s = self.clause(node, env, st, entry)
+            else:
+                p, s = self.clause(node, env, st, entry)
+        except Unmodelled as u:
+            self.cannot(kind, line, str(u))
+            return st
+        self.owe(s, p, kind, line, note)
+        return s.know(p)
+
+    def know_clause(self, node, env, st, entry=None):
+        """Assume a clause. One that cannot be expressed is not assumed."""
+        try:
+            with self.quietly():
+                p, s = self.clause(node, env, st, entry)
+        except Unmodelled:
+            return st
+        return s.know(p)
+
+    # ── types: `where` is owed at construction and known ever after
+    def where_env(self, d, term):
+        env = {"this": Val(term, T.Named(d.name))}
+        if d.kind == "record":
+            dt = self.e.datatypes[d.name]
+            for f in d.fields:
+                env[f.name] = Val(getattr(dt, f"{d.name}_{f.name}")(term),
+                                  self.tc.field_ty[(d.name, f.name)])
+        return env
+
+    def refines(self, ty):
+        """The declaration this type names, looking through plain
+           aliases, and the type it refines if there is one."""
+        ty = T.unalias(T.strip(ty), self.types) if ty is not None else None
+        d = self.types.get(ty.name) if isinstance(ty, T.Named) else None
+        base = T._alias_base(d) if d is not None and d.kind == "alias" \
+            and d.base is not None else None
+        return d, base
+
+    def construct(self, ty, term, st, line):
+        """A value of this type is being made here, so its `where` is
+           owed. A write is this too: it makes a new value of the type."""
+        d, base = self.refines(ty)
+        if d is None:
+            return st
+        if base is not None:
+            st = self.construct(base, term, st, line)
+        env = self.where_env(d, term)
+        for w in d.where:
+            st = self.owe_clause(w, env, st, f"{d.name} refinement", line,
+                                 show(w))
+        return st
+
+    def typed(self, v, st, depth=0):
+        """What a value's type says about it."""
+        d, base = self.refines(v.ty)
+        if d is None or depth > 4:
+            return st
+        if base is not None:
+            st = self.typed(Val(v.term, base), st, depth + 1)
+        env = self.where_env(d, v.term)
+        for w in d.where:
+            st = self.know_clause(w, env, st)
+        if d.kind == "record":
+            for f in d.fields:
+                st = self.typed(env[f.name], st, depth + 1)
+        return st
+
+    # ── numbers
+    def num(self, ty):
+        """(width, signed). A literal not yet given a width is carried in
+           64 signed bits, which holds any it could be used at."""
+        rep = T.underlying(T.strip(ty), self.types)
+        if rep is T.INT_LIT:
+            return 64, True
+        if isinstance(rep, T.Prim) and rep.name in T.INTS:
+            return T.INTS[rep.name], rep.name in T.SIGNED
+        return None
+
+    def extend(self, term, signed, w):
+        d = w - term.size()
+        if d == 0:
+            return term
+        return self.z3.SignExt(d, term) if signed \
+            else self.z3.ZeroExt(d, term)
+
+    def coerce(self, v, ty, st, line):
+        """Use a value at a type. Widening is free; anything else owes
+           that the value fits."""
+        if v is None:
+            raise Unmodelled("no value here")
+        z3, ty = self.z3, concrete(T.strip(ty))
+        want = self.num(ty)
+        if want is None:
+            if v.term.sort() != self.e.sort(ty):
+                raise Unmodelled(f"a {v.ty} used as a {ty}")
+            return Val(v.term, ty)
+        w, signed = want
+        if v.lit is not None:
+            lo, hi = limits(w, signed)
+            if not lo <= v.lit <= hi:
+                self.owe(st, z3.BoolVal(False), "overflow", line,
+                         f"{v.lit} fits {ty}")
+            return Val(z3.BitVecVal(v.lit, w), ty, v.lit)
+        have = self.num(v.ty)
+        if have is None:
+            raise Unmodelled(f"a {v.ty} used as a {ty}")
+        vw, vs = have
+        if (vw, vs) == want or (vw < w and (vs == signed or not vs)):
+            return Val(self.extend(v.term, vs, w), ty)
+        wide = max(w, vw) + 1
+        big = self.extend(v.term, vs, wide)
+        lo, hi = limits(w, signed)
+        self.owe(st, z3.And(big >= z3.BitVecVal(lo, wide),
+                            big <= z3.BitVecVal(hi, wide)),
+                 "overflow", line, f"the value fits {ty}")
+        return Val(z3.Extract(w - 1, 0, big), ty)
+
+    def pair(self, a, b):
+        """Two numbers in one width that holds both exactly, and whether
+           to read it as signed."""
         z3 = self.z3
-        if isinstance(n.fn, Name) and n.fn.id == "old":
-            # The value this expression had on entry. Without it a
-            # function that mutates cannot say what it changed, so it
-            # cannot promise progress, so no loop driven by one can be
-            # shown to terminate.
-            if self.old_env is None:
-                raise Unmodelled("`old` outside a postcondition")
-            if len(n.args) != 1:
-                raise Unmodelled("`old` takes one expression")
-            return self.t(n.args[0], self.old_env, self.old_ty, depth)
-        if isinstance(n.fn, FieldGet):
-            raise Unmodelled("an effect operation in a term")
+        if a.lit is not None and b.lit is None:
+            y, x, s = self.pair(b, a)
+            return x, y, s
+        aw, as_ = self.num(a.ty)
+        if b.lit is not None:
+            lo, hi = limits(aw, as_)
+            if lo <= b.lit <= hi:
+                return a.term, z3.BitVecVal(b.lit, aw), as_
+            w = max(aw, b.lit.bit_length()) + 2
+            return self.extend(a.term, as_, w), z3.BitVecVal(b.lit, w), True
+        bw, bs = self.num(b.ty)
+        w = max(aw, bw) + (as_ != bs)
+        return (self.extend(a.term, as_, w), self.extend(b.term, bs, w),
+                as_ or bs)
+
+    def less(self, a, b, strict=True):
+        x, y, signed = self.pair(a, b)
+        if signed:
+            return x < y if strict else x <= y
+        return (self.z3.ULT if strict else self.z3.ULE)(x, y)
+
+    # ── places
+    def write(self, place, val, st, line):
+        """`place = val`. The one way state changes, whoever does it: an
+           assignment, or a call handing back a `&mut` argument."""
+        root, steps = base_path(place)
+        if root is None or root not in st.env:
+            raise Unmodelled("a write to something that is not a place")
+        new, st = self.rebuild(st.env[root], steps, val, st, line)
+        return st.set(root, new)
+
+    def rebuild(self, cur, steps, val, st, line):
+        if not steps:
+            return self.coerce(val, cur.ty, st, line), st
+        z3 = self.z3
+        (kind, head), rest = steps[0], steps[1:]
+        rep = T.underlying(T.strip(cur.ty), self.types)
+        if kind == "i":
+            old, ix, st = self.element(cur, head, st, line)
+            inner, st = self.rebuild(old, rest, val, st, line)
+            at, ln, _ = self.listy(rep)
+            out = self.e.uf(f"store!{rep}", [cur.term.sort(), ix.sort(),
+                                             inner.term.sort()],
+                            cur.term.sort())(cur.term, ix, inner.term)
+            j = z3.Const("j!st", ix.sort())
+            self.define(ln(out) == ln(cur.term))
+            self.define(z3.Implies(z3.ULT(ix, ln(cur.term)),
+                                   at(out, ix) == inner.term))
+            self.define(z3.ForAll([j], z3.Implies(
+                j != ix, at(out, j) == at(cur.term, j))))
+        else:
+            if not isinstance(rep, T.Named) or \
+                    (rep.name, head) not in self.tc.field_ty:
+                raise Unmodelled(f"a field write on {rep}")
+            dt, d = self.e.datatypes[rep.name], self.types[rep.name]
+            args = []
+            for f in d.fields:
+                here = Val(getattr(dt, f"{rep.name}_{f.name}")(cur.term),
+                           self.tc.field_ty[(rep.name, f.name)])
+                if f.name == head:
+                    here, st = self.rebuild(here, rest, val, st, line)
+                args.append(here.term)
+            out = getattr(dt, f"mk_{rep.name}")(*args)
+        return Val(out, cur.ty), self.construct(cur.ty, out, st, line)
+
+    # ── lists
+    def listy(self, rep):
+        """at, len and membership for a list or set type."""
+        if not (isinstance(rep, T.App) and rep.name in ("list", "set")):
+            raise Unmodelled(f"{rep} as a collection")
+        z3, s, el = self.z3, self.e.sort(rep), self.e.sort(rep.args[0])
+        return (self.e.uf(f"at!{rep}", [s, z3.BitVecSort(32)], el),
+                self.e.uf(f"len!{rep}", [s], z3.BitVecSort(32)),
+                self.e.uf(f"member!{rep}", [el, s], z3.BoolSort()))
+
+    def element(self, xs, key, st, line):
+        """`xs[i]`, which requires `i < len(xs)`."""
+        rep = T.underlying(T.strip(xs.ty), self.types)
+        at, ln, mem = self.listy(rep)
+        if rep.name != "list":
+            raise Unmodelled(f"indexing a {rep}")
+        ix, st = self.run(key, st)
+        ix = self.coerce(ix, T.U32, st, line).term
+        ok = self.z3.ULT(ix, ln(xs.term))
+        self.owe(st, ok, "index in range", line, "the index is in the list")
+        el = Val(at(xs.term, ix), rep.args[0])
+        if not self.bound:
+            st = self.typed(el, st.know(ok, mem(el.term, xs.term)))
+        return el, ix, st
+
+    # ── joining paths
+    def merge(self, c, a, b, base):
+        """Two outcomes of a choice, as one state. What each path knew it
+           still knows, under the condition that selects it."""
+        z3, k = self.z3, len(base.path)
+        (va, sa), (vb, sb) = a, b
+        path = base.path
+        for cond, s in ((c, sa), (z3.Not(c), sb)):
+            facts = [f for f in s.path[k:] if not f.eq(cond)]
+            if facts:
+                path += (z3.Implies(cond, conj(z3, facts)),)
+        env = {}
+        for nm, x in sa.env.items():
+            if nm in sb.env:
+                env[nm] = self.choose(c, x, sb.env[nm], sa, sb)
+        return self.choose(c, va, vb, sa, sb), \
+            replace(base, env=env, path=path)
+
+    def choose(self, c, a, b, sa, sb):
+        if a is None or b is None:
+            return None
+        if a.term.eq(b.term):
+            return a
+        z3 = self.z3
+        na, nb = self.num(a.ty), self.num(b.ty)
+        ty = a.ty
+        if na and nb:
+            la, lb = a.lit is not None, b.lit is not None
+            if la and lb:
+                return Val(z3.If(c, z3.BitVecVal(a.lit, 64),
+                                 z3.BitVecVal(b.lit, 64)), T.INT_LIT)
+            if a.ty != b.ty:
+                ty = T.unify_num(*[T.underlying(T.strip(t), self.types)
+                                   for t in (a.ty, b.ty)])
+                if ty is T.INT_LIT:
+                    ty = T.U32
+            a, b = self.coerce(a, ty, sa, self.line), \
+                self.coerce(b, ty, sb, self.line)
+        if a.term.sort() != b.term.sort():
+            raise Unmodelled(f"a {a.ty} or a {b.ty}")
+        return Val(z3.If(c, a.term, b.term), ty)
+
+    def branch(self, node, st, want):
+        """One arm. None if it never returns normally."""
+        try:
+            return self.run(node, st, want)
+        except Diverged:
+            return None
+
+    def join(self, outs, base):
+        """Any number of alternatives, each with the condition selecting
+           it. The conditions are exhaustive, so the last needs none."""
+        outs = [(c, o) for c, o in outs if o is not None]
+        if not outs:
+            raise Diverged()
+        _, acc = outs[-1]
+        for c, o in reversed(outs[:-1]):
+            acc = self.merge(c, o, acc, base)
+        return acc
+
+    # ── the call rule
+    def invoke(self, k, args, nodes, st, line):
+        """Owe the precondition. Replace what it may write. Assume what it
+           promises, separately at each way out."""
+        if self.in_spec:
+            raise Unmodelled(f"{k.name} in a specification")
+        env = {p: self.coerce(a, ty, st, line)
+               for (p, ty), a in zip(k.params, args)}
+        for r in k.requires:
+            st = self.owe_clause(r, env, st, "call precondition", line,
+                                 f"{self.owner} calls {k.name}: {show(r)}")
+        if k.decreases is not None and self.m0 is not None \
+                and k.name in self.sccs.get(self.owner, ()):
+            with self.quietly():
+                m = self.measure(k.decreases, env, st)
+            self.falls(m, self.m0, st, "recursive measure falls", line,
+                       f"{self.owner} calls {k.name}")
+
+        def leave(st):
+            """The callee's frame after the call, and the caller's state
+               with everything lent handed back."""
+            after = dict(env)
+            for (p, ty), node in zip(k.params, nodes):
+                if isinstance(ty, T.Ref) and ty.mut:
+                    after[p], st = self.unknown(f"{p}!post", ty, st)
+                    if base_path(node)[0] is not None:
+                        st = self.write(node, after[p], st, line)
+            return after, st
+
+        for fv in k.fails:
+            after, s = leave(st)
+            payload = {}
+            for f in fv.payload:
+                payload[f.name], s = self.unknown(
+                    f.name, T.resolve(f.ty, self.types, "", []), s)
+            if fv.when is not None:
+                s = self.know_clause(fv.when, {**after, **payload}, s)
+            self.raised.append(Exit(fv.name, payload, s, line))
+
+        after, st = leave(st)
+        out = None
+        if k.ret is not None:
+            out, st = self.unknown(f"{k.name}!ret", k.ret, st)
+            after["result"] = out
+        for e in k.ensures:
+            st = self.know_clause(e, after, st, env)
+        return out, st
+
+    def contract(self, fn):
+        ps, ret = self.tc.fn_sig[fn.name]
+        return Contract(fn.name, tuple(zip([p.name for p in fn.params], ps)),
+                        ret, tuple(fn.requires), tuple(fn.ensures),
+                        tuple(fn.fails), fn.decreases)
+
+    def op_contract(self, name):
+        eff, op = name.split(".", 1)
+        o = next(o for o in self.c.effects[eff].ops if o.name == op)
+        ps, ret = self.tc.fn_sig[name]
+        return Contract(name, tuple(zip([p.name for p in o.params], ps)),
+                        ret, tuple(o.requires))
+
+    def measure(self, node, env, st, entry=None):
+        self.in_spec += 1
+        try:
+            return self.run(node, State(env, st.path, entry))[0]
+        finally:
+            self.in_spec -= 1
+
+    def falls(self, now, was, st, kind, line, note):
+        goal = self.less(now, was)
+        if self.num(now.ty)[1] and now.lit is None:
+            goal = self.z3.And(goal, now.term >= 0)
+        self.owe(st, goal, kind, line, note)
+
+    # ── execution
+    def run(self, n, st, want=None):
+        """Execute `n`. Returns its value and the state after it. `want`
+           is the type its context expects, which only a literal needs."""
+        rule = getattr(self, "x_" + type(n).__name__, None)
+        if rule is None:
+            raise Unmodelled(type(n).__name__)
+        return rule(n, st, want)
+
+    def x_Lit(self, n, st, want):
+        if isinstance(n.value, bool):
+            return Val(self.z3.BoolVal(n.value), T.BOOL), st
+        if isinstance(n.value, int):
+            v = Val(self.z3.BitVecVal(n.value, 64), T.INT_LIT, n.value)
+            if want is not None and self.num(want):
+                v = self.coerce(v, T.underlying(T.strip(want), self.types),
+                                st, n.line)
+            return v, st
+        return Val(self.e.uf(f"str!{n.value}", [], self.e.sort(T.STR))(),
+                   T.STR), st
+
+    def x_Name(self, n, st, want):
+        if n.id in st.env:
+            return st.env[n.id], st
+        if n.id in self.c.variant_owner:
+            return self.variant(n.id, [], st, n.line)
+        raise Unmodelled(f"free name {n.id}")
+
+    def x_Return(self, n, st, want):
+        return self.run(n.e, st, want)
+
+    def x_Un(self, n, st, want):
+        v, st = self.run(n.e, st, want if n.op == "-" else None)
+        if n.op == "!":
+            return Val(self.z3.Not(v.term), T.BOOL), st
+        if v.lit is not None:
+            return Val(self.z3.BitVecVal(-v.lit, 64), T.INT_LIT, -v.lit), st
+        w, signed = self.num(v.ty)
+        self.owe(st, v.term != (1 << (w - 1)) if signed else v.term == 0,
+                 "overflow", n.line, "`-` stays inside its width")
+        return Val(-v.term, T.underlying(T.strip(v.ty), self.types)), st
+
+    def x_Bin(self, n, st, want):
+        z3, op = self.z3, n.op
+        if op in ("&&", "||", "==>"):
+            # The right operand runs only if the left lets it, so it runs
+            # on a path that knows so.
+            a, st = self.run(n.l, st)
+            go = z3.Not(a.term) if op == "||" else a.term
+            r = self.branch(n.r, st.know(go), None)
+            skip = Val(z3.BoolVal(op != "&&"), T.BOOL)
+            if r is None:
+                return skip, st.know(z3.Not(go))
+            join = {"&&": z3.And, "||": z3.Or, "==>": z3.Implies}[op]
+            _, out = self.merge(go, r, (skip, st.know(z3.Not(go))), st)
+            return Val(join(a.term, r[0].term), T.BOOL), out
+        a, st = self.run(n.l, st)
+        b, st = self.run(n.r, st)
+        if a is None or b is None:
+            raise Unmodelled(f"`{op}` on something with no value")
+        if op == "in":
+            rep = T.underlying(T.strip(b.ty), self.types)
+            _, _, mem = self.listy(rep)
+            a = self.coerce(a, rep.args[0], st, n.line)
+            return Val(mem(a.term, b.term), T.BOOL), st
+        if not (self.num(a.ty) and self.num(b.ty)):
+            if op not in ("==", "!=") or a.term.sort() != b.term.sort():
+                raise Unmodelled(f"`{op}` on {a.ty} and {b.ty}")
+            eq = a.term == b.term
+            return Val(eq if op == "==" else z3.Not(eq), T.BOOL), st
+        if op in ("==", "!="):
+            x, y, _ = self.pair(a, b)
+            return Val(x == y if op == "==" else x != y, T.BOOL), st
+        if op in ("<", "<=", ">", ">="):
+            x, y = (a, b) if op[0] == "<" else (b, a)
+            return Val(self.less(x, y, len(op) == 1), T.BOOL), st
+        return self.arith(op, a, b, st, n.line), st
+
+    def arith(self, op, a, b, st, line):
+        """The result is the exact one, and it fits: that is what the
+           operation requires. Division also requires a divisor."""
+        z3 = self.z3
+        ty = T.unify_num(*[T.underlying(T.strip(v.ty), self.types)
+                           for v in (a, b)])
+        if ty is T.INT_LIT:
+            ty = T.U32
+        w, signed = self.num(ty)
+        for v in (a, b):
+            if v.ty is not T.INT_LIT and self.num(v.ty)[1] != signed:
+                raise Unmodelled(f"`{op}` on mixed signs")
+        x = self.coerce(a, ty, st, line).term
+        y = self.coerce(b, ty, st, line).term
+        if op in ("/", "%"):
+            self.owe(st, y != 0, "division", line, "the divisor is not zero")
+        fits = {
+            ("+", False): lambda: [z3.BVAddNoOverflow(x, y, False)],
+            ("-", False): lambda: [z3.BVSubNoUnderflow(x, y, False)],
+            ("*", False): lambda: [z3.BVMulNoOverflow(x, y, False)],
+            ("+", True): lambda: [z3.BVAddNoOverflow(x, y, True),
+                                  z3.BVAddNoUnderflow(x, y)],
+            ("-", True): lambda: [z3.BVSubNoOverflow(x, y),
+                                  z3.BVSubNoUnderflow(x, y, True)],
+            ("*", True): lambda: [z3.BVMulNoOverflow(x, y, True),
+                                  z3.BVMulNoUnderflow(x, y)],
+            ("/", True): lambda: [z3.BVSDivNoOverflow(x, y)],
+        }.get((op, signed))
+        if fits is not None:
+            self.owe(st, conj(z3, fits()), "overflow", line,
+                     f"`{op}` stays inside {ty}")
+        ops = {"+": lambda: x + y, "-": lambda: x - y, "*": lambda: x * y,
+               "/": lambda: x / y if signed else z3.UDiv(x, y),
+               "%": lambda: z3.SRem(x, y) if signed else z3.URem(x, y),
+               "&": lambda: x & y, "|": lambda: x | y, "^": lambda: x ^ y}
+        if op not in ops:
+            raise Unmodelled(f"operator {op}")
+        return Val(ops[op](), ty)
+
+    def x_FieldGet(self, n, st, want):
+        o, st = self.run(n.obj, st)
+        rep = T.underlying(T.strip(o.ty), self.types) if o else None
+        if not isinstance(rep, T.Named) or \
+                (rep.name, n.name) not in self.tc.field_ty:
+            raise Unmodelled(f"field {n.name} on {rep}")
+        acc = getattr(self.e.datatypes[rep.name], f"{rep.name}_{n.name}")
+        return Val(acc(o.term), self.tc.field_ty[(rep.name, n.name)]), st
+
+    def x_Index(self, n, st, want):
+        xs, st = self.run(n.obj, st)
+        el, _, st = self.element(xs, n.key, st, n.line)
+        return el, st
+
+    def x_RecordLit(self, n, st, want):
+        d = self.types.get(n.ty)
+        if d is None or d.kind != "record":
+            raise Unmodelled(f"record {n.ty}")
+        got = {}
+        for f, node in n.fields:
+            ty = self.tc.field_ty[(n.ty, f)]
+            v, st = self.run(node, st, ty)
+            got[f] = self.coerce(v, ty, st, n.line).term
+        if len(got) != len(d.fields):
+            raise Unmodelled(f"{n.ty} built short")
+        out = getattr(self.e.datatypes[n.ty], f"mk_{n.ty}")(
+            *[got[f.name] for f in d.fields])
+        ty = T.Named(n.ty)
+        return Val(out, ty), self.construct(ty, out, st, n.line)
+
+    def variant(self, name, args, st, line):
+        owner = self.c.variant_owner[name]
+        make = getattr(self.e.datatypes[owner], name)
+        want = self.tc.variant_payload[name]
+        if len(args) != len(want):
+            raise Unmodelled(f"variant {name}")
+        out = make(*[self.coerce(a, t, st, line).term
+                     for a, t in zip(args, want)]) if args else make
+        if self.types[owner].where and args:
+            raise Unmodelled(f"the `where` on {owner}")
+        ty = T.Named(owner)
+        return Val(out, ty), self.construct(ty, out, st, line)
+
+    def x_Match(self, n, st, want):
+        v, st = self.run(n.scrut, st)
+        rep = T.underlying(T.strip(v.ty), self.types)
+        dt = self.e.datatypes.get(getattr(rep, "name", None))
+        if dt is None or self.types[rep.name].kind != "sum":
+            raise Unmodelled(f"match on {rep}")
+        outs, seen, depth = [], [], len(st.shadow)
+        for vn, binds, body in n.arms:
+            c = self.z3.Not(self.z3.Or(*seen)) if vn == "_" and seen else \
+                self.z3.BoolVal(True) if vn == "_" else \
+                getattr(dt, f"is_{vn}")(v.term)
+            seen.append(c)
+            s = st.know(c)
+            for i, b in enumerate(binds or []):
+                slot, nm = b if isinstance(b, tuple) else (f"_{i}", b)
+                i = int(slot[1:])
+                x = Val(getattr(dt, f"{vn}_{i}")(v.term),
+                        self.tc.variant_payload[vn][i])
+                s = self.typed(x, s.bind(nm, x))
+            outs.append((c, self.scoped(body, s, depth, want)))
+        return self.join(outs, st)
+
+    def scoped(self, node, st, depth, want=None):
+        """One arm, whose binders end with it on every way out."""
+        k = len(self.raised)
+        try:
+            r = self.branch(node, st, want)
+        finally:
+            self.raised[k:] = [replace(x, state=x.state.unwind(depth))
+                               for x in self.raised[k:]]
+        return r and (r[0], r[1].unwind(depth))
+
+    def x_If(self, n, st, want):
+        c, st = self.run(n.cond, st)
+        no = self.z3.Not(c.term)
+        return self.join([
+            (c.term, self.branch(n.then, st.know(c.term), want)),
+            (no, self.branch(n.els, st.know(no), want)
+             if n.els is not None else (None, st.know(no)))], st)
+
+    def x_Block(self, n, st, want):
+        def go(st):
+            v = None
+            for i, s in enumerate(n.stmts):
+                v, st = self.run(s, st,
+                                 want if i == len(n.stmts) - 1 else None)
+            return v, st
+        depth, k = len(st.shadow), len(self.raised)
+        try:
+            v, st = go(st)
+        finally:
+            self.raised[k:] = [replace(x, state=x.state.unwind(depth))
+                               for x in self.raised[k:]]
+        return v, st.unwind(depth)
+
+    def x_Let(self, n, st, want):
+        ty = T.resolve(n.ty, self.types, "", []) if n.ty is not None else None
+        if n.handler is None:
+            v, st = self.run(n.value, st, ty)
+        else:
+            v, st = self.handled(n, st, ty)
+        if v is None:
+            if n.name == "_":
+                return None, st
+            raise Unmodelled(f"{n.name} is bound to no value")
+        if ty is not None:
+            v = self.coerce(v, ty, st, n.line)
+        return v, st.bind(n.name, v)
+
+    def handled(self, n, st, want):
+        """`f(x) else { E => .. }`. Each raise that arrives here goes on
+           in its own arm, from the state the raise left behind."""
+        arms = {vn: (binds, body) for vn, binds, body in n.handler}
+        outer, self.raised = self.raised, []
+        depth = len(st.shadow)
+        try:
+            outs = [(self.z3.BoolVal(True), self.branch(n.value, st, want))]
+        finally:
+            mine, self.raised = self.raised, outer
+        for x in mine:
+            if x.variant not in arms:
+                self.raised.append(x)
+                continue
+            binds, body = arms[x.variant]
+            s = x.state
+            for b in binds or []:
+                key, nm = b if isinstance(b, tuple) else (b, b)
+                if key not in x.payload:
+                    raise Unmodelled(f"{x.variant} carries no {key}")
+                s = s.bind(nm, x.payload[key])
+            outs.append((None, self.scoped(body, s, depth, want)))
+        # Which way it went is the callee's business, not ours.
+        return self.join([(self.fresh("exit", self.z3.BoolSort()), o)
+                          for _, o in outs], st)
+
+    def x_Raise(self, n, st, want):
+        payload = {}
+        fv = next((f for f in self.me.fails if f.name == n.variant), None) \
+            if self.me else None
+        tys = {f.name: T.resolve(f.ty, self.types, "", [])
+               for f in fv.payload} if fv else {}
+        for f, node in n.payload:
+            v, st = self.run(node, st, tys.get(f))
+            payload[f] = self.coerce(v, tys[f], st, n.line) if f in tys else v
+        if self.in_spec:
+            raise Unmodelled("a raise in a specification")
+        self.raised.append(Exit(n.variant, payload, st, n.line))
+        raise Diverged()
+
+    def x_Assign(self, n, st, want):
+        root, steps = base_path(n.target)
+        cur = st.env.get(root)
+        ty = cur.ty if cur is not None and not steps else None
+        v, st = self.run(n.value, st, ty)
+        return v, self.write(n.target, v, st, n.line)
+
+    def havoc(self, nodes, st):
+        """Everything these may write is now unknown but for its type."""
+        for nm in sorted(writes(nodes, self)):
+            if nm in st.env:
+                v, st = self.unknown(nm, st.env[nm].ty, st)
+                st = st.set(nm, v)
+        return st
+
+    def x_While(self, n, st, want):
+        """A recursive function whose contract is its invariant."""
+        me = f"in {self.owner}"
+        for inv in n.invariants:
+            st = self.owe_clause(inv, st.env, st, "loop invariant on entry",
+                                 n.line, f"{me}: {show(inv)}", st.entry,
+                                 declared=False)
+        top = self.havoc([n.cond, n.body], st)
+        for inv in n.invariants:
+            top = self.know_clause(inv, top.env, top, top.entry)
+        c, top = self.run(n.cond, top)
+        out = top.know(self.z3.Not(c.term))
+        body = top.know(c.term)
+        m0 = self.measure(n.decreases, body.env, body, body.entry) \
+            if n.decreases is not None else None
+        try:
+            _, end = self.run(n.body, body)
+        except Diverged:
+            return None, out                    # never goes round again
+        for inv in n.invariants:
+            end = self.owe_clause(inv, end.env, end,
+                                  "loop invariant preserved", n.line,
+                                  f"{me}: {show(inv)}", end.entry,
+                                  declared=False)
+        if m0 is not None:
+            # Owed on a back-edge, and there is one only if the guard
+            # still holds. A pass that ends the loop owes nothing.
+            keep = list(self.raised)
+            with self.quietly():
+                again, end = self.run(n.cond, end)
+                end = end.know(again.term)
+                m1 = self.measure(n.decreases, end.env, end, end.entry)
+            self.raised = keep
+            self.falls(m1, m0, end, "loop measure falls", n.line, me)
+        return None, out
+
+    def x_Within(self, n, st, want):
+        """The budget may run out at any safepoint, so the fallback starts
+           from whatever the body had written by then."""
+        ms, st = self.run(n.ms, st)
+        self.coerce(ms, T.U32, st, n.line)
+        fired = self.fresh("budget!exhausted", self.z3.BoolSort())
+        no = self.z3.Not(fired)
+        return self.join([
+            (no, self.branch(n.body, st.know(no), want)),
+            (fired, self.branch(n.els, self.havoc([n.body], st.know(fired)),
+                                want))], st)
+
+    # ── calls
+    def x_Call(self, n, st, want):
+        if isinstance(n.fn, FieldGet) and isinstance(n.fn.obj, Name):
+            name = f"{n.fn.obj.id}.{n.fn.name}"
+            if name not in self.c.op_of:
+                raise Unmodelled(f"no operation {name}")
+            k = self.op_contract(name)
+            args, st = self.args(n.args, [t for _, t in k.params], st)
+            return self.invoke(k, args, n.args, st, n.line)
         if not isinstance(n.fn, Name):
             raise Unmodelled("an indirect call")
         name = n.fn.id
-        args = [self.t(a, env, env_ty, depth) for a in n.args]
-
+        if name == "old":
+            if st.entry is None:
+                raise Unmodelled("`old` where there is no entry state")
+            v, s = self.run(n.args[0],
+                            replace(st, env={**st.env, **st.entry}))
+            return v, replace(st, path=s.path)
+        if name in ("__list", "set"):
+            return self.literal(name, n, st, want)
+        builtin = getattr(self, "b_" + name, None)
+        if builtin is not None:
+            args, st = self.args(n.args, [None] * len(n.args), st)
+            return builtin(n, args, st), st
         if name in self.c.variant_owner:
-            owner = self.c.variant_owner[name]
-            dt = self.e.datatypes.get(owner)
-            if dt is None:
-                raise Unmodelled(f"variant {name}")
-            return getattr(dt, name)(*args) if args else getattr(dt, name)
-        if name in self.c.types:
-            # A refinement cast. It used to return the argument and
-            # nothing else, so a cast could never be refuted — the one
-            # place a refinement is claimed was the one place it was not
-            # checked. The representation is unchanged; what construction
-            # adds is the obligation.
-            d = self.c.types[name]
-            if len(args) != 1:
-                raise Unmodelled(f"{name} built from {len(args)} values")
-            self.obligate_where(d, args[0], {}, n.line)
-            return args[0]
-        if name == "len":
-            s = self.e.uf(f"len!{args[0].sort()}", [args[0].sort()],
-                          z3.BitVecSort(32))
-            return s(args[0])
-        if name == "__list":
-            # A list literal. A fresh constant pinned by its length and
-            # by what sits at each position — complete, because a
-            # literal says exactly that much and nothing else. Leaving
-            # it unmodelled made every constructor's body unverified.
-            lty = self.ty_of(n, env_ty)
-            if lty is None and not n.args and self.expected is not None:
-                lty = self.expected       # an empty literal, typed by
-                                          # the binding that declares it
-            lty = T.underlying(T.strip(lty), self.c.types) if lty else None
-            if not (isinstance(lty, T.App) and lty.name == "list"):
-                raise Unmodelled("a list literal of unknown type")
-            lsort = self.e.sort(lty)
-            esort = self.e.sort(lty.args[0])
-            out = self.e.fresh("lit!list", lsort)
-            ln = self.e.uf(f"len!{lsort}", [lsort], z3.BitVecSort(32))
-            at = self.e.uf(f"at!{lty}", [lsort, z3.BitVecSort(32)], esort)
-            self.e.axioms.append(ln(out) == len(args))
-            for k, a in enumerate(args):
-                self.e.axioms.append(at(out, z3.BitVecVal(k, 32)) == a)
-            return out
-        if name == "append":
-            # Uninterpreted, with the one axiom that carries the
-            # obligations the corpus actually states: appending extends
-            # the length by one. Honestly incomplete beyond that — no
-            # membership, no ordering.
-            xs, x = args[0], args[1]
-            f = self.e.uf(f"append!{xs.sort()}", [xs.sort(), x.sort()],
-                          xs.sort())
-            ln = self.e.uf(f"len!{xs.sort()}", [xs.sort()],
-                           z3.BitVecSort(32))
-            out = f(xs, x)
-            self.e.axioms.append(
-                z3.Implies(z3.ULT(ln(xs), 0xFFFFFFFF),
-                           ln(out) == ln(xs) + 1))
-            # Membership, which is what a uniqueness invariant needs:
-            # appending adds exactly the element appended and changes
-            # nothing else. Without it, no property of a list that is
-            # built by appending can ever be re-established.
-            # Keyed on the TYPE, as the quantifier's membership is.
-            # Keyed on the sort it was a second, unrelated predicate:
-            # the axiom constrained something no quantifier ever read,
-            # so a uniqueness invariant could never be re-established
-            # across an append and the solver happily refuted it.
-            lty = T.underlying(T.strip(self.ty_of(n.args[0], env_ty)),
-                               self.c.types)
-            mem = self.e.uf(f"member!{lty}", [x.sort(), xs.sort()],
-                            z3.BoolSort())
-            y = self.e.fresh("y!app", x.sort())
-            self.e.axioms.append(
-                z3.ForAll([y], mem(y, out) == z3.Or(mem(y, xs), y == x)))
-            return out
-        if name == "empty":
-            s = self.e.uf(f"len!{args[0].sort()}", [args[0].sort()],
-                          z3.BitVecSort(32))
-            return s(args[0]) == 0
-        if name in ("pair", "triple"):
-            rs = self.e._opaque("tuple" + str(len(args)))
-            f = self.e.uf(f"{name}!{len(args)}", [a.sort() for a in args], rs)
-            return f(*args)
-        if name == "shl":
-            a, b = self.widen(args[0], args[1])
-            return a << b
-        if name == "shr":
-            a, b = self.widen(args[0], args[1])
-            return z3.LShR(a, b)
-        if name in ("min", "max"):
-            a, b = self.widen(args[0], args[1])
-            return z3.If(z3.ULE(a, b), a, b) if name == "min" \
-                else z3.If(z3.UGE(a, b), a, b)
-        if name == "abs":
-            a = args[0]
-            return z3.If(a >= 0, a, -a)
-        if name == "popcount":
-            # no closed bitvector form; an uninterpreted function with the
-            # one axiom that matters, and honestly incomplete beyond it
-            f = self.e.uf("popcount", [args[0].sort()], z3.BitVecSort(32))
-            self.e.axioms.append(z3.ULE(f(args[0]),
-                                        z3.BitVecVal(args[0].size(), 32)))
-            return f(args[0])
-
+            args, st = self.args(n.args, self.tc.variant_payload[name], st)
+            return self.variant(name, args, st, n.line)
+        if name in self.types:
+            ty = T.Named(name)
+            v, st = self.run(n.args[0], st, ty)
+            v = self.coerce(v, ty, st, n.line)
+            return v, self.construct(ty, v.term, st, n.line)
         fn = self.c.fns.get(name)
         if fn is None:
             raise Unmodelled(f"undeclared {name}")
-        if fn.is_fact and fn.body is not None:
-            # INLINE. A fact is total and the fact call graph is acyclic,
-            # so this terminates; rig 1 found Z3's recursive-function
-            # support stalling on exactly this shape.
-            if depth >= self.MAX_INLINE:
-                raise Unmodelled(f"fact inlining deeper than {self.MAX_INLINE}")
-            ps, _ = self.tc.fn_sig[name]
-            inner = {p.name: a for p, a in zip(fn.params, args)}
-            inner_ty = {p.name: t for p, t in zip(fn.params, ps)}
-            # What the parameter types promise holds inside the inlined
-            # body. Without this a refined parameter bought the body
-            # nothing: `netmask(p: Prefix)` still had to defend `32 - p`
-            # against every u8, and the bound that makes it total was
-            # sitting in the type, unread.
-            hyps = []
-            w = WP(self, None)
-            for nm, a in inner.items():
-                hyps += w.refinement(a, inner_ty.get(nm), depth)
-            with WPAssume(self, hyps):
-                return self.t(fn.body, inner, inner_ty, depth + 1)
-        raise Unmodelled(f"a call to fn {name} inside a term")
+        k = self.contract(fn)
+        args, st = self.args(n.args, [t for _, t in k.params], st)
+        if fn.is_fact:
+            return self.unfold(fn, k, args, st, n.line)
+        return self.invoke(k, args, n.args, st, n.line)
 
-    def quant(self, n, env, env_ty, depth):
-        """Bounded quantification over an uninterpreted collection: a
-           real forall/exists guarded by membership.
+    def args(self, nodes, tys, st):
+        out = []
+        for node, ty in zip(nodes, tys):
+            v, st = self.run(node, st, ty)
+            if v is None:
+                raise Unmodelled("an argument with no value")
+            out.append(v)
+        return out, st
 
-        Only `count` needs cardinality. `one` and `the` were grouped
-        with it and refused, and neither needs it: `one` is existence
-        plus uniqueness, an ordinary formula over the same membership
-        relation `all` and `any` already use, and `the` is its
-        elimination form.
+    def unfold(self, fn, k, args, st, line):
+        """A fact is its own contract. Total and acyclic, so unfolding
+           ends; proved well defined at its declaration, so nothing is
+           owed again here."""
+        if self.unfolding >= MAX_UNFOLD:
+            raise Unmodelled(f"facts nested deeper than {MAX_UNFOLD}")
+        env = {p: self.coerce(a, ty, st, line)
+               for (p, ty), a in zip(k.params, args)}
+        self.unfolding += 1
+        self.in_spec += 1
+        try:
+            with self.quietly():
+                v, s = self.run(fn.body, State(env, st.path), k.ret)
+                v = self.coerce(v, k.ret, s, line)
+        finally:
+            self.unfolding -= 1
+            self.in_spec -= 1
+        return v, replace(st, path=s.path)
 
-        This mattered more than it looks. The corpus states the
-        invariant that makes `the c in trail :: c / 2 == v` well defined
-        as `all c in trail :: one d in trail :: d / 2 == c / 2`. With
-        `one` unmodelled, that hypothesis could not be expressed, so the
-        uniqueness obligation on `the` had nothing to discharge it."""
+    def literal(self, kind, n, st, want):
+        """A list or set written out: exactly these, in this order."""
         z3 = self.z3
-        if n.over_type or n.kind == "count":
+        rep = T.underlying(T.strip(want), self.types) if want else None
+        ety = rep.args[0] if isinstance(rep, T.App) else None
+        args, st = self.args(n.args, [ety] * len(n.args), st)
+        if ety is None:
+            ety = next((a.ty for a in args if a.ty is not T.INT_LIT),
+                       T.U32 if args else None)
+            if ety is None:
+                raise Unmodelled("an empty collection of unknown type")
+        rep = T.App("list" if kind == "__list" else "set",
+                    (T.strip(ety),))
+        args = [self.coerce(a, ety, st, n.line).term for a in args]
+        out = self.fresh("lit", self.e.sort(rep))
+        at, ln, mem = self.listy(rep)
+        y = z3.Const("y!lit", self.e.sort(ety))
+        self.define(z3.ForAll([y], mem(y, out) ==
+                              z3.Or(*[y == a for a in args])))
+        if kind == "__list":
+            self.define(ln(out) == len(args))
+            for i, a in enumerate(args):
+                self.define(at(out, z3.BitVecVal(i, 32)) == a)
+        return Val(out, rep), st
+
+    # ── builtins: each one's contract, in a line or two
+    def b_len(self, n, a, st):
+        rep = T.underlying(T.strip(a[0].ty), self.types)
+        if rep == T.STR:
+            return Val(self.e.uf("len!string", [a[0].term.sort()],
+                                 self.z3.BitVecSort(32))(a[0].term), T.U32)
+        return Val(self.listy(rep)[1](a[0].term), T.U32)
+
+    def b_empty(self, n, a, st):
+        return Val(self.b_len(n, a, st).term == 0, T.BOOL)
+
+    def b_append(self, n, a, st):
+        z3 = self.z3
+        rep = T.underlying(T.strip(a[0].ty), self.types)
+        _, ln, mem = self.listy(rep)
+        xs, x = a[0].term, self.coerce(a[1], rep.args[0], st, n.line).term
+        out = self.e.uf(f"append!{rep}", [xs.sort(), x.sort()],
+                        xs.sort())(xs, x)
+        y = z3.Const("y!app", x.sort())
+        self.define(z3.Implies(z3.ULT(ln(xs), 0xFFFFFFFF),
+                               ln(out) == ln(xs) + 1))
+        self.define(z3.ForAll([y], mem(y, out) == z3.Or(mem(y, xs), y == x)))
+        return Val(out, rep)
+
+    def b_pair(self, n, a, st):
+        a = [self.coerce(v, concrete(T.strip(v.ty)), st, n.line) for v in a]
+        ty = T.App("tuple", tuple(v.ty for v in a))
+        return Val(self.e.uf(f"mk!{ty}", [v.term.sort() for v in a],
+                             self.e.sort(ty))(*[v.term for v in a]), ty)
+
+    b_triple = b_pair
+
+    def shift(self, n, a, st):
+        """Total: past the end of a u32 there is nothing left."""
+        z3 = self.z3
+        x = self.coerce(a[0], T.U32, st, n.line).term
+        w, signed = self.num(a[1].ty)
+        b = z3.BitVecVal(a[1].lit, 64) if a[1].lit is not None else a[1].term
+        far = z3.UGE(b, z3.BitVecVal(32, b.size()))
+        b = z3.Extract(31, 0, b) if b.size() > 32 \
+            else self.extend(b, False, 32)
+        return x, b, far
+
+    def b_shl(self, n, a, st):
+        x, b, far = self.shift(n, a, st)
+        return Val(self.z3.If(far, self.z3.BitVecVal(0, 32), x << b), T.U32)
+
+    def b_shr(self, n, a, st):
+        x, b, far = self.shift(n, a, st)
+        return Val(self.z3.If(far, self.z3.BitVecVal(0, 32),
+                              self.z3.LShR(x, b)), T.U32)
+
+    def b_min(self, n, a, st):
+        if len(a) != 2:
+            raise Unmodelled("min and max take two")
+        return self.choose(self.less(a[0], a[1], False), a[0], a[1], st, st)
+
+    def b_max(self, n, a, st):
+        if len(a) != 2:
+            raise Unmodelled("min and max take two")
+        return self.choose(self.less(a[1], a[0], False), a[0], a[1], st, st)
+
+    def b_abs(self, n, a, st):
+        v = self.coerce(a[0], concrete(a[0].ty), st, n.line)
+        w, signed = self.num(v.ty)
+        if not signed:
+            return v
+        self.owe(st, v.term != (1 << (w - 1)), "overflow", n.line,
+                 "`abs` stays inside its width")
+        return Val(self.z3.If(v.term >= 0, v.term, -v.term), v.ty)
+
+    def b_popcount(self, n, a, st):
+        v = self.coerce(a[0], concrete(a[0].ty), st, n.line).term
+        # Its definition: the sum of the bits. An uninterpreted function
+        # with a bound on it could not prove anything the corpus says.
+        z3, sums = self.z3, []
+        for i in range(v.size()):
+            sums.append(z3.ZeroExt(31, z3.Extract(i, i, v)))
+        while len(sums) > 1:
+            sums = [z3.Sum(*sums[i:i + 2]) for i in range(0, len(sums), 2)]
+        return Val(sums[0], T.U32)
+
+    # ── quantifiers
+    def x_Quant(self, n, st, want):
+        z3 = self.z3
+        if n.over_type:
+            raise Unmodelled("quantifying over a type")
+        if n.kind == "count":
             raise Unmodelled("`count` needs cardinality")
         if isinstance(n.src, Range):
-            # `all i in lo .. hi :: P` — a real bounded quantifier over
-            # the integers, which is what a claim about positions needs.
-            lo = self.t(n.src.lo, env, env_ty, depth)
-            hi = self.t(n.src.hi, env, env_ty, depth)
-            lo, hi = self.widen(lo, hi)
-            v = self.e.fresh(n.var, lo.sort())
-            e2, t2 = dict(env), dict(env_ty)
-            e2[n.var] = v
-            t2[n.var] = self.ty_of(n.src.hi, env_ty)
-            inside = z3.And(z3.ULE(lo, v), z3.ULT(v, hi))
-            with WPAssume(self, [inside]):
-                body = self.t(n.pred, e2, t2, depth)
-            if n.kind == "all":
-                return z3.ForAll([v], z3.Implies(inside, body))
-            if n.kind == "any":
-                return z3.Exists([v], z3.And(inside, body))
-            raise Unmodelled(f"`{n.kind}` over a range")
-        src = self.t(n.src, env, env_ty, depth)
-        sty = T.underlying(T.strip(self.ty_of(n.src, env_ty)), self.c.types)
-        if not (isinstance(sty, T.App) and sty.name in ("list", "set")):
-            raise Unmodelled("quantifying over a non-collection")
-        esort = self.e.sort(sty.args[0])
-        v = self.e.fresh(n.var, esort)
-        mem = self.e.uf(f"member!{sty}", [esort, src.sort()], z3.BoolSort())
-        e2, t2 = dict(env), dict(env_ty)
-        e2[n.var] = v
-        t2[n.var] = sty.args[0]
-        body = self.t(n.pred, e2, t2, depth)
-        if n.kind == "all":
-            return z3.ForAll([v], z3.Implies(mem(v, src), body))
-        if n.kind == "any":
-            return z3.Exists([v], z3.And(mem(v, src), body))
+            if n.kind not in ("all", "any"):
+                raise Unmodelled(f"`{n.kind}` over a range")
+            lo, st = self.run(n.src.lo, st)
+            hi, st = self.run(n.src.hi, st)
+            ty = concrete(T.unify_num(*[
+                T.underlying(T.strip(x.ty), self.types) for x in (lo, hi)]))
+            lo, hi = (self.coerce(x, ty, st, n.line) for x in (lo, hi))
 
-        if n.kind == "one":
-            o = self.e.fresh(f"{n.var}!uniq", esort)
-            e5, t5 = dict(env), dict(env_ty)
-            e5[n.var] = o
-            t5[n.var] = sty.args[0]
-            at_o = self.t(n.pred, e5, t5, depth)
-            return z3.Exists(
-                [v], z3.And(mem(v, src), body,
-                            z3.ForAll([o], z3.Implies(
-                                z3.And(mem(o, src), at_o), o == v))))
+            def inside(v):
+                x = Val(v, ty)
+                return z3.And(self.less(lo, x, False), self.less(x, hi))
+        else:
+            xs, st = self.run(n.src, st)
+            rep = T.underlying(T.strip(xs.ty), self.types)
+            _, _, mem = self.listy(rep)
+            ty = rep.args[0]
 
-        # `the x in xs :: P` — the unique member satisfying P. The value
-        # is a constant we know two things about: it is in the
-        # collection and it satisfies P. What makes it WELL DEFINED is
-        # owed, not assumed: something satisfies P, and nothing else
-        # does. Assuming those instead would let a specification name a
-        # value that need not exist, which is how `the` becomes a way of
-        # proving anything.
-        w = self.e.fresh(f"the!{n.var}", esort)
-        e3, t3 = dict(env), dict(env_ty)
-        e3[n.var] = w
-        t3[n.var] = sty.args[0]
-        at_w = self.t(n.pred, e3, t3, depth)
-        v2 = self.e.fresh(f"{n.var}!other", esort)
-        e4, t4 = dict(env), dict(env_ty)
-        e4[n.var] = v2
-        t4[n.var] = sty.args[0]
-        at_v2 = self.t(n.pred, e4, t4, depth)
-        self.side.append((
-            z3.Exists([v], z3.And(mem(v, src), body)),
-            "`the` names something", n.line,
-            f"some member of the collection satisfies the predicate",
-            tuple(self.assume)))
-        self.side.append((
-            z3.ForAll([v, v2],
-                      z3.Implies(z3.And(mem(v, src), mem(v2, src),
-                                        body, at_v2), v == v2)),
-            "`the` names one thing", n.line,
-            "at most one member satisfies the predicate",
-            tuple(self.assume)))
-        # The defining axiom of a definite description, Skolem-style:
-        # IF something in the collection satisfies the predicate, THEN
-        # what `the` names is such a thing. Otherwise it says nothing,
-        # which is what stops a guarded `the` from asserting a
-        # contradiction on the branch reached because nothing matches.
-        #
-        # Guarding by the path condition instead was sound but dear:
-        # the path can be any formula, quantifiers included, so the
-        # axiom became a quantified implication whose antecedent grew
-        # with the context, and e-matching fell apart. The existence
-        # formula is the smallest antecedent that does the job, and it
-        # does not depend on where the term appears — so the same `the`
-        # yields the same axiom wherever it is used.
-        exists = z3.Exists([v], z3.And(mem(v, src), body))
-        self.e.axioms.append(
-            z3.Implies(exists, z3.And(mem(w, src), at_w)))
-        return w
+            def inside(v):
+                return mem(v, xs.term)
 
-
-# ── weakest precondition ────────────────────────────────────────────────
-
-class WP:
-    """Modular weakest precondition.
-
-    A call is summarised by its contract, never inlined: a change to one
-    body cannot invalidate another function's proof. A loop is summarised
-    by its invariant. Anything else raises `Unmodelled`, and the
-    obligation it was part of is reported unproved rather than skipped.
-
-    Assignment needs no store model, which was the first thing this
-    generator could not express. A local becomes a fresh constant —
-    ordinary single assignment — and a field write becomes a FUNCTIONAL
-    UPDATE, because records are datatypes: `s.f = v` rebuilds `s` with
-    that field replaced. Nothing is aliased, because the borrow checker
-    already proved no two live `&mut` reach the same place.
-    """
-
-    def __init__(self, terms: Terms, fn):
-        self.T = terms
-        self.z3 = terms.z3
-        self.c = terms.c
-        self.tc = terms.tc
-        self.fn = fn
-        self.entry = None           # the function's entry state, for `old`
-        self.entry_ty = None
-        self.side = []              # obligations found on the way
-        self.tmp = 0                # fresh names for hoisted subterms
-
-    def obligation(self, pred, kind, line, note):
-        self.side.append((pred, kind, line, note, tuple(self.T.assume)))
-
-    @contextmanager
-    def under(self, *preds):
-        """Assume these while deriving inside."""
-        n = len(self.T.assume)
-        self.T.assume.extend(p for p in preds if p is not None)
+        # Named by position, not by a counter, so the same quantifier is
+        # the same term wherever it is written.
+        sort = self.e.sort(ty)
+        v = z3.Const(f"{n.var}@{len(self.bound)}", sort)
+        self.bound.append(v)
         try:
-            yield
+            p, s = self.run(n.pred, State({**st.env, n.var: Val(v, ty)},
+                                          st.path + (inside(v),), st.entry))
         finally:
-            del self.T.assume[n:]
+            self.bound.pop()
+        p = p.term
+        learned = s.path[len(st.path) + 1:]
+        if learned:
+            st = st.know(z3.ForAll([v], z3.Implies(inside(v),
+                                                   conj(z3, learned))))
+        if n.kind == "all":
+            return Val(z3.ForAll([v], z3.Implies(inside(v), p)), T.BOOL), st
+        some = z3.Exists([v], z3.And(inside(v), p))
+        if n.kind == "any":
+            return Val(some, T.BOOL), st
 
-    def drain(self):
-        """Every obligation this frame owes, each discharged under what
-           was true where it arose.
-
-        The body is walked more than once (preservation and the measure
-        are separate derivations), so the same obligation is recorded
-        more than once; identical ones collapse here."""
-        z3 = self.z3
-        self.side.extend(self.T.side)
-        self.T.side = []
-        out, seen = [], set()
-        for pred, kind, line, note, ctx in self.side:
-            if ctx:
-                pred = z3.Implies(z3.And(*ctx), pred)
-            key = (kind, line, note, str(pred))
-            if key in seen:
-                continue
-            seen.add(key)
-            out.append((pred, kind, line, note))
-        return out
-
-    def wp(self, n, post, env, env_ty):
-        """post is a function from the statement's value to a predicate."""
-        z3 = self.z3
-        if n is None:
-            return post(None)
-
-        if isinstance(n, Block):
-            if not n.stmts:
-                return post(None)
-            head, rest = n.stmts[0], n.stmts[1:]
-            if not rest:
-                return self.wp(head, post, env, env_ty)
-
-            def after(_v, env=env, env_ty=env_ty):
-                return self.wp(Block(rest, n.line), post, env, env_ty)
-            return self.wp_binding(head, after, env, env_ty)
-
-        if isinstance(n, Let):
-            if n.handler is not None:
-                raise Unmodelled("an error handler")
-
-            def bind(v, env=env, env_ty=env_ty):
-                return post(v)
-            return self.wp_binding(n, bind, env, env_ty)
-
-        if isinstance(n, If):
-            cond, _, _ = self.value_of(n.cond, env, env_ty)
-            with self.under(cond):
-                a = self.wp(n.then, post, env, env_ty)
-            with self.under(z3.Not(cond)):
-                b = self.wp(n.els, post, env, env_ty) if n.els is not None \
-                    else post(None)
-            return z3.If(cond, a, b)
-
-        if isinstance(n, Raise):
-            # the normal postcondition does not apply on a raise path
-            return z3.BoolVal(True)
-
-        if isinstance(n, While):
-            return self.wp_while(n, post, env, env_ty)
-
-        if isinstance(n, Return):
-            return self.wp(n.e, post, env, env_ty)
-
-        if isinstance(n, Assign):
-            # The value is evaluated and then stored, so naming an
-            # impure part of it changes nothing.
-            if self.impure(n.value):
-                lets = []
-                v2 = self.hoist(n.value, lets)
-                if lets:
-                    return self.wp(Block(lets + [Assign(n.target, v2,
-                                                        n.line)], n.line),
-                                   post, env, env_ty)
-                # The call may have rewritten a `&mut` argument; that
-                # environment is the one the assignment lands in.
-                v2, env1, ty1 = self.value_of(n.value, env, env_ty)
-                env2, ty2 = self.do_assign_val(n, v2, env1, ty1)
-                # Thread the updated environment, as the pure branch
-                # below already did. Dropping it here meant that for the
-                # LAST statement of a block — a loop body's final
-                # assignment, say — the whole effect of the statement
-                # was invisible to what came after.
-                return self._k(post, None, env2, ty2)
-            env2, ty2 = self.do_assign(n, env, env_ty)
-            return post(None) if not callable(post) else \
-                self._post(post, None, env2, ty2)
-
-        if isinstance(n, Within):
-            # Whether the budget is exhausted is not something the
-            # program decides, so neither does the prover: an
-            # unconstrained boolean, and the postcondition must hold on
-            # both paths. Nothing is assumed about which one is taken,
-            # which is the whole point of a deadline — a proof that
-            # relies on the body finishing is not a proof.
-            self.T.t(n.ms, env, env_ty)     # the budget owes its own bounds
-            fired = self.T.e.fresh("budget!exhausted", z3.BoolSort())
-            with self.under(z3.Not(fired)):
-                done = self.wp(n.body, post, env, env_ty)
-            with self.under(fired):
-                fell = self.wp(n.els, post, env, env_ty)
-            return z3.If(fired, fell, done)
-
-        if isinstance(n, (Match, Try)):
-            raise Unmodelled(type(n).__name__)
-
-        # An expression in value position. Through `value_of`, not the
-        # term language: a `fn` call has a contract to summarise and a
-        # precondition its call site owes, and the term language can do
-        # neither — it could only refuse. `let x = f(y)` was summarised
-        # correctly while a bare `f(y)` in tail position was UNMODELLED,
-        # which is the same call in a different syntactic slot.
-        if isinstance(n, Bin) and n.op in ("&&", "||", "==>") \
-                and self.impure(n):
-            return self.wp(self.unshortcircuit(n), post, env, env_ty)
-        if self.impure(n):
-            lets = []
-            e2 = self.hoist(n, lets)
-            if lets:
-                return self.wp(Block(lets + [e2], n.line), post, env, env_ty)
-        val, env2, ty2 = self.value_of(n, env, env_ty)
-        return self._k(post, val, env2, ty2)
-
-    def wp_binding(self, head, k, env, env_ty):
-        """Execute one statement, then continue with k(value)."""
-        z3 = self.z3
-        if isinstance(head, Let):
-            if head.handler is not None:
-                raise Unmodelled("an error handler")
-            # A declared type is what gives an empty collection literal
-            # its element type, here as in the type checker.
-            declared = None
-            if getattr(head, "ty", None) is not None:
-                declared = T.resolve(head.ty, self.c.types, "", [])
-            prev = self.T.expected
-            self.T.expected = declared
-            try:
-                val, env2, ty2 = self.value_of(head.value, env, env_ty)
-            finally:
-                self.T.expected = prev
-            env2 = dict(env2)
-            ty2 = dict(ty2)
-            env2[head.name] = val
-            ty2[head.name] = declared or self.T.ty_of(head.value, env_ty)
-            return self._k(k, val, env2, ty2)
-        if isinstance(head, Assign):
-            # Same as the value-position rule: an impure value is named
-            # first, so `ok = store.put(...)` is summarised rather than
-            # refused. A non-final statement comes through here, not
-            # through `wp`, which is why hoisting only in `wp` left the
-            # same assignment unmodelled inside a loop body.
-            if self.impure(head.value):
-                lets = []
-                v2 = self.hoist(head.value, lets)
-                if lets:
-                    return self.wp_binding(
-                        Block(lets + [Assign(head.target, v2, head.line)],
-                              head.line), k, env, env_ty)
-                v2, env1, ty1 = self.value_of(head.value, env, env_ty)
-                env2, ty2 = self.do_assign_val(head, v2, env1, ty1)
-                return self._k(k, None, env2, ty2)
-            env2, ty2 = self.do_assign(head, env, env_ty)
-            return self._k(k, None, env2, ty2)
-        if isinstance(head, Block):
-            if not head.stmts:
-                return self._k(k, None, env, env_ty)
-            return self.wp_binding(head.stmts[0],
-                                   lambda _v, e=None, t=None:
-                                   self.wp_binding(Block(head.stmts[1:],
-                                                         head.line), k,
-                                                   e or env, t or env_ty),
-                                   env, env_ty)
-        if isinstance(head, While):
-            mods = modifies(head.body, self)
-            env2, ty2 = havoc(self, mods, env, env_ty)
-            return self.wp_while(head, lambda _v: self._k(k, None, env2, ty2),
-                                 env, env_ty, env2, ty2)
-        if isinstance(head, Raise):
-            return z3.BoolVal(True)
-        val, env2, ty2 = self.value_of(head, env, env_ty)
-        return self._k(k, val, env2, ty2)
-
-    def _k(self, k, val, env, ty):
-        try:
-            n = k.__code__.co_argcount
-        except AttributeError:
-            n = 1
-        return k(val, env, ty) if n > 2 else k(val)
-
-    def _post(self, post, val, env, ty):
-        return self._k(post, val, env, ty)
-
-    def do_assign(self, n, env, env_ty):
-        return self.do_assign_val(n, self.T.t(n.value, env, env_ty),
-                                  env, env_ty)
-
-    def do_assign_val(self, n, val, env, env_ty):
-        """A local becomes a fresh value; a field write rebuilds its
-           record. No heap, because there is no aliasing to model."""
-        tgt = n.target
-        env, env_ty = dict(env), dict(env_ty)
-        if isinstance(tgt, Name):
-            if tgt.id not in env:
-                raise Unmodelled(f"assignment to unknown {tgt.id}")
-            env[tgt.id] = val
-            return env, env_ty
-        if isinstance(tgt, (FieldGet, Index)):
-            root, path = base_path(tgt)
-            if root is None or root not in env:
-                raise Unmodelled("assignment through a path I cannot name")
-            built = self.rebuild(env[root], env_ty[root], path, val,
-                                 env, env_ty, n.line)
-            # A record literal owes its `where`; a write into a record
-            # owed nothing, so a structural invariant was enforced at
-            # run time and never proved. A sift could pass through a
-            # state the type forbids and the prover would not say so.
-            for h in self.refinement(built, env_ty[root]):
-                self.obligation(h, "refinement after write", n.line,
-                                f"{root} still satisfies its type")
-            env[root] = built
-            return env, env_ty
-        raise Unmodelled("an assignment target that is not a place")
-
-    def rebuild(self, cur, cur_ty, path, val, env, env_ty, line):
-        """Functional update along a place: fields and indices alike."""
-        z3 = self.z3
-        kind, head = path[0]
-        rest = path[1:]
-
-        if kind == "i":
-            # Writing one element. Modelled with select/store over an
-            # uninterpreted list, which is what makes an in-place array
-            # write expressible at all: this element becomes the value,
-            # every other element is unchanged, and the length is too.
-            sty = T.underlying(T.strip(cur_ty), self.c.types)
-            if not (isinstance(sty, T.App) and sty.name == "list"):
-                raise Unmodelled(f"an indexed write on {sty}")
-            ety = sty.args[0]
-            esort = self.T.e.sort(ety)
-            ix = self.T.t(head, env, env_ty)
-            at = self.T.e.uf(f"at!{sty}", [cur.sort(), ix.sort()], esort)
-            ln = self.T.e.uf(f"len!{cur.sort()}", [cur.sort()],
-                             z3.BitVecSort(32))
-            w = ix.size() if z3.is_bv(ix) else 32
-            bound = ln(cur) if w == 32 else z3.Extract(w - 1, 0, ln(cur))
-            self.obligation(z3.ULT(ix, bound), "index in range", line,
-                            "the written index is inside the list")
-            inner = val if not rest else self.rebuild(
-                at(cur, ix), ety, rest, val, env, env_ty, line)
-            st = self.T.e.uf(f"store!{sty}",
-                             [cur.sort(), ix.sort(), esort], cur.sort())
-            out = st(cur, ix, inner)
-            j = self.T.e.fresh("j!st", ix.sort())
-            self.T.e.axioms.append(at(out, ix) == inner)
-            self.T.e.axioms.append(
-                z3.ForAll([j], z3.Implies(j != ix, at(out, j) == at(cur, j))))
-            self.T.e.axioms.append(ln(out) == ln(cur))
-            return out
-
-        base = T.underlying(T.strip(cur_ty), self.c.types)
-        if not (isinstance(base, T.Named) and base.name in self.T.e.datatypes):
-            raise Unmodelled(f"a field write on {base}")
-        dt = self.T.e.datatypes[base.name]
-        decl = self.c.types[base.name]
-        args = []
-        for f in decl.fields:
-            acc = getattr(dt, f"{base.name}_{f.name}")
-            if f.name != head:
-                args.append(acc(cur))
-            elif not rest:
-                args.append(val)
-            else:
-                args.append(self.rebuild(acc(cur),
-                                         self.tc.field_ty[(base.name, f.name)],
-                                         rest, val, env, env_ty, line))
-        return getattr(dt, f"mk_{base.name}")(*args)
-
-    def refinement(self, term, ty, depth=0):
-        """A refined type's `where` is a free hypothesis about every value
-           of that type — that is what a refinement type MEANS, and the
-           generator was not assuming it. The solver refuted a dpll loop
-           invariant that the refinement establishes, which is how this
-           was found."""
-        out = []
-        if depth > 4 or ty is None:
-            return out
-        # IDENTITY, not representation: the whole point here is to find
-        # the declaration whose `where` this type promises.
-        base = T.unalias(T.strip(ty), self.c.types)
-        if not isinstance(base, T.Named):
-            return out
-        d = self.c.types.get(base.name)
-        if d is None:
-            return out
-        dt = self.T.e.datatypes.get(base.name)
-        if d.where:
-            env = {"this": term}
-            env_ty = {"this": base}
-            # A record's `where` sees its field names; a scalar's sees
-            # only `this`. The scalar case had no datatype, so this
-            # whole block was skipped and `type Prefix = u8 where
-            # this <= 32` bought the body nothing — the bound was
-            # checked at construction and then forgotten.
-            if dt is not None:
-                for f in d.fields:
-                    acc = getattr(dt, f"{base.name}_{f.name}", None)
-                    if acc is None:
-                        continue
-                    env[f.name] = acc(term)
-                    env_ty[f.name] = self.tc.field_ty.get((base.name, f.name))
-            for w in d.where:
-                try:
-                    # Conjuncts are ordered, as a loop's invariants are:
-                    # each may assume the ones before it.
-                    with WPAssume(self.T, out):
-                        out.append(self.T.t(w, env, env_ty))
-                except Unmodelled:
-                    pass            # an unmodelled refinement is simply
-                                    # not assumed; never asserted
-        if dt is not None:
-            for f in d.fields:
-                acc = getattr(dt, f"{base.name}_{f.name}", None)
-                ft = self.tc.field_ty.get((base.name, f.name))
-                if acc is not None:
-                    out += self.refinement(acc(term), ft, depth + 1)
-        return out
-
-    def impure(self, e, depth=0):
-        """Does this expression contain something the term language
-           cannot express — a `fn` call or an effect operation?"""
-        if depth > 12 or e is None:
-            return False
-        if isinstance(e, Call):
-            if isinstance(e.fn, FieldGet):
-                return True
-            if isinstance(e.fn, Name) and e.fn.id in self.c.fns \
-                    and not self.c.fns[e.fn.id].is_fact:
-                return True
-            return any(self.impure(a, depth + 1) for a in e.args)
-        if isinstance(e, Bin):
-            return self.impure(e.l, depth + 1) or self.impure(e.r, depth + 1)
-        if isinstance(e, Un):
-            return self.impure(e.e, depth + 1)
-        if isinstance(e, If):
-            return any(self.impure(x, depth + 1)
-                       for x in (e.cond, e.then, e.els))
-        if isinstance(e, FieldGet):
-            return self.impure(e.obj, depth + 1)
-        return False
-
-    def hoist(self, e, lets, depth=0):
-        """Bind every impure PROPER subexpression to a fresh name, in
-           evaluation order, and return the expression with those
-           subexpressions replaced by their names.
-
-        Operands of `+`, a call's arguments and so on are all evaluated,
-        left to right, so naming them changes nothing. A short-circuit
-        operator is left alone — its right operand is conditional, and
-        `unshortcircuit` is what handles those."""
-        if depth > 12 or e is None or not self.impure(e):
-            return e
-        if isinstance(e, Bin):
-            if e.op in ("&&", "||", "==>"):
-                return e                        # conditional: not ours
-            return Bin(e.op, self.bind(e.l, lets, depth),
-                       self.bind(e.r, lets, depth), e.line,
-                       e.width, e.signed)
-        if isinstance(e, Un):
-            return Un(e.op, self.bind(e.e, lets, depth), e.line)
-        if isinstance(e, FieldGet):
-            return FieldGet(self.bind(e.obj, lets, depth), e.name, e.line)
-        if isinstance(e, Call):
-            return Call(e.fn, [self.bind(a, lets, depth) for a in e.args],
-                        e.line)
-        return e
-
-    def bind(self, sub, lets, depth):
-        """A subexpression, named if it needs naming."""
-        if not self.impure(sub):
-            return sub
-        sub = self.hoist(sub, lets, depth + 1)
-        if not self.impure(sub):
-            return sub
-        self.tmp += 1
-        nm = f"hoist!{self.tmp}"
-        lets.append(Let(nm, sub, None, getattr(sub, "line", 0)))
-        return Name(nm, getattr(sub, "line", 0))
-
-    def unshortcircuit(self, n):
-        """`&&`, `||` and `==>` over an impure operand are control flow,
-           not terms.
-
-        The right operand is only evaluated when the left decides it is,
-        so hoisting it into a `let` would evaluate it unconditionally —
-        a different program. Desugaring to `if` keeps the short circuit
-        and hands the branch to the WP, which already carries the branch
-        condition into the obligations found inside it."""
-        t = Lit(True, n.line)
-        f = Lit(False, n.line)
-        if n.op == "&&":
-            return If(n.l, n.r, f, n.line)
-        if n.op == "||":
-            return If(n.l, t, n.r, n.line)
-        return If(n.l, n.r, t, n.line)          # ==>
-
-    @staticmethod
-    def op_name(fg):
-        base = fg.obj.id if isinstance(fg.obj, Name) else "effect"
-        return f"{base}.{fg.name}"
-
-    def value_of(self, e, env, env_ty):
-        """The value of an expression, assuming any contract it carries,
-           and recording the obligations its call sites owe."""
-        z3 = self.z3
-        if isinstance(e, Call) and isinstance(e.fn, FieldGet):
-            # An effect operation. It has no contract, so the only sound
-            # summary is a value we know nothing about. The arguments
-            # are still built, because an obligation can hide in one.
-            for a in e.args:
-                self.T.t(a, env, env_ty)
-            ty = self.tc.effect_ret.get(self.op_name(e.fn)) \
-                if hasattr(self.tc, "effect_ret") else None
-            if ty is None:
-                try:
-                    ty = self.T.ty_of(e, env_ty)
-                except Exception:
-                    ty = None
-            if ty is None:
-                return None, env, env_ty
-            out = self.T.e.fresh(f"{self.op_name(e.fn)}!ret",
-                                 self.T.e.sort(ty))
-            # What the declared return type promises holds of what comes
-            # back, exactly as it does for a parameter. Without this a
-            # refined effect return bought nothing: the bound was in the
-            # type and the value arrived knowing nothing about it.
-            for h in self.refinement(out, ty):
-                self.T.e.axioms.append(h)
-            return out, env, env_ty
-        if isinstance(e, Call) and isinstance(e.fn, Name) \
-                and e.fn.id in self.c.fns \
-                and not self.c.fns[e.fn.id].is_fact:
-            callee = self.c.fns[e.fn.id]
-            args = [self.T.t(a, env, env_ty) for a in e.args]
-            ps, ret = self.tc.fn_sig[callee.name]
-            sub = {p.name: a for p, a in zip(callee.params, args)}
-            sub_ty = {p.name: t for p, t in zip(callee.params, ps)}
-            # the callee's precondition is this call site's obligation
-            for r in callee.requires:
-                self.obligation(self.T.t(r, sub, sub_ty), "call precondition",
-                                e.line,
-                                f"{self.fn.name} calls {callee.name}")
-            # A `&mut` argument is a different value after the call.
-            # Nothing modelled that: the caller went on reasoning about
-            # the value it passed in, so a callee could promise anything
-            # about what it changed and the caller would never see it.
-            env2, ty2 = dict(env), dict(env_ty)
-            post_sub, post_ty = dict(sub), dict(sub_ty)
-            for p, argnode, t in zip(callee.params, e.args, ps):
-                if not (isinstance(t, T.Ref) and t.mut):
-                    continue
-                try:
-                    srt = self.T.e.sort(T.strip(t))
-                except Unmodelled:
-                    continue
-                nxt = self.T.e.fresh(f"{p.name}!post", srt)
-                # The value a call leaves behind still has its type, so
-                # the type's `where` holds of it. Without this the
-                # caller knew nothing about what came back — and a
-                # measure like `nvars * 2 - len(trail)` could underflow
-                # in the model, which is exactly how a loop that plainly
-                # terminates came out refuted.
-                for h in self.refinement(nxt, T.strip(t)):
-                    self.T.e.axioms.append(h)
-                post_sub[p.name] = nxt
-                if isinstance(argnode, Name) and argnode.id in env2:
-                    env2[argnode.id] = nxt
-
-            out = None
-            if ret is not None:
-                out = self.T.e.fresh(f"{callee.name}!ret",
-                                     self.T.e.sort(ret))
-                for h in self.refinement(out, ret):
-                    self.T.e.axioms.append(h)
-                post_sub["result"] = out
-                post_ty["result"] = ret
-            # The callee's promise, read in its POST state, with `old`
-            # bound to what it was handed.
-            with self.T.at_entry(sub, sub_ty):
-                for en in callee.ensures:
-                    try:
-                        self.T.e.axioms.append(
-                            self.T.t(en, post_sub, post_ty))
-                    except Unmodelled:
-                        pass        # an inexpressible promise is simply
-                                    # not assumed; never asserted
-            return out, env2, ty2
-        return self.T.t(e, env, env_ty), env, env_ty
-
-    def wp_while(self, n, post, env, env_ty, henv=None, hty=None):
-        """A loop is its invariant. Entry and preservation are separate
-           obligations; the continuation gets the invariant and the
-           negated condition, which is all a caller may assume."""
-        z3 = self.z3
-        if not n.invariants:
-            # `true` is a sound invariant. It proves little, but
-            # refusing outright reported the whole enclosing function
-            # as unmodelled, so a bad measure in a loop with no
-            # invariant was a refusal rather than a refutation — weaker,
-            # and it hid everything else in the body.
-            n.invariants = [Lit(True, n.line)]
-        def inv_at(e, t):
-            """The invariant, built left to right.
-
-            Each conjunct may assume the ones before it, exactly as a
-            `requires` clause may assume its predecessors and a record's
-            `where` clauses may assume theirs. Without that, a bound and
-            the fact it bounds cannot be stated in the same invariant:
-            `total == i * (i + 1) / 2` is not well defined for every
-            `i`, and its sibling `i <= n` is what makes it so. The rule
-            makes invariant order significant — state the bound first."""
-            parts = []
-            for c in n.invariants:
-                with self.under(*parts):
-                    if self.entry is None:
-                        parts.append(self.T.t(c, e, t))
-                    else:
-                        with self.T.at_entry(self.entry, self.entry_ty):
-                            parts.append(self.T.t(c, e, t))
-            return z3.And(*parts)
-        self.obligation(inv_at(env, env_ty), "loop invariant on entry",
-                        n.line, f"in {self.fn.name}")
-        # Preservation, at an ARBITRARY iteration: the variables the body
-        # writes are havoced first, or this would only prove preservation
-        # for the values the loop was entered with.
-        if henv is None:
-            henv, hty = havoc(self, modifies(n.body, self), env, env_ty)
-        hinv = inv_at(henv, hty)
-        # The guard is only ever evaluated in a state where the
-        # invariant holds — it is checked on entry and preserved. Built
-        # outside this scope, every obligation inside the guard was
-        # discharged against nothing, and the witnesses openly
-        # contradicted invariant conjuncts, which reads like a prover
-        # bug until you test it. It was one.
-        with self.under(hinv):
-            cond = self.T.t(n.cond, henv, hty)
-        with self.under(hinv, cond):
-            pres = self.wp(n.body,
-                           lambda _v, e=None, t=None: inv_at(e or henv,
-                                                             t or hty),
-                           henv, hty)
-        self.obligation(z3.Implies(z3.And(hinv, cond), pres),
-                        "loop invariant preserved", n.line,
-                        f"in {self.fn.name}")
-        if n.decreases is not None:
-            # The measure is only ever evaluated where the body runs, so
-            # it is well defined under the invariant and the guard — not
-            # on entry, where the guard may be false and `n + 1 - i`
-            # underflows for an `i` the loop never reaches.
-            with self.under(hinv, cond):
-                m0 = self.T.t(n.decreases, henv, hty)
-                after = self.wp(n.body,
-                                lambda _v, e=None, t=None:
-                                z3.ULT(self.T.t(n.decreases,
-                                                e or henv, t or hty), m0),
-                                henv, hty)
-            self.obligation(z3.Implies(z3.And(hinv, cond), after),
-                            "loop measure falls", n.line,
-                            f"in {self.fn.name}")
-        # Everything after the loop knows the invariant and that the
-        # guard is false — that is precisely what a loop leaves behind.
-        # Building the continuation outside this scope meant any
-        # obligation raised after a loop was discharged without either,
-        # so a construction that the invariant plainly justified came
-        # out refuted. Same fault as the three fixed earlier, in the one
-        # place that was not checked.
-        with self.under(hinv, z3.Not(cond)):
-            return z3.Implies(z3.And(hinv, z3.Not(cond)), post(None))
+        o = z3.Const(f"{n.var}@{len(self.bound)}'", sort)
+        at_o = z3.And(inside(o), z3.substitute(p, (v, o)))
+        if n.kind == "one":
+            return Val(z3.Exists([v], z3.And(
+                inside(v), p, z3.ForAll([o], z3.Implies(at_o, o == v)))),
+                T.BOOL), st
+        self.owe(st, some, "`the` names something", n.line, show(n))
+        self.owe(st, z3.ForAll([v, o], z3.Implies(
+            z3.And(inside(v), p, at_o), v == o)),
+            "`the` names one thing", n.line, show(n))
+        # A definition: IF something matches, this is such a thing.
+        # Otherwise it says nothing, so it is safe to be global.
+        key = some.get_id()
+        if key not in self.choices:
+            w = self.fresh(f"the!{n.var}", sort)
+            self.choices[key] = (some, w)
+            self.define(z3.Implies(some, z3.And(
+                inside(w), z3.substitute(p, (v, w)))))
+        return Val(self.choices[key][1], ty), st
 
 
-@contextmanager
-def WPAssume(terms, preds):
-    """Assume `preds` while building the next term."""
-    n = len(terms.assume)
-    terms.assume.extend(preds)
-    try:
-        yield
-    finally:
-        del terms.assume[n:]
+# ── small things ────────────────────────────────────────────────────────
+
+def concrete(ty):
+    """A literal's type, once it has to be one."""
+    return T.U32 if ty is T.INT_LIT else ty
 
 
-def refinements(terms, env, env_ty):
-    """Every refinement hypothesis in scope."""
-    out = []
-    for nm, ty in env_ty.items():
-        if nm in env:
-            out += WP(terms, None).refinement(env[nm], ty)
-    return out
+def limits(w, signed):
+    return (-(1 << (w - 1)), (1 << (w - 1)) - 1) if signed \
+        else (0, (1 << w) - 1)
+
+
+def conj(z3, fs):
+    fs = list(fs)
+    return fs[0] if len(fs) == 1 else z3.And(*fs)
+
+
+def show(n):
+    from hewrun import show as s
+    return s(n)
 
 
 def base_path(n):
-    """A place as (root name, [step, ...]).
-
-    A step is ("f", field_name) or ("i", index_expression). Index steps
-    used to end the walk, so `h.cells[i].v = x` had no nameable path and
-    the whole enclosing function was unmodelled — which is every
-    in-place write to an array-backed structure."""
-    parts = []
-    while True:
-        if isinstance(n, FieldGet):
-            parts.append(("f", n.name))
-            n = n.obj
-        elif isinstance(n, Index):
-            parts.append(("i", n.key))
-            n = n.obj
-        else:
-            break
+    """A place as (root name, [("f", field) | ("i", index)]), or
+       (None, []) if it is not one."""
+    steps = []
+    while isinstance(n, (FieldGet, Index)):
+        steps.append(("f", n.name) if isinstance(n, FieldGet)
+                     else ("i", n.key))
+        n = n.obj
     if not isinstance(n, Name):
         return None, []
-    return n.id, list(reversed(parts))
+    return n.id, steps[::-1]
 
 
-def modifies(body, wp=None):
-    """The names a statement writes — by assignment, or by handing them
-       to something that writes them.
-
-    A `&mut` argument is written by the callee. While a call did not
-    change the caller's view of one, leaving it out of this set was
-    invisible; it was still wrong, and it let a loop invariant assume a
-    value was unchanged across an iteration that changed it."""
+def writes(nodes, g):
+    """Every name these may write: by assignment, or by lending it."""
     from hewrun import walk
     out = set()
-    for n in walk(body):
-        if isinstance(n, Assign):
-            if isinstance(n.target, Name):
-                out.add(n.target.id)
-            else:
-                root, _ = base_path(n.target)
-                if root:
-                    out.add(root)
-        elif isinstance(n, Call) and wp is not None \
-                and isinstance(n.fn, Name):
-            callee = wp.c.fns.get(n.fn.id)
-            if callee is None:
-                continue
-            ps, _ = wp.tc.fn_sig.get(n.fn.id, (None, None))
-            if ps is None:
-                continue
-            for t, arg in zip(ps, n.args):
-                if isinstance(t, T.Ref) and t.mut and isinstance(arg, Name):
-                    out.add(arg.id)
-    return out
+    for node in nodes:
+        for n in walk(node):
+            if isinstance(n, Assign):
+                out.add(base_path(n.target)[0])
+            elif isinstance(n, Call) and isinstance(n.fn, Name):
+                ps, _ = g.tc.fn_sig.get(n.fn.id, ((), None))
+                for t, a in zip(ps, n.args):
+                    if isinstance(t, T.Ref) and t.mut:
+                        out.add(base_path(a)[0])
+    return out - {None}
 
 
-def havoc(wp, names, env, env_ty):
-    """Fresh constants for everything a loop writes.
+# ── the solver ──────────────────────────────────────────────────────────
 
-    A fresh constant still has a type, and a refined type's `where`
-    holds of every value of it — so the refinement is re-assumed here.
-    Without that, havocing a variable threw away what its type
-    guarantees, and the loop had to re-prove from nothing what the type
-    had already established."""
-    env, env_ty = dict(env), dict(env_ty)
-    for nm in sorted(names):
-        if nm in env_ty and env_ty[nm] is not None:
-            try:
-                fresh = wp.T.e.fresh(nm, wp.T.e.sort(env_ty[nm]))
-            except Unmodelled:
-                continue
-            env[nm] = fresh
-            for h in wp.refinement(fresh, env_ty[nm]):
-                wp.T.e.axioms.append(h)
-    return env, env_ty
-
-
-# ── obligations ─────────────────────────────────────────────────────────
-
-def discharge(enc, hyps, goal):
-    """One query, bounded by step count and pinned, with its SMT-LIB form
-       hashed so the proof is an artefact someone else can re-check."""
-    z3 = enc.z3
+def solver(z3, rlimit):
     z3.set_param("smt.random_seed", SEED)
     z3.set_param("sat.random_seed", SEED)
     s = z3.Solver()
-    s.set("rlimit", RLIMIT)
+    s.set("rlimit", rlimit)
     s.set("random_seed", SEED)
-    for h in list(enc.axioms) + list(hyps):
-        s.add(h)
+    return s
+
+
+def discharge(z3, facts, goal):
+    """One query, bounded by step count and pinned, hashed so the proof is
+       an artefact someone else can re-check."""
+    s = solver(z3, RLIMIT)
+    s.add(*facts)
     s.add(z3.Not(goal))
     query = "\n".join(sorted(str(h) for h in s.assertions()))
-
-    # The query is fully determined by its assertions, and the solver is
-    # pinned and seeded, so the digest is stable across runs and
-    # machines. A recorded verdict for this exact digest is this exact
-    # proof; re-deriving it buys nothing but minutes.
     digest = hashlib.sha256(query.encode()).hexdigest()[:16]
     if SNAPSHOT is not None:
         hit = SNAPSHOT.get(digest)
         if hit is not None:
-            verdict, cost = hit[0], hit[1]
-            detail = {
+            return Result(hit[0], {
                 "PROVED": "from snapshot",
                 "REFUTED": "from snapshot; --no-cache for the counterexample",
                 "UNKNOWN": "from snapshot; did not finish at this budget",
-            }[verdict]
-            return Result(verdict, detail, query, int(cost))
-
+            }[hit[0]], query, int(hit[1]))
     r = s.check()
     try:
         cost = int(s.statistics().get_key_value("rlimit count"))
@@ -1503,152 +1335,223 @@ def discharge(enc, hyps, goal):
     return out
 
 
-def satisfiable(enc, hyps):
-    z3 = enc.z3
-    s = z3.Solver()
-    s.set("rlimit", RLIMIT)
-    s.set("random_seed", SEED)
-    for h in list(enc.axioms) + list(hyps):
-        s.add(h)
-    r = s.check()
-    return "SAT" if r == z3.sat else ("UNSAT" if r == z3.unsat else "UNKNOWN")
+def satisfiable(z3, facts, rlimit=RLIMIT):
+    s = solver(z3, rlimit)
+    s.add(*facts)
+    return str(s.check())                       # sat | unsat | unknown
 
+
+# ── declarations ────────────────────────────────────────────────────────
 
 def verify(checker, only=None):
     """Every obligation in the program, with a verdict for each."""
-    import z3
-    enc = Encoder(checker)
-    terms = Terms(enc)
+    g = Engine(checker)
     out = []
-
+    for name, d in sorted(checker.types.items()):
+        if not only and (d.where or d.linear):
+            out += guarded(g, f"type {name}", d.line, None,
+                           lambda: verify_type(g, d))
     for name, fn in sorted(checker.fns.items()):
-        if only and name not in only:
-            continue
-        ps, ret = checker.tc.fn_sig.get(name, (None, None))
-        if ps is None:
-            continue
-        enc.axioms = []
-        try:
-            env = {p.name: enc.fresh(p.name, enc.sort(t))
-                   for p, t in zip(fn.params, ps)}
-            env_ty = {p.name: t for p, t in zip(fn.params, ps)}
-        except Unmodelled as u:
-            out.append(Obligation("signature", name, fn.line, str(u),
-                                  Result("UNMODELLED", str(u))))
-            continue
-
-        refs = refinements(terms, env, env_ty)
-
-        # ── pre: is the precondition satisfiable at all?
-        reqs = []
-        try:
-            reqs = [terms.t(r, env, env_ty) for r in fn.requires]
-        except Unmodelled as u:
-            out.append(Obligation("precondition consistent", name, fn.line,
-                                  str(u), Result("UNMODELLED", str(u))))
-        else:
-            if reqs:
-                v = satisfiable(enc, refs + reqs)
-                out.append(Obligation(
-                    "precondition consistent", name, fn.line,
-                    "a precondition that cannot hold makes every obligation "
-                    "below it vacuous",
-                    Result("PROVED" if v == "SAT" else
-                           ("REFUTED" if v == "UNSAT" else "UNKNOWN"))))
-
-        # ── ensures: non-trivial, and implied by the body
-        for en in fn.ensures:
-            try:
-                res = enc.fresh("result", enc.sort(ret)) if ret else None
-                e2, t2 = dict(env), dict(env_ty)
-                if res is not None:
-                    e2["result"], t2["result"] = res, ret
-                # `old` names the entry state, and for a triviality
-                # check that state must be INDEPENDENT of the exit
-                # state — otherwise `s.x == old(s.x)` reads as `x == x`
-                # and every frame condition looks vacuous.
-                oenv = {k: enc.fresh(f"{k}!entry", v.sort())
-                        for k, v in env.items()}
-                with terms.at_entry(oenv, env_ty):
-                    g = terms.t(en, e2, t2)
-                # Building the term records well-definedness obligations
-                # — overflow and the like. They belong to the real
-                # obligation below, where the precondition is available
-                # to discharge them, not to this triviality check, which
-                # runs with no hypotheses at all and would refute them.
-                terms.side = []
-            except Unmodelled as u:
-                out.append(Obligation("postcondition non-trivial", name,
-                                      fn.line, str(u),
-                                      Result("UNMODELLED", str(u))))
-                continue
-            # trivial iff it holds with no hypotheses at all
-            triv = discharge(enc, [], g)
-            out.append(Obligation(
-                "postcondition non-trivial", name, fn.line,
-                "an `ensures` that is a tautology claims nothing",
-                Result("REFUTED" if triv.kind == "PROVED" else "PROVED",
-                       "it is a tautology" if triv.kind == "PROVED" else "",
-                       triv.query, triv.cost)))
-
-        # ── error variants: is the `when` reachable under the precondition?
-        for fv in fn.fails:
-            if fv.when is None:
-                continue
-            try:
-                e2, t2 = dict(env), dict(env_ty)
-                for f in fv.payload:
-                    ft = T.resolve(f.ty, checker.types, "", [])
-                    e2[f.name] = enc.fresh(f.name, enc.sort(ft))
-                    t2[f.name] = ft
-                w = terms.t(fv.when, e2, t2)
-            except Unmodelled as u:
-                out.append(Obligation(f"variant {fv.name} reachable", name,
-                                      fv.line, str(u),
-                                      Result("UNMODELLED", str(u))))
-                continue
-            v = satisfiable(enc, refs + reqs + [w])
-            out.append(Obligation(
-                f"variant {fv.name} reachable", name, fv.line,
-                "an unreachable error variant is a claim nothing can make",
-                Result("PROVED" if v == "SAT" else
-                       ("REFUTED" if v == "UNSAT" else "UNKNOWN"))))
-
-        # ── the body against its contract
-        if fn.body is None or fn.is_fact:
-            continue
-        entry, entry_ty = dict(env), dict(env_ty)
-        wp = WP(terms, fn)
-        wp.entry, wp.entry_ty = entry, entry_ty
-        try:
-
-            def post(v, penv=None, pty=None):
-                # The POST state, not the entry state. A postcondition
-                # about a `&mut` parameter is a statement about what the
-                # body left behind, and evaluating it in the entry
-                # environment made every such claim either trivial or
-                # false.
-                if not fn.ensures or v is None:
-                    return z3.BoolVal(True)
-                e2 = dict(penv if penv is not None else entry)
-                t2 = dict(pty if pty is not None else entry_ty)
-                e2["result"], t2["result"] = v, ret
-                with terms.at_entry(entry, entry_ty):
-                    return z3.And(*[terms.t(e, e2, t2) for e in fn.ensures])
-            pre = wp.wp(fn.body, post, env, env_ty)
-        except Unmodelled as u:
-            out.append(Obligation("body satisfies its contract", name,
-                                  fn.line, str(u),
-                                  Result("UNMODELLED", str(u))))
-            for pred, kind, line, note in wp.drain():
-                out.append(Obligation(kind, name, line, note,
-                                      discharge(enc, refs + reqs, pred)))
-            continue
-        for pred, kind, line, note in wp.drain():
-            out.append(Obligation(kind, name, line, note,
-                                  discharge(enc, refs + reqs, pred)))
-        if fn.ensures:
-            out.append(Obligation("body satisfies its contract", name,
-                                  fn.line, "",
-                                  discharge(enc, refs + reqs, pre)))
+        if not only or name in only:
+            out += guarded(g, name, fn.line, fn, lambda: verify_fn(g, fn))
     return out
+
+
+def guarded(g, owner, line, fn, go):
+    """Run one declaration and settle what it owes. If it cannot be
+       expressed that is itself recorded, beside whatever was."""
+    g.begin(owner, line, fn)
+    z3 = g.z3
+    try:
+        extra = go()
+    except (Unmodelled, z3.Z3Exception) as u:
+        g.muted = 0
+        g.cannot("body satisfies its contract", line,
+                 str(u) or type(u).__name__)
+        extra = []
+    done, seen = [], set()
+    for kind, ln, note, facts, goal in g.owed:
+        if goal is None:
+            done.append(Obligation(kind, owner, ln, note,
+                                   Result("UNMODELLED", note)))
+            continue
+        key = (kind, ln, goal.get_id(), tuple(f.get_id() for f in facts))
+        if key not in seen:
+            seen.add(key)
+            done.append(Obligation(kind, owner, ln, note,
+                                   discharge(z3, facts, goal)))
+    if any(o.result.kind == "REFUTED" for o in done):
+        # Something false was owed and then relied on; that explains a
+        # contradiction, and it is already reported.
+        extra = [o for o in extra if o.kind != "the exit is reachable"]
+    return extra + done
+
+
+def verdict(kind, owner, line, note, sat):
+    return Obligation(kind, owner, line, note, Result(
+        {"sat": "PROVED", "unsat": "REFUTED"}.get(sat, "UNKNOWN")))
+
+
+def verify_type(g, d):
+    """A `where` is well defined, and a discharge can always be called:
+       the runtime calls it on the way out, so nobody else can owe its
+       precondition."""
+    v = Val(g.fresh("this", g.e.sort(T.Named(d.name))), T.Named(d.name))
+    st = State({})
+    env = g.where_env(d, v.term)
+    for w in d.where:
+        try:
+            p, st = g.clause(w, env, st)
+            st = st.know(p)
+        except Unmodelled as u:
+            g.cannot(f"{d.name} refinement", d.line, str(u))
+    fn = g.c.fns.get(d.discharge) if d.linear else None
+    if fn is not None and fn.params:
+        for r in fn.requires:
+            g.owe_clause(r, {fn.params[0].name: v}, g.typed(v, st),
+                         "discharge precondition", d.line,
+                         f"{d.name} is discharged by {fn.name}")
+    return []
+
+
+def verify_fn(g, fn):
+    z3, owner, line, extra = g.z3, fn.name, fn.line, []
+    ps, ret = g.tc.fn_sig[fn.name]
+    st, env = State({}), {}
+    for p, ty in zip(fn.params, ps):
+        env[p.name], st = g.unknown(p.name, ty, st)
+    st = State(env, st.path, env)
+
+    # The precondition is well defined, and something satisfies it.
+    for r in fn.requires:
+        try:
+            p, st = g.clause(r, env, st)
+            st = st.know(p)
+        except Unmodelled as u:
+            g.cannot("precondition consistent", line, str(u))
+            return extra
+    if fn.requires:
+        extra.append(verdict(
+            "precondition consistent", owner, line,
+            "a precondition that cannot hold makes everything below it "
+            "vacuous", satisfiable(z3, tuple(g.defs) + st.path)))
+
+    # Every variant can happen.
+    for fv in fn.fails:
+        if fv.when is None:
+            continue
+        s, e = st, dict(env)
+        for f in fv.payload:
+            e[f.name], s = g.unknown(
+                f.name, T.resolve(f.ty, g.types, "", []), s)
+        try:
+            p, s = g.clause(fv.when, e, s)
+        except Unmodelled as u:
+            g.cannot(f"variant {fv.name} reachable", fv.line, str(u))
+            continue
+        extra.append(verdict(
+            f"variant {fv.name} reachable", owner, fv.line,
+            "an unreachable error variant is a claim nothing can make",
+            satisfiable(z3, tuple(g.defs) + s.path + (p,))))
+
+    # Every postcondition says something: it is not true of any two
+    # states whatever.
+    muts = [p.name for p, ty in zip(fn.params, ps)
+            if isinstance(ty, T.Ref) and ty.mut]
+    loose = {p: Val(g.fresh(f"{p}!any", v.term.sort()), v.ty)
+             for p, v in env.items() if p in muts}
+    exit_env = {**env, **loose}
+    if ret is not None:
+        exit_env["result"] = Val(g.fresh("result", g.e.sort(ret)),
+                                 concrete(ret))
+    after = st
+    for e in fn.ensures:
+        try:
+            if fn.body is None:         # nobody else will prove it defined
+                p, after = g.clause(e, exit_env, after, env)
+                after = after.know(p)
+            else:
+                with g.quietly():
+                    p, _ = g.clause(e, exit_env, State({}), env)
+        except Unmodelled as u:
+            g.cannot("postcondition non-trivial", line, str(u))
+            continue
+        r = discharge(z3, tuple(g.defs), p)
+        extra.append(Obligation(
+            "postcondition non-trivial", owner, line,
+            "an `ensures` that is a tautology claims nothing",
+            Result("REFUTED" if r.kind == "PROVED" else "PROVED",
+                   "it is a tautology" if r.kind == "PROVED" else "",
+                   r.query, r.cost)))
+    if fn.body is None:
+        return extra
+
+    if fn.decreases is not None:
+        g.m0 = g.measure(fn.decreases, env, st)
+
+    # The body, and its contract at every way out.
+    def leaving(s):
+        """What a clause sees at an exit. A parameter names what the
+           caller passed; a `&mut` one names what is there now."""
+        return {p: s.env[p] if p in muts else v for p, v in env.items()}
+
+    body = st
+    if fn.is_fact:
+        g.in_spec += 1
+    try:
+        v, end = g.run(fn.body, body, ret)
+    except Diverged:
+        v = end = None
+    if fn.is_fact:
+        g.in_spec -= 1
+    if end is not None:
+        if v is None:
+            v, end = g.unknown("result", ret, end)
+        v = g.coerce(v, ret, end, line)
+        if satisfiable(z3, tuple(g.defs) + end.path, SMOKE_RLIMIT) == "unsat":
+            extra.append(verdict(
+                "the exit is reachable", owner, line,
+                "what this function relies on contradicts itself, so "
+                "everything below it is vacuous", "unsat"))
+        for e in fn.ensures:
+            end = g.owe_clause(e, {**leaving(end), "result": v}, end,
+                               "body satisfies its contract", line, show(e),
+                               env, declared=False)
+    for x in g.raised:
+        fv = next((f for f in fn.fails if f.name == x.variant), None)
+        if fv is not None and fv.when is not None:
+            g.owe_clause(fv.when, {**leaving(x.state), **x.payload}, x.state,
+                         "raise satisfies its `when`", x.line,
+                         f"{x.variant} when {show(fv.when)}")
+    return extra
+
+
+def implies(checker, fn, hyps, goals):
+    """Does one set of clauses imply another, for every value of this
+       function's parameters? What the variance law asks."""
+    if not goals:
+        return "PROVED", ""
+    g = Engine(checker)
+    g.begin(fn.name, fn.line, fn)
+    try:
+        ps, ret = g.tc.fn_sig[fn.name]
+        env, entry, st = {}, {}, State({})
+        for p, ty in zip(fn.params, ps):
+            env[p.name], st = g.unknown(p.name, ty, st)
+            entry[p.name] = env[p.name]
+            if isinstance(ty, T.Ref) and ty.mut:
+                entry[p.name], st = g.unknown(f"{p.name}!old", ty, st)
+        if ret is not None:
+            env["result"], st = g.unknown("result", ret, st)
+        ts = []
+        for nodes in (hyps, goals):
+            for n in nodes:
+                with g.quietly():
+                    p, st = g.clause(n, env, st, entry)
+                ts.append(p)
+        k = len(hyps)
+        r = discharge(g.z3, tuple(g.defs) + st.path + tuple(ts[:k]),
+                      conj(g.z3, ts[k:]))
+        return r.kind, r.detail
+    except (Unmodelled, g.z3.Z3Exception) as u:
+        return "UNMODELLED", str(u)

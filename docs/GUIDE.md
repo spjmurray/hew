@@ -137,49 +137,26 @@ while left > 0
 }
 ```
 
-### The measure must fall on the LAST iteration too
+### The measure is owed when the loop goes round again
 
-This is the single most common refutation after arithmetic. A loop
-driven by a flag does not shrink anything on the iteration that clears
-the flag:
+A loop is a recursive function, so its measure is owed at the back-edge:
+if the invariant and the guard hold after a pass, the measure fell during
+it. A pass that ends the loop owes nothing, and neither does a loop that
+never starts. So a loop driven by a flag needs no flag in its measure:
 
 ```
 let progress = true;
 while progress
     invariant len(s.trail) <= s.nvars * 2
-    decreases s.nvars * 2 - len(s.trail)     // WRONG
+    decreases s.nvars * 2 - len(s.trail)
 {
     progress = step(s);
 }
 ```
 
-On the final pass `step` returns false, the trail does not grow, and the
-measure is unchanged. The flag has to be part of it:
-
-```
-    decreases (if progress { s.nvars * 2 - len(s.trail) + 1 } else { 0 })
-```
-
-Check the `+ 1` cannot overflow, or arrange the guard so the measure is
-already at least 1 on entry to the body and dropping to 0 is a strict
-fall.
-
-**Only do this when the body can run without moving the real measure.**
-A loop whose every pass advances an index needs no flag term, and
-adding one is strictly worse — it carries an overflow obligation for
-nothing.
-
-### `decreases` differs between the prover and the runtime
-
-The prover builds the measure under the invariant **and the guard**, so
-it never asks you to prove it is total on entry. The interpreter
-evaluates it once before the guard is first tested, so `cap - i` with
-`i` starting at 1 traps at run time for `cap == 0` even though the
-prover is content.
-
-Two behaviours, not one rule. Write a measure that is total on entry —
-`max(cap, 1) - i` — and both agree. If you only prove, you will not
-find this; if you only run, you will find it as a trap.
+This proves if `step` promises `result ==> len(s.trail) >
+old(len(s.trail))`. The measure needs to be defined where a pass starts,
+under the invariant and the guard, and nowhere else.
 
 ---
 
@@ -333,10 +310,6 @@ helper you write.
 - **Quantifier words are keywords and cannot be field names.** `count`,
   `one`, `the`, `all`, `any`, `in`. A field called `count` produces a
   parse error that points at the next token and never mentions why.
-- **There is no empty list literal.** `[]` has no element type, and the
-  error suggests annotating the binding — `let` has no type annotation.
-  Arrange for at least one element, or build the list in a `fact` with a
-  declared return type.
 - **A list cannot be written element-wise by value.** There is no
   `set_at`. Hold records in the list and write *their* fields —
   `xs[i].f = v` — which is modelled and is the O(1) array write. A write
@@ -352,18 +325,12 @@ helper you write.
   a rise in the obligation count as the signal that a restructure
   worked.
 
-  What is not modelled today: `match`, an error handler (`let ... else`),
-  and a quantifier `one`/`count` over a range. Everything else —
-  indexing, indexed writes, list literals, calls, loops — is modelled.
-  If a function comes out UNMODELLED, isolate the offending operation
-  into its own small `fn` with a contract; the rest then proves and the
-  trusted part is one line you can read.
+  What is not modelled today: `count`; `one` and `the` over a range;
+  quantifying over a type; the `where` on a sum; arithmetic that mixes
+  signed and unsigned. If a function comes out UNMODELLED, isolate the
+  offending operation into its own small `fn` with a contract; the rest
+  then proves and the trusted part is one line you can read.
 
-- **A call is only summarised in certain positions.** As the value of a
-  `let`, the right-hand side of an assignment, a bare statement, an `if`
-  condition, or an operand of a non-short-circuit operator. A call in a
-  `while` guard is built as a term and is *not* summarised. Hoist it:
-  `let go = f(x); while go { ...; go = f(x) }`.
 - **Run it as well as proving it.** `UNKNOWN` and `UNMODELLED` both mean
   "not proved", and a runtime trap is often the fastest way to find what
   the prover could not reach.
@@ -382,8 +349,9 @@ helper you write.
    The witness is built from the case your callers never produce. Add
    it to a type, a `requires`, an `ensures` or an invariant. Do not
    change the algorithm.
-5. Run the program. The prover and the interpreter check different
-   things, and `decreases` is one place they genuinely differ.
+5. Run the program too. The two mean the same thing, so a program that
+   proves and then traps is a bug in hew: reduce it and add it to
+   `tests/unsound/`.
 
 A refutation is a question about your specification, not a complaint
 about your code. An UNMODELLED is a question about your program's

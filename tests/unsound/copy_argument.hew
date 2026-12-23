@@ -1,0 +1,10 @@
+// A by-value argument was shared, so the callee's write reached the
+// caller, as this claims it does. The interpreter was wrong. Law 11.
+type Box = { v: u32 }
+
+fn poke(b: Box) -> bool { b.v = 9; true }
+
+fn lies(b: Box) -> u32
+    requires b.v == 1
+    ensures  result == 9
+{ let k = poke(b); b.v }

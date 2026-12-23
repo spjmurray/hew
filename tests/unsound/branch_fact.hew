@@ -1,0 +1,10 @@
+// A call's promise was assumed on every path, including the one where the
+// call never happens. There it contradicts, and proves anything. Law 5.
+fn below(x: u32) -> u32
+    requires x > 0
+    ensures  result < x
+{ x - 1 }
+
+fn lies(x: u32) -> u32
+    ensures result == 7
+{ if x > 0 { let y = below(x); 7 } else { 3 } }

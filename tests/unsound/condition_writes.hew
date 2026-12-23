@@ -1,0 +1,12 @@
+// A call in a condition wrote through `&mut`, and the branches went on
+// reading what was there before. Law 1.
+type Box = { v: u32 }
+
+fn bump(s: &mut Box) -> bool
+    ensures s.v == 5, result
+{ s.v = 5; true }
+
+fn lies(s: &mut Box) -> u32
+    requires s.v == 1
+    ensures  result == 1
+{ if bump(s) { s.v } else { 1 } }

@@ -1,0 +1,5 @@
+// `/` owed nothing for its divisor, and a bitvector divided by zero has an
+// answer. Law 1.
+fn lies(a: u32, b: u32) -> u32
+    ensures b == 0 ==> result == 4294967295
+{ a / b }

@@ -352,31 +352,13 @@ def implies(checker, fn, hyp_src, goal_src):
        parameters? The solver answers; without it the law could only ever
        be string equality, which is why this came after §12a."""
     try:
-        import z3
+        import z3                                   # noqa: F401
         import hewvc
     except ImportError:
         return "UNMODELLED", "no solver"
     try:
-        enc = hewvc.Encoder(checker)
-        terms = hewvc.Terms(enc)
-        ps, ret = checker.tc.fn_sig[fn.name]
-        env = {p.name: enc.fresh(p.name, enc.sort(t))
-               for p, t in zip(fn.params, ps)}
-        env_ty = {p.name: t for p, t in zip(fn.params, ps)}
-        if ret is not None:
-            env["result"] = enc.fresh("result", enc.sort(ret))
-            env_ty["result"] = ret
-        hyps, goals = [], []
-        for src, bucket in ((hyp_src, hyps), (goal_src, goals)):
-            for text in src:
-                bucket.append(terms.t(reparse(text), env, env_ty))
-        if not goals:
-            return "PROVED", ""
-        g = z3.And(*goals) if len(goals) > 1 else goals[0]
-        r = hewvc.discharge(enc, hyps, g)
-        return r.kind, r.detail
-    except hewvc.Unmodelled as u:
-        return "UNMODELLED", str(u)
+        return hewvc.implies(checker, fn, [reparse(t) for t in hyp_src],
+                             [reparse(t) for t in goal_src])
     except Exception as e:                       # the solver must not
         return "UNMODELLED", f"{type(e).__name__}: {e}"   # mask a change
 
