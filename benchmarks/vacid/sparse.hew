@@ -1,0 +1,55 @@
+// The sparse array of VACID-0 (Leino and Moskal, 2010), section 2: an array
+// whose create, get and set each take constant time, though the memory it is
+// given holds anything at all.
+//
+// Slot i is set when idx[i] < n and back[idx[i]] == i. The paper lets the
+// constructor take the arrays, so that nobody can lean on their being zeroed.
+
+type Int = { v: i32 }
+type Pos = { p: u32 }
+
+// The first n entries of `back` name distinct slots, because `idx` undoes
+// them. Nothing is said of the rest: it is whatever was there.
+type Sparse = { val: list<Int>, idx: list<Pos>, back: list<Pos>, n: u32 }
+    where len(idx) == len(val),
+          len(back) == len(val),
+          n <= len(val),
+          all j in 0 .. n ::
+              back[j].p < len(val) && idx[back[j].p].p == j
+
+fact size(s: Sparse) -> u32
+{
+    len(s.val)
+}
+
+// `s.n > 0` follows from the conjunct after it, but under a quantifier an
+// element's type says nothing, not even that a u32 is at least 0.
+fact is_set(s: Sparse, i: u32) -> bool
+{
+    i < len(s.val) && s.n > 0 && s.idx[i].p < s.n && s.back[s.idx[i].p].p == i
+}
+
+// What slot i reads as. This is the abstraction: every contract below is
+// written with it.
+fact value(s: Sparse, i: u32) -> i32
+{
+    if is_set(s, i) { s.val[i].v } else { 0 }
+}
+
+fn create(val: list<Int>, idx: list<Pos>, back: list<Pos>) -> Sparse
+    requires len(idx) == len(val),
+             len(back) == len(val)
+    ensures  size(result) == len(val),
+             all i in 0 .. len(val) :: value(result, i) == 0
+    uses     { clock.deadline }
+{
+    Sparse { val: val, idx: idx, back: back, n: 0 }
+}
+
+fn get(s: Sparse, i: u32) -> i32
+    requires i < size(s)
+    ensures  result == value(s, i)
+    uses     { }
+{
+    if s.idx[i].p < s.n && s.back[s.idx[i].p].p == i { s.val[i].v } else { 0 }
+}
