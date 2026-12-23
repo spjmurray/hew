@@ -444,6 +444,9 @@ fn track(xs: list<Byte>, at: u32, limit: u32, song: &mut Song) -> u32
 // 0 is General MIDI. 127 means every card.
 fact CARD() -> u32 { 0 }
 
+// The zone's own value if it has one, otherwise the global default.
+fact pick(own: u32, global: u32) -> u32 { if own == NONE() { global } else { own } }
+
 fact affects_us(v: u32) -> bool { v == 127 || v == CARD() }
 
 // Step over the events of a track, reading only the two controllers
@@ -736,7 +739,7 @@ fn no_region() -> Region
 {
     Region { ok: false, start: 0, stop: 0, lstart: 0, lend: 0,
              rate: 44100, root: 60, looped: false, atten: 0,
-             pan: 500, attack: 64, decay: 44100, sustain: 1000,
+             pan: 500, attack: 64, decay: 44100, sustain: 0,
              release: 8820 }
 }
 
@@ -744,7 +747,7 @@ fn no_region() -> Region
 // `want`, or NONE, and only if the zone's key range admits `key`.
 // SoundFont generators are (operator, amount) pairs, four bytes each.
 fn zone_gen(xs: list<Byte>, base: u32, bytes: u32, from: u32, to: u32,
-            key: u32, want: u32) -> u32
+            key: u32, vel: u32, want: u32) -> u32
     requires fits(xs, base, bytes),
              from <= to,
              to <= bytes / 4
@@ -765,19 +768,71 @@ fn zone_gen(xs: list<Byte>, base: u32, bytes: u32, from: u32, to: u32,
             let op = tab16(xs, base, bytes, o);
             let amount = tab16(xs, base, bytes, o + 2);
 
-            // key range (43): low byte the bottom, high byte the top.
+            // Key range (43) and velocity range (44): low byte the
+            // bottom, high byte the top. A preset's zones are often
+            // velocity splits rather than layers, and a player that
+            // ignores 44 sounds every split at once.
             // Two statement-level conditionals rather than one nested
             // pair, because arms that end in assignments of different
             // types do not agree.
             let lo = if op == 43 { amount % 256 } else { 0 };
             let hi = if op == 43 { amount / 256 } else { 127 };
             if op == 43 && (key < lo || key > hi) { in_range = false };
+
+            let vlo = if op == 44 { amount % 256 } else { 0 };
+            let vhi = if op == 44 { amount / 256 } else { 127 };
+            if op == 44 && (vel < vlo || vel > vhi) { in_range = false };
+
             if op == want { found = amount };
 
             g = g + 1
         }
     };
     if in_range { found } else { NONE() }
+}
+
+// Read a generator from a zone without any range filtering. The first
+// zone of an instrument, if it names no sample, is global: its
+// generators are the defaults for every zone after it, and that is
+// where fonts keep the envelope. Ignoring them leaves every instrument
+// on this player's fallbacks, which is why notes cut dead instead of
+// releasing.
+fn global_gen(xs: list<Byte>, base: u32, bytes: u32, from: u32, to: u32,
+              want: u32) -> u32
+    requires fits(xs, base, bytes),
+             from <= to,
+             to <= bytes / 4
+    ensures  result == NONE() || result <= 65535
+    uses     { clock.deadline }
+{
+    let found = NONE();
+    let g = from;
+    while g < to
+        invariant g >= from,
+                  g <= to,
+                  found == NONE() || found <= 65535
+        decreases to - g
+    {
+        let o = g * 4;
+        if bytes - o < 4 { g = to } else {
+            let op = tab16(xs, base, bytes, o);
+            if op == want { found = tab16(xs, base, bytes, o + 2) };
+            g = g + 1
+        }
+    };
+    found
+}
+
+// Does this zone name a sample, or an instrument? One that names
+// neither is the global zone.
+fn zone_has(xs: list<Byte>, base: u32, bytes: u32, from: u32, to: u32,
+            want: u32) -> bool
+    requires fits(xs, base, bytes),
+             from <= to,
+             to <= bytes / 4
+    uses     { clock.deadline }
+{
+    global_gen(xs, base, bytes, from, to, want) != NONE()
 }
 
 // The bag range of record `i`: a bag index table gives where this
@@ -812,7 +867,12 @@ fn span(xs: list<Byte>, base: u32, bytes: u32, a: u32, size: u32,
 // Walk a program and key down to a sample: preset zones give an
 // instrument, instrument zones give a sample, and the sample header
 // gives where the audio actually is.
-fn region(xs: list<Byte>, sf: Sf2, bank: u32, prog: u32, key: u32) -> Region
+// A preset may stack several instruments on one key — the strings in
+// TimGM6mb use six. Playing only the first is a sixth of the sound, so
+// `layer` selects which of the matching zones to return and the caller
+// walks up until one is not ok.
+fn region(xs: list<Byte>, sf: Sf2, bank: u32, prog: u32, key: u32,
+          vel: u32, layer: u32) -> Region
     requires sf.ok,
              fits(xs, sf.phdr, sf.phdr_b),
              fits(xs, sf.pbag, sf.pbag_b),
@@ -850,6 +910,7 @@ fn region(xs: list<Byte>, sf: Sf2, bank: u32, prog: u32, key: u32) -> Region
             let ps = span(xs, sf.phdr, sf.phdr_b, pi * 38, 38, 24, nbag);
             if !ps.ok { none } else {
                 let inst_i = NONE();
+                let seen: u32 = 0;
                 let z = ps.from;
                 while z < ps.to && inst_i == NONE()
                     invariant z >= ps.from,
@@ -861,13 +922,17 @@ fn region(xs: list<Byte>, sf: Sf2, bank: u32, prog: u32, key: u32) -> Region
                                   sf.pgen_b / 4);
                     if gs.ok {
                         let v = zone_gen(xs, sf.pgen, sf.pgen_b,
-                                         gs.from, gs.to, key, 41);
-                        if v != NONE() { inst_i = v }
+                                         gs.from, gs.to, key, vel, 41);
+                        if v != NONE() {
+                            if seen == layer { inst_i = v }
+                            else { seen = if seen < 4294967295 { seen + 1 }
+                                          else { seen } }
+                        }
                     };
                     z = z + 1
                 };
                 if inst_i == NONE() { none } else {
-                    region_of_inst(xs, sf, inst_i, key)
+                    region_of_inst(xs, sf, inst_i, key, vel)
                 }
             }
         }
@@ -876,7 +941,8 @@ fn region(xs: list<Byte>, sf: Sf2, bank: u32, prog: u32, key: u32) -> Region
 
 // 3 and 4: the instrument's zones give a sample id, and the sample
 // header says where that sample is.
-fn region_of_inst(xs: list<Byte>, sf: Sf2, inst_i: u32, key: u32) -> Region
+fn region_of_inst(xs: list<Byte>, sf: Sf2, inst_i: u32, key: u32,
+                  vel: u32) -> Region
     requires inst_i <= 65535,
              sf.ok,
              fits(xs, sf.inst, sf.inst_b),
@@ -891,15 +957,44 @@ fn region_of_inst(xs: list<Byte>, sf: Sf2, inst_i: u32, key: u32) -> Region
         let is = span(xs, sf.inst, sf.inst_b, inst_i * 22, 22, 20,
                       sf.ibag_b / 4);
         if !is.ok { none } else {
+            // The first zone, if it names no sample, is global: its
+            // generators are the defaults for all the rest, and that
+            // is where this font keeps decay, sustain, release,
+            // attenuation and the filter.
+            let gatk = NONE();
+            let gdec = NONE();
+            let gsus = NONE();
+            let grel = NONE();
+            let gatt = NONE();
+            let gpan = NONE();
+            let first = span(xs, sf.ibag, sf.ibag_b, is.from * 4, 4, 0,
+                             sf.igen_b / 4);
+            if first.ok && is.from < is.to
+                        && !zone_has(xs, sf.igen, sf.igen_b,
+                                     first.from, first.to, 53) {
+                gatk = global_gen(xs, sf.igen, sf.igen_b, first.from,
+                                  first.to, 34);
+                gdec = global_gen(xs, sf.igen, sf.igen_b, first.from,
+                                  first.to, 36);
+                gsus = global_gen(xs, sf.igen, sf.igen_b, first.from,
+                                  first.to, 37);
+                grel = global_gen(xs, sf.igen, sf.igen_b, first.from,
+                                  first.to, 38);
+                gatt = global_gen(xs, sf.igen, sf.igen_b, first.from,
+                                  first.to, 48);
+                gpan = global_gen(xs, sf.igen, sf.igen_b, first.from,
+                                  first.to, 17)
+            };
+
             let sid   = NONE();
             let root  = NONE();
             let modes = 0;
-            let atten = 0;
-            let pan   = NONE();
-            let atk   = NONE();
-            let dec   = NONE();
-            let sus   = NONE();
-            let rel   = NONE();
+            let atten = gatt;
+            let pan   = gpan;
+            let atk   = gatk;
+            let dec   = gdec;
+            let sus   = gsus;
+            let rel   = grel;
             let z = is.from;
             while z < is.to && sid == NONE()
                 invariant z >= is.from,
@@ -910,25 +1005,27 @@ fn region_of_inst(xs: list<Byte>, sf: Sf2, inst_i: u32, key: u32) -> Region
                 let gs = span(xs, sf.ibag, sf.ibag_b, z * 4, 4, 0, sf.igen_b / 4);
                 if gs.ok {
                     let v = zone_gen(xs, sf.igen, sf.igen_b,
-                                     gs.from, gs.to, key, 53);
+                                     gs.from, gs.to, key, vel, 53);
                     if v != NONE() {
                         sid   = v;
                         root  = zone_gen(xs, sf.igen, sf.igen_b,
-                                         gs.from, gs.to, key, 58);
+                                         gs.from, gs.to, key, vel, 58);
                         modes = zone_gen(xs, sf.igen, sf.igen_b,
-                                         gs.from, gs.to, key, 54);
-                        atten = zone_gen(xs, sf.igen, sf.igen_b,
-                                         gs.from, gs.to, key, 48);
-                        pan   = zone_gen(xs, sf.igen, sf.igen_b,
-                                         gs.from, gs.to, key, 17);
-                        atk   = zone_gen(xs, sf.igen, sf.igen_b,
-                                         gs.from, gs.to, key, 34);
-                        dec   = zone_gen(xs, sf.igen, sf.igen_b,
-                                         gs.from, gs.to, key, 36);
-                        sus   = zone_gen(xs, sf.igen, sf.igen_b,
-                                         gs.from, gs.to, key, 37);
-                        rel   = zone_gen(xs, sf.igen, sf.igen_b,
-                                         gs.from, gs.to, key, 38)
+                                         gs.from, gs.to, key, vel, 54);
+                        // a zone's own value wins; the global one
+                        // stands where the zone is silent
+                        atten = pick(zone_gen(xs, sf.igen, sf.igen_b,
+                                     gs.from, gs.to, key, vel, 48), gatt);
+                        pan   = pick(zone_gen(xs, sf.igen, sf.igen_b,
+                                     gs.from, gs.to, key, vel, 17), gpan);
+                        atk   = pick(zone_gen(xs, sf.igen, sf.igen_b,
+                                     gs.from, gs.to, key, vel, 34), gatk);
+                        dec   = pick(zone_gen(xs, sf.igen, sf.igen_b,
+                                     gs.from, gs.to, key, vel, 36), gdec);
+                        sus   = pick(zone_gen(xs, sf.igen, sf.igen_b,
+                                     gs.from, gs.to, key, vel, 37), gsus);
+                        rel   = pick(zone_gen(xs, sf.igen, sf.igen_b,
+                                     gs.from, gs.to, key, vel, 38), grel)
                     }
                 };
                 z = z + 1
@@ -970,11 +1067,16 @@ fn shdr(xs: list<Byte>, sf: Sf2, sid: u32, root: u32, modes: u32,
                 // pan is tenths of a percent either side of centre,
                 // signed; sustain is centibels of attenuation, which
                 // this turns into a plain fraction of the peak
+                // -500..+500 maps across the whole image: 0 is hard
+                // left, 1000 hard right. Halving it, as this did, is a
+                // stereo field half as wide as the font asked for.
                 let pn = if pan == NONE() { 500 } else {
-                    if pan <= 500 { 500 + pan / 2 } else {
-                        if pan >= 65036 { (pan - 65036) / 2 } else { 500 } } };
-                let su = if sus == NONE() || sus > 1000 { 1000 }
-                         else { 1000 - sus };
+                    if pan <= 500 { 500 + pan } else {
+                        if pan >= 65036 { pan - 65036 } else { 500 } } };
+                // sustainVolEnv is centibels of attenuation below the
+                // peak, and it stays in centibels all the way to the
+                // envelope, which works in that unit throughout.
+                let su = if sus == NONE() || sus > 1000 { 0 } else { sus };
 
                 Region {
                     ok: true, start: start, stop: stop,
@@ -1185,32 +1287,51 @@ fn mix_one(xs: list<Byte>, sf: Sf2, r: Region, idx64: u64, span: u64,
 
 // Where the volume envelope stands, in 1024ths. `age` is samples since
 // the note began, `past` samples since the key came up, zero while it
-// is still held. Worked out at u64 because an age times 1024 leaves a
-// u32 after about forty-seven seconds of note.
+// is still held.
+//
+// The attack is linear in amplitude; the decay and release are linear
+// in DECIBELS, which is the thing that matters. A SoundFont's release
+// time is how long a hundred-decibel fall takes, so ramping the
+// amplitude down linearly over it leaves the note audible for the
+// whole three seconds instead of the third of a second you hear. Decay
+// and release are therefore accumulated as centibels of attenuation
+// and converted once, through the same table the font's own
+// attenuation uses.
+//
+// Worked out at u64 because an age times 1024 leaves a u32 after about
+// forty-seven seconds of note.
 fn env_at(age: u32, past: u32, atk: u32, dec: u32, rel: u32,
-          sustain: u32) -> u32
+          sus_cb: u32) -> u32
     requires atk >= 1,
              dec >= 1,
              rel >= 1,
-             sustain <= 1000
+             sus_cb <= 1000
     ensures  result <= 1024
     uses     { }
 {
     let a: u64 = age;
     let ka: u64 = atk;
-    let kd: u64 = dec;
-    let sus: u64 = sustain * 1024 / 1000;
 
-    let e1: u64 = if a < ka { a * 1024 / ka } else {
-        if a - ka < kd { 1024 - (1024 - sus) * (a - ka) / kd } else { sus } };
+    if a < ka && past == 0 {
+        // the attack alone, and it is linear in amplitude
+        U32v(a * 1024 / ka)
+    } else {
+        // how far the decay has fallen, in centibels, never past the
+        // sustain level the font asked for
+        let held: u64 = if a > ka { a - ka } else { 0 };
+        let kd: u64 = dec;
+        let fell: u64 = 1000 * held / kd;
+        let scb: u64 = sus_cb;
+        let cb: u64 = if fell > scb { scb } else { fell };
 
-    let p: u64 = past;
-    let kr: u64 = rel;
-    let e2: u64 = if p == 0 { 1024 } else {
-        if p >= kr { 0 } else { 1024 - p * 1024 / kr } };
+        // and the release on top, a hundred decibels over its time
+        let p: u64 = past;
+        let kr: u64 = rel;
+        let more: u64 = if p == 0 { 0 } else { 1000 * p / kr };
+        let total = cb + more;
 
-    let v = e1 * e2 / 1024;
-    if v > 1024 { 1024 } else { U32v(v) }
+        if total >= 1440 { 0 } else { atten_gain(U32v(total)) }
+    }
 }
 
 // A signed 16-bit sample, read from the font's sample chunk.
@@ -1460,22 +1581,106 @@ fn render(xs: list<Byte>, sf: Sf2, song: Song, division: u32,
         let bank: u32 = if n.chan == 9 { 128 } else { 0 };
         let prog: u32 = if n.chan == 9 { 0 } else { n.prog };
 
-        let r = region(xs, sf, bank, prog, key);
-        if r.ok && r.stop <= sf.smpl_b / 2 && r.start < r.stop
-               && r.lstart >= r.start && r.lend <= r.stop
-               && r.root <= 127 && r.rate >= 400 && r.rate <= 192000 {
-            let a64 = at_sample(song, division, n.on);
-            let b64 = at_sample(song, division, n.off);
-            if a64 <= 4294967295 && b64 <= 4294967295 && a64 <= b64 {
-                let a: u32 = U32v(a64);
-                let b: u32 = U32v(b64);
-                voice(xs, sf, r, key, vel, a, b, buf);
-                sounded = if sounded < 4294967295 { sounded + 1 } else { sounded }
+        let a64 = at_sample(song, division, n.on);
+        let b64 = at_sample(song, division, n.off);
+        if a64 <= 4294967295 && b64 <= 4294967295 && a64 <= b64 {
+            let a: u32 = U32v(a64);
+            let b: u32 = U32v(b64);
+
+            // every layer this preset stacks on the key, not just the
+            // first; eight is well past what any General MIDI font uses
+            let layer: u32 = 0;
+            let more = true;
+            while more && layer < 8
+                invariant layer <= 8,
+                          len(buf) == old(len(buf))
+                decreases 8 - layer
+            {
+                let r = region(xs, sf, bank, prog, key, vel, layer);
+                if r.ok && r.stop <= sf.smpl_b / 2 && r.start < r.stop
+                       && r.lstart >= r.start && r.lend <= r.stop
+                       && r.root <= 127 && r.rate >= 400 && r.rate <= 192000 {
+                    voice(xs, sf, r, key, vel, a, b, buf);
+                    sounded = if sounded < 4294967295 { sounded + 1 }
+                              else { sounded };
+                    more = true
+                } else { more = false };
+                layer = layer + 1
             }
         };
         i = i + 1
     };
     sounded
+}
+
+// ── reverb ────────────────────────────────────────────────────────────
+
+// A feedback comb, run in place: y[i] = x[i] + fb * y[i - n].
+//
+// The dry signal is still in there, because y[i] contains x[i], so the
+// combs cascade without needing a second buffer. The whole question is
+// stability: with fb below one the state decays and the sum stays
+// bounded, and that is a thing the prover will hold me to rather than
+// something I clamp and hope about. This is the same obligation the
+// MT-32's resonant filter has, and the reason Munt ships megabytes of
+// coefficients instead of an equation.
+//
+// `fb` is in 1024ths and must be below 1024, or this rings forever.
+fn comb(buf: &mut list<Samp>, dl: u32, dr: u32, fb: u32) -> bool
+    requires dl >= 1,
+             dr >= 1,
+             fb <= 900
+    ensures  len(buf) == old(len(buf))
+    uses     { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < len(buf)
+        invariant i <= len(buf),
+                  len(buf) == old(len(buf))
+        decreases len(buf) - i
+    {
+        if i >= dl {
+            let prev: i64 = buf[i - dl].l;
+            let cur: i64 = buf[i].l;
+            buf[i].l = clampi(Add30(cur + prev * Fb(fb) / 1024))
+        };
+        if i >= dr {
+            let prev: i64 = buf[i - dr].r;
+            let cur: i64 = buf[i].r;
+            buf[i].r = clampi(Add30(cur + prev * Fb(fb) / 1024))
+        };
+        i = i + 1
+    };
+    true
+}
+
+type Fb    = i64 where this >= 0, this <= 900
+type Add30 = i32 where this >= -2147483647, this <= 2147483647
+
+// Four combs at lengths with no common factor, so their echoes do not
+// pile onto each other and comb the spectrum. The left and right
+// lengths differ, which is what gives the tail its width — the thing
+// the dry render was missing against FluidSynth.
+fn reverb(buf: &mut list<Samp>) -> bool
+    ensures len(buf) == old(len(buf))
+    uses    { clock.deadline }
+{
+    // Eight stages at lengths sharing no factors, so their echoes
+    // interleave into a tail instead of landing on top of each other
+    // and combing the spectrum. Four gave discrete slaps; the short
+    // ones fill the gaps between them.
+    comb(buf, 1557, 1617, 420);
+    comb(buf, 1277, 1301, 360);
+    comb(buf,  911,  929, 300);
+    comb(buf,  557,  563, 240);
+    // The short stages use the same length on both channels: they are
+    // for density, and differing them too pushed the image wider than
+    // any real room.
+    comb(buf,  441,  441, 210);
+    comb(buf,  341,  341, 180);
+    comb(buf,  225,  225, 150);
+    comb(buf,  149,  149, 120);
+    true
 }
 
 // ── output ────────────────────────────────────────────────────────────
@@ -1585,6 +1790,7 @@ fn main() -> u8
                     if n > 1073741823 { 5 } else {
                         let buf = silence(n);
                         render(xs, sf, song, h.division, buf);
+                        reverb(buf);
 
                         // measured, not guessed: scale the loudest
                         // sample to about nine tenths of full scale
