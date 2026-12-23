@@ -1,0 +1,105 @@
+// Drives heap.hew. `sorted` is for the suite, which compares it with a
+// model. `main` is for record.py: it reads n, sorts n pseudo-random numbers
+// from -500000 to 499999 and prints a hash that depends on their order.
+
+use io { Byte, read, write }
+use heap { Int, Moved, heap_sort, same_items, in_order }
+
+type Small = i32 where this >= 0, this <= 999999
+type Natural = u64 where this <= 4294967295
+type Digit = u8 where this <= 9
+
+type Out = { now: list<Int>, how: Moved }
+
+fn sorted(xs: list<i32>) -> Out
+    requires len(xs) < 4294967295
+    ensures  len(result.now) == len(xs),
+             in_order(result.now)
+    uses     { clock.deadline }
+{
+    let arr: list<Int> = [];
+    while len(arr) < len(xs)
+        invariant len(arr) <= len(xs)
+        decreases len(xs) - len(arr)
+    {
+        arr = append(arr, Int { v: xs[len(arr)] })
+    };
+    let how = heap_sort(arr);
+    Out { now: arr, how: how }
+}
+
+fn numbers(n: u32) -> list<Int>
+    ensures len(result) == n
+    uses    { clock.deadline }
+{
+    let xs: list<Int> = [];
+    let x: u64 = 1;
+    while len(xs) < n
+        invariant len(xs) <= n,
+                  x < 2147483647
+        decreases n - len(xs)
+    {
+        x = x * 48271 % 2147483647;
+        xs = append(xs, Int { v: Small(x % 1000000) - 500000 })
+    };
+    xs
+}
+
+fn hash(xs: list<Int>) -> u64
+    ensures result < 4294967291
+    uses    { clock.deadline }
+{
+    let h: u64 = 0;
+    let i = 0;
+    while i < len(xs)
+        invariant i <= len(xs),
+                  h < 4294967291
+        decreases len(xs) - i
+    {
+        let v: i64 = xs[i].v;
+        h = (h * 31 + Natural(v + 2147483648)) % 4294967291;
+        i = i + 1
+    };
+    h
+}
+
+// The number on standard input, or 0 for anything over a hundred million.
+fn wanted() -> u32
+    ensures result <= 100000000
+    uses    { io.read, clock.deadline }
+{
+    let line: list<Byte> = [];
+    read(line, 16);
+    let v = 0;
+    let i = 0;
+    while i < len(line) && line[i].b >= 48 && line[i].b <= 57
+        invariant i <= len(line),
+                  v <= 100000001
+        decreases len(line) - i
+    {
+        v = min(v * 10 + (line[i].b - 48), 100000001);
+        i = i + 1
+    };
+    if v > 100000000 { 0 } else { v }
+}
+
+fn main() -> u8
+    uses { io.read, io.write, clock.deadline }
+{
+    let xs = numbers(wanted());
+    heap_sort(xs);
+    let h = hash(xs);
+    let out: list<Byte> = [];
+    let p: u64 = 1000000000;
+    while p >= 1
+        invariant p <= 1000000000,
+                  len(out) <= 1000000000 - p
+        decreases p
+    {
+        out = append(out, Byte { b: Digit(h / p % 10) + 48 });
+        p = p / 10
+    };
+    out = append(out, Byte { b: 10 });
+    write(out, 0, len(out));
+    0
+}

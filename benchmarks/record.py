@@ -46,6 +46,7 @@ BENCH = {
                      "25000000"),
     "pidigits": ("pidigits/pidigits.hew", "main", [], b"10000\n", "10000"),
     "binary-trees": ("binarytrees/binarytrees.hew", "main", [], b"21\n", "21"),
+    "heapsort": ("vacid/heapsort.hew", "main", [], b"4000000\n", "4000000"),
 }
 # The hash of an answer known from outside: 10,000 digits of pi, as the game
 # lays them out, checked against a published million. And binary-trees at 21,
@@ -101,6 +102,12 @@ RIVALS = {
         ("C gcc #5, 2011, 2x trees, threads", "bt_2011_gcc5", ["21"]),
         ("C++ g++ #5, 2011, 2x trees, pool", "bt_2011_gpp5", ["21"]),
         ("C gcc #7, 2011, 2x trees, pool, threads", "bt_2011_gcc7", ["21"])],
+    # hew's carries what its contract needs to say that the items are the same
+    # ones, so the like for like row is the one that carries it too.
+    "heapsort": [
+        ("C, qsort", "hs_c", ["qsort"]),
+        ("C, heapsort", "hs_c", ["heap"]),
+        ("C, heapsort, our transliteration", "hs_c", ["named"])],
     "satlib-uf250": [("MiniSat", "minisat", ["INPUT"])],
     "satlib-uuf250": [("MiniSat", "minisat", ["INPUT"])],
 }

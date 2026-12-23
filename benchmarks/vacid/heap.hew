@@ -1,0 +1,393 @@
+// The binary heap of VACID-0 (Leino and Moskal, 2010), section 4: a min-heap
+// of integers in which the same value may be held many times, and the sort
+// that puts everything in and takes the least out until none is left.
+//
+// The paper wants the heap shown to hold a multiset. hew has none, so every
+// copy has a name, a number below the capacity that the caller chooses. What
+// a heap holds is then a map from names to values: two copies of 42 are two
+// names, and nothing is lost by counting them.
+//
+// The tree is in cells 1 to n, and cell 0 is not used: the parent of c is
+// c / 2. `at` says where each name is, and means nothing for a name that is
+// not held.
+
+type Int = { v: i32 }
+type Pos = { p: u32 }
+type Item = { v: i32, id: u32 }
+
+type Heap = { cells: list<Item>, at: list<Pos>, n: u32 }
+    where n < len(cells),
+          len(cells) - 1 == len(at)
+
+fact size(h: Heap) -> u32 { h.n }
+
+fact capacity(h: Heap) -> u32 { len(h.at) }
+
+fact holds(h: Heap, id: u32) -> bool
+{
+    id < len(h.at) && h.at[id].p >= 1 && h.at[id].p <= h.n
+        && h.cells[h.at[id].p].id == id
+}
+
+fact value(h: Heap, id: u32) -> i32
+{
+    if holds(h, id) { h.cells[h.at[id].p].v } else { 0 }
+}
+
+// Every node has a name of its own, because `at` undoes it. This and the
+// next cannot be a `where`: a sift passes through states in which they are
+// false.
+fact named(h: Heap) -> bool
+{
+    all c in 1 .. h.n + 1 ::
+        h.cells[c].id < len(h.at) && h.at[h.cells[c].id].p == c
+}
+
+// No node is less than its parent.
+fact ordered(h: Heap) -> bool
+{
+    all c in 2 .. h.n + 1 :: h.cells[c / 2].v <= h.cells[c].v
+}
+
+fn filled(n: u32, p: u32) -> list<Pos>
+    ensures len(result) == n,
+            all i in 0 .. n :: result[i].p == p
+    uses    { clock.deadline }
+{
+    let xs: list<Pos> = [];
+    while len(xs) < n
+        invariant len(xs) <= n,
+                  all i in 0 .. len(xs) :: xs[i].p == p
+        decreases n - len(xs)
+    {
+        xs = append(xs, Pos { p: p })
+    };
+    xs
+}
+
+fn create(most: u32) -> Heap
+    requires most < 4294967295
+    ensures  named(result),
+             ordered(result),
+             size(result) == 0,
+             capacity(result) == most
+    uses     { clock.deadline }
+{
+    let cells = [Item { v: 0, id: 0 }];
+    while len(cells) <= most
+        invariant len(cells) >= 1,
+                  len(cells) <= most + 1
+        decreases most + 1 - len(cells)
+    {
+        cells = append(cells, Item { v: 0, id: 0 })
+    };
+    Heap { cells: cells, at: filled(most, 0), n: 0 }
+}
+
+// Put a value and its name in cell c, and say where the name now is.
+fn put(h: &mut Heap, c: u32, v: i32, id: u32) -> bool
+    requires c < len(h.cells),
+             id < len(h.at)
+    ensures  h.n == old(h.n),
+             len(h.at) == old(len(h.at)),
+             h.cells[c].v == v,
+             h.cells[c].id == id,
+             h.at[id].p == c,
+             all d in 0 .. len(h.cells) :: d != c ==>
+                 h.cells[d] == old(h.cells[d]),
+             all j in 0 .. len(h.at) :: j != id ==>
+                 h.at[j] == old(h.at[j])
+    uses     { clock.deadline }
+{
+    h.cells[c].v = v;
+    h.cells[c].id = id;
+    h.at[id].p = c;
+    true
+}
+
+// The new value rises from the bottom. What is above it and greater comes
+// down into the hole, and the value is written once, where the hole stops.
+fn insert(h: &mut Heap, e: i32, id: u32) -> bool
+    requires named(h),
+             ordered(h),
+             size(h) < capacity(h),
+             id < capacity(h),
+             !holds(h, id)
+    ensures  named(h),
+             ordered(h),
+             size(h) == old(size(h)) + 1,
+             capacity(h) == old(capacity(h)),
+             holds(h, id),
+             value(h, id) == e,
+             all j in 0 .. capacity(h) :: j != id ==>
+                 holds(h, j) == old(holds(h, j)),
+             all j in 0 .. capacity(h) :: j != id ==>
+                 value(h, j) == old(value(h, j))
+    uses     { clock.deadline }
+{
+    h.n = h.n + 1;
+    let hole = h.n;
+    while hole > 1 && e < h.cells[hole / 2].v
+        invariant hole >= 1,
+                  hole <= h.n,
+                  h.n == old(h.n) + 1,
+                  len(h.at) == old(len(h.at)),
+                  all c in 1 .. h.n + 1 :: c != hole ==>
+                      h.cells[c].id < len(h.at)
+                      && h.at[h.cells[c].id].p == c,
+                  all c in 1 .. h.n + 1 :: c != hole ==>
+                      holds(old(h), h.cells[c].id),
+                  all c in 2 .. h.n + 1 :: c != hole && c / 2 != hole ==>
+                      h.cells[c / 2].v <= h.cells[c].v,
+                  all c in 2 .. h.n + 1 :: c / 2 == hole ==>
+                      e <= h.cells[c].v,
+                  all c in 2 .. h.n + 1 :: c / 2 == hole && hole > 1 ==>
+                      h.cells[hole / 2].v <= h.cells[c].v,
+                  all j in 0 .. len(h.at) :: old(holds(h, j)) ==>
+                      h.at[j].p >= 1 && h.at[j].p <= h.n
+                      && h.at[j].p != hole
+                      && h.cells[h.at[j].p].id == j
+                      && h.cells[h.at[j].p].v == old(value(h, j))
+        decreases hole
+    {
+        let up = hole / 2;
+        let v = h.cells[up].v;
+        let i = h.cells[up].id;
+        put(h, hole, v, i);
+        hole = up
+    };
+    put(h, hole, e, id)
+}
+
+// The root is the least. That is an induction on depth, so it is a loop
+// down the levels: twenty steps for a million nodes.
+fn least(h: Heap) -> bool
+    requires named(h),
+             ordered(h)
+    ensures  all c in 1 .. h.n + 1 :: h.cells[1].v <= h.cells[c].v
+    uses     { clock.deadline }
+{
+    let reach: u64 = 2;
+    while reach <= h.n
+        invariant reach >= 2,
+                  reach <= 8589934590,
+                  all c in 1 .. h.n + 1 :: c < reach ==>
+                      h.cells[1].v <= h.cells[c].v
+        decreases 8589934592 - reach
+    {
+        reach = reach * 2
+    };
+    true
+}
+
+// The lesser child of c, if it is less than x, and otherwise 0.
+fn below(h: Heap, c: u32, x: i32) -> u32
+    requires c >= 1,
+             c <= h.n
+    ensures  result != 0 ==>
+                 result / 2 == c && result <= h.n && h.cells[result].v < x,
+             all d in 2 .. h.n + 1 :: d / 2 == c && result != 0 ==>
+                 h.cells[result].v <= h.cells[d].v,
+             all d in 2 .. h.n + 1 :: d / 2 == c && result == 0 ==>
+                 x <= h.cells[d].v
+    uses     { clock.deadline }
+{
+    if c > h.n / 2 { 0 } else {
+        let l = 2 * c;
+        let k = if l < h.n && h.cells[l + 1].v < h.cells[l].v { l + 1 }
+                else { l };
+        if h.cells[k].v < x { k } else { 0 }
+    }
+}
+
+// The last value goes in at the root and sinks. The paper's `extractMin`
+// returns the value, and this the name with it.
+fn extract_min(h: &mut Heap) -> Item
+    requires named(h),
+             ordered(h),
+             size(h) >= 1
+    ensures  named(h),
+             ordered(h),
+             size(h) == old(size(h)) - 1,
+             capacity(h) == old(capacity(h)),
+             old(holds(h, result.id)),
+             result.v == old(value(h, result.id)),
+             !holds(h, result.id),
+             all j in 0 .. capacity(h) :: j != result.id ==>
+                 holds(h, j) == old(holds(h, j)),
+             all j in 0 .. capacity(h) :: j != result.id ==>
+                 value(h, j) == old(value(h, j)),
+             all j in 0 .. capacity(h) :: holds(h, j) ==>
+                 result.v <= value(h, j)
+    uses     { clock.deadline }
+{
+    least(h);
+    let v = h.cells[1].v;
+    let id = h.cells[1].id;
+    let x = h.cells[h.n].v;
+    let i = h.cells[h.n].id;
+    h.n = h.n - 1;
+    if h.n >= 1 {
+        let hole = 1;
+        let kid = below(h, hole, x);
+        while kid != 0
+            invariant hole >= 1,
+                      hole <= h.n,
+                      h.n == old(h.n) - 1,
+                      len(h.at) == old(len(h.at)),
+                      all c in 1 .. h.n + 1 :: c != hole ==>
+                          h.cells[c].id < len(h.at)
+                          && h.at[h.cells[c].id].p == c,
+                      all c in 1 .. h.n + 1 :: c != hole ==>
+                          holds(old(h), h.cells[c].id)
+                          && h.cells[c].id != id && h.cells[c].id != i,
+                      kid != 0 ==>
+                          kid / 2 == hole && kid <= h.n && h.cells[kid].v < x,
+                      all c in 2 .. h.n + 1 :: c / 2 == hole && kid != 0 ==>
+                          h.cells[kid].v <= h.cells[c].v,
+                      all c in 2 .. h.n + 1 :: c / 2 == hole && kid == 0 ==>
+                          x <= h.cells[c].v,
+                      all c in 2 .. h.n + 1 :: c != hole && c / 2 != hole ==>
+                          h.cells[c / 2].v <= h.cells[c].v,
+                      all c in 2 .. h.n + 1 :: c / 2 == hole && hole > 1 ==>
+                          h.cells[hole / 2].v <= h.cells[c].v,
+                      hole > 1 ==> h.cells[hole / 2].v <= x,
+                      all j in 0 .. len(h.at) ::
+                          old(holds(h, j)) && j != id && j != i ==>
+                              h.at[j].p >= 1 && h.at[j].p <= h.n
+                              && h.at[j].p != hole
+                              && h.cells[h.at[j].p].id == j
+                              && h.cells[h.at[j].p].v == old(value(h, j))
+            decreases h.n - hole
+        {
+            let w = h.cells[kid].v;
+            let k = h.cells[kid].id;
+            put(h, hole, w, k);
+            hole = kid;
+            kid = below(h, hole, x)
+        };
+        put(h, hole, x, i)
+    } else {
+        true
+    };
+    Item { v: v, id: id }
+}
+
+// Where each output came from, and where each input went.
+type Moved = { from: list<Pos>, to: list<Pos> }
+
+fact in_order(xs: list<Int>) -> bool
+{
+    all i in 1 .. len(xs) :: xs[i - 1].v <= xs[i].v
+}
+
+// The same items, each as many times: `from` and `to` pair every place in
+// one list with a place in the other, one to one because each undoes the
+// other, and paired places hold the same value.
+fact same_items(was: list<Int>, now: list<Int>, m: Moved) -> bool
+{
+    len(now) == len(was) && len(m.from) == len(was) && len(m.to) == len(was)
+    && (all i in 0 .. len(was) ::
+            m.from[i].p < len(was) && m.to[m.from[i].p].p == i
+            && now[i].v == was[m.from[i].p].v)
+    && (all j in 0 .. len(was) ::
+            m.to[j].p < len(was) && m.from[m.to[j].p].p == j)
+}
+
+// A pairing half made: the first places in `now` have a partner, and `to`
+// holds n for a place in `was` that has none yet.
+fact paired(m: Moved, n: u32) -> bool
+{
+    len(m.to) == n && len(m.from) <= n
+    && (all i in 0 .. len(m.from) ::
+            m.from[i].p < n && m.to[m.from[i].p].p == i)
+    && (all j in 0 .. n :: m.to[j].p != n ==>
+            m.to[j].p < len(m.from) && m.from[m.to[j].p].p == j)
+}
+
+// Pair the next place in `now` with place j in `was`.
+fn pair_up(m: &mut Moved, n: u32, j: u32) -> bool
+    requires paired(m, n),
+             j < n,
+             m.to[j].p == n,
+             len(m.from) < n
+    ensures  paired(m, n),
+             len(m.from) == old(len(m.from)) + 1,
+             m.from[old(len(m.from))].p == j,
+             all i in 0 .. old(len(m.from)) :: m.from[i] == old(m.from)[i],
+             m.to[j].p != n,
+             all k in 0 .. n :: k != j ==> m.to[k] == old(m.to)[k]
+    uses     { clock.deadline }
+{
+    m.to[j].p = len(m.from);
+    m.from = append(m.from, Pos { p: j });
+    true
+}
+
+// The paper's `heapSort`: `arr` is overwritten. What it returns is the
+// evidence for the second half of its promise.
+fn heap_sort(arr: &mut list<Int>) -> Moved
+    requires len(arr) < 4294967295
+    ensures  in_order(arr),
+             same_items(old(arr), arr, result)
+    uses     { clock.deadline }
+{
+    let n = len(arr);
+    let h = create(n);
+    let i = 0;
+    while i < n
+        invariant i <= n,
+                  n == len(arr),
+                  named(h),
+                  ordered(h),
+                  size(h) == i,
+                  capacity(h) == n,
+                  all j in 0 .. n :: holds(h, j) == (j < i),
+                  all j in 0 .. n :: j < i ==> value(h, j) == arr[j].v
+        decreases n - i
+    {
+        insert(h, arr[i].v, i);
+        i = i + 1
+    };
+    let from: list<Pos> = [];
+    let m = Moved { from: from, to: filled(n, n) };
+    i = 0;
+    while i < n
+        invariant i <= n,
+                  n == len(arr),
+                  n == old(len(arr)),
+                  len(m.from) == i,
+                  paired(m, n),
+                  named(h),
+                  ordered(h),
+                  size(h) == n - i,
+                  capacity(h) == n,
+                  all j in 0 .. n :: holds(h, j) == (m.to[j].p == n),
+                  all j in 0 .. n :: holds(h, j) ==>
+                      value(h, j) == old(arr)[j].v,
+                  all k in 0 .. i :: arr[k].v == old(arr)[m.from[k].p].v,
+                  all k in 1 .. i :: arr[k - 1].v <= arr[k].v,
+                  all j in 0 .. n :: holds(h, j) && i > 0 ==>
+                      arr[i - 1].v <= value(h, j)
+        decreases n - i
+    {
+        let x = extract_min(h);
+        arr[i].v = x.v;
+        pair_up(m, n, x.id);
+        i = i + 1
+    };
+    m
+}
+
+// The paper's test harness, and both its assertions. Neither needs the
+// body of `heap_sort`: they follow from its contract.
+fn harness() -> bool
+    ensures result
+    uses    { clock.deadline }
+{
+    let arr = [Int { v: 42 }, Int { v: 13 }, Int { v: 42 }];
+    heap_sort(arr);
+    let sorted = arr[0].v <= arr[1].v && arr[1].v <= arr[2].v;
+    let same = arr[0].v == 13 && arr[1].v == 42 && arr[2].v == 42;
+    sorted && same
+}

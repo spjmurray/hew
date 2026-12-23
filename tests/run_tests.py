@@ -2585,6 +2585,143 @@ with tempfile.TemporaryDirectory() as _t:
                    input=hewc.emit(_d, _c, _p, "replay"), text=True)
     case("sparse array: the comparison catches a broken `put`", _differs(_x))
 
+# The heap of VACID-0, and the sort: the same again. That the output holds the
+# input's items is claimed apart from its being in order, and tested apart.
+HEAP = os.path.join(VACID, "heap.hew")
+HEAPSORT = os.path.join(VACID, "heapsort.hew")
+
+# heapsort.hew uses heap.hew, so this is every obligation in both, once.
+_hd, _hc = hewc.program(HEAPSORT)
+_obs = hewvc.verify(_hc)
+_bad = [(o.owner, o.kind, o.result.kind) for o in _obs
+        if o.result.kind != "PROVED"]
+case("heap: every obligation is proved", not _bad, f"{_bad}")
+case("heap: and there are enough of them", len(_obs) >= 600,
+     f"{len(_obs)} obligations")
+_spent = sum(max(o.result.cost, 0) for o in _obs)
+case("heap: and cheaply", _spent < 25_000_000, f"{_spent} steps")
+_top = max(o.result.cost for o in _obs)
+case("heap: and none is near the limit", _top < hewvc.RLIMIT // 4,
+     f"{_top} steps")
+
+
+def compiled(d, c, path, entry, out):
+    """Compile without asking again whether it is proved."""
+    subprocess.run(hewc.CC + ["-x", "c", "-", "-o", out], check=True,
+                   input=hewc.emit(d, c, path, entry), text=True)
+
+
+with tempfile.TemporaryDirectory() as _t:
+    _d, _c = hewc.program(HEAP)
+    case("heap: nothing in it is trusted",
+         not [f for f in _c.fns.values() if f.body is None])
+    _b = os.path.join(_t, "h")
+    compiled(_d, _c, HEAP, "harness", _b)
+    _g = subprocess.run([_b], text=True, capture_output=True)
+    case("heap: the paper's harness holds, compiled",
+         _g.stdout == "harness() = True\n", _g.stdout + _g.stderr)
+
+    _src = open(HEAP, encoding="utf-8").read()
+    _broken = os.path.join(_t, "heap.hew")
+    _arr = [5, 3, 9, 3, 8, 1, 7, 2]
+
+    def _break(old, new, what, only):
+        """The program with that change, and what does not prove of the
+           functions it could matter to: the rest see contracts."""
+        case(f"heap: the text to break, to {what}, occurs once",
+             _src.count(old) == 1, str(_src.count(old)))
+        with open(_broken, "w") as f:
+            f.write(_src.replace(old, new))
+        d, c = hewc.program(_broken)
+        return d, c, {(o.owner, o.kind, o.result.kind)
+                      for o in hewvc.verify(c, only)
+                      if o.result.kind != "PROVED"}
+
+    def _traps(d):
+        try:
+            Interp(d, _broken).call(
+                "heap_sort", [[Record("Int", {"v": v}) for v in _arr]])
+            return False
+        except HewError:
+            return True
+
+    _zero = ("    h.cells[c].v = v;\n", "    h.cells[c].v = 0;\n")
+    _contract = "body satisfies its contract"
+    for _what, _owner, _old, _new in (
+            ("lose the values, and sort to all zeros", "put", *_zero),
+            ("sink past the greater child", "below",
+             "h.cells[l + 1].v < h.cells[l].v",
+             "h.cells[l + 1].v > h.cells[l].v"),
+            ("stop rising below the root", "insert",
+             "while hole > 1 && e < h.cells[hole / 2].v",
+             "while hole > 1 && e < h.cells[hole / 2].v && hole > 3")):
+        _d, _c, _bad = _break(_old, _new, _what, {_owner})
+        case(f"heap: to {_what} is refuted, in `{_owner}`",
+             _bad == {(_owner, _contract, "REFUTED")}, f"{_bad}")
+        case(f"heap: to {_what} traps", _traps(_d))
+    try:
+        hewc.compile_c(_broken, "harness")
+        case("heap: a broken one is not compiled", False, "accepted")
+    except hewc.Refused as e:
+        case("heap: a broken one is not compiled", "not proved" in str(e),
+             str(e))
+
+    # In order is not enough. A sort that writes one item twice, and so
+    # drops another, is caught though what it leaves is in order; the solver
+    # finds no counterexample, but it does not pass.
+    _d, _c, _bad = _break(
+        "        arr[i].v = x.v;\n",
+        "        arr[i].v = if i == 1 { arr[0].v } else { x.v };\n",
+        "write an item twice", {"heap_sort"})
+    case("heap: a sort that writes an item twice does not prove", bool(_bad))
+    case("heap: a sort that writes an item twice traps", _traps(_d))
+    # And the harness needs to be told that the items are the same ones.
+    _d, _c, _bad = _break(
+        "             same_items(old(arr), arr, result)\n",
+        "             len(arr) == old(len(arr))\n",
+        "promise order alone", {"heap_sort", "harness"})
+    case("heap: without the same items, the paper's harness is refuted",
+         _bad == {("harness", _contract, "REFUTED")}, f"{_bad}")
+
+    # Compiled, against Python's sort: the values, and the pairing itself.
+    def _sorts(exe):
+        """The inputs it gets wrong, and whether any output was disordered."""
+        r, bad, tangled = random.Random(2010), [], False
+        for n in (0, 1, 2, 3, 8, 31, 200, 1000):
+            for top in (2, n + 1, 2 ** 31 - 1):
+                xs = [r.randint(-top - (top > 2 ** 30), top)
+                      for _ in range(n)]
+                g = subprocess.run([exe, str(xs)], text=True,
+                                   capture_output=True)
+                now, sep, how = g.stdout.partition(" = ")[2].partition("how:")
+                frm, _, to = how.partition("to:")
+                now, frm, to = ([int(x) for x in re.findall(
+                    r": (-?\d+)}", part)] for part in (now, frm, to))
+                tangled |= now != sorted(now)
+                if g.returncode or not sep or now != sorted(xs) \
+                        or sorted(frm) != list(range(n)) \
+                        or [xs[j] for j in frm] != now \
+                        or [frm[i] for i in to] != list(range(n)):
+                    bad.append(n)
+        return bad, tangled
+    _b = os.path.join(_t, "sorted")
+    compiled(_hd, _hc, HEAPSORT, "sorted", _b)
+    _wrong, _ = _sorts(_b)
+    case("heap: compiled as Python sorts, and paired as it says", not _wrong,
+         f"{_wrong}")
+    # The comparison can fail, and on items alone: compiled without its
+    # proof, the one that loses the values is in order every time.
+    _break(*_zero, "lose the values again", {"put"})
+    _p = os.path.join(_t, "heapsort.hew")
+    with open(_p, "w") as _f:
+        _f.write(open(HEAPSORT, encoding="utf-8").read())
+    _d, _c = hewc.program(_p)
+    _x = os.path.join(_t, "wrong")
+    compiled(_d, _c, _p, "sorted", _x)
+    _wrong, _tangled = _sorts(_x)
+    case("heap: the comparison catches wrong items that are in order",
+         bool(_wrong) and not _tangled, f"{_wrong} {_tangled}")
+
 _tally, _bad = fuzzc.fuzz(30, "suite")
 case("compiled and interpreted programs agree",
      not _bad and _tally.get("agree", 0) >= 10,

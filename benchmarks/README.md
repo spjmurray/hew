@@ -33,9 +33,10 @@ design's constraints buy when applied to Go code. See DESIGN §13.
   from `agurfinkel/minisat` with `g++ -O3 -march=native -DNDEBUG`; instances
   from `--satlib DIR`. A row is the total for 100 instances, one stopped at
   10 s counting as 10 s.
-- `vacid/` — the sparse array of VACID-0 in hew, proved: see below.
-  `sparse.hew` is the structure and the paper's harness; `replay.hew` drives
-  it, and the suite compares that with a Python model.
+- `vacid/` — the sparse array and the binary heap of VACID-0 in hew, proved:
+  see below. `sparse.hew` and `heap.hew` are the structures and the paper's
+  harnesses; `replay.hew` and `heapsort.hew` drive them, and the suite
+  compares those with Python.
 
 ## The record
 
@@ -161,3 +162,68 @@ To reproduce hew's figures (the tally comes last; the `r` figures are
 steps):
 
     time python3 interpreter/hewprove.py benchmarks/vacid/sparse.hew
+
+### VACID-0: the binary heap
+
+The same paper, section 4. `vacid/heap.hew` is the heap, the sort and the
+paper's harness; `vacid/heapsort.hew` is a driver, for the suite to compare
+with Python's sort and for `record.py` to time.
+
+Proved, which is the paper's Tasks 0 and 1:
+
+- `heap_sort` leaves its argument in order.
+- **It leaves the same items, each as many times.** hew has no multiset, and
+  `count` is something the prover cannot express, so this is said with
+  evidence: the sort returns where each output came from and where each input
+  went. Each undoes the other, so places are paired one to one, and paired
+  places hold the same value. Neither half is assumed or trusted.
+- `insert` adds one copy and `extract_min` removes one, which is the least.
+  Every other copy is still held, with the value it had.
+- The harness, `{42, 13, 42}`: both assertions, from the sort's contract.
+- All indices in range, no overflow, termination. Nothing in the file is
+  trusted.
+
+Not proved, or different:
+
+- A copy in the heap has a name, which the caller chooses and `insert` takes
+  as a second argument. It is what makes two copies of 42 two things. The
+  paper's `insert` takes the value alone.
+- **The evidence is paid for at run time**, since hew cannot erase
+  proof-only code: a name beside each value, a list of where each name is,
+  the pairing, and `least`, a loop down the levels before each extraction.
+- As with the sparse array, facts unfold in a caller's proof, so the sort is
+  not verified against a hidden representation; and that the operations are
+  logarithmic is not stated or proved.
+
+Three broken versions (`put` writes 0 for the value, a sift that sinks past
+the greater child, one that stops rising below the root) are each refuted
+and each trap when run. The first sorts to all zeros, so it is in order and
+wrong. Two more, about the items alone:
+
+- A sort that writes one item twice does not prove and traps. The solver
+  runs out of steps on it and finds no counterexample, so that is UNKNOWN
+  and not REFUTED.
+- With `same_items` taken out of the sort's contract, and the length left
+  in, the paper's second assertion is refuted.
+
+Lines are counted as above. "Spec and proof" includes `least` and the
+pairing.
+
+| | Task 1 | code | spec and proof | obligations | checking |
+|---|---|---|---|---|---|
+| hew `heap.hew` | yes | 94 | 232 | 552 for the whole file | 6.8 s wall for the whole file (16,520,772 solver steps, no query over 233,344) |
+| Why3 `vacid_0_binary_heaps` | yes | 342 for both | and 687 of Coq | 38 goals, as 164 proofs, 4 of them by hand in Coq | 26.9 s total prover time |
+
+- hew's harness adds 8 lines of code and 2 of spec.
+- Why3's code and spec share lines, so they are not split. Its time is as
+  recorded in its session file, on their machine, with the best prover for
+  each goal. It proves a heap held in a pure value, and its spec is of bags,
+  which are erased.
+- Dafny's `vacid0` tests have no binary heap.
+- Source: `examples/vacid_0_binary_heaps` in
+  <https://github.com/AdaCore/why3>, described in Tafat and Marché, *Binary
+  Heaps Formally Verified in Why3*, INRIA RR-7780, 2011.
+
+To reproduce:
+
+    time python3 interpreter/hewprove.py benchmarks/vacid/heap.hew
