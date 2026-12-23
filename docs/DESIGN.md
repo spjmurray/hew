@@ -150,8 +150,8 @@ trusted kernel. Unaddressed.
 | arenas, `Exhausted`, failable alloc | **designed** |
 | fork at trust boundaries | **designed**, cost measured |
 | `refutes`, `lemma`, `assume` | **designed**, Z3-modelled only |
-| codegen: integers, `bool`, records, lists, loops, `fn` and `fact` | **implemented** — `hewc.py`, through C; see §12o |
-| codegen: sums, strings, sets, tuples, `linear`, effects, `fails`, `within`, recursion, quantifiers in code, a program's own host functions | **missing** — refused by name |
+| codegen: integers, `bool`, records, sums, `match`, lists, loops, `fn` and `fact` | **implemented** — `hewc.py`, through C; see §12o |
+| codegen: types that contain themselves, comparing sums or records, strings, sets, tuples, `linear`, effects, `fails`, `within`, recursion, quantifiers in code, a program's own host functions | **missing** — refused by name |
 | `std/io.hew`: bytes in and out; `fn main() -> u8` | **implemented** — two trusted functions, in the interpreter and the backend |
 
 Fourteen example programs run, including a DPLL SAT solver written in hew.
@@ -1806,6 +1806,9 @@ checked at run time, as are the widths.
   quadratic. Storage therefore lives at function scope and is reused, a
   temporary is moved, and `xs = append(xs, e)` grows in place. There is no
   general last-use analysis yet: any other dead value is still copied.
+- **A sum is a tag and a union**, and all zeroes is an empty one. A name
+  bound by `match` is a value of its own, but is read where it lies when
+  neither it nor what it came from is written while it is in scope.
 - **Every back-edge still polls** (law 12): one relaxed load, set by a timer
   from `HEW_DEADLINE_MS`. An interruption ends the process, because nothing
   the backend accepts could catch it.

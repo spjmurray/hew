@@ -2112,12 +2112,52 @@ fn go(n: u32) -> H uses { }
              (_g.returncode == 0) == _ok
              and ("room to append" in _g.stdout) != _ok, _g.stdout)
 
+    # Proved, then run both ways, compiled under the sanitisers.
+    for _label, _src, _args in [
+        ("sums and `match`", """type C = { v: u32 }
+type In = | A(u32) | B(C, i32) | Z
+type S = | P(C, list<u32>, bool) | Q | R(In, list<In>)
+type H = { s: S, i: In, all: list<S> }
+fn pick(n: u32, xs: list<u32>) -> S uses { }
+{ if n == 0 { P(C { v: n }, xs, n > 2) } else { if n == 1 { Q } else {
+  R(B(C { v: 7 }, 1), [A(1), Z, B(C { v: n }, -9)]) } } }
+fn poke(s: &mut S, k: u32) -> u32 uses { }
+{ let was = s; s = P(C { v: k }, [k, k], false);
+  match was { P(c, xs, b) => len(xs), Q => 100,
+              R(a, l) => match a { A(n) => n, B(c, i) => c.v, _ => 0 } } }
+fn f(n: u32) -> H requires n < 9 uses { }
+{ let xs: list<u32> = [1, n];
+  let h = H { s: pick(n, xs), i: Z, all: [Q, pick(n, xs)] };
+  let s = h.s;
+  match s { P(c, ys, b) => { c.v = 9; ys = xs; s = P(c, ys, !b) },
+            Q => { s = Q }, R(i, l) => { s = P(C { v: 3 }, xs, true) } };
+  let q = poke(h.all[1], n);
+  h.i = match h.i { Z => B(C { v: q }, 3), _ => Z }; h.s = s; h }""",
+         ([0], [1], [2])),
+    ]:
+        _p, _b = os.path.join(_t, "b.hew"), os.path.join(_t, "b")
+        with open(_p, "w") as _f:
+            _f.write(_src)
+        hewc.build(_p, "f", _b, fuzzc.SAN)
+        for _a in _args:
+            _want = f"f({', '.join(map(str, _a))}) = " \
+                    f"{Interp(parse(_src, _p), _p).call('f', list(_a))}\n"
+            _g = subprocess.run([_b, *map(str, _a)], text=True,
+                                capture_output=True)
+            case(f"compiled as interpreted: {_label} {_a}",
+                 _g.stdout == _want and not _g.returncode,
+                 f"want {_want}got  {_g.stdout}{_g.stderr[:900]}")
+
     for _label, _frag, _src in [
         ("an unproved program", "not proved",
          "fn f(n: u32) -> u32 uses { } { n + 1 }"),
         ("recursion", "recursive",
          "fn f(n: u32) -> u32 decreases n uses { clock.deadline } "
          "{ if n == 0 { 0 } else { f(n - 1) } }"),
+        ("comparing sums", "`==` on S and S",
+         "type S = | A | B(u32) fn f(n: u32) -> bool uses { } { B(n) == A }"),
+        ("a type that contains itself", "contains itself",
+         "type T = | L | N(T, T) fn f(n: u32) -> T uses { } { N(L, L) }"),
         ("a host function", "no body",
          "fn h() -> u32 fn f(n: u32) -> u32 uses { } { h() }"),
         ("a function that can fail", "can fail",

@@ -32,10 +32,10 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hewast import (Assign, Bin, Block, Call, FieldGet, FnDecl,     # noqa: E402
-                    If, Index, Let, Lit, Name, RecordLit, Return, Un,
-                    While, at)
+                    If, Index, Let, Lit, Match, Name, RecordLit, Return,
+                    Un, While, at)
 from hewmod import ModuleError, program, standard                             # noqa: E402
-from hewrun import Interp, walk                                     # noqa: E402
+from hewrun import Interp, root, walk                                   # noqa: E402
 from hewtype import (App, INTS, Named, Prim, Ref, SIGNED,           # noqa: E402
                      TypeChecker, resolve, strip, underlying)
 
@@ -107,7 +107,8 @@ class Emitter:
         self.types = checker.types
         self.checker = checker
         self.fns = {d.name: d for d in decls if isinstance(d, FnDecl)}
-        self.written = Interp(decls, path).written
+        interp = Interp(decls, path)
+        self.written, self.writes = interp.written, interp.writes
         self.tc = TypeChecker(checker)
         self.structs, self.struct_c = {}, []
         self.fn_c, self.done, self.protos = [], {}, []
@@ -133,8 +134,35 @@ class Emitter:
         t = self.norm(t)
         if isinstance(t, App):
             return True
-        return isinstance(t, Named) and any(self.owning(f)
-                                            for _, f in self.fields(t))
+        return isinstance(t, Named) and any(self.owning(p)
+                                            for p in self.parts(t))
+
+    def variants(self, t):
+        """[(variant, [payload types])], in order. A tag is a position."""
+        return [(vn, [self.norm(p) for p in self.tc.variant_payload[vn]])
+                for vn, _ in self.types[t.name].variants]
+
+    def parts(self, t):
+        """The types a value of this type is made of."""
+        if isinstance(t, App):
+            return [self.norm(a) for a in t.args]
+        if not isinstance(t, Named):
+            return []
+        if self.types[t.name].kind == "sum":
+            return [p for _, ps in self.variants(t) for p in ps]
+        return [f for _, f in self.fields(t)]
+
+    def within_itself(self, t):
+        """Can a value of this type hold another?"""
+        seen, todo = set(), self.parts(t)
+        while todo:
+            p = todo.pop()
+            if p == t:
+                return True
+            if p not in seen:
+                seen.add(p)
+                todo += self.parts(p)
+        return False
 
     def ctype(self, t):
         t = self.norm(concrete(t))
@@ -146,10 +174,14 @@ class Emitter:
             self.refuse(f"the type {t}")
         if t in self.structs:
             return self.structs[t]
+        if self.within_itself(t):
+            self.refuse(f"{t}, a type that contains itself")
         if isinstance(t, Named):
             d = self.types[t.name]
+            if d.kind == "sum" and not d.linear:
+                return self.sum_type(t)
             if d.kind != "record" or d.linear:
-                self.refuse(f"{t}: only plain records are supported")
+                self.refuse(f"{t}: only plain records and sums are supported")
             fs = [(self.ctype(ft), fn, ft) for fn, ft in self.fields(t)]
             name = self.structs[t] = f"R{len(self.structs)}"
             body = " ".join(f"{c} m_{f};" for c, f, _ in fs) or "char none;"
@@ -205,6 +237,55 @@ static void {name}_show(const {name} *a) {{
 }}""")
             return name
         self.refuse(f"the type {t}")
+
+    def sum_type(self, t):
+        """A tag and a union. All zeroes is the first variant holding
+           nothing, so a slot that will hold a sum starts as an empty one."""
+        vs = [(vn, ps, [self.ctype(p) for p in ps])
+              for vn, ps in self.variants(t)]
+        name = self.structs[t] = f"S{len(self.structs)}"
+        union = " ".join("struct { " + " ".join(
+            f"{c} m{i};" for i, c in enumerate(cs)) + f" }} v{k};"
+            for k, (_, _, cs) in enumerate(vs) if cs)
+        self.struct_c.append(f"typedef struct {{ uint32_t tag; "
+                             + f"union {{ {union} }} u; " * bool(union)
+                             + f"}} {name};   // {t}")
+
+        def cases(line, only=lambda p: True):
+            """A `switch` doing `line` to each payload that needs it."""
+            out = ""
+            for k, (_, ps, cs) in enumerate(vs):
+                do = " ".join(line(c, f"u.v{k}.m{i}", p)
+                              for i, (p, c) in enumerate(zip(ps, cs))
+                              if only(p))
+                out += f"case {k}: {do} break; " if do else ""
+            return f"switch (a->tag) {{ {out}default: break; }}"
+        if self.owning(t):
+            free = cases(lambda c, f, p: f"{c}_free(&a->{f});", self.owning)
+            copy = cases(lambda c, f, p: f"{c}_copy(&a->{f}, &b->{f});"
+                         if self.owning(p) else f"a->{f} = b->{f};")
+            self.struct_c.append(f"""\
+static void {name}_free({name} *a) {{ {free} }}
+static void {name}_copy({name} *a, const {name} *b) {{
+    if (a == b) return;
+    if (a->tag != b->tag) {{ {name}_free(a); *a = ({name}){{0}}; }}
+    a->tag = b->tag;
+    {copy}
+}}""")
+        self.struct_c.append(f"static void {name}_show(const {name} *a) {{ "
+                             + self.show_sum(vs, "a->tag", "a->u.v{}.m{}")
+                             + " }")
+        return name
+
+    def show_sum(self, vs, tag, field):
+        out = ""
+        for k, (vn, ps, _) in enumerate(vs):
+            out += f'case {k}: printf("{vn}{"{" if ps else ""}"); '
+            for i, p in enumerate(ps):
+                out += f"printf(\"{', ' if i else ''}'_{i}': \"); " \
+                    + self.show(field.format(k, i), p) + " "
+            out += 'printf("}"); break; ' if ps else "break; "
+        return f"switch ({tag}) {{ {out}}}"
 
     def show(self, c, t):
         """Print a value exactly as the interpreter does."""
@@ -311,7 +392,9 @@ static void {name}_show(const {name} *a) {{
             if n.id in self.env:
                 v = self.env[n.id]
                 return Val(v.c, v.ty, place=True)
-            self.refuse(f"the variant {n.id}")
+            if n.id in self.tc.variant_payload:
+                return self.variant(n.id, [])
+            self.refuse(f"the name {n.id}")
         if isinstance(n, Un):
             if n.op == "-" and isinstance(n.e, Lit):
                 return self.lit(-n.e.value)
@@ -340,6 +423,8 @@ static void {name}_show(const {name} *a) {{
             return self.block(n, True)
         if isinstance(n, If):
             return self.if_(n, True)
+        if isinstance(n, Match):
+            return self.match(n, True)
         if isinstance(n, Return):
             return self.expr(n.e)
         if isinstance(n, Assign):
@@ -432,29 +517,95 @@ static void {name}_show(const {name} *a) {{
         t, tside = self.capture(lambda: self.arm(n.then, want))
         e, eside = self.capture(lambda: self.arm(n.els, want)) \
             if n.els is not None else (None, [])
-        dst = ty = lits = None
-        if want:
-            lits = t.lits + e.lits if t.lits and e.lits else None
-            if lits:
-                ty = concrete(max(lits, key=abs)) if min(lits) >= 0 \
-                    else Prim("i64")
-            elif is_num(self.norm(t.ty)):
-                ty = e.ty if t.lits else t.ty if e.lits else \
-                    join(self.norm(t.ty), self.norm(e.ty))
-            else:
-                ty = t.ty
-            dst = self.fresh(ty)
-            for v, side in ((t, tside), (e, eside)):
-                self.out, saved = side, self.out
-                self.own(dst, v, ty)
-                self.out = saved
+        dst = self.settle([(t, tside), (e, eside)]) if want else None
         self.emit(f"if ({c.c}) {{")
         self.out += tside
         if n.els is not None:
             self.emit("} else {")
             self.out += eside
         self.emit("}")
-        return Val(dst, concrete(ty), True, lits=lits) if want else None
+        return dst
+
+    def settle(self, arms):
+        """One variable for whichever arm runs. Each arm gives it its value,
+           at the end of its own statements."""
+        vs = [v for v, _ in arms]
+        lits = sum((v.lits for v in vs), []) if all(v.lits for v in vs) \
+            else None
+        if lits:
+            ty = concrete(max(lits, key=abs)) if min(lits) >= 0 \
+                else Prim("i64")
+        else:
+            typed = [v.ty for v in vs if not v.lits]
+            ty = typed[0]
+            if is_num(self.norm(ty)):
+                for t in typed[1:]:
+                    ty = join(self.norm(ty), self.norm(t))
+        dst = self.fresh(ty)
+        for v, side in arms:
+            self.out, saved = side, self.out
+            self.own(dst, v, ty)
+            self.out = saved
+        return Val(dst, concrete(ty), True, lits=lits)
+
+    # ── sums
+    def variant(self, name, args):
+        ty = Named(self.checker.variant_owner[name])
+        c = self.ctype(ty)
+        vs = self.exprs(args)
+        k = [vn for vn, _ in self.variants(ty)].index(name)
+        t = self.fresh(ty)
+        if self.owning(ty):
+            self.emit(f"{c}_free(&{t}); {t} = ({c}){{0}};")
+        self.emit(f"{t}.tag = {k};")
+        for i, (v, p) in enumerate(zip(vs, self.tc.variant_payload[name])):
+            self.own(f"{t}.u.v{k}.m{i}", v, p)
+        return Val(t, ty, True)
+
+    def match(self, n, want):
+        """A binder is a value of its own. Copying is skipped where nothing
+           can tell: neither it nor what it came from is written while it is
+           in scope, so it is read where it lies."""
+        v = self.expr(n.scrut)
+        ty = self.norm(v.ty)
+        if not (isinstance(ty, Named) and self.types[ty.name].kind == "sum"):
+            self.refuse(f"a `match` on {ty}")
+        c, src = self.ctype(ty), root(n.scrut)
+        self.n += 1
+        m = f"m_{self.n}"
+        order = [vn for vn, _ in self.variants(ty)]
+        arms = []
+        for vn, binds, body in n.arms:
+            arms.append((vn, *self.capture(
+                lambda: self.match_arm(vn, binds, body, m, order, src, want))))
+            if vn == "_":
+                break
+        dst = self.settle([(a, side) for _, a, side in arms]) if want else None
+        self.emit(f"{{ const {c} *{m} = &{v.c}; switch ({m}->tag) {{")
+        for i, (vn, _, side) in enumerate(arms):
+            # The arms are exhaustive, so the last needs no test.
+            self.emit(f"case {order.index(vn)}: {{" if i < len(arms) - 1
+                      else "default: {")
+            self.out += side
+            self.emit("break; }")
+        self.emit("} }")
+        return dst
+
+    def match_arm(self, vn, binds, body, m, order, src, want):
+        def go():
+            written = self.writes(body)
+            for (_, nm), (i, p) in zip(binds, enumerate(
+                    self.tc.variant_payload.get(vn, ()))):
+                at_ = Val(f"{m}->u.v{order.index(vn)}.m{i}", strip(p))
+                if not self.owning(p) or nm in written or \
+                        isinstance(src, Name) and src.id in written:
+                    self.ctype(p)
+                    own = self.fresh(p, "v_" + nm)
+                    self.own(own, at_, p)
+                    at_ = Val(own, strip(p))
+                self.env[nm] = Local(at_.c, at_.ty)
+            return self.arm(body, want)
+        return self.scoped(go)
 
     def arm(self, n, want):
         return self.block(n, want) if isinstance(n, Block) \
@@ -471,6 +622,8 @@ static void {name}_show(const {name} *a) {{
             return self.while_(s)
         if isinstance(s, If):
             return self.if_(s, want)
+        if isinstance(s, Match):
+            return self.match(s, want)
         if isinstance(s, Block):
             return self.block(s, want)
         v = self.expr(s)
@@ -610,6 +763,8 @@ static void {name}_show(const {name} *a) {{
             return Val(t, ty, True)
         if name in self.fns:
             return self.call_fn(self.fns[name], n)
+        if name in self.tc.variant_payload:
+            return self.variant(name, n.args)
         vs = self.exprs(n.args)
         if name in self.types:              # a refinement, already proved
             # So is that the value fits, which makes this the one place a

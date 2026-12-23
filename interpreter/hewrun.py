@@ -872,6 +872,13 @@ def walk(node):
         yield from walk(c)
 
 
+def root(place):
+    """What a place is part of: `x` for `x.f[i].g`."""
+    while isinstance(place, (FieldGet, Index)):
+        place = place.obj
+    return place
+
+
 def each(node, kind):
     return (n for n in walk(node) if isinstance(n, kind))
 
@@ -1319,21 +1326,23 @@ class Interp:
         """The parameters this function may write, by assignment or by
            lending. Only those need a copy of their own."""
         if fn.name not in self._written:
-            out = set()
-            for n in (walk(fn.body) if fn.body is not None else ()):
-                places = [n.target] if isinstance(n, Assign) else []
-                if isinstance(n, Call) and isinstance(n.fn, Name) \
-                        and n.fn.id in self.fns:
-                    places = [a for p, a in zip(self.fns[n.fn.id].params,
-                                                n.args)
-                              if p.ty.name.startswith("&mut")]
-                for t in places:
-                    while isinstance(t, (FieldGet, Index)):
-                        t = t.obj
-                    if isinstance(t, Name):
-                        out.add(t.id)
-            self._written[fn.name] = out
+            self._written[fn.name] = self.writes(fn.body)
         return self._written[fn.name]
+
+    def writes(self, node):
+        """The names a piece of code may write, by assignment or by lending."""
+        out = set()
+        for n in walk(node):
+            places = [n.target] if isinstance(n, Assign) else []
+            if isinstance(n, Call) and isinstance(n.fn, Name) \
+                    and n.fn.id in self.fns:
+                places = [a for p, a in zip(self.fns[n.fn.id].params, n.args)
+                          if p.ty.name.startswith("&mut")]
+            for t in places:
+                t = root(t)
+                if isinstance(t, Name):
+                    out.add(t.id)
+        return out
 
     def eval_post(self, e, post, entry):
         """A postcondition, where `old(x)` names what was handed in."""
