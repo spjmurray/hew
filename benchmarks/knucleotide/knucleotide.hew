@@ -1,0 +1,333 @@
+// k-nucleotide, from the Computer Language Benchmarks Game.
+//
+// Counts every overlapping frame of 1, 2, 3, 4, 6, 12 and 18 letters in the
+// third sequence, each in a hash table that grows, one length at a time.
+//
+// A frame is a number in base four. The prover knows a slot index is in
+// range because it is masked by one less than the table's length. It does
+// not know the table keeps free slots, so `add` can report that it did not.
+
+use io { Byte, read, write }
+
+type Code  = { c: u8 }           where c <= 3        // A C T G
+type Slot  = { key: u64, n: u32 }                    // n == 0: free
+type Table = { at: list<Slot>, used: u32, ok: bool } where len(at) >= 1
+type Index = u32 where this <= 4294967295
+type Digit = u8 where this <= 9
+type Two   = u8 where this <= 3
+
+fact letter(c: u8) -> u8
+{
+    if c == 0 { 65 } else { if c == 1 { 67 } else { if c == 2 { 84 } else { 71 } } }
+}
+
+fn slurp() -> list<Byte>
+    uses { io.read, clock.deadline }
+{
+    let buf: list<Byte> = [];
+    let go = true;
+    while go && len(buf) <= 4294967295 - 1048576
+        invariant true
+        decreases if go { 4294967295 - len(buf) } else { 0 }
+    {
+        go = read(buf, 1048576) > 0
+    };
+    buf
+}
+
+// Where the letters of `>THREE` begin, or the end.
+fn third(xs: list<Byte>) -> u32
+    ensures result <= len(xs)
+    uses    { clock.deadline }
+{
+    let i = 0;
+    let n = len(xs);
+    let go = true;
+    while go && i < n
+        invariant i <= n, n == len(xs)
+        decreases if go { n - i } else { 0 }
+    {
+        if xs[i].b == 62 && n - i > 2 {
+            if xs[i + 1].b == 84 && xs[i + 2].b == 72 { go = false }
+        };
+        i = i + 1
+    };
+    while i < n && xs[i].b != 10
+        invariant i <= n, n == len(xs)
+        decreases n - i
+    {
+        i = i + 1
+    };
+    i
+}
+
+// Bits 1 and 2 of a letter, in either case, tell the four apart.
+fn encode(xs: list<Byte>, from: u32) -> list<Code>
+    requires from <= len(xs)
+    uses     { clock.deadline }
+{
+    let out: list<Code> = [];
+    let i = from;
+    let n = len(xs);
+    while i < n && xs[i].b != 62
+        invariant i <= n, n == len(xs)
+        decreases n - i
+    {
+        let b = xs[i].b;
+        if b != 10 { out = append(out, Code { c: b / 2 % 4 }) };
+        i = i + 1
+    };
+    out
+}
+
+fn empty_table(size: u32) -> Table
+    requires size >= 1
+    uses     { clock.deadline }
+{
+    let at: list<Slot> = [Slot { key: 0, n: 0 }];
+    while len(at) < size
+        invariant len(at) >= 1, len(at) <= size
+        decreases size - len(at)
+    {
+        at = append(at, Slot { key: 0, n: 0 })
+    };
+    Table { at: at, used: 0, ok: true }
+}
+
+// The slot holding `key`, or the free one it belongs in. If the table is
+// full of other keys, some slot that is neither.
+fn seek(t: Table, key: u64) -> u32
+    ensures result < len(t.at)
+    uses    { clock.deadline }
+{
+    let m = len(t.at) - 1;
+    let i: u32 = Index((key ^ (key / 128)) & m);
+    let left = m;
+    while left > 0 && t.at[i].n != 0 && t.at[i].key != key
+        invariant m == len(t.at) - 1, i <= m
+        decreases left
+    {
+        i = (i + 1) & m;
+        left = left - 1
+    };
+    i
+}
+
+fn add(t: &mut Table, key: u64, by: u32) -> bool
+    uses { clock.deadline }
+{
+    let i = seek(t, key);
+    let n = t.at[i].n;
+    if n == 0 {
+        t.at[i].key = key;
+        t.at[i].n = by;
+        if t.used < 4294967295 { t.used = t.used + 1 };
+        true
+    } else {
+        if t.at[i].key == key && n <= 4294967295 - by {
+            t.at[i].n = n + by;
+            true
+        } else {
+            t.ok = false;
+            false
+        }
+    }
+}
+
+fn double(t: Table) -> Table
+    uses { clock.deadline }
+{
+    let n = len(t.at);
+    let out = empty_table(if n <= 2147483647 { 2 * n } else { n });
+    let i = 0;
+    while i < n
+        invariant i <= n, n == len(t.at)
+        decreases n - i
+    {
+        if t.at[i].n != 0 { add(out, t.at[i].key, t.at[i].n) };
+        i = i + 1
+    };
+    if !t.ok { out.ok = false };
+    out
+}
+
+// Every frame of `k` letters. `mask` is four to the k, less one.
+fn frames(cs: list<Code>, k: u32, mask: u64) -> Table
+    requires k >= 1,
+             mask <= 68719476735
+    uses     { clock.deadline }
+{
+    let t = empty_table(16);
+    let key: u64 = 0;
+    let i = 0;
+    let n = len(cs);
+    while i < n
+        invariant i <= n, n == len(cs), k >= 1,
+                  mask <= 68719476735, key <= mask
+        decreases n - i
+    {
+        key = (key * 4 + cs[i].c) & mask;
+        i = i + 1;
+        if i >= k {
+            add(t, key, 1);
+            if t.used > len(t.at) / 2 { t = double(t) }
+        }
+    };
+    t
+}
+
+fn put(out: &mut list<Byte>, b: u8) -> bool
+    uses { }
+{
+    out = append(out, Byte { b: b });
+    true
+}
+
+// Digits, least significant first, then written the other way round.
+fn put_number(out: &mut list<Byte>, v: u64, width: u32) -> bool
+    uses { clock.deadline }
+{
+    let ds: list<Byte> = [];
+    let x = v;
+    while x > 0
+        invariant true
+        decreases x
+    {
+        ds = append(ds, Byte { b: 48 + Digit(x % 10) });
+        x = x / 10
+    };
+    while len(ds) < width
+        invariant true
+        decreases if len(ds) < width { width - len(ds) } else { 0 }
+    {
+        ds = append(ds, Byte { b: 48 })
+    };
+    put_reversed(out, ds)
+}
+
+fn put_reversed(out: &mut list<Byte>, ds: list<Byte>) -> bool
+    uses { clock.deadline }
+{
+    let i = len(ds);
+    while i > 0
+        invariant i <= len(ds)
+        decreases i
+    {
+        i = i - 1;
+        put(out, ds[i].b)
+    };
+    true
+}
+
+fn put_frame(out: &mut list<Byte>, key: u64, k: u32) -> bool
+    uses { clock.deadline }
+{
+    let ls: list<Byte> = [];
+    let x = key;
+    let i = 0;
+    while i < k
+        invariant i <= k
+        decreases k - i
+    {
+        ls = append(ls, Byte { b: letter(Two(x % 4)) });
+        x = x / 4;
+        i = i + 1
+    };
+    put_reversed(out, ls)
+}
+
+// The most frequent first, as a percentage to three places. The largest is
+// taken out each time, so equal counts come out in table order.
+fn frequencies(out: &mut list<Byte>, cs: list<Code>, k: u32, mask: u64) -> bool
+    requires k >= 1,
+             mask <= 68719476735
+    uses     { clock.deadline }
+{
+    let t = frames(cs, k, mask);
+    let total: u64 = if len(cs) >= k { len(cs) - k + 1 } else { 1 };
+    let left = len(t.at);
+    while left > 0
+        invariant total >= 1, total <= 4294967296, k >= 1
+        decreases left
+    {
+        let best = 0;
+        let i = 0;
+        while i < len(t.at)
+            invariant i <= len(t.at), best < len(t.at)
+            decreases len(t.at) - i
+        {
+            if t.at[i].n > t.at[best].n { best = i };
+            i = i + 1
+        };
+        let n: u64 = t.at[best].n;
+        if n > 0 {
+            let milli = (200000 * n + total) / (2 * total);
+            put_frame(out, t.at[best].key, k);
+            put(out, 32);
+            put_number(out, milli / 1000, 1);
+            put(out, 46);
+            put_number(out, milli % 1000, 3);
+            put(out, 10);
+            t.at[best].n = 0
+        };
+        left = left - 1
+    };
+    put(out, 10);
+    t.ok
+}
+
+// How often one frame occurs: the first `k` letters of `q`.
+fn occurrences(out: &mut list<Byte>, cs: list<Code>, q: list<Code>, k: u32,
+               mask: u64) -> bool
+    requires k >= 1,
+             k <= len(q),
+             mask <= 68719476735
+    uses     { clock.deadline }
+{
+    let t = frames(cs, k, mask);
+    let key: u64 = 0;
+    let i = 0;
+    while i < k
+        invariant i <= k, k <= len(q), mask <= 68719476735, key <= mask
+        decreases k - i
+    {
+        key = (key * 4 + q[i].c) & mask;
+        i = i + 1
+    };
+    let s = seek(t, key);
+    put_number(out, if t.at[s].key == key { t.at[s].n } else { 0 }, 1);
+    put(out, 9);
+    i = 0;
+    while i < k
+        invariant i <= k, k <= len(q)
+        decreases k - i
+    {
+        put(out, letter(q[i].c));
+        i = i + 1
+    };
+    put(out, 10);
+    t.ok
+}
+
+fn main() -> u8
+    uses { io.read, io.write, clock.deadline }
+{
+    let xs = slurp();
+    let cs = encode(xs, third(xs));
+    // GGTATTTTAATTTATAGT
+    let q = [Code { c: 3 }, Code { c: 3 }, Code { c: 2 }, Code { c: 0 },
+             Code { c: 2 }, Code { c: 2 }, Code { c: 2 }, Code { c: 2 },
+             Code { c: 0 }, Code { c: 0 }, Code { c: 2 }, Code { c: 2 },
+             Code { c: 2 }, Code { c: 0 }, Code { c: 2 }, Code { c: 0 },
+             Code { c: 3 }, Code { c: 2 }];
+    let out: list<Byte> = [];
+    let a = frequencies(out, cs, 1, 3);
+    let b = frequencies(out, cs, 2, 15);
+    let c = occurrences(out, cs, q, 3, 63);
+    let d = occurrences(out, cs, q, 4, 255);
+    let e = occurrences(out, cs, q, 6, 4095);
+    let f = occurrences(out, cs, q, 12, 16777215);
+    let g = occurrences(out, cs, q, 18, 68719476735);
+    write(out, 0, len(out));
+    if a && b && c && d && e && f && g { 0 } else { 1 }
+}

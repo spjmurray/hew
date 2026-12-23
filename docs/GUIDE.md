@@ -40,6 +40,8 @@ A block is an expression and its last expression is its value.
 Comments are `//` to end of line; there is no block comment.
 `let` binds, and a `let` binding can be reassigned — there is no
 `let mut`, and writing one is a parse error.
+The specification words are reserved everywhere, so `all`, `any`, `one`,
+`the`, `count`, `when` and `in` cannot name a variable.
 
 ---
 
@@ -96,7 +98,38 @@ type Bag  = list<Cell> where all i in 0 .. len(this) :: this[i].v <= 1000
 ```
 
 Integers are `u8`, `u32`, `u64`, `i32` and so on; there is also `bool`
-and `string`. **There is no float.** A decimal literal is recognised and
+and `string`.
+
+**Arithmetic is done at the width of its operands**, not of what the
+result is assigned to, and a literal takes the other operand's width. So
+`let x: u64 = 200000 * n` multiplies as a `u32` when `n` is one. Widen
+first:
+
+```hew
+fn scaled(n: u32) -> u64
+    uses { }
+{
+    let wide: u64 = n;      // 200000 * n would have to fit a u32
+    200000 * wide
+}
+```
+
+Widening is implicit. **Narrowing is a construction**: `let i: u32 = h`
+is a type error when `h` is a `u64`, and a refinement is the way through,
+owing that the value fits. A list index is a `u32`, so this comes up:
+
+```hew
+type Index = u32 where this <= 4294967295
+
+fn bucket(b: Bag, h: u64) -> u32
+    requires len(b) >= 1
+    uses     { }
+{
+    b[Index(h & (len(b) - 1))].v
+}
+```
+
+**There is no float.** A decimal literal is recognised and
 then refused: floating-point addition is not associative, and `NaN`
 breaks the ordering refinements rely on.
 
@@ -130,6 +163,13 @@ promises nothing.
 fn now() -> u32
     ensures result >= 1
 ```
+
+`std/` holds the ones that ship with hew. `use io { Byte, read, write }`
+gives bytes in and out; `std/io.hew` is their contract. A file beside
+your own of the same name is found first, and is not trusted.
+
+**`fn main() -> u8`** is a whole program: standard output is its own, and
+its result is the exit status.
 
 ### Clauses, in this order
 
@@ -210,7 +250,26 @@ it. That is why `base <= 20` is there.
 
 **The measure is owed on every path out of the body**, including the
 ones that set a stop flag. If a branch leaves without moving the
-measure, that branch is what fails.
+measure, that branch is what fails. It is evaluated as a pass is about to
+start, so nothing is owed after the last one, and a stop flag can be the
+thing that falls:
+
+```hew
+fn halt_at(n: u32, stop: u32) -> u32
+    requires n <= 1000
+    uses     { clock.deadline }
+{
+    let i = n;
+    let go = true;
+    while go && i > 0
+        invariant i <= n
+        decreases if go { i } else { 0 }
+    {
+        if i == stop { go = false } else { i = i - 1; go = true }
+    };
+    i
+}
+```
 
 **`match`** on a sum type, binding payloads:
 
@@ -305,7 +364,27 @@ fn bump(b: &mut Bag, i: u32) -> bool
 The collection builtins are `len(xs)` and `append(xs, x)`, and that is
 all of them: **nothing removes or truncates**. A bounded collection is
 therefore a fixed backing store plus a live count, not a list you
-shorten. `append(xs, x)` returns a new list. Binding a list copies it, so
+shorten. The integer builtins are `min`, `max`, `abs`, `popcount`, and
+`shl` and `shr`, which are `u32` only; `&`, `|` and `^` are operators.
+
+**`append` proves a longer list only if there was room for one more.**
+Without the bound its length may have wrapped to 0, and the refutation
+names whatever relied on it — `len(cells) >= 1`, say — and not `append`:
+
+```hew
+type Log = { cells: list<Cell>, high: u32 } where len(cells) >= 1
+
+fn note(q: &mut Log, c: Cell) -> bool
+    requires len(q.cells) < 4294967295
+    ensures  len(q.cells) == old(len(q.cells)) + 1
+    uses     { }
+{
+    q.cells = append(q.cells, c);
+    true
+}
+```
+
+`append(xs, x)` returns a new list. Binding a list copies it, so
 `let xs = h.cells` then writing `xs[i].v` does not touch `h`; write back
 explicitly.
 
@@ -474,6 +553,8 @@ costs you only where you actually write.
 | diagnostic | cause | what to do |
 |---|---|---|
 | `overflow` refuted | an unstated bound, often a `requires` conjunct in the wrong order | state it, earlier |
+| `overflow` refuted on a product you gave a wide type | the operands are narrow, and they decide | widen one first |
+| a `len(..)` refinement refuted after `append` | the list may have been full | `requires len(xs) < 4294967295` |
 | `index in range` refuted | nothing bounds the index | `requires i < len(xs)`, or an invariant |
 | `call precondition` refuted | the callee owes what the caller never established | add it to the caller's contract, or carry it in the invariant |
 | `refinement after write` refuted | the write breaks a `where` on the path | restore the invariant before the write, or hold it outside the type |
@@ -536,7 +617,8 @@ hypothesis.
 
 1. Write the signature, including the bounds you expect to need.
 2. `python3 interpreter/hew.py check FILE` — fix static errors.
-3. `python3 interpreter/hew.py run FILE FN ARGS…` to execute one
+3. `python3 interpreter/hewc.py FILE FN OUT` compiles it, once proved.
+   `python3 interpreter/hew.py run FILE FN ARGS…` to execute one
    function — proving says it meets its contract, running says what it
    does.
 4. `python3 interpreter/hewprove.py FILE` when you want the detail.

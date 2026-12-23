@@ -151,7 +151,8 @@ trusted kernel. Unaddressed.
 | fork at trust boundaries | **designed**, cost measured |
 | `refutes`, `lemma`, `assume` | **designed**, Z3-modelled only |
 | codegen: integers, `bool`, records, lists, loops, `fn` and `fact` | **implemented** — `hewc.py`, through C; see §12o |
-| codegen: sums, strings, sets, tuples, `linear`, effects, `fails`, `within`, recursion, quantifiers in code, host functions | **missing** — refused by name |
+| codegen: sums, strings, sets, tuples, `linear`, effects, `fails`, `within`, recursion, quantifiers in code, a program's own host functions | **missing** — refused by name |
+| `std/io.hew`: bytes in and out; `fn main() -> u8` | **implemented** — two trusted functions, in the interpreter and the backend |
 
 Fourteen example programs run, including a DPLL SAT solver written in hew.
 294/294 tests pass. Three adversarial reviews (§13) found twenty-six holes

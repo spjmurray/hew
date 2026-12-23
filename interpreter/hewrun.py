@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 from hewast import *
 from hewast import Assign, While, Within, UseDecl
-from hewtype import TypeChecker, Named
+from hewtype import INTS, SIGNED, Named, Prim, TypeChecker, underlying
 from hewborrow import BorrowChecker
 
 
@@ -1025,6 +1025,16 @@ class Interp:
         t = self.types.get(tyname)
         if t is None or not t.where:
             return value
+        # A refined integer is a claim about width too: the prover owes
+        # that the value fits, so this must notice when it does not.
+        base = underlying(Named(tyname), self.types)
+        if isinstance(value, int) and not isinstance(value, bool) \
+                and isinstance(base, Prim) and base.name in INTS:
+            w, neg = INTS[base.name], base.name in SIGNED
+            if not (-(1 << w - 1) if neg else 0) <= value \
+                    < (1 << w - neg):
+                raise HewError(f"{at(self.file, line)}: {value} does not fit "
+                               f"{tyname}, which is a {base}")
         env = {"this": value}
         if isinstance(value, Record):
             env.update(value.fields)
@@ -1227,7 +1237,15 @@ class Interp:
                 if not truthy(self.spec(lambda: self.eval(r, env))):
                     raise HewError(f"{at(self.file, fn.line)}: precondition "
                                    f"failed in {name}: {show(r)}")
-            result = self.eval(fn.body, env)
+            try:
+                result = self.eval(fn.body, env)
+            finally:
+                # `&mut` lends the PLACE. A field write reaches the caller
+                # because records are shared; `p = e` rebinds the name, so
+                # what it now holds is handed back, on every exit (law 2).
+                for i, p in enumerate(fn.params):
+                    if p.ty.name.startswith("&mut"):
+                        args[i] = env[p.name]
         except Interrupted:
             self.discharge_live(owned, "Interrupted", fn)
             raise
@@ -1506,6 +1524,20 @@ class Interp:
                 out.append(v)
         return out
 
+    def store(self, t, val, env, line):
+        """Put what a callee left in a lent place back in that place."""
+        if isinstance(t, Name):
+            env[t.id] = val
+        elif isinstance(t, FieldGet):
+            self.eval(t.obj, env).fields[t.name] = val
+        elif isinstance(t, Index):
+            self.eval(t.obj, env)[self.eval(t.key, env)] = val
+        else:
+            raise HewError(f"{at(self.file, line)}: {show(t)} is not a place, "
+                           f"so nothing can be written back to it")
+        for rec in self.path_records(t, env):
+            self.check_refinement(rec.ty, rec, line)
+
     def do_assign(self, n, env):
         val = own(self.eval(n.value, env), self.types)
         t = n.target
@@ -1612,7 +1644,13 @@ class Interp:
                 return self.check_refinement(owner.name, var, n.line)
             if name in self.types:
                 return self.check_refinement(name, args[0], n.line)
-            return self.call(name, args, n.line)
+            lent = list(args)
+            try:
+                return self.call(name, args, n.line)
+            finally:
+                for was, now, place in zip(lent, args, n.args):
+                    if now is not was:
+                        self.store(place, now, env, n.line)
         if isinstance(n.fn, FieldGet) and isinstance(n.fn.obj, Name):
             opname = f"{n.fn.obj.id}.{n.fn.name}"
             args = [self.eval(a, env) for a in n.args]

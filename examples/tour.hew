@@ -284,3 +284,58 @@ fn record(k: u32, v: u32) -> bool
 {
     store.put(k, v)
 }
+
+// ── Widths ───────────────────────────────────────────────────────────
+
+// Arithmetic is done at the width of its operands, not of what it is
+// assigned to. A literal has no width, so it takes the other operand's.
+fn scaled(n: u32) -> u64
+    uses { }
+{
+    let wide: u64 = n;      // 200000 * n would have to fit a u32
+    200000 * wide
+}
+
+// Widening is implicit. Narrowing is a claim, so it is a construction, and
+// `Index(..)` owes that the value fits. Masking by a length less one is
+// the cheap way to an index the prover accepts.
+type Index = u32 where this <= 4294967295
+
+fn bucket(b: Bag, h: u64) -> u32
+    requires len(b) >= 1
+    uses     { }
+{
+    b[Index(h & (len(b) - 1))].v
+}
+
+// ── Lists that grow, and loops that stop early ───────────────────────
+
+// Nothing is owed by `append` itself, but only a list with room for one
+// more is known to be longer afterwards.
+type Log = { cells: list<Cell>, high: u32 } where len(cells) >= 1
+
+fn note(q: &mut Log, c: Cell) -> bool
+    requires len(q.cells) < 4294967295
+    ensures  len(q.cells) == old(len(q.cells)) + 1
+    uses     { }
+{
+    q.cells = append(q.cells, c);
+    true
+}
+
+// A measure is evaluated when a pass is about to start. A pass that only
+// sets a stop flag still has to make it fall, and this is how.
+fn halt_at(n: u32, stop: u32) -> u32
+    requires n <= 1000
+    uses     { clock.deadline }
+{
+    let i = n;
+    let go = true;
+    while go && i > 0
+        invariant i <= n
+        decreases if go { i } else { 0 }
+    {
+        if i == stop { go = false } else { i = i - 1; go = true }
+    };
+    i
+}

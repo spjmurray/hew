@@ -2011,6 +2011,70 @@ with tempfile.TemporaryDirectory() as _t:
         case(f"a compiled entry point refuses the list {_bad!r}",
              _g.returncode == 1 and "an argument" in _g.stderr, _g.stderr)
 
+    # The Benchmarks Game programs, on a small FASTA with known answers.
+    _fa = (b">ONE a\nGGCCGGGCGCGGTGGCTCACGCCTGTAATCCCAGCACTTTGGGAGGCCGAGGCGGGCGGA\n"
+           b"TCACC\n>TWO b\ncttBtatcatatgctaKggNcataaaSatg\n>THREE c\n"
+           b"GGTATTTTAATTTATAGTGGTATTTTAATTTATAGTGGTACC\n")
+    for _name, _expect in (
+            ("revcomp", b">ONE a\nGGTGATCCGCCCGCCTCGGCCTCCCAAAGTGCTGGGATTACAGGC"
+                        b"GTGAGCCACCGCGCC\nCGGCC\n>TWO b\nCATSTTTATGNCCMTAGCAT"
+                        b"ATGATAVAAG\n>THREE c\nGGTACCACTATAAATTAAAATACCACTAT"
+                        b"AAATTAAAATACC\n"),
+            ("knucleotide", b"3\tGGT\n3\tGGTA\n2\tGGTATT\n2\tGGTATTTTAATT\n"
+                            b"2\tGGTATTTTAATTTATAGT\n")):
+        _p = os.path.join(ROOT, "benchmarks", _name, _name + ".hew")
+        _b = os.path.join(_t, _name)
+        hewc.build(_p, "main", _b)
+        _c = subprocess.run([_b], input=_fa, capture_output=True)
+        _i = subprocess.run([sys.executable, os.path.join(
+            ROOT, "interpreter", "hew.py"), "run", _p, "main"], input=_fa,
+            capture_output=True)
+        case(f"{_name}: compiled, the right answer",
+             _c.returncode == 0 and _c.stdout.endswith(_expect),
+             str(_c.stdout) + str(_c.stderr))
+        case(f"{_name}: interpreted, the same bytes",
+             _i.stdout == _c.stdout and _i.returncode == 0,
+             str(_i.stdout) + str(_i.stderr)[-300:])
+
+    # A lookalike beside the program is found first, and is not trusted.
+    with open(os.path.join(_t, "io.hew"), "w") as _f:
+        _f.write(open(os.path.join(ROOT, "std", "io.hew")).read())
+    with open(os.path.join(_t, "u.hew"), "w") as _f:
+        _f.write("use io { Byte, read }\nfn main() -> u8 uses { io.read } "
+                 "{ let x: list<Byte> = []; read(x, 9); 0 }")
+    try:
+        hewc.compile_c(os.path.join(_t, "u.hew"), "main")
+        case("a lookalike of a standard module is not trusted", False)
+    except hewc.Refused as e:
+        case("a lookalike of a standard module is not trusted",
+             "no body" in str(e), str(e))
+
+    # Assigning to a whole `&mut` parameter reaches the caller, whatever it
+    # holds and wherever it was lent from.
+    _src = """type C = { v: u32 }
+type H = { xs: list<C>, n: u32 }
+fn push(o: &mut list<C>, n: u32) -> bool uses { }
+{ o = append(o, C { v: n }); true }
+fn setr(o: &mut C, n: u32) -> bool uses { } { o = C { v: n }; true }
+fn setn(o: &mut u32, n: u32) -> bool uses { } { o = n; true }
+fn go(n: u32) -> H uses { }
+{ let h = H { xs: [C { v: 0 }], n: 0 };
+  push(h.xs, n); setr(h.xs[0], n); setn(h.n, n); h }"""
+    _r = Interp(parse(_src, "lend.hew"), "lend.hew").call("go", [7])
+    case("a whole `&mut` parameter can be assigned",
+         str(_r) == "H {xs: [C {v: 7}, C {v: 7}], n: 7}", str(_r))
+
+    with open(os.path.join(_t, "n.hew"), "w") as _f:
+        _f.write("type Any = u32 where this >= 0\n"
+                 "fn f(x: u64) -> u32 uses { } { Any(x) }")
+    _d = parse(open(_f.name).read(), _f.name)
+    try:
+        Interp(_d, _f.name).call("f", [5000000000])
+        case("narrowing traps when the value does not fit", False, "ran")
+    except HewError as e:
+        case("narrowing traps when the value does not fit",
+             "does not fit" in str(e), str(e))
+
     for _label, _frag, _src in [
         ("an unproved program", "not proved",
          "fn f(n: u32) -> u32 uses { } { n + 1 }"),

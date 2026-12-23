@@ -26,3 +26,31 @@ design's constraints buy when applied to Go code. See DESIGN §13.
   against `gcc -O3 -march=native -o /tmp/fk benchmarks/fannkuch/fannkuch.c && time /tmp/fk 8`
   and `time python3 benchmarks/fannkuch/fannkuch.py 8`. hew's second argument is
   n factorial; `even - odd` must equal the checksum the others print.
+
+## The record
+
+`results.csv` is every figure taken, appended by `record.py` and never
+edited. `python3 benchmarks/record.py --show` prints the newest for each
+benchmark; `--rivals DIR` takes more. Compare within a batch, not across
+machines.
+
+- `revcomp/`, `knucleotide/` — reverse-complement and k-nucleotide, as
+  whole programs reading standard input.
+- Rivals named `2011` are from the site's own archive, in
+  `kragen/shootout`, `website/websites/u64q/code/`, with the HTML removed.
+  The k-nucleotide ones are `1.c`, `8.rs` and `7.go` in
+  `hanabi1224/Programming-Language-Benchmarks`. All built with
+  `-O3 -march=native`, or the equivalent.
+- The 2011 entries are old. Today's best use SIMD and are faster, so
+  beating these is a floor and not the claim.
+
+### Where the time goes
+
+What to look at first, and why it is believed:
+
+- **k-nucleotide**: the table probe dominates, by `gprof`. Its load factor,
+  slot layout and hash have had no tuning.
+- **fannkuch**: the back-edge poll; build with `-DHEW_NO_SAFEPOINT` to see
+  its share.
+- **Memory**: a file is read whole into a list that doubles, so the peak is
+  above the input's size.

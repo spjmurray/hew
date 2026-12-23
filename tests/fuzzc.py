@@ -49,6 +49,11 @@ fn sum(r: Row) -> u32 uses { clock.deadline }
   while i < len(r.cs) invariant true decreases len(r.cs) - i
   { t = t + r.cs[i].v; i = i + 1 }; t }
 fn same(r: Row) -> Row uses { } { r }
+fn swap(r: &mut Row, k: u32) -> u32 requires k <= 60 uses { }
+{ let was = len(r.cs); r = Row { cs: [In { v: Low(k) }], tag: was }; was }
+fn push(cs: &mut list<In>, k: u32) -> u32 requires k <= 60 uses { }
+{ cs = append(cs, In { v: Low(k) }); len(cs) }
+fn setn(n: &mut u32, k: u32) -> u32 uses { } { let was = n; n = k; was }
 fn head(r: &mut Row, k: u32) -> u32 requires k <= 60, len(r.cs) > 0 uses { }
 { r.cs[0].v = Low(k); len(r.cs) }
 """
@@ -95,6 +100,10 @@ class Gen:
             lambda: f"(sum({self.rowplace()}) % 61)",
             lambda: f"(sum(grow({self.rowplace()}, {a()})) % 61)",
             lambda: f"head({self.rowplace()}, {a()})",
+            lambda: f"swap({self.rowplace()}, {a()})",
+            lambda: f"push({self.rowplace()}.cs, {a()})",
+            lambda: f"(setn({self.r.choice(['o.c', 'p.c', 'o.r.tag'])}, "
+                    f"{a()}) % 61)",
             lambda: f"o.ns[{a()} % len(o.ns)]",
             lambda: f"len({self.rowplace()}.cs)",
             lambda: f"(if {self.cond(d - 1)} {{ {a()} }} else {{ {a()} }})")

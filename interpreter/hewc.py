@@ -612,11 +612,11 @@ static void {name}_show(const {name} *a) {{
             return self.call_fn(self.fns[name], n)
         vs = self.exprs(n.args)
         if name in self.types:              # a refinement, already proved
-            self.holds(Named(name), vs[0])
-            return Val(vs[0].c, Named(name), vs[0].temp) \
-                if type(vs[0].ty) is not int or \
-                not is_num(self.norm(Named(name))) \
-                else Val(f"(({self.ctype(Named(name))}){vs[0].c})", Named(name))
+            # So is that the value fits, which makes this the one place a
+            # number may be narrowed.
+            if not is_num(self.norm(vs[0].ty)):
+                return Val(vs[0].c, Named(name), vs[0].temp)
+            return Val(f"(({self.ctype(Named(name))}){vs[0].c})", Named(name))
         if name == "len" and isinstance(self.norm(vs[0].ty), App):
             return Val(f"{vs[0].c}.len", U32)
         if name == "empty" and isinstance(self.norm(vs[0].ty), App):
