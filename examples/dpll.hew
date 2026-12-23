@@ -29,11 +29,13 @@ fn drop_trail(t: Trail) -> bool { true }
 // set is the attack surface, so a trusted function that says nothing is
 // the worst kind: it cannot be checked and it is believed anyway.
 fn first_unit(s: Solver) -> u32
-    ensures result == 4294967295 || result / 2 < s.nvars
+    ensures result == 4294967295 || (result / 2 < s.nvars
+            && (all c in s.trail :: c / 2 != result / 2))
     uses    { clock.deadline }
 
 fn first_unassigned(s: Solver) -> u32
-    ensures result == 4294967295 || result < s.nvars
+    ensures result == 4294967295 || (result < s.nvars
+            && (all c in s.trail :: c / 2 != result))
     uses    { clock.deadline }
 
 type Solver = {
@@ -133,12 +135,21 @@ fn propagate(s: &mut Solver) -> bool
         // `nvars * 2 - len + 1` is at most u32's largest value.
         decreases (if progress { s.nvars * 2 - len(s.trail) + 1 } else { 0 })
     {
-        progress = step(s);
+        // Propagation stops when the trail is full. That was always
+        // true of a correct run and was never written down; step now
+        // owes room, so the loop has to say when it has it.
+        if len(s.trail) < s.nvars * 2 {
+            progress = step(s)
+        } else {
+            progress = false
+        }
     };
     true
 }
 
 fn step(s: &mut Solver) -> bool
+    // Room to assign, which is what assign_lit now owes.
+    requires len(s.trail) < s.nvars * 2
     // What propagate measures its loop by, and the frame conditions
     // propagate promises and step has to deliver.
     ensures result ==> len(s.trail) > old(len(s.trail)),
@@ -160,6 +171,16 @@ fn step(s: &mut Solver) -> bool
 // Writing a field re-runs the record's `where`, and Solver's is
 // quantified — so this is interruptible, and the row says so.
 fn assign_lit(s: &mut Solver, code: u32) -> bool
+    // There has to be room. The Solver's `where` bounds the trail by
+    // `nvars * 2`, and appending at the bound breaks it — a solver
+    // pushing past its own trail. The runtime re-check would have
+    // caught it; nothing asked the prover until a field write started
+    // owing the record's type.
+    requires len(s.trail) < s.nvars * 2,
+             // And the variable is not already on the trail, or the
+             // uniqueness conjunct breaks. DPLL only ever assigns an
+             // unassigned variable; that was true and unwritten.
+             all c in s.trail :: c / 2 != code / 2
     ensures result ==> len(s.trail) > old(len(s.trail)),
             len(s.trail) >= old(len(s.trail)),
             s.decisions == old(s.decisions),
@@ -172,7 +193,8 @@ fn assign_lit(s: &mut Solver, code: u32) -> bool
 }
 
 fn decide(s: &mut Solver) -> bool
-    requires s.decisions < s.limit
+    requires s.decisions < s.limit,
+             len(s.trail) < s.nvars * 2
     ensures  result ==> s.decisions > old(s.decisions),
              s.decisions <= s.limit,
              s.limit == old(s.limit),
@@ -204,7 +226,11 @@ fn solve(s: &mut Solver) -> bool
         decreases (if more { s.limit - s.decisions } else { 0 })
     {
         propagate(s);
-        more = decide(s);
+        if len(s.trail) < s.nvars * 2 {
+            more = decide(s)
+        } else {
+            more = false
+        }
     };
     if s.decisions >= s.limit { raise Budget } else { true }
 }

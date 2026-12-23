@@ -334,6 +334,22 @@ class Terms:
 
     def bin(self, n, env, env_ty, depth):
         z3 = self.z3
+        if n.op in ("&&", "||", "==>"):
+            # The right operand is only evaluated when the left allows
+            # it, so what it owes is owed only under that condition.
+            # The WP already desugared these in statement position; in a
+            # term they were built flat, so `i < len(xs) && xs[i].v > 0`
+            # had its index obligation discharged without the bound
+            # sitting right next to it.
+            l = self.t(n.l, env, env_ty, depth)
+            guard = z3.Not(l) if n.op == "||" else l
+            with WPAssume(self, [guard]):
+                r = self.t(n.r, env, env_ty, depth)
+            if n.op == "&&":
+                return z3.And(l, r)
+            if n.op == "||":
+                return z3.Or(l, r)
+            return z3.Implies(l, r)
         op = n.op
         if op in ("&&", "||", "==>"):
             a = self.t(n.l, env, env_ty, depth)
@@ -544,8 +560,15 @@ class Terms:
             # appending adds exactly the element appended and changes
             # nothing else. Without it, no property of a list that is
             # built by appending can ever be re-established.
-            mem = self.e.uf(f"member!list<{x.sort()}>",
-                            [x.sort(), xs.sort()], z3.BoolSort())
+            # Keyed on the TYPE, as the quantifier's membership is.
+            # Keyed on the sort it was a second, unrelated predicate:
+            # the axiom constrained something no quantifier ever read,
+            # so a uniqueness invariant could never be re-established
+            # across an append and the solver happily refuted it.
+            lty = T.underlying(T.strip(self.ty_of(n.args[0], env_ty)),
+                               self.c.types)
+            mem = self.e.uf(f"member!{lty}", [x.sort(), xs.sort()],
+                            z3.BoolSort())
             y = self.e.fresh("y!app", x.sort())
             self.e.axioms.append(
                 z3.ForAll([y], mem(y, out) == z3.Or(mem(y, xs), y == x)))
@@ -968,8 +991,16 @@ class WP:
             root, path = base_path(tgt)
             if root is None or root not in env:
                 raise Unmodelled("assignment through a path I cannot name")
-            env[root] = self.rebuild(env[root], env_ty[root], path, val,
-                                     env, env_ty, n.line)
+            built = self.rebuild(env[root], env_ty[root], path, val,
+                                 env, env_ty, n.line)
+            # A record literal owes its `where`; a write into a record
+            # owed nothing, so a structural invariant was enforced at
+            # run time and never proved. A sift could pass through a
+            # state the type forbids and the prover would not say so.
+            for h in self.refinement(built, env_ty[root]):
+                self.obligation(h, "refinement after write", n.line,
+                                f"{root} still satisfies its type")
+            env[root] = built
             return env, env_ty
         raise Unmodelled("an assignment target that is not a place")
 
@@ -1287,7 +1318,14 @@ class WP:
         if henv is None:
             henv, hty = havoc(self, modifies(n.body, self), env, env_ty)
         hinv = inv_at(henv, hty)
-        cond = self.T.t(n.cond, henv, hty)
+        # The guard is only ever evaluated in a state where the
+        # invariant holds — it is checked on entry and preserved. Built
+        # outside this scope, every obligation inside the guard was
+        # discharged against nothing, and the witnesses openly
+        # contradicted invariant conjuncts, which reads like a prover
+        # bug until you test it. It was one.
+        with self.under(hinv):
+            cond = self.T.t(n.cond, henv, hty)
         with self.under(hinv, cond):
             pres = self.wp(n.body,
                            lambda _v, e=None, t=None: inv_at(e or henv,
