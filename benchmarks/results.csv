@@ -17,3 +17,9 @@ batch,commit,machine,benchmark,size,implementation,wall_s,cpu_s,peak_mb,runs,not
 2026-12-23T14:19Z,b210674,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",satlib-uf250,20,MiniSat,23.7384,23.6466,,1,first 20 by name
 2026-12-23T14:19Z,b210674,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",satlib-uuf250,20,hew,102.7056,102.3793,,1,first 20 by name
 2026-12-23T14:19Z,b210674,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",satlib-uuf250,20,MiniSat,81.0156,80.7485,,1,first 20 by name
+2026-12-23T14:41Z,de7d7ab,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",pidigits,10000,hew,0.3166,0.3162,,5,first pidigits
+2026-12-23T14:41Z,de7d7ab,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",pidigits,10000,"C gcc #1, 2011, GMP",0.7950,0.7944,,5,first pidigits
+2026-12-23T14:41Z,de7d7ab,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",pidigits,10000,"C gcc #4, 2011, GMP",0.6232,0.6227,,5,first pidigits
+2026-12-23T14:41Z,de7d7ab,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",pidigits,10000,"Rust #1, num-bigint",5.9382,5.9366,,5,first pidigits
+2026-12-23T14:41Z,de7d7ab,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",pidigits,10000,"Rust #2, ibig",1.5533,1.5527,,5,first pidigits
+2026-12-23T14:41Z,de7d7ab,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",pidigits,10000,"Go #8, math/big",1.1345,1.1381,,5,first pidigits
