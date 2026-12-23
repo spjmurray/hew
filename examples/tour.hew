@@ -214,6 +214,18 @@ fn bump(b: &mut Bag, i: u32) -> bool
     true
 }
 
+// Calling a function that takes `&mut`: the argument is passed BARE.
+// `shift(&mut p, 1)` is a parse error — the `&mut` is part of the
+// parameter's type, not of the call.
+fn move_twice(p: &mut Point) -> bool
+    requires p.x <= 4294967293
+    ensures  p.x == old(p.x) + 2
+    uses     { }
+{
+    shift(p, 1);
+    shift(p, 1)
+}
+
 // ── Quantifiers ──────────────────────────────────────────────────────
 
 // `all` and `any` over a collection's ELEMENTS.

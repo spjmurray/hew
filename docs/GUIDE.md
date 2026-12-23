@@ -37,6 +37,7 @@ compiler refuses any call it cannot discharge. And `p.x + dx` is legal
 only because that `requires` proves it fits in `u32`.
 
 A block is an expression and its last expression is its value.
+Comments are `//` to end of line; there is no block comment.
 
 ---
 
@@ -303,6 +304,20 @@ fn bump(b: &mut Bag, i: u32) -> bool
 `let xs = h.cells` then writing `xs[i].v` does not touch `h`; write back
 explicitly.
 
+**Calling a function that takes `&mut`, the argument is passed bare.**
+The `&mut` belongs to the parameter's type, not to the call:
+
+```hew
+fn move_twice(p: &mut Point) -> bool
+    requires p.x <= 4294967293
+    ensures  p.x == old(p.x) + 2
+    uses     { }
+{
+    shift(p, 1);        // not `shift(&mut p, 1)` — that is a parse error
+    shift(p, 1)
+}
+```
+
 **A field write is a construction** and owes the `where` of every type
 on the path, including records that merely *contain* what you wrote. A
 structure that passes through states its own invariant forbids cannot
@@ -413,6 +428,16 @@ ensures s.decisions == old(s.decisions),
 Without those, a caller cannot call `propagate` and then `decide`: as
 far as the prover knows, `propagate` rewrote everything it could reach.
 
+**A conditional `ensures` gives the caller nothing until the caller
+establishes the condition.** `push` promising
+`ensures result ==> s.n == old(s.n) + 1` tells a caller that pushed and
+ignored the result precisely nothing, so a following `pop` cannot
+discharge `s.n >= 1`. Either test the result, or guard the use:
+
+```hew
+if s.n >= 1 { pop(s) } else { 0 }
+```
+
 **`fact` is transparent, `fn` is opaque.** This decides loop guards:
 `while more(s, k)` tells the prover nothing if `more` is a `fn` with no
 `ensures`, and everything if it is a `fact`.
@@ -486,7 +511,11 @@ hypothesis.
 
 1. Write the signature, including the bounds you expect to need.
 2. `python3 interpreter/hew.py check FILE` — fix static errors.
-3. `python3 interpreter/hewprove.py FILE`. **Read the tally first.** A
+3. `python3 interpreter/hewprove.py FILE` when you want the detail.
+   `check` runs the prover too and prints `proved` or the obligations
+   that are not; `hewprove` lists every obligation with its verdict and
+   cost, and prints the tally. Use `check` as the gate and `hewprove`
+   to see why. **Read the tally first.** A
    function you expected to generate ten obligations and that generated
    none is UNMODELLED — worse than a refutation, and far quieter.
 4. For each refutation, ask what you assumed and never wrote. The
