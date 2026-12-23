@@ -2048,6 +2048,35 @@ case("two libraries exporting the same name are both usable",
 case("...disambiguated canonically, and only where they clash",
      "alpha$fits" in _n and "beta$fits" in _n and "Budget" in _n, f"{_n}")
 
+# A clash renames the declaration, and only what refers to it. A local of
+# the same name is the local: renaming it too put a name in the body that
+# nothing declared, so whether a module checked depended on who else was
+# in the program.
+SHADOW = ("type Box = { size: u32 } where size <= 9\n"
+          "type Opt = | No | Yes(u32)\n"
+          "fn size() -> u32 uses { } { 9 }\n"
+          "fact small(size: u32) -> bool { size < 5 }\n"
+          "fn by_let() -> u32 uses { } { let size = 4; size }\n"
+          "fn by_arm(o: Opt) -> u32 uses { }\n"
+          "{ match o { No => 0, Yes(size) => size } }\n"
+          "fn by_all(b: list<Box>) -> bool\n"
+          "    requires all size in b :: size.size <= 3\n"
+          "    uses { clock.deadline } { true }\n"
+          "fn by_call() -> u32 uses { } { let size = size(); size }\n")
+d2 = _mod({"lib.hew": SHADOW, "app.hew":
+           "use lib { small, by_let, by_call, by_arm, by_all, Opt }\n"
+           "fn size() -> u32 uses { } { 1 }\n"
+           "fn go() -> u32 uses { }\n"
+           "{ if small(3) { by_let() + by_call() + size() } else { 0 } }\n"})
+_s = hewmod.load(os.path.join(d2, "app.hew"))
+case("a local is not renamed with the declaration it shadows",
+     Checker(_s, "app").check() == [], f"{Checker(_s, 'app').check()}")
+case("...and the call still reaches the declaration",
+     call(Interp(_s, "app"), "by_call", []) == ("ok", 9)
+     and call(Interp(_s, "app"), "go", []) == ("ok", 14),
+     f"{call(Interp(_s), 'go', [])}")
+shutil.rmtree(d2, ignore_errors=True)
+
 # THE property: a dependency adding a declaration must not break a
 # consumer. With a wildcard import it would, which is the argument
 # against wildcards — the variance law says additions are safe.

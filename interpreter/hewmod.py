@@ -236,16 +236,51 @@ RENAMEABLE = ("Name", "Call", "RecordLit", "TypeRef", "TypeDecl", "FnDecl",
               "Match")
 
 
+def bound(node):
+    """Every name a declaration binds: parameters, fields, `let`s,
+       quantifier variables, and what an arm unpacks."""
+    from hewast import Field, Let, Quant
+    out = set()
+
+    def go(n):
+        if isinstance(n, (list, tuple)):
+            for x in n:
+                go(x)
+        elif hasattr(n, "__dataclass_fields__"):
+            if isinstance(n, (Field, Let)):
+                out.add(n.name)
+            elif isinstance(n, Quant):
+                out.add(n.var)
+            for k, v in vars(n).items():
+                if k in ("arms", "handler"):
+                    for _, binds, _ in v or []:
+                        out.update(b[1] if isinstance(b, tuple) else b
+                                   for b in binds or [])
+                go(v)
+    go(node)
+    return out
+
+
 def rename(node, view, top=True):
     """Rewrite one module's declarations into canonical names.
 
     Error-variant names are NOT renamed: a variant is identified by name
     within a row, so the row vocabulary is shared across modules by
-    design. Types, functions and sum-type constructors are."""
+    design. Types, functions and sum-type constructors are.
+
+    A `Name` that is a value and is bound in the declaration is that
+    binding, whatever else has the name: no function is a value (law 14).
+    A callee is the opposite, never a local."""
     import copy
     from hewast import (Name, Call, RecordLit, TypeRef, TypeDecl, FnDecl,
-                        EffectDecl, Match, Field, FailVariant)
+                        Match, FieldGet)
     node = copy.deepcopy(node) if top else node
+    local = bound(node)
+
+    def callee(n):
+        while isinstance(n, FieldGet):
+            n = n.obj
+        return n if isinstance(n, Name) else None
 
     def go(n):
         if n is None or isinstance(n, (str, int, bool)):
@@ -261,8 +296,17 @@ def rename(node, view, top=True):
             for a in n.args:
                 go(a)
             return
-        if isinstance(n, Name) and n.id in view:
-            n.id = view[n.id]
+        if isinstance(n, Name):
+            if n.id in view and n.id not in local:
+                n.id = view[n.id]
+            return
+        if isinstance(n, Call):
+            f = callee(n.fn)
+            if f is not None:
+                f.id = view.get(f.id, f.id)
+                for a in n.args:
+                    go(a)
+                return
         if isinstance(n, RecordLit) and n.ty in view:
             n.ty = view[n.ty]
         if isinstance(n, Match):
