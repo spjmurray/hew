@@ -2897,6 +2897,133 @@ with tempfile.TemporaryDirectory() as _t:
         case(f"duke: `{_fn}` without its check is refuted",
              _src.count(_old) == 1 and "REFUTED" in _kinds, f"{_kinds}")
 
+# The live synthesiser. FluidSynth and scipy are what it is really held
+# against, by synthcheck.py, songcheck.py, dspcheck.py and stripcheck.py,
+# which need both and a font; here a font of one square wave, recorded in
+# stereo, says whether what those found is still so.
+def _chunk(tag, b):
+    return tag + struct.pack("<I", len(b)) + b + b"\0" * (len(b) % 2)
+
+
+def _font(mods=b"", gens=b""):
+    n = 100                                     # 441 Hz, right half as loud
+    wave = [v * k for k in (2, 1) for v in ([4000] * 50 + [-4000] * 50) * 3 + [0] * 46]
+    zone = struct.pack("<Hh", 54, 1) + gens
+    shdr = b"".join(struct.pack("<20s5IBbHH", b"s", k * 346, k * 346 + 300,
+                                k * 346 + n, k * 346 + 2 * n, 44100, 60, 0, 0, 1)
+                    for k in (0, 1, 2))
+    igen = b"".join(zone + struct.pack("<HhHh", 17, p, 53, k)
+                    for k, p in ((0, -500), (1, 500)))
+    each = len(igen) // 8
+    pdta = b"".join([
+        _chunk(b"phdr", b"".join(struct.pack("<20s3H3I", b"p", 0, 0, z, 0, 0, 0)
+                                 for z in (0, 1))),
+        _chunk(b"pbag", struct.pack("<4H", 0, 0, 1, 0)),
+        _chunk(b"pmod", b"\0" * 10),
+        _chunk(b"pgen", struct.pack("<HhHh", 41, 0, 0, 0)),
+        _chunk(b"inst", b"".join(struct.pack("<20sH", b"i", z) for z in (0, 2))),
+        _chunk(b"ibag", struct.pack("<6H", 0, 0, each, len(mods) // 10,
+                                    2 * each, 2 * len(mods) // 10)),
+        _chunk(b"imod", mods * 2 + b"\0" * 10),
+        _chunk(b"igen", igen + b"\0" * 4), _chunk(b"shdr", shdr)])
+    return _chunk(b"RIFF", b"sfbk" + _chunk(b"LIST", b"sdta" + _chunk(
+        b"smpl", struct.pack(f"<{len(wave)}h", *wave)))
+        + _chunk(b"LIST", b"pdta" + pdta))
+
+
+def _song(*events):
+    """(ticks, bytes); 480 ticks are half a second."""
+    e = b"".join(bytes([t >> 7 | 128, t & 127]) + b for t, b in events)
+    e += b"\0\xff\x2f\0"
+    return (b"MThd" + struct.pack(">IHHH", 6, 0, 1, 480) + b"MTrk"
+            + struct.pack(">I", len(e)) + e)
+
+
+with tempfile.TemporaryDirectory() as _t:
+    _mp = os.path.join(DUKE, "music.hew")
+    _md, _mc = hewc.program(_mp)
+    _obs = hewvc.verify(_mc)
+    _bad = [(o.owner, o.kind, o.result.kind) for o in _obs
+            if o.result.kind != "PROVED"]
+    case("duke: every obligation of the player is proved", not _bad, f"{_bad}")
+    case("duke: and there are enough of those", len(_obs) >= 4000,
+         f"{len(_obs)} obligations")
+    _spent = sum(max(o.result.cost, 0) for o in _obs)
+    case("duke: and cheaply too", _spent < 40_000_000, f"{_spent} steps")
+    _x = os.path.join(DUKE, "dry.hew")
+    _dd, _dc = hewc.program(_x)
+    _bad = [o.owner for o in hewvc.verify(_dc, {
+        d.name for d in hewast.parse(open(_x, encoding="utf-8").read(), _x)
+        if hasattr(d, "name")}) if o.result.kind != "PROVED"]
+    case("duke: the synthesiser alone is proved", not _bad, f"{_bad}")
+    _dry = os.path.join(_t, "dry")
+    compiled(_dd, _dc, _x, "main", _dry)
+
+    def _play(song, font=_font()):
+        r = subprocess.run([_dry], capture_output=True, input=b"HSY1"
+                           + struct.pack("<I", len(song)) + song + font)
+        v = struct.unpack(f"<{len(r.stdout) // 4}i", r.stdout)
+        return v[::2], v[1::2]
+
+    def _loud(v, a, b):
+        """Root mean square between two times, over full scale."""
+        w = v[int(a * 44100):int(b * 44100)]
+        return (sum(q * q for q in w) / len(w)) ** .5 / 2 ** 24
+
+    def _hz(v, a, b):
+        w = v[int(a * 44100):int(b * 44100)]
+        return sum(p < 0 <= q for p, q in zip(w, w[1:])) / (b - a)
+    _on, _off = b"\x90\x3c\x7f", b"\x80\x3c\0"
+    _l, _r = _play(_song((0, _on), (960, _off)))
+    _a, _b = _loud(_l, .2, .8), _loud(_r, .2, .8)
+    case("duke: both sides of a stereo sample sound", 1.9 < _a / _b < 2.1,
+         f"{_a} {_b}")
+    case("duke: at the pitch it was recorded", abs(_hz(_l, .2, .8) - 441) < 4,
+         f"{_hz(_l, .2, .8)}")
+    case("duke: and it ends", _loud(_l, 1.1, 1.2) == 0 if len(_l) > 53000
+         else len(_l) < 53000)
+    _l, _r = _play(_song((0, _on), (480, b"\xb0\x07\x32"),
+                         (480, b"\xe0\0\x60"), (480, _off)))
+    _a, _b = _loud(_l, .2, .45), _loud(_l, .6, .95)
+    case("duke: the volume moves under a held note", 3.9 < _a / _b < 4.1,
+         f"{_a / _b}")
+    case("duke: and so does the pitch", abs(_hz(_l, 1.05, 1.45) - 467) < 4,
+         f"{_hz(_l, 1.05, 1.45)}")
+    _soft = b"\x90\x3c\x40"
+    _a = _loud(_play(_song((0, _soft), (960, _off)))[0], .2, .8)
+    _b = _loud(_play(_song((0, _soft), (960, _off)), _font(
+        struct.pack("<HHhHH", 1282, 48, 0, 0, 0)))[0], .2, .8)
+    case("duke: a font may say that velocity does not matter",
+         3.8 < _b / _a < 4.2, f"{_b / _a}")
+    # Fonts that lie. It says so or it plays; it does not go anywhere else.
+    _f, _r = _font(), random.Random(3)
+    _codes = set()
+    for _ in range(60):
+        _x = bytearray(_f)
+        for _ in range(3):
+            _x[_r.randrange(12, len(_x))] = _r.choice((0, 1, 127, 128, 255))
+        _s = _song((0, _on), (96, _off))
+        _codes.add(subprocess.run([_dry], capture_output=True, timeout=30, input=b"HSY1"
+                                  + struct.pack("<I", len(_s)) + _s + bytes(_x)).returncode)
+    case("duke: a damaged font is refused or played", _codes <= {0, 1, 2, 3},
+         f"{_codes}")
+    # Without its check the read is refuted.
+    for _file, _old, _new, _fn in [
+            ("song.hew", " && vs[i].v.p.stop <= sf.smpl_b / 2", "", "sing"),
+            ("song.hew", "if stop - p < need { over(stop) } else",
+             "if false { over(stop) } else", "read_event"),
+            ("voice.hew", "if a1 - a2 < 268435456 && a1 + a2 > -268435456",
+             "if a1 - a2 < 268435456", "low_pass")]:
+        _dir = os.path.join(_t, _fn)
+        shutil.copytree(DUKE, _dir)
+        _src = open(os.path.join(_dir, _file), encoding="utf-8").read()
+        with open(os.path.join(_dir, _file), "w", encoding="utf-8") as _f:
+            _f.write(_src.replace(_old, _new))
+        _kinds = {o.result.kind for o in hewvc.verify(
+            hewc.program(os.path.join(_dir, _file))[1], {_fn})}
+        case(f"duke: `{_fn}` without its check is refuted",
+             _src.count(_old) == 1 and "REFUTED" in _kinds, f"{_kinds}")
+
 _tally, _bad = fuzzc.fuzz(30, "suite")
 case("compiled and interpreted programs agree",
      not _bad and _tally.get("agree", 0) >= 10,
