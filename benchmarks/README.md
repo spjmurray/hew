@@ -88,5 +88,8 @@ What to look at first, and why it is believed:
 - **binary-trees**: `malloc` and `free` are about 64% of the instructions at
   depth 14, by `valgrind --tool=callgrind`. The rest is the walk (12%),
   freeing's own list (9%) and building (8%).
+  Do not read hew's lead over our C as hew being faster. It frees a node
+  before its children, which suits glibc better than C's children first. The
+  same C freeing parent, right, left, beat hew by about 4% at depth 20.
 - **Memory**: a file is read whole into a list that doubles, so the peak is
   above the input's size.

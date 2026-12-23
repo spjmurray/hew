@@ -23,3 +23,16 @@ batch,commit,machine,benchmark,size,implementation,wall_s,cpu_s,peak_mb,runs,not
 2026-12-23T14:41Z,de7d7ab,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",pidigits,10000,"Rust #1, num-bigint",5.9382,5.9366,,5,first pidigits
 2026-12-23T14:41Z,de7d7ab,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",pidigits,10000,"Rust #2, ibig",1.5533,1.5527,,5,first pidigits
 2026-12-23T14:41Z,de7d7ab,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",pidigits,10000,"Go #8, math/big",1.1345,1.1381,,5,first pidigits
+2026-12-23T15:59Z,8f9202b,"Intel(R) Xeon(R) Processor, 2 cores",binary-trees,21,hew,10.4923,10.4772,257,5,a preloaded library wraps malloc in all but Go
+2026-12-23T15:59Z,8f9202b,"Intel(R) Xeon(R) Processor, 2 cores",binary-trees,21,"C, our transliteration",11.3474,11.3403,257,5,a preloaded library wraps malloc in all but Go
+2026-12-23T15:59Z,8f9202b,"Intel(R) Xeon(R) Processor, 2 cores",binary-trees,21,"Rust #5, Box",13.1706,13.1563,258,5,a preloaded library wraps malloc in all but Go
+2026-12-23T15:59Z,8f9202b,"Intel(R) Xeon(R) Processor, 2 cores",binary-trees,21,"Rust #3, Rc",12.5433,12.5323,386,5,a preloaded library wraps malloc in all but Go
+2026-12-23T15:59Z,8f9202b,"Intel(R) Xeon(R) Processor, 2 cores",binary-trees,21,"Rust #4, StaticRc",10.8548,10.8535,258,5,a preloaded library wraps malloc in all but Go
+2026-12-23T15:59Z,8f9202b,"Intel(R) Xeon(R) Processor, 2 cores",binary-trees,21,"Go #1, GC",12.2509,19.5237,222,5,a preloaded library wraps malloc in all but Go
+2026-12-23T15:59Z,8f9202b,"Intel(R) Xeon(R) Processor, 2 cores",binary-trees,21,"Go #2, GC, threads",9.7660,19.3803,393,5,a preloaded library wraps malloc in all but Go
+2026-12-23T15:59Z,8f9202b,"Intel(R) Xeon(R) Processor, 2 cores",binary-trees,21,"C #2, Zerfas, pool, threads",1.1886,2.2491,163,5,a preloaded library wraps malloc in all but Go
+2026-12-23T15:59Z,8f9202b,"Intel(R) Xeon(R) Processor, 2 cores",binary-trees,21,"C gcc #1, 2011, 2x trees",23.6858,23.6725,258,5,a preloaded library wraps malloc in all but Go
+2026-12-23T15:59Z,8f9202b,"Intel(R) Xeon(R) Processor, 2 cores",binary-trees,21,"C++ g++ #2, 2011, 2x trees",22.4185,22.3934,259,5,a preloaded library wraps malloc in all but Go
+2026-12-23T15:59Z,8f9202b,"Intel(R) Xeon(R) Processor, 2 cores",binary-trees,21,"C gcc #5, 2011, 2x trees, threads",21.7227,42.4053,343,5,a preloaded library wraps malloc in all but Go
+2026-12-23T15:59Z,8f9202b,"Intel(R) Xeon(R) Processor, 2 cores",binary-trees,21,"C++ g++ #5, 2011, 2x trees, pool",8.5500,8.5326,387,5,a preloaded library wraps malloc in all but Go
+2026-12-23T15:59Z,8f9202b,"Intel(R) Xeon(R) Processor, 2 cores",binary-trees,21,"C gcc #7, 2011, 2x trees, pool, threads",4.1995,6.9360,196,5,a preloaded library wraps malloc in all but Go
