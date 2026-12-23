@@ -192,6 +192,10 @@ class Terms:
         self.z3 = enc.z3
         self.c = enc.c
         self.tc = enc.tc
+        # The type a value is expected to have, when a binding declares
+        # one. Only an empty collection literal needs it — it carries no
+        # element type of its own.
+        self.expected = None
         # The entry state, while a postcondition is being built.
         self.old_env = None
         self.old_ty = None
@@ -501,6 +505,27 @@ class Terms:
             s = self.e.uf(f"len!{args[0].sort()}", [args[0].sort()],
                           z3.BitVecSort(32))
             return s(args[0])
+        if name == "__list":
+            # A list literal. A fresh constant pinned by its length and
+            # by what sits at each position — complete, because a
+            # literal says exactly that much and nothing else. Leaving
+            # it unmodelled made every constructor's body unverified.
+            lty = self.ty_of(n, env_ty)
+            if lty is None and not n.args and self.expected is not None:
+                lty = self.expected       # an empty literal, typed by
+                                          # the binding that declares it
+            lty = T.underlying(T.strip(lty), self.c.types) if lty else None
+            if not (isinstance(lty, T.App) and lty.name == "list"):
+                raise Unmodelled("a list literal of unknown type")
+            lsort = self.e.sort(lty)
+            esort = self.e.sort(lty.args[0])
+            out = self.e.fresh("lit!list", lsort)
+            ln = self.e.uf(f"len!{lsort}", [lsort], z3.BitVecSort(32))
+            at = self.e.uf(f"at!{lty}", [lsort, z3.BitVecSort(32)], esort)
+            self.e.axioms.append(ln(out) == len(args))
+            for k, a in enumerate(args):
+                self.e.axioms.append(at(out, z3.BitVecVal(k, 32)) == a)
+            return out
         if name == "append":
             # Uninterpreted, with the one axiom that carries the
             # obligations the corpus actually states: appending extends
@@ -862,11 +887,21 @@ class WP:
         if isinstance(head, Let):
             if head.handler is not None:
                 raise Unmodelled("an error handler")
-            val, env2, ty2 = self.value_of(head.value, env, env_ty)
+            # A declared type is what gives an empty collection literal
+            # its element type, here as in the type checker.
+            declared = None
+            if getattr(head, "ty", None) is not None:
+                declared = T.resolve(head.ty, self.c.types, "", [])
+            prev = self.T.expected
+            self.T.expected = declared
+            try:
+                val, env2, ty2 = self.value_of(head.value, env, env_ty)
+            finally:
+                self.T.expected = prev
             env2 = dict(env2)
             ty2 = dict(ty2)
             env2[head.name] = val
-            ty2[head.name] = self.T.ty_of(head.value, env_ty)
+            ty2[head.name] = declared or self.T.ty_of(head.value, env_ty)
             return self._k(k, val, env2, ty2)
         if isinstance(head, Assign):
             # Same as the value-position rule: an impure value is named

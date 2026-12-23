@@ -164,11 +164,22 @@ Check the `+ 1` cannot overflow, or arrange the guard so the measure is
 already at least 1 on entry to the body and dropping to 0 is a strict
 fall.
 
-### `decreases` is evaluated before the guard is first tested
+**Only do this when the body can run without moving the real measure.**
+A loop whose every pass advances an index needs no flag term, and
+adding one is strictly worse — it carries an overflow obligation for
+nothing.
 
-A measure must be total on entry, not merely inside the loop. `cap - i`
-with `i` starting at 1 underflows for `cap == 0` *before the loop runs
-at all*. Use `max(cap, 1) - i`, or require the entry condition.
+### `decreases` differs between the prover and the runtime
+
+The prover builds the measure under the invariant **and the guard**, so
+it never asks you to prove it is total on entry. The interpreter
+evaluates it once before the guard is first tested, so `cap - i` with
+`i` starting at 1 traps at run time for `cap == 0` even though the
+prover is content.
+
+Two behaviours, not one rule. Write a measure that is total on entry —
+`max(cap, 1) - i` — and both agree. If you only prove, you will not
+find this; if you only run, you will find it as a trap.
 
 ---
 
@@ -234,7 +245,41 @@ correctly, because an unconstrained `u32` really can be 2^31.
 
 ---
 
-## 6. Specification position is restricted
+## 6. Talking about positions
+
+`xs[i]` is allowed anywhere, including in a specification, and it owes
+`i < len(xs)` as a proof obligation — bounded proves, unbounded is
+refuted with a witness. Writing through an index is modelled too:
+
+```
+fn put(b: &mut Box, i: u32, x: u32) -> bool
+    requires i < len(b.cells)
+    ensures  b.cells[i].v == x,
+             len(b.cells) == old(len(b.cells))
+{ b.cells[i].v = x; true }
+```
+
+Element quantifiers say nothing about where a value sits, so a claim
+about *positions* needs a range:
+
+```
+type Heap = { cells: list<Cell>, n: u32 }
+    where n < len(cells),
+          all i in 2 .. n :: cells[i / 2].v <= cells[i].v
+```
+
+`lo .. hi` is the integers from `lo` up to but not including `hi`, and
+takes `all` and `any` only.
+
+An empty collection needs its type at the binding:
+
+```
+let xs: list<Cell> = [];
+```
+
+The annotation is checked, so it cannot lie.
+
+## 7. Specification position is restricted
 
 A specification — `requires`, `ensures`, `invariant`, `decreases`, a
 type's `where`, a `fails ... when` — may call a `fact` and never a `fn`.
@@ -244,6 +289,11 @@ and nothing else.
 Builtins available in specifications: `len`, `abs`, `popcount`, `empty`,
 `min`, `max`, `shl`, `shr`, `append`, `pair`, `triple`, `old`. `min` and
 `max` take exactly two arguments, which is the form that is total.
+
+A quantifier is a back-edge, so a quantified `ensures` forces
+`clock.deadline` into the row of even a leaf function. It is also
+evaluated at run time, so a quantified postcondition on an O(1)
+operation makes it O(n) when the program runs.
 
 Quantifiers are `all`, `any`, `one`, `the`, `count`, written
 `all x in xs :: P`. `the x in xs :: P` is the unique member satisfying
@@ -259,7 +309,26 @@ type Trail = list<Step>
 
 ---
 
-## 7. Things that will waste your time
+## 7. A tautological `ensures` is refuted
+
+`postcondition non-trivial` is an obligation in its own right. An
+`ensures` that holds in every state is not a specification, and it is
+REFUTED, not ignored. `ensures result >= 0` on a `u32` fails. So does a
+frame condition on a field nothing else constrains.
+
+## 8. Two live borrows are a static error
+
+One call may not take the same place twice when either is `&mut`:
+
+```
+sift_up(h, h.n)            // error: two live borrows, one exclusive
+let at = h.n; sift_up(h, at)   // fine
+```
+
+Read the index into a local first. This bites on the first `&mut`
+helper you write.
+
+## 9. Things that will waste your time
 
 - **Quantifier words are keywords and cannot be field names.** `count`,
   `one`, `the`, `all`, `any`, `in`. A field called `count` produces a
@@ -268,35 +337,54 @@ type Trail = list<Step>
   error suggests annotating the binding — `let` has no type annotation.
   Arrange for at least one element, or build the list in a `fact` with a
   declared return type.
-- **A list cannot be written element-wise.** There is no `set_at`.
-  Rebuild with `append`, or hold records in the list and write *their*
-  fields — but note that a write through a path re-checks the `where` of
-  every record on that path, so the containing record's invariant must
-  still hold.
-- **`UNMODELLED` is not `checked`.** The prover reports what it cannot
-  express and exits non-zero. An unmodelled body hides every obligation
-  inside it, including real bugs — one in `examples/` was found only by
-  running the program. If a function comes out UNMODELLED, isolate the
-  unmodellable operation into its own small `fn` with a contract; the
-  rest then proves, and the trusted part is one line you can read.
+- **A list cannot be written element-wise by value.** There is no
+  `set_at`. Hold records in the list and write *their* fields —
+  `xs[i].f = v` — which is modelled and is the O(1) array write. A write
+  through a path re-checks the `where` of **every record on that path**
+  at run time, so the containing record's invariant must still hold at
+  the moment of the write. A structure that passes through states where
+  its own invariant is false (a heap mid-sift) must therefore keep that
+  property out of its `where` and state it in contracts instead.
+- **`UNMODELLED` is not `checked`, and it is silent.** The prover
+  reports what it cannot express and exits non-zero, but an unmodelled
+  body hides *every* obligation inside it. You can see `0 REFUTED` and
+  have verified nothing. Read the tally, not the exit status, and treat
+  a rise in the obligation count as the signal that a restructure
+  worked.
+
+  What is not modelled today: `match`, an error handler (`let ... else`),
+  and a quantifier `one`/`count` over a range. Everything else —
+  indexing, indexed writes, list literals, calls, loops — is modelled.
+  If a function comes out UNMODELLED, isolate the offending operation
+  into its own small `fn` with a contract; the rest then proves and the
+  trusted part is one line you can read.
+
+- **A call is only summarised in certain positions.** As the value of a
+  `let`, the right-hand side of an assignment, a bare statement, an `if`
+  condition, or an operand of a non-short-circuit operator. A call in a
+  `while` guard is built as a term and is *not* summarised. Hoist it:
+  `let go = f(x); while go { ...; go = f(x) }`.
 - **Run it as well as proving it.** `UNKNOWN` and `UNMODELLED` both mean
   "not proved", and a runtime trap is often the fastest way to find what
   the prover could not reach.
 
 ---
 
-## 8. The loop you should follow
+## 10. The loop you should follow
 
 1. Write the signature, including the bounds you think you need.
 2. `python3 interpreter/hew.py check FILE` — fix static errors.
-3. `python3 interpreter/hewprove.py FILE --no-cache` — read the
-   counterexamples.
+3. `python3 interpreter/hewprove.py FILE --no-cache`. **Read the tally
+   line first.** Count the obligations. A function you expected to
+   generate ten and that generated none is unmodelled, which is a worse
+   result than a refutation and announces itself far more quietly.
 4. For each refutation, ask: *what did I assume that I did not write?*
-   The witness tells you — it is built from the case your callers never
-   produce. Add it to a type, a `requires`, an `ensures` or an
-   invariant.
-5. Run the program too. The prover and the interpreter check different
-   things.
+   The witness is built from the case your callers never produce. Add
+   it to a type, a `requires`, an `ensures` or an invariant. Do not
+   change the algorithm.
+5. Run the program. The prover and the interpreter check different
+   things, and `decreases` is one place they genuinely differ.
 
 A refutation is a question about your specification, not a complaint
-about your code.
+about your code. An UNMODELLED is a question about your program's
+shape.
