@@ -3,3 +3,4 @@ __pycache__/
 benchmarks/overflow/ovf
 benchmarks/overflow/vec
 benchmarks/overflow/elem
+.hew-trace.jsonl
