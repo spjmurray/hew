@@ -1,82 +1,82 @@
 # Writing hew that proves
 
-`GRAMMAR.md` says what parses. This says what gets past the prover, which
-is a different and much harder question. Everything here was learned by
-getting it wrong first; the examples are drawn from files in `examples/`
-that check and prove today.
+`GRAMMAR.md` says what parses. `CLAUDE.md` states the laws. This says how
+to get a program past the prover.
 
-Read this before writing hew. Writing it from the grammar alone produces
-plausible code carrying a dozen obligations nobody stated.
-
----
-
-## The one idea
-
-**Every bound your code relies on must be written down, in the place it
-is true, and that place is almost always a type.**
-
-Code that "works" usually works because its callers happen to honour
-something nobody wrote down. The prover does not grant that. It will
-hand you a counterexample built from exactly the case your callers never
-produce — and the fix is never to patch the algorithm, it is to state
-what you were already relying on.
-
-If you remember one thing: **when an obligation is refuted, do not
-change the code. Find the assumption and write it into a signature.**
+Everything here was re-checked against the prover as it stands. An
+earlier version carried four rules that had quietly become false when the
+generator changed, and an agent following it contorted working code to
+satisfy obligations that were no longer raised. If this guide and the
+tool disagree, the tool is right and the guide is a bug.
 
 ---
 
-## 1. Arithmetic is checked, so bounds are mandatory
+## 1. Work the one rule
 
-Every `+`, `-` and `*` carries a proof obligation that the result fits
-its declared width. `u32` arithmetic that can reach 2^32 is refuted, with
-a witness.
+Law 1 is the whole prover: **every operation is a call — it owes its
+precondition, replaces whatever it may write, and assumes its
+postcondition on that path.** The table at the head of `hewvc.py` gives
+each construct's signature. Reading it once is worth more than reading
+this guide.
 
-This bites most often where a field is multiplied:
+Three consequences explain most refutations:
+
+- **What an operation owes, you must have stated.** Usually in a type,
+  sometimes in a `requires`. Law 17: a refutation is a question about the
+  specification, not the algorithm.
+- **A fact lives only on the path that made it** (law 5). A callee's
+  `ensures` is not available in the branch where the call did not happen.
+- **What a call may write, it has written**, as far as the caller knows,
+  unless the contract says otherwise. Hence frame conditions.
+
+**`fact` is transparent; `fn` is opaque.** A `fact`'s body is its
+contract and is unfolded at each use. A `fn` shows only its signature.
+This decides loop guards: `while more(s, k)` tells the prover nothing if
+`more` is a `fn` with no `ensures`, and everything if it is a `fact`.
+
+---
+
+## 2. Arithmetic owes its width
+
+Every `+`, `-`, `*` owes that the result fits; `/` also owes a non-zero
+divisor. Arithmetic that can reach 2^32 is refuted with a witness.
+
+It bites hardest where a field is multiplied:
 
 ```
-type Solver = {
-    nvars: u32,
-    trail: list<u32>,
-    ...
-}
-    where decisions <= limit,
-          // `nvars * 2` is the trail bound below, and it has to fit u32.
-          nvars <= 2147483647,
+type Solver = { nvars: u32, trail: list<u32>, ... }
+    where nvars <= 2147483647,        // so `nvars * 2` fits
           len(trail) <= nvars * 2
 ```
 
-One missing conjunct here produced **37 refutations** across five
-functions, because every site touching a `Solver` owed the
-multiplication and nothing discharged it.
+One missing conjunct there produced 37 refutations across five
+functions: every site touching a `Solver` owed the multiplication.
 
-**Conjunct order matters.** Each `where`, `requires`, `ensures` and
-`invariant` clause may assume the ones before it. The bound must precede
-the clause that needs it. This is also true of loop invariants:
+**Clause order matters.** Each `where`, `requires`, `ensures` and
+`invariant` clause may assume the ones before it, so a bound precedes the
+clause that needs it:
 
 ```
-invariant i <= n,                      // states the bound
+invariant i <= n,                      // the bound
           total == i * (i + 1) / 2     // ...which makes this total
 ```
 
-Reversed, the second clause is not well defined and the whole thing is
-refuted.
+Reversed, the second is not well defined and the whole clause fails.
 
-**Unsigned subtraction underflows.** `a - b` owes `a >= b`. Prefer
-writing a bound as a subtraction you can discharge rather than an
-addition you cannot:
+**Unsigned subtraction underflows**, so `a - b` owes `a >= b`. Prefer a
+subtraction you can discharge to an addition you cannot:
 
 ```
 requires budget <= 1000000 - r.iteration      // total
-// not: budget + r.iteration <= 1000000       // the sum can overflow
+// not:  budget + r.iteration <= 1000000      // the sum can overflow
 ```
 
 ---
 
-## 2. Put the bound in the type, not in every `requires`
+## 3. Put the bound in the type
 
-A precondition repeated at every call inward is a smell. State it once,
-as a refinement type, and it is discharged where the value is built:
+A precondition repeated at every call inward is a smell. State it once as
+a refinement and it is discharged where the value is built:
 
 ```
 type Prefix = u8 where this <= 32
@@ -86,50 +86,41 @@ fact netmask(p: Prefix) -> u32
 { if p == 0 { 0 } else { shl(4294967295, 32 - p) & 4294967295 } }
 ```
 
-The binder in a scalar refinement is `this`. In a record's `where` you
-name the fields directly.
+The binder in a scalar refinement is `this`; in a record's `where` you
+name fields directly. A `fact` may not carry a `requires`, so for a
+`fact` the type is the only place a bound can live.
 
-A `fact` **may not carry a `requires`** — nothing discharges a
-precondition in specification position — so for a `fact` the type is the
-only place a bound can go.
+**Acquiring a refinement is explicit.** Forgetting one is implicit — a
+`Prefix` *is* a `u8` — but a `u8` becomes a `Prefix` only through
+`Prefix(x)`, which owes the `where`. With a bound in scope, or an
+in-range literal, that discharges statically and costs nothing at run
+time. A refinement then propagates up the call chain until someone
+constructs, which is the point: the check lands where data arrives.
 
-### Acquiring a refinement is explicit
+**A field write is a construction** (law 1) and owes the `where` of every
+type on the path — including records that merely *contain* what you
+wrote. So a structure that passes through states its own invariant
+forbids cannot hold that invariant in its type.
 
-Forgetting a refinement is implicit: a `Prefix` *is* a `u8` and reads as
-one. Acquiring one is not. `Prefix(x)` is a construction, and it owes
-the `where`:
-
-```
-fn mk(raw: u8) -> Prefix
-    requires raw <= 32        // discharges the construction below
-    uses { }
-{
-    Prefix(raw)
-}
-```
-
-With the `requires`, or with an in-range literal, the obligation
-discharges statically and costs nothing at run time. Without it, it is
-refuted with a witness.
-
-A refinement propagates up the call chain until someone constructs. That
-is the intended cost: the check lands at the real boundary, where data
-arrives, instead of being re-stated at every call inside.
+You can often avoid being in such a state. A heap sifted by moving a
+**hole** — overwriting the vacated slot with the value that will sit
+above it — satisfies its ordering at every single write. Sifted by
+**swapping**, it does not. Prefer the hole: it is the difference between
+stating the real property and settling for a weaker one.
 
 ---
 
-## 3. A loop needs an invariant that carries everything it destroys
+## 4. Loops
 
-A loop is summarised by its invariant. Every variable the body writes —
-**including one passed as `&mut` to a call inside the body** — is
-havoced, so anything the rest of the function needs about it must be in
-the invariant or it is gone.
+A loop is a recursive function whose contract is its invariant.
+Everything the body writes — **including anything passed as `&mut` to a
+call inside it** — is replaced, so whatever the rest of the function
+needs must appear in the invariant.
 
 ```
 while left > 0
     invariant left <= budget,
-              // what keeps step's precondition true every time round
-              left <= 4294967294 - r.iteration
+              left <= 4294967294 - r.iteration   // keeps step's requires true
     decreases left
 {
     let n = step(r);
@@ -137,96 +128,68 @@ while left > 0
 }
 ```
 
-### The measure is owed when the loop goes round again
-
-A loop is a recursive function, so its measure is owed at the back-edge:
-if the invariant and the guard hold after a pass, the measure fell during
-it. A pass that ends the loop owes nothing, and neither does a loop that
-never starts. So a loop driven by a flag needs no flag in its measure:
+The measure is owed at the back-edge, as a recursive call's is. Write the
+measure that actually shrinks:
 
 ```
-let progress = true;
-while progress
-    invariant len(s.trail) <= s.nvars * 2
-    decreases s.nvars * 2 - len(s.trail)
-{
-    progress = step(s);
-}
+decreases s.nvars * 2 - len(s.trail)
 ```
 
-This proves if `step` promises `result ==> len(s.trail) >
-old(len(s.trail))`. The measure needs to be defined where a pass starts,
-under the invariant and the guard, and nowhere else.
+A flag-driven loop needs **no** flag term in its measure. An earlier
+guide said otherwise; that was scaffolding around a generator that owed
+the measure in the wrong place, and both are gone.
+
+A measure must be **total on entry** — the interpreter evaluates it
+before the guard is first tested, even where the prover does not. `cap -
+i` with `i` starting at 1 traps for `cap == 0`. Write `max(cap, 1) - i`
+and the two agree (law 6).
+
+If a measure exhausts the step budget, extract the costly part into a
+`fn` with a contract so the query sees a summary rather than a term, or
+write the loop as recursion. Both are ordinary, neither is a workaround.
 
 ---
 
-## 4. A function that mutates must say what it changed — and what it did not
+## 5. Mutation
 
-A `&mut` argument is a different value after a call. The caller knows
-nothing about it beyond what the callee's `ensures` says.
+A `&mut` argument is a different value after a call, and the caller knows
+only what the contract says.
 
-**Progress** — needed by any loop measured on something a call grows:
+**Progress**, for any loop measured on something a call grows:
 
 ```
 fn step(s: &mut Solver) -> bool
     ensures result ==> len(s.trail) > old(len(s.trail)),
             len(s.trail) >= old(len(s.trail))
-    uses  { clock.deadline }
 ```
 
-`old(e)` is `e`'s value on entry. It is legal in an `ensures` and in a
-loop invariant, and not in a `fact` — a fact is pure, so entry and exit
-are the same state.
+`old(e)` is `e`'s value on entry, legal in an `ensures` and in a loop
+invariant, and not in a `fact` — a fact is pure, so entry and exit are
+the same state.
 
-**Frame conditions** — what the call did *not* touch. These are not
-optional politeness; without them the caller must assume everything
-changed:
+**Frame conditions**, for what the call did *not* touch:
 
 ```
 fn propagate(s: &mut Solver) -> bool
     ensures s.decisions == old(s.decisions),
-            s.limit == old(s.limit),
-            s.nvars == old(s.nvars)
+            s.limit == old(s.limit)
 ```
 
-`solve` calls `propagate` then `decide`, and `decide` requires
-`decisions < limit`. Without the frame condition that precondition
-cannot be discharged, because as far as the prover knows `propagate`
-rewrote `decisions`.
+Without these, `solve` cannot call `propagate` and then `decide`: as far
+as the prover knows, `propagate` rewrote `decisions`. A loop inside a
+function that promises a frame condition must carry it in the invariant
+as well.
 
-A loop whose enclosing function promises a frame condition must carry it
-through the loop as well, since the loop havocs the argument:
-
-```
-    invariant s.decisions == old(s.decisions),
-              s.limit == old(s.limit),
-              s.nvars == old(s.nvars)
-```
+**A plain value is copied** (law 11), so binding a list copies it.
+`let xs = h.cells` then writing `xs[i].v` does not touch `h`. Write back
+explicitly.
 
 ---
 
-## 5. A body-less `fn` is trusted, so its contract is the whole check
+## 6. Positions
 
-A `fn` with no body is host-provided. Nobody verifies it; its signature
-*is* the trusted surface. One that declares no `ensures` promises
-nothing, and the caller gets nothing:
-
-```
-fn first_unassigned(s: Solver) -> u32
-    ensures result == 4294967295 || result < s.nvars
-    uses    { clock.deadline }
-```
-
-Without that `ensures`, `v * 2` on the result overflows and is refuted —
-correctly, because an unconstrained `u32` really can be 2^31.
-
----
-
-## 6. Talking about positions
-
-`xs[i]` is allowed anywhere, including in a specification, and it owes
-`i < len(xs)` as a proof obligation — bounded proves, unbounded is
-refuted with a witness. Writing through an index is modelled too:
+`xs[i]` is allowed anywhere, specifications included, and owes
+`i < len(xs)`. Writing through an index is modelled:
 
 ```
 fn put(b: &mut Box, i: u32, x: u32) -> bool
@@ -236,124 +199,97 @@ fn put(b: &mut Box, i: u32, x: u32) -> bool
 { b.cells[i].v = x; true }
 ```
 
+There is no `set_at`: hold records in the list and write *their* fields.
+That is the O(1) array write.
+
 Element quantifiers say nothing about where a value sits, so a claim
-about *positions* needs a range:
+about positions needs a range. **`lo .. hi` is half-open** — `lo` up to
+but not including `hi`:
 
 ```
 type Heap = { cells: list<Cell>, n: u32 }
     where n < len(cells),
-          all i in 2 .. n :: cells[i / 2].v <= cells[i].v
+          all i in 2 .. n + 1 :: cells[i / 2].v <= cells[i].v
 ```
 
-`lo .. hi` is the integers from `lo` up to but not including `hi`, and
-takes `all` and `any` only.
+Note the `n + 1`: with a half-open range, `2 .. n` silently omits cell
+`n` and states something weaker than you meant.
 
-An empty collection needs its type at the binding:
+Ranges take `all` and `any`; `one` and `count` over a range are a static
+error.
+
+An empty collection takes its type at the binding, and the annotation is
+checked, so it cannot lie:
 
 ```
 let xs: list<Cell> = [];
 ```
 
-The annotation is checked, so it cannot lie.
+---
 
-## 7. Specification position is restricted
+## 7. Specifications
 
 A specification — `requires`, `ensures`, `invariant`, `decreases`, a
-type's `where`, a `fails ... when` — may call a `fact` and never a `fn`.
-A `fact` is total, pure, effect-free, has a body, and declares `ensures`
-and nothing else.
+type's `where`, a `fails ... when` — may call a `fact` and never a `fn`
+(law 13).
 
-Builtins available in specifications: `len`, `abs`, `popcount`, `empty`,
-`min`, `max`, `shl`, `shr`, `append`, `pair`, `triple`, `old`. `min` and
-`max` take exactly two arguments, which is the form that is total.
+Builtins: `len`, `abs`, `popcount`, `empty`, `min`, `max`, `shl`, `shr`,
+`append`, `pair`, `triple`, `old`. `min` and `max` take exactly two
+arguments, the arity that is total.
 
 A quantifier is a back-edge, so a quantified `ensures` forces
-`clock.deadline` into the row of even a leaf function. It is also
-evaluated at run time, so a quantified postcondition on an O(1)
-operation makes it O(n) when the program runs.
+`clock.deadline` into the row of even a leaf function — and it is
+evaluated at run time, so a quantified postcondition turns an O(1)
+operation into an O(n) one.
 
-Quantifiers are `all`, `any`, `one`, `the`, `count`, written
-`all x in xs :: P`. `the x in xs :: P` is the unique member satisfying
-`P` — it owes **existence and uniqueness**, so guard it or state the
-uniqueness invariant that makes it well defined:
+`the x in xs :: P` owes **existence and uniqueness**. Guard it, or state
+the invariant that makes it well defined:
 
 ```
 type Trail = list<Step>
     where all st in this :: one o in this :: o.var == st.var
 ```
 
-`count` needs cardinality and is not modelled.
+A tautology is not a specification. `postcondition non-trivial` is its
+own obligation, and `ensures result >= 0` on a `u32` is refuted.
 
 ---
 
-## 7. A tautological `ensures` is refuted
+## 8. What you will see, and what it means
 
-`postcondition non-trivial` is an obligation in its own right. An
-`ensures` that holds in every state is not a specification, and it is
-REFUTED, not ignored. `ensures result >= 0` on a `u32` fails. So does a
-frame condition on a field nothing else constrains.
+| diagnostic | cause | what to do |
+|---|---|---|
+| `overflow` refuted | an unstated bound | state it, in the type if the value has one |
+| `index in range` refuted | nothing bounds the index | `requires i < len(xs)`, or an invariant |
+| `call precondition` refuted | the callee owes what the caller never established | add it to the caller's contract, or carry it in the invariant |
+| `refinement after write` refuted | the write breaks a `where` on the path | restore the invariant before the write, or hold it outside the type |
+| `loop measure falls` refuted | the measure does not shrink on some pass | measure the thing that actually shrinks |
+| `loop invariant preserved` refuted | the body can leave a state the invariant forbids | strengthen the guard or weaken the invariant |
+| `postcondition non-trivial` refuted | the `ensures` is a tautology | say something |
+| `variant reachable` refuted | a `fails` row names a variant the contract makes impossible | delete it |
+| `two live borrows` (static) | one call takes the same place twice, one of them `&mut` | read the value into a local first |
+| `branches of 'if' have types … and bool` (static) | an arm ends in an assignment and there is no `else` | make it an expression, or give both arms the same shape |
+| `UNKNOWN` / `canceled` | the query exceeded the step budget | extract the costly part into a `fn` with a contract, or use recursion |
+| `UNMODELLED` | the prover cannot express it | isolate it in a one-line `fn`; the rest then proves |
 
-## 8. Two live borrows are a static error
-
-One call may not take the same place twice when either is `&mut`:
-
-```
-sift_up(h, h.n)            // error: two live borrows, one exclusive
-let at = h.n; sift_up(h, at)   // fine
-```
-
-Read the index into a local first. This bites on the first `&mut`
-helper you write.
-
-## 9. Things that will waste your time
-
-- **Quantifier words are keywords and cannot be field names.** `count`,
-  `one`, `the`, `all`, `any`, `in`. A field called `count` produces a
-  parse error that points at the next token and never mentions why.
-- **A list cannot be written element-wise by value.** There is no
-  `set_at`. Hold records in the list and write *their* fields —
-  `xs[i].f = v` — which is modelled and is the O(1) array write. A write
-  through a path re-checks the `where` of **every record on that path**
-  at run time, so the containing record's invariant must still hold at
-  the moment of the write. A structure that passes through states where
-  its own invariant is false (a heap mid-sift) must therefore keep that
-  property out of its `where` and state it in contracts instead.
-- **`UNMODELLED` is not `checked`, and it is silent.** The prover
-  reports what it cannot express and exits non-zero, but an unmodelled
-  body hides *every* obligation inside it. You can see `0 REFUTED` and
-  have verified nothing. Read the tally, not the exit status, and treat
-  a rise in the obligation count as the signal that a restructure
-  worked.
-
-  What is not modelled today: `count`; `one` and `the` over a range;
-  quantifying over a type; the `where` on a sum; arithmetic that mixes
-  signed and unsigned. If a function comes out UNMODELLED, isolate the
-  offending operation into its own small `fn` with a contract; the rest
-  then proves and the trusted part is one line you can read.
-
-- **Run it as well as proving it.** `UNKNOWN` and `UNMODELLED` both mean
-  "not proved", and a runtime trap is often the fastest way to find what
-  the prover could not reach.
+A refutation is a question about the specification. `UNMODELLED` is a
+question about the program's shape. `UNKNOWN` is a question about the
+encoding's cost. None of the three is a complaint about the algorithm.
 
 ---
 
-## 10. The loop you should follow
+## 9. The workflow
 
-1. Write the signature, including the bounds you think you need.
-2. `python3 interpreter/hew.py check FILE` — fix the static errors. It
-   then runs the prover, and passes only when everything is proved.
+1. Write the signature, including the bounds you expect to need.
+2. `python3 interpreter/hew.py check FILE` — fix static errors.
 3. `python3 interpreter/hewprove.py FILE --no-cache`. **Read the tally
-   line first.** Count the obligations. A function you expected to
-   generate ten and that generated none is unmodelled, which is a worse
-   result than a refutation and announces itself far more quietly.
-4. For each refutation, ask: *what did I assume that I did not write?*
-   The witness is built from the case your callers never produce. Add
-   it to a type, a `requires`, an `ensures` or an invariant. Do not
-   change the algorithm.
-5. Run the program too. The two mean the same thing, so a program that
-   proves and then traps is a bug in hew: reduce it and add it to
-   `tests/unsound/`.
-
-A refutation is a question about your specification, not a complaint
-about your code. An UNMODELLED is a question about your program's
-shape.
+   first.** A function you expected to generate ten obligations and that
+   generated none is UNMODELLED — worse than a refutation, and far
+   quieter.
+4. For each refutation, ask what you assumed and never wrote. The witness
+   is built from the case your callers never produce.
+5. Run the program as well as proving it. The two check different things,
+   and a measure's totality on entry is one place they genuinely differ.
+6. **Reduce before you reason** (law 20). A twenty-line reproduction
+   beats an hour of reading the generator — it has twice found in one run
+   what guesswork missed for an afternoon.

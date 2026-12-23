@@ -1,0 +1,54 @@
+// The examples from docs/GUIDE.md, so the guide cannot quietly rot.
+// A guide whose code no longer proves is worse than no guide: an
+// earlier version carried four rules that had become false, and an
+// agent following it contorted working code to satisfy obligations
+// that were no longer raised.
+
+type Prefix = u8 where this <= 32
+
+fact netmask(p: Prefix) -> u32
+    ensures popcount(result) == p
+{ if p == 0 { 0 } else { shl(4294967295, 32 - p) & 4294967295 } }
+
+type Cell = { v: u32 }
+
+type Box = { cells: list<Cell> }
+
+fn put(b: &mut Box, i: u32, x: u32) -> bool
+    requires i < len(b.cells)
+    ensures  b.cells[i].v == x,
+             len(b.cells) == old(len(b.cells))
+    uses { clock.deadline }
+{ b.cells[i].v = x; true }
+
+type Heap = { cells: list<Cell>, n: u32 }
+    where n < len(cells),
+          all i in 2 .. n + 1 :: cells[i / 2].v <= cells[i].v
+
+type Step = { var: u32 }
+
+type Trail = list<Step>
+    where all st in this :: one o in this :: o.var == st.var
+
+fn mk(raw: u8) -> Prefix
+    requires raw <= 32
+    uses { }
+{ Prefix(raw) }
+
+fact more(n: u32, k: u32) -> bool { k < n }
+
+fn drain(n: u32) -> u32
+    requires n < 4294967295
+    uses     { clock.deadline }
+{
+    let k = 0;
+    while more(n, k)
+        invariant k <= n
+        decreases n - k
+    { k = k + 1 };
+    k
+}
+
+fn seed() -> list<Cell>
+    uses { }
+{ let xs: list<Cell> = []; append(xs, Cell { v: 1 }) }
