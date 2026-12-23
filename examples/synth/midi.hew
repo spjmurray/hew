@@ -451,49 +451,860 @@ fn parse(xs: list<Byte>, at: u32, song: &mut Song) -> bool
     }
 }
 
-// ── a report, until the synthesis lands ───────────────────────────────
+// ── the SoundFont ─────────────────────────────────────────────────────
 
-fn put32(out: &mut list<Byte>, v: u32) -> bool
-    requires len(out) <= 4294967291
-    ensures  len(out) == old(len(out)) + 4
+// A little-endian u16 at `at`.
+fn le16(xs: list<Byte>, at: u32) -> u32
+    requires at <= len(xs),
+             len(xs) - at >= 2
+    ensures  result <= 65535
     uses     { }
 {
-    out = append(out, Byte { b: Octet(v / 16777216 % 256) });
-    out = append(out, Byte { b: Octet(v / 65536 % 256) });
-    out = append(out, Byte { b: Octet(v / 256 % 256) });
-    out = append(out, Byte { b: Octet(v % 256) });
+    let lo: u32 = xs[at].b;
+    let hi: u32 = xs[at + 1].b;
+    hi * 256 + lo
+}
+
+// Is there room for `bytes` at `at`? Written without adding the two
+// together, because that sum is exactly what might not fit.
+fact fits(xs: list<Byte>, at: u32, bytes: u32) -> bool
+{
+    at <= len(xs) && len(xs) - at >= bytes
+}
+
+// Where each chunk of the SoundFont starts and how long it is. Offsets
+// into the stream, not into a copy: the file is read in place.
+type Sf2 = {
+    ok: bool,
+    smpl: u32, smpl_b: u32,          // 16-bit sample data
+    phdr: u32, phdr_b: u32,          // presets
+    pbag: u32, pbag_b: u32,
+    pgen: u32, pgen_b: u32,
+    inst: u32, inst_b: u32,          // instruments
+    ibag: u32, ibag_b: u32,
+    igen: u32, igen_b: u32,
+    shdr: u32, shdr_b: u32           // sample headers
+}
+
+fn no_sf2() -> Sf2
+    uses { }
+{
+    Sf2 { ok: false, smpl: 0, smpl_b: 0, phdr: 0, phdr_b: 0,
+          pbag: 0, pbag_b: 0, pgen: 0, pgen_b: 0, inst: 0, inst_b: 0,
+          ibag: 0, ibag_b: 0, igen: 0, igen_b: 0, shdr: 0, shdr_b: 0 }
+}
+
+// Walk the RIFF chunks of a LIST, recording the ones we need. `at` is
+// the first chunk, `stop` the end of the list.
+fn chunks(xs: list<Byte>, at: u32, stop: u32, sf: &mut Sf2) -> bool
+    requires at <= stop,
+             stop <= len(xs)
+    uses     { clock.deadline }
+{
+    let p = at;
+    while stop - p >= 8
+        invariant p <= stop,
+                  stop <= len(xs)
+        decreases stop - p
+    {
+        let size = le32(xs, p + 4);
+        let body = p + 8;
+        if stop - body < size { p = stop } else {
+            // smpl, phdr, pbag, pgen, inst, ibag, igen, shdr
+            if tag4(xs, p, 115, 109, 112, 108) { sf.smpl = body; sf.smpl_b = size }
+            else {
+            if tag4(xs, p, 112, 104, 100, 114) { sf.phdr = body; sf.phdr_b = size }
+            else {
+            if tag4(xs, p, 112, 98, 97, 103)   { sf.pbag = body; sf.pbag_b = size }
+            else {
+            if tag4(xs, p, 112, 103, 101, 110) { sf.pgen = body; sf.pgen_b = size }
+            else {
+            if tag4(xs, p, 105, 110, 115, 116) { sf.inst = body; sf.inst_b = size }
+            else {
+            if tag4(xs, p, 105, 98, 97, 103)   { sf.ibag = body; sf.ibag_b = size }
+            else {
+            if tag4(xs, p, 105, 103, 101, 110) { sf.igen = body; sf.igen_b = size }
+            else {
+            if tag4(xs, p, 115, 104, 100, 114) { sf.shdr = body; sf.shdr_b = size }
+            else { } } } } } } } };
+            // chunks are word aligned
+            let step = if size % 2 == 1 { size + 1 } else { size };
+            if stop - body < step { p = stop } else { p = body + step }
+        }
+    };
     true
 }
 
+// RIFF / sfbk, then its LISTs.
+fn sf2_open(xs: list<Byte>, at: u32) -> Sf2
+    requires at <= len(xs)
+    uses     { clock.deadline }
+{
+    let sf = no_sf2();
+    if len(xs) - at < 12 { sf } else {
+    if !tag4(xs, at, 82, 73, 70, 70) { sf } else {              // "RIFF"
+        let riff = le32(xs, at + 4);
+        // at least the four bytes of "sfbk", or the list is shorter than
+        // the position its own header puts us at
+        if riff < 4 || len(xs) - at - 8 < riff { sf } else {
+            let stop = at + 8 + riff;
+            let p = at + 12;
+            while stop - p >= 12
+                invariant p <= stop,
+                          stop <= len(xs)
+                decreases stop - p
+            {
+                let size = le32(xs, p + 4);
+                let body = p + 8;
+                if stop - body < size { p = stop } else {
+                    // a LIST holds a four-byte kind, then chunks
+                    if tag4(xs, p, 76, 73, 83, 84) && size >= 4 {
+                        chunks(xs, body + 4, body + size, sf)
+                    } else { };
+                    let step = if size % 2 == 1 { size + 1 } else { size };
+                    if stop - body < step { p = stop } else { p = body + step }
+                }
+            };
+            sf.ok = sf.smpl_b >= 2 && sf.phdr_b >= 38 && sf.pbag_b >= 4
+                 && sf.pgen_b >= 4 && sf.inst_b >= 22 && sf.ibag_b >= 4
+                 && sf.igen_b >= 4 && sf.shdr_b >= 46;
+            sf
+        }
+    } }
+}
+
+// ── finding the sample for a note ─────────────────────────────────────
+
+// The u16 at byte offset `o` inside a table. Callers work out `o` from a
+// record index and a record size, where they have the bound to do it
+// with; this only owes that the offset lands inside the table.
+fn tab16(xs: list<Byte>, base: u32, bytes: u32, o: u32) -> u32
+    requires fits(xs, base, bytes),
+             o <= bytes,
+             bytes - o >= 2
+    ensures  result <= 65535
+    uses     { }
+{
+    le16(xs, base + o)
+}
+
+fn tab32(xs: list<Byte>, base: u32, bytes: u32, o: u32) -> u32
+    requires fits(xs, base, bytes),
+             o <= bytes,
+             bytes - o >= 4
+    uses     { }
+{
+    le32(xs, base + o)
+}
+
+// What a note needs: where its sample lives, how it loops, and what key
+// it was recorded at.
+type Region = {
+    ok:     bool,
+    start:  u32, stop: u32,        // 16-bit sample indices into smpl
+    lstart: u32, lend: u32,
+    rate:   u32,
+    root:   u32,
+    looped: bool,
+    atten:  u32                    // centibels of attenuation
+}
+
+fn no_region() -> Region
+    uses { }
+{
+    Region { ok: false, start: 0, stop: 0, lstart: 0, lend: 0,
+             rate: 44100, root: 60, looped: false, atten: 0 }
+}
+
+// Scan the generators of one zone. Returns the value of generator
+// `want`, or NONE, and only if the zone's key range admits `key`.
+// SoundFont generators are (operator, amount) pairs, four bytes each.
+fn zone_gen(xs: list<Byte>, base: u32, bytes: u32, from: u32, to: u32,
+            key: u32, want: u32) -> u32
+    requires fits(xs, base, bytes),
+             from <= to,
+             to <= bytes / 4
+    ensures  result == NONE() || result <= 65535
+    uses     { clock.deadline }
+{
+    let found = NONE();
+    let in_range = true;
+    let g = from;
+    while g < to
+        invariant g >= from,
+                  g <= to,
+                  found == NONE() || found <= 65535
+        decreases to - g
+    {
+        let o = g * 4;
+        if bytes - o < 4 { g = to } else {
+            let op = tab16(xs, base, bytes, o);
+            let amount = tab16(xs, base, bytes, o + 2);
+
+            // key range (43): low byte the bottom, high byte the top.
+            // Two statement-level conditionals rather than one nested
+            // pair, because arms that end in assignments of different
+            // types do not agree.
+            let lo = if op == 43 { amount % 256 } else { 0 };
+            let hi = if op == 43 { amount / 256 } else { 127 };
+            if op == 43 && (key < lo || key > hi) { in_range = false };
+            if op == want { found = amount };
+
+            g = g + 1
+        }
+    };
+    if in_range { found } else { NONE() }
+}
+
+// The bag range of record `i`: a bag index table gives where this
+// record's zones start, and the next record's entry where they end.
+type Span = { from: u32, to: u32, ok: bool }
+
+// Takes the byte offset of the record rather than its index, because a
+// `requires` may only divide by a non-zero literal — a specification has
+// to be defined on every input, and `bytes / size` is not. Callers do
+// the division, where the record size IS a literal, and hand the product
+// over already bounded.
+fn span(xs: list<Byte>, base: u32, bytes: u32, a: u32, size: u32,
+        off: u32, cap: u32) -> Span
+    requires fits(xs, base, bytes),
+             size >= 1,
+             size <= 64,
+             off <= 60,
+             a <= bytes
+    ensures  result.ok ==> result.from <= result.to,
+             result.ok ==> result.to <= cap
+    uses     { }
+{
+    let bad = Span { from: 0, to: 0, ok: false };
+    if bytes - a < off + size + 2 { bad } else {
+        let from = tab16(xs, base, bytes, a + off);
+        let to   = tab16(xs, base, bytes, a + off + size);
+        if from > to || to > cap { bad }
+        else { Span { from: from, to: to, ok: true } }
+    }
+}
+
+// Walk a program and key down to a sample: preset zones give an
+// instrument, instrument zones give a sample, and the sample header
+// gives where the audio actually is.
+fn region(xs: list<Byte>, sf: Sf2, bank: u32, prog: u32, key: u32) -> Region
+    requires sf.ok,
+             fits(xs, sf.phdr, sf.phdr_b),
+             fits(xs, sf.pbag, sf.pbag_b),
+             fits(xs, sf.pgen, sf.pgen_b),
+             fits(xs, sf.inst, sf.inst_b),
+             fits(xs, sf.ibag, sf.ibag_b),
+             fits(xs, sf.igen, sf.igen_b),
+             fits(xs, sf.shdr, sf.shdr_b)
+    uses     { clock.deadline }
+{
+    let none = no_region();
+
+    // 1. the preset whose bank is 0 and whose program matches. The last
+    //    phdr record is a terminator and is never a match.
+    let npre = sf.phdr_b / 38;
+    if npre < 2 { none } else {
+        let pi = NONE();
+        let i: u32 = 0;
+        while i + 1 < npre && pi == NONE()
+            invariant i <= npre,
+                      pi == NONE() || pi + 1 < npre
+            decreases npre - i
+        {
+            let o = i * 38;
+            if sf.phdr_b - o < 24 { i = npre } else {
+                let num  = tab16(xs, sf.phdr, sf.phdr_b, o + 20);
+                let want_bank = bank;
+                let bank = tab16(xs, sf.phdr, sf.phdr_b, o + 22);
+                if bank == want_bank && num == prog { pi = i } else { i = i + 1 }
+            }
+        };
+        if pi == NONE() { none } else {
+            // 2. its zones, looking for the instrument generator (41)
+            let nbag = sf.pbag_b / 4;
+            let ps = span(xs, sf.phdr, sf.phdr_b, pi * 38, 38, 24, nbag);
+            if !ps.ok { none } else {
+                let inst_i = NONE();
+                let z = ps.from;
+                while z < ps.to && inst_i == NONE()
+                    invariant z >= ps.from,
+                              z <= ps.to,
+                              inst_i == NONE() || inst_i <= 65535
+                    decreases ps.to - z
+                {
+                    let gs = span(xs, sf.pbag, sf.pbag_b, z * 4, 4, 0,
+                                  sf.pgen_b / 4);
+                    if gs.ok {
+                        let v = zone_gen(xs, sf.pgen, sf.pgen_b,
+                                         gs.from, gs.to, key, 41);
+                        if v != NONE() { inst_i = v }
+                    };
+                    z = z + 1
+                };
+                if inst_i == NONE() { none } else {
+                    region_of_inst(xs, sf, inst_i, key)
+                }
+            }
+        }
+    }
+}
+
+// 3 and 4: the instrument's zones give a sample id, and the sample
+// header says where that sample is.
+fn region_of_inst(xs: list<Byte>, sf: Sf2, inst_i: u32, key: u32) -> Region
+    requires inst_i <= 65535,
+             sf.ok,
+             fits(xs, sf.inst, sf.inst_b),
+             fits(xs, sf.ibag, sf.ibag_b),
+             fits(xs, sf.igen, sf.igen_b),
+             fits(xs, sf.shdr, sf.shdr_b)
+    uses     { clock.deadline }
+{
+    let none = no_region();
+    let ninst = sf.inst_b / 22;
+    if inst_i + 1 >= ninst { none } else {
+        let is = span(xs, sf.inst, sf.inst_b, inst_i * 22, 22, 20,
+                      sf.ibag_b / 4);
+        if !is.ok { none } else {
+            let sid   = NONE();
+            let root  = NONE();
+            let modes = 0;
+            let atten = 0;
+            let z = is.from;
+            while z < is.to && sid == NONE()
+                invariant z >= is.from,
+                          z <= is.to,
+                          sid == NONE() || sid <= 65535
+                decreases is.to - z
+            {
+                let gs = span(xs, sf.ibag, sf.ibag_b, z * 4, 4, 0, sf.igen_b / 4);
+                if gs.ok {
+                    let v = zone_gen(xs, sf.igen, sf.igen_b,
+                                     gs.from, gs.to, key, 53);
+                    if v != NONE() {
+                        sid   = v;
+                        root  = zone_gen(xs, sf.igen, sf.igen_b,
+                                         gs.from, gs.to, key, 58);
+                        modes = zone_gen(xs, sf.igen, sf.igen_b,
+                                         gs.from, gs.to, key, 54);
+                        atten = zone_gen(xs, sf.igen, sf.igen_b,
+                                         gs.from, gs.to, key, 48)
+                    }
+                };
+                z = z + 1
+            };
+            if sid == NONE() { none } else { shdr(xs, sf, sid, root, modes, atten) }
+        }
+    }
+}
+
+fn shdr(xs: list<Byte>, sf: Sf2, sid: u32, root: u32, modes: u32,
+        atten: u32) -> Region
+    requires sid <= 65535,
+             fits(xs, sf.shdr, sf.shdr_b)
+    uses     { }
+{
+    let none = no_region();
+    let nsh = sf.shdr_b / 46;
+    if sid + 1 >= nsh { none } else {
+        let o = sid * 46;
+        if sf.shdr_b - o < 46 { none } else {
+            let start  = tab32(xs, sf.shdr, sf.shdr_b, o + 20);
+            let stop   = tab32(xs, sf.shdr, sf.shdr_b, o + 24);
+            let lstart = tab32(xs, sf.shdr, sf.shdr_b, o + 28);
+            let lend   = tab32(xs, sf.shdr, sf.shdr_b, o + 32);
+            let rate   = tab32(xs, sf.shdr, sf.shdr_b, o + 36);
+            let orig: u32 = xs[sf.shdr + o + 40].b;
+
+            // the sample must lie inside the sample chunk, and the loop
+            // inside the sample. A font that says otherwise is refused
+            // for this note rather than read out of bounds.
+            let total = sf.smpl_b / 2;
+            if start >= stop || stop > total { none } else {
+            if lstart > lend || lend > stop || lstart < start { none } else {
+                let r = if root != NONE() && root <= 127 { root }
+                        else { if orig <= 127 { orig } else { 60 } };
+                Region {
+                    ok: true, start: start, stop: stop,
+                    lstart: lstart, lend: lend,
+                    rate: if rate >= 400 && rate <= 192000 { rate } else { 44100 },
+                    root: r,
+                    looped: (modes == 1 || modes == 3) && lend > lstart,
+                    atten: if atten != NONE() && atten <= 1440 { atten } else { 0 }
+                }
+            } }
+        }
+    }
+}
+
+// ── synthesis ─────────────────────────────────────────────────────────
+
+fact SR() -> u32 { 44100 }
+
+// One output sample, wide enough to take the sum of many voices before
+// anything is clipped. The range is in the type, so every write has to
+// re-establish it and the next addition has something to stand on.
+type Samp = { v: i32 } where this.v >= -1073741824, this.v <= 1073741823
+
+// 2^(n/12) in Q16, for n from 0 to 11. The twelfth root of two is not a
+// rational number, so this is a table rather than a computation, which
+// is what every sampler has always done.
+fn semitone(n: u32) -> u32
+    requires n <= 11
+    ensures  result >= 65536,
+             result <= 123715
+    uses     { }
+{
+    if n == 0  { 65536 } else {
+    if n == 1  { 69433 } else {
+    if n == 2  { 73562 } else {
+    if n == 3  { 77936 } else {
+    if n == 4  { 82570 } else {
+    if n == 5  { 87380 } else {
+    if n == 6  { 92682 } else {
+    if n == 7  { 98193 } else {
+    if n == 8  { 104032 } else {
+    if n == 9  { 110218 } else {
+    if n == 10 { 116772 } else { 123715 } } } } } } } } } } }
+}
+
+// How far to step through the sample for each output sample, in Q16.
+// Pitch and resampling in one: the key against the sample's root note,
+// and the sample's own rate against ours.
+fn step_of(key: u32, root: u32, rate: u32) -> u64
+    requires key <= 127,
+             root <= 127,
+             rate >= 400,
+             rate <= 192000
+    ensures  result >= 1,
+             result <= 4294967295
+    uses     { }
+{
+    // Offset by eleven octaves so the difference stays unsigned. Ten is
+    // not enough: the lowest key against the highest root key is minus
+    // seven, and that is a subtraction that does not fit a u32.
+    let n = key + 132 - root;
+    let oct = n / 12;
+    let ratio: u64 = semitone(n % 12);
+
+    // oct is 11 for the root note itself; above it the sample plays
+    // faster, below it slower
+    let shifted: u64 = if oct >= 11 {
+        if oct - 11 >= 12 { 268435456 } else { ratio * pow2(oct - 11) }
+    } else {
+        ratio / pow2(11 - oct)
+    };
+
+    let r: u64 = rate;
+    let sr: u64 = SR();
+    let step = shifted * r / sr;
+    if step < 1 { 1 } else { if step > 4294967295 { 4294967295 } else { step } }
+}
+
+// A table rather than a loop. A loop here would put `clock.deadline`
+// into the row of everything that works out a pitch, which is the whole
+// synthesiser, for twelve shifts that are known at the time of writing.
+fn pow2(n: u32) -> u64
+    requires n <= 12
+    ensures  result >= 1,
+             result <= 4096
+    uses     { }
+{
+    if n == 0 { 1 } else {
+    if n == 1 { 2 } else {
+    if n == 2 { 4 } else {
+    if n == 3 { 8 } else {
+    if n == 4 { 16 } else {
+    if n == 5 { 32 } else {
+    if n == 6 { 64 } else {
+    if n == 7 { 128 } else {
+    if n == 8 { 256 } else {
+    if n == 9 { 512 } else {
+    if n == 10 { 1024 } else {
+    if n == 11 { 2048 } else { 4096 } } } } } } } } } } } }
+}
+
+// A signed 16-bit sample, read from the font's sample chunk.
+// A u16 widened into i32, before it is read as two's complement.
+type U16v = i32 where this >= 0 && this <= 65535
+
+fn sample_at(xs: list<Byte>, sf: Sf2, i: u32) -> i32
+    requires fits(xs, sf.smpl, sf.smpl_b),
+             i <= 2147483647,
+             sf.smpl_b >= 2,
+             i <= sf.smpl_b / 2 - 1
+    ensures  result >= -32768,
+             result <= 32767
+    uses     { }
+{
+    let o = i * 2;
+    if sf.smpl_b - o < 2 { 0 } else {
+        let u = le16(xs, sf.smpl + o);
+        let v: i32 = U16v(u);
+        if v >= 32768 { v - 65536 } else { v }
+    }
+}
+
+// ── tempo, and the render ─────────────────────────────────────────────
+
+// Samples per tick, in Q16. Worked out this way round so nothing
+// overflows: microseconds per quarter note is at most 2^24, times the
+// sample rate, times 65536, still inside a u64.
+fn spt(uspq: u32, division: u32) -> u64
+    requires uspq >= 1,
+             uspq <= 16777215,
+             division >= 1,
+             division <= 32767
+    ensures  result >= 1,
+             result <= 268435456
+    uses     { }
+{
+    let u: u64 = uspq;
+    let d: u64 = division;
+    let sr: u64 = SR();
+    let v = u * sr * 65536 / (d * 1000000);
+    // Capped at 4096 samples a tick. Without a ceiling here, a tick
+    // count times a tempo overflows a u64 further down, and a file can
+    // choose both.
+    if v < 1 { 1 } else { if v > 268435456 { 268435456 } else { v } }
+}
+
+// Where a tick falls, in samples, walking the tempo map.
+fn at_sample(song: Song, division: u32, tick: u32) -> u64
+    requires division >= 1,
+             division <= 32767
+    uses     { clock.deadline }
+{
+    let acc: u64 = 0;
+    let last: u32 = 0;
+    let rate = spt(500000, division);          // 120 bpm until told otherwise
+    let i: u32 = 0;
+    while i < len(song.tempos)
+        invariant i <= len(song.tempos),
+                  last <= tick,
+                  rate >= 1,
+                  rate <= 268435456,
+                  acc <= 1152921504606846976
+        decreases len(song.tempos) - i
+    {
+        let t = song.tempos[i];
+        // a tempo map that goes backwards is a broken file, not a
+        // reason to subtract past zero
+        if t.tick >= tick || t.tick < last { i = len(song.tempos) } else {
+            let dt: u64 = t.tick - last;
+            acc = cap60(acc + dt * rate);
+            last = t.tick;
+            rate = if t.uspq >= 1 && t.uspq <= 16777215 { spt(t.uspq, division) }
+                   else { rate };
+            i = i + 1
+        }
+    };
+    let dt: u64 = tick - last;
+    cap60(acc + dt * rate) / 65536
+}
+
+// Keeps a running sample position inside 2^60, so adding one more
+// tempo segment to it cannot wrap a u64.
+fact cap60(v: u64) -> u64
+{
+    if v > 1152921504606846976 { 1152921504606846976 } else { v }
+}
+
+// ── voices ────────────────────────────────────────────────────────────
+
+// Add one note to the mix. The sample is stepped through in Q16; when it
+// runs past its end it either wraps to the loop or stops. Nothing here
+// indexes the font without owing its bound, and nothing indexes the
+// output buffer without owing its own.
+fn voice(xs: list<Byte>, sf: Sf2, r: Region, key: u32, vel: u32,
+         from: u32, to: u32, buf: &mut list<Samp>) -> bool
+    requires r.ok,
+             key <= 127,
+             vel <= 127,
+             from <= to,
+             fits(xs, sf.smpl, sf.smpl_b),
+             sf.smpl_b >= 2,
+             r.stop <= sf.smpl_b / 2,
+             r.start < r.stop,
+             r.lstart >= r.start,
+             r.lend <= r.stop,
+             r.root <= 127,
+             r.rate >= 400,
+             r.rate <= 192000
+    ensures  len(buf) == old(len(buf))
+    uses     { clock.deadline }
+{
+    let step = step_of(key, r.root, r.rate);
+    let pos: u64 = 0;
+    let span: u64 = r.stop - r.start;
+    let o = from;
+
+    // a short linear attack, then a release once the key is up
+    let rel: u32 = 2200;
+    let stop_at = if to <= 4294967295 - rel { to + rel } else { to };
+
+    let live = true;
+    while live && o < stop_at && o < len(buf)
+        invariant o >= from,
+                  o <= 4294967295,
+                  len(buf) == old(len(buf))
+        decreases if live { 4294967295 - o } else { 0 }
+    {
+        // Wrap first, then emit, so the output index advances on every
+        // iteration. Wrapping in an iteration of its own left the
+        // measure unchanged, which is an infinite loop and exactly what
+        // the prover refused.
+        let can_loop = r.looped && r.lend > r.lstart && r.lstart >= r.start;
+        if pos / 65536 >= span && can_loop {
+            let loop_len: u64 = r.lend - r.lstart;
+            let head: u64 = r.lstart - r.start;
+            pos = (head + (pos / 65536 - head) % loop_len) * 65536
+        };
+
+        let idx64 = pos / 65536;
+        if idx64 >= span {
+            live = false
+        } else {
+            let base: u64 = r.start;
+            let idx: u32 = U32v(base + idx64);
+            let raw = sample_at(xs, sf, idx);
+
+            // velocity, then a two-millisecond fade in and a fade out
+            // after the key is up, all integer
+            let age = o - from;
+            let atk: u32 = 88;
+            let g1: u32 = if age < atk { age * 64 / atk } else { 64 };
+            let g2: u32 = if o >= to {
+                               if o - to >= rel { 0 } else { 64 - (o - to) * 64 / rel }
+                           } else { 64 };
+            let g: i32 = Gain(vel * g1 * g2 / 64);
+
+            let cur: i32 = buf[o].v;
+            let add: i32 = raw * g / 8128;
+            buf[o].v = clampi(cur + add);
+
+            pos = pos + step;
+            o = o + 1;
+            live = true
+        }
+    };
+    true
+}
+
+type Gain = i32 where this >= 0 && this <= 8128
+type U32v = u32 where this <= 4294967295
+
+fact clampi(v: i32) -> i32
+{
+    if v > 1073741823 { 1073741823 } else {
+        if v < -1073741824 { -1073741824 } else { v }
+    }
+}
+
+// ── the whole render ──────────────────────────────────────────────────
+
+fn silence(n: u32) -> list<Samp>
+    ensures len(result) == n
+    uses    { clock.deadline }
+{
+    let buf: list<Samp> = [];
+    while len(buf) < n
+        invariant len(buf) <= n
+        decreases n - len(buf)
+    {
+        buf = append(buf, Samp { v: 0 })
+    };
+    buf
+}
+
+// How long the piece runs, in samples, with room for the last release.
+fn duration(song: Song, division: u32) -> u32
+    requires division >= 1,
+             division <= 32767
+    ensures  result >= 1
+    uses     { clock.deadline }
+{
+    let last: u64 = 0;
+    let i: u32 = 0;
+    while i < len(song.notes)
+        invariant i <= len(song.notes),
+                  last <= 4294967295
+        decreases len(song.notes) - i
+    {
+        let e = at_sample(song, division, song.notes[i].off);
+        if e > last && e <= 4294967295 { last = e };
+        i = i + 1
+    };
+    let total = last + 44100;               // a second of tail
+    if total >= 4294967295 { 4294967295 } else {
+        let t: u32 = U32v(total);
+        if t < 1 { 1 } else { t }
+    }
+}
+
+fn render(xs: list<Byte>, sf: Sf2, song: Song, division: u32,
+          buf: &mut list<Samp>) -> u32
+    requires sf.ok,
+             division >= 1,
+             division <= 32767,
+             sf.smpl_b >= 2,
+             fits(xs, sf.smpl, sf.smpl_b),
+             fits(xs, sf.phdr, sf.phdr_b),
+             fits(xs, sf.pbag, sf.pbag_b),
+             fits(xs, sf.pgen, sf.pgen_b),
+             fits(xs, sf.inst, sf.inst_b),
+             fits(xs, sf.ibag, sf.ibag_b),
+             fits(xs, sf.igen, sf.igen_b),
+             fits(xs, sf.shdr, sf.shdr_b)
+    ensures  len(buf) == old(len(buf))
+    uses     { clock.deadline }
+{
+    let sounded: u32 = 0;
+    let i: u32 = 0;
+    while i < len(song.notes)
+        invariant i <= len(song.notes),
+                  len(buf) == old(len(buf))
+        decreases len(song.notes) - i
+    {
+        let n = song.notes[i];
+        let key: u32 = n.key % 128;
+        let vel: u32 = n.vel % 128;
+        // channel 10 is the percussion set, which lives in bank 128
+        let bank: u32 = if n.chan == 9 { 128 } else { 0 };
+        let prog: u32 = if n.chan == 9 { 0 } else { n.prog };
+
+        let r = region(xs, sf, bank, prog, key);
+        if r.ok && r.stop <= sf.smpl_b / 2 && r.start < r.stop
+               && r.lstart >= r.start && r.lend <= r.stop
+               && r.root <= 127 && r.rate >= 400 && r.rate <= 192000 {
+            let a64 = at_sample(song, division, n.on);
+            let b64 = at_sample(song, division, n.off);
+            if a64 <= 4294967295 && b64 <= 4294967295 && a64 <= b64 {
+                let a: u32 = U32v(a64);
+                let b: u32 = U32v(b64);
+                voice(xs, sf, r, key, vel, a, b, buf);
+                sounded = if sounded < 4294967295 { sounded + 1 } else { sounded }
+            }
+        };
+        i = i + 1
+    };
+    sounded
+}
+
+// ── output ────────────────────────────────────────────────────────────
+
+type Pcm = i32 where this >= -32768, this <= 32767
+
+// The loudest thing in the mix, so the gain can be measured rather than
+// guessed at.
+fn peak(buf: list<Samp>) -> u32
+    ensures result <= 1073741824
+    uses    { clock.deadline }
+{
+    let m: u32 = 1;
+    let i: u32 = 0;
+    while i < len(buf)
+        invariant i <= len(buf),
+                  m >= 1,
+                  m <= 1073741824
+        decreases len(buf) - i
+    {
+        let v = buf[i].v;
+        let a: u32 = Mag(if v < 0 { 0 - v } else { v });
+        if a > m && a <= 1073741824 { m = a };
+        i = i + 1
+    };
+    m
+}
+
+type Mag = u32 where this <= 1073741824
+
+// Scale the mix to sixteen bits. The multiply is done at i64, because
+// a thirty-bit accumulator times a sixteen-bit gain does not fit the
+// i32 it came from — and a sample that wraps instead of clipping is a
+// bang, not a quiet mistake.
+fn emit(buf: list<Samp>, gain: u32) -> list<Byte>
+    requires gain >= 1,
+             gain <= 1048576,
+             len(buf) <= 1073741823
+    uses     { clock.deadline }
+{
+    let out: list<Byte> = [];
+    let i: u32 = 0;
+    while i < len(buf)
+        invariant i <= len(buf),
+                  len(out) <= i * 2
+        decreases len(buf) - i
+    {
+        let g: i64 = Gain20(gain);
+        let v64: i64 = buf[i].v;
+        let v = v64 * g / 65536;
+        let c: i64 = if v > 32767 { 32767 } else {
+                         if v < -32768 { -32768 } else { v } };
+        let u: u32 = U16from(if c < 0 { c + 65536 } else { c });
+        out = append(out, Byte { b: Octet(u % 256) });
+        out = append(out, Byte { b: Octet(u / 256 % 256) });
+        i = i + 1
+    };
+    out
+}
+
+type U16from = u32 where this <= 65535
+
+// u32 does not widen into i32 — the ranges do not nest — so crossing
+// is a construction like any other narrowing.
+type Gain20 = i64 where this >= 1, this <= 1048576
+
+// ── main ─────────────────────────────────────────────────────────────
+
+// Raw 16-bit little-endian mono PCM at 44100 on standard output. The
+// host wraps it in a WAV header; a RIFF writer here would add nothing
+// this exercise is about.
 fn main() -> u8
     uses { io.read, io.write, clock.deadline }
 {
     let xs = slurp();
     let f = frame(xs);
     if !f.ok { 1 } else {
-        let song = empty_song();
-        if !parse(xs, f.midi_at, song) { 2 } else {
-            let out: list<Byte> = [];
-            put32(out, len(song.notes));
-            put32(out, len(song.tempos));
-            let i: u32 = 0;
-            // eight bytes of counts, then twelve a note for at most
-            // sixty-four notes: the bound the appends need
-            while i < len(song.notes) && i < 64
-                invariant i <= 64,
-                          len(out) <= 8 + i * 12
-                decreases 64 - i
-            {
-                let n = song.notes[i];
-                put32(out, n.on);
-                put32(out, n.off);
-                out = append(out, Byte { b: n.chan });
-                out = append(out, Byte { b: n.key });
-                out = append(out, Byte { b: n.vel });
-                out = append(out, Byte { b: n.prog });
-                i = i + 1
-            };
-            if write(out, 0, len(out)) { 0 } else { 3 }
+        let h = header(xs, f.midi_at);
+        if !h.ok || h.division < 1 || h.division > 32767 { 2 } else {
+            let song = empty_song();
+            if !parse(xs, f.midi_at, song) { 3 } else {
+                let sf = sf2_open(xs, f.sf2_at);
+
+                // Everything `render` needs, checked here where it can
+                // be refused, rather than assumed anywhere below.
+                if !sf.ok || sf.smpl_b < 2
+                   || !fits(xs, sf.smpl, sf.smpl_b)
+                   || !fits(xs, sf.phdr, sf.phdr_b)
+                   || !fits(xs, sf.pbag, sf.pbag_b)
+                   || !fits(xs, sf.pgen, sf.pgen_b)
+                   || !fits(xs, sf.inst, sf.inst_b)
+                   || !fits(xs, sf.ibag, sf.ibag_b)
+                   || !fits(xs, sf.igen, sf.igen_b)
+                   || !fits(xs, sf.shdr, sf.shdr_b) { 4 } else {
+
+                    let n = duration(song, h.division);
+                    if n > 1073741823 { 5 } else {
+                        let buf = silence(n);
+                        render(xs, sf, song, h.division, buf);
+
+                        // measured, not guessed: scale the loudest
+                        // sample to about nine tenths of full scale
+                        let pk = peak(buf);
+                        let g64: u64 = pk;
+                        let want: u64 = 29000 * 65536;
+                        let g = want / (if g64 < 1 { 1 } else { g64 });
+                        let gain: u32 = U32v(if g < 1 { 1 }
+                                             else { if g > 1048576 { 1048576 }
+                                                    else { g } });
+
+                        let out = emit(buf, gain);
+                        if write(out, 0, len(out)) { 0 } else { 6 }
+                    }
+                }
+            }
         }
     }
 }
