@@ -1,0 +1,94 @@
+// The renderer with nobody watching: poses in, 8-bit frames out, so that
+// `framecheck.py` can lay them beside the original's.
+//
+//     cat DUKE3D.GRP duke.glsl TAIL | ./frames > FRAMES
+//
+// TAIL is the poses, each six 32-bit numbers (x, y, z, angle, horiz,
+// sector), then the map's name in twelve bytes, how many poses, and the
+// width and height, and 0 to leave the sprites out. Exit status: 1 for a bad archive, 2 a bad map, 3 a bad
+// tail.
+
+use io { Byte, write }
+use bytes { inside, le32, long }
+use screen { Screen, Corner, screen, open, close, pixels }
+use map { Map, Sprite, Level, map_open }
+use load { Kit, Opened, Backdrop, slurp, kit, dress, eye, backdrop, told, Size }
+use atlas { Found, named, four }
+use fixed { Deg }
+use sight { Eye, look }
+use props { props }
+use scene { Pass, world, passes_ok, paint_all }
+
+fn main() -> u8
+    uses { io.read, io.write, screen.screen, clock.deadline }
+{
+    let xs = slurp();
+    match kit(xs) {
+        Short => 1,
+        Ready(k) => if len(xs) < 28 { 3 } else {
+            let tail = len(xs) - 28;
+            let f = named(xs, k.grp, four(xs, tail), four(xs, tail + 4));
+            let n = le32(xs, tail + 12);
+            if !f.ok || n > 4096 || n * 24 > tail { 3 } else {
+                match map_open(xs, f.at, f.size) {
+                    Refused(why, which) => 2,
+                    Loaded(m) => every(xs, k, m, tail - n * 24, n,
+                                       le32(xs, tail + 16), le32(xs, tail + 20),
+                                       le32(xs, tail + 24) != 0),
+                }
+            }
+        },
+    }
+}
+
+fn every(xs: list<Byte>, k: Kit, m: Map, at: u32, n: u32, w: u32, h: u32,
+         full: bool) -> u8
+    requires n <= 4096, inside(at, n * 24, len(xs)),
+             len(xs) >= 1, len(xs) <= 16777216,
+             k.shaders.ok, k.shaders.e <= len(xs)
+    uses     { io.write, screen.screen, clock.deadline }
+{
+    if w < 16 || w > 4096 || h < 16 || h > 4096 { 3 } else {
+        let s = open(w, h, false);
+        dress(s, xs, k);
+        let b = backdrop(m);
+        let none: list<Sprite> = [];
+        let ss = if full { m.sprites } else { none };
+        let i: u32 = 0;
+        while i < n
+            invariant i <= n, n <= 4096, inside(at, n * 24, len(xs)),
+                      s.programs == 2, s.width == w, s.height == h,
+                      w >= 16, w <= 4096, h >= 16, h <= 4096
+            decreases n - i
+        {
+            let p = at + i * 24;
+            let sector = le32(xs, p + 20);
+            if sector < len(m.sectors) {
+                let e = eye(k.sines, long(xs, p), long(xs, p + 4), long(xs, p + 8),
+                            sector, Deg(le32(xs, p + 12) % 2048), long(xs, p + 16),
+                            Size(w), Size(h));
+                frame(s, k, m, ss, e, b)
+            } else { false };
+            i = i + 1
+        };
+        close(s);
+        0
+    }
+}
+
+
+fn frame(s: &mut Screen, k: Kit, m: Map, ss: list<Sprite>, e: Eye, b: Backdrop) -> bool
+    requires s.programs == 2, e.sector < len(m.sectors)
+    ensures  s.programs == 2, s.width == old(s.width), s.height == old(s.height)
+    uses     { io.write, screen.screen, clock.deadline }
+{
+    let cs: list<Corner> = [];
+    let ps: list<Pass> = [];
+    let vs = look(m, e);
+    world(cs, ps, m, e, k.atlas, k.remaps, 0, vs, b.h);
+    props(cs, ps, m, ss, e, k.atlas, k.remaps, k.sines, 0, vs);
+    paint_all(s, cs, ps, told(k, e, b, 0));
+    let out: list<Byte> = [];
+    pixels(s, out);
+    write(out, 0, len(out))
+}

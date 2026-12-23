@@ -189,10 +189,15 @@ def load(path):
     the ones a person reads."""
     mods, order, rootkey = collect(path)
 
-    # which bare names more than one module declares
-    owners = {}
+    # which bare names more than one module declares, a constructor being
+    # one of them: `Short(x)` may build a sum or a refined integer
+    owners, makers = {}, {}
     for m in order:
-        for n in declared(mods[m]):
+        for d in mods[m]:
+            for vn in constructors(d):
+                makers.setdefault(vn, set()).add(m)
+        for n in {*declared(mods[m]),
+                  *(vn for vn in makers if m in makers[vn])}:
             owners.setdefault(n, []).append(m)
     canon = {}
     for m in order:
@@ -204,15 +209,9 @@ def load(path):
     for n, ms in owners.items():
         if rootkey in ms and len(ms) > 1:
             for m in ms:
-                if m != rootkey:
+                if m != rootkey and (m, n) in canon:
                     canon[(m, n)] = f"{m}${n}"
-
-    makers = {}
-    for m in order:
-        for d in mods[m]:
-            for vn in constructors(d):
-                makers.setdefault(vn, set()).add(m)
-    clash = {vn for vn, ms in makers.items() if len(ms) > 1}
+    clash = {vn for vn in makers if len(owners[vn]) > 1}
 
     def built(m, vn):
         return vn if vn not in clash or m == rootkey else f"{m}${vn}"
@@ -243,7 +242,7 @@ def load(path):
                             f"module {m}: {vn!r} is a constructor of two "
                             f"types it can see, one of them {d.module}'s "
                             f"{orig!r}")
-        for vn in clash:
+        for vn in clash - set(view):
             cons.setdefault(vn, f"{m}${vn}")
         for d in mods[m]:
             if not isinstance(d, UseDecl):
@@ -308,6 +307,16 @@ def rename(node, view, cons=None, top=True):
     local = bound(node)
     cons = cons or {}
     value = {**view, **cons}
+    # An arm names a constructor and a signature a type. Only an expression
+    # could mean either.
+    either = {vn for vn in cons if view.get(vn, cons[vn]) != cons[vn]}
+
+    def valued(n):
+        if n.id in either:
+            raise ModuleError(
+                f"{node.name}: {n.id!r} is both a constructor and a "
+                f"declaration it can see")
+        return value.get(n.id, n.id)
 
     def callee(n):
         while isinstance(n, FieldGet):
@@ -329,13 +338,13 @@ def rename(node, view, cons=None, top=True):
                 go(a)
             return
         if isinstance(n, Name):
-            if n.id in value and n.id not in local:
-                n.id = value[n.id]
+            if n.id not in local:
+                n.id = valued(n)
             return
         if isinstance(n, Call):
             f = callee(n.fn)
             if f is not None:
-                f.id = value.get(f.id, f.id)
+                f.id = valued(f)
                 for a in n.args:
                     go(a)
                 return
@@ -350,10 +359,16 @@ def rename(node, view, cons=None, top=True):
                 if k == "ty" and isinstance(v, TypeRef):
                     go(v)
                 continue
-            for x in (v if isinstance(v, list) else [v]):
-                for y in (x if isinstance(x, tuple) else [x]):
-                    if hasattr(y, "__dataclass_fields__"):
-                        go(y)
+            inside(v)
+
+    def inside(v):
+        """Whatever a field holds, however it is nested: a constructor's
+           payload is a list in a pair in a list."""
+        if isinstance(v, (list, tuple)):
+            for x in v:
+                inside(x)
+        elif hasattr(v, "__dataclass_fields__"):
+            go(v)
 
     if isinstance(node, (TypeDecl, FnDecl)):
         if node.name in view:

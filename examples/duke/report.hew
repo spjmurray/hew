@@ -18,7 +18,7 @@
 
 use io { Byte, read, write }
 use bytes { inside, checksum, Sum }
-use grp { Entry, Grp, grp_open, kind }
+use grp { Entry, Grp, Kind, grp_open, kind }
 use art { art_open, tile_sum }
 use palette { palette_open }
 use map { Map, Sector, Wall, Sprite, Level, Fault, NONE, map_open }

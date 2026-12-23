@@ -1,0 +1,489 @@
+// What stands in the world and can be seen past: grilles and glass in the
+// way through a wall, and sprites.
+//
+// The original sorts these and paints them back to front. Here whatever is
+// solid where it is anything at all goes through the depth buffer in any
+// order, and only what blends is sorted.
+
+use screen { Corner }
+use map { Map, Sector, Wall, Sprite, NONE, sector_ok, wall_ok }
+use fixed { Turn, Near, Tall, Deg, Sines, sine, cosine, clip, low, high, has, area }
+use sight { Eye, Visit, from_eye }
+use atlas { Atlas, Skin, Remaps, moving }
+use scene { Pass, Paint, Hinge, Side, whole, passes_ok, corner, beside, triangle,
+            from_height, fog, remap, hinge, ceiling, floor, face, side, paint }
+
+// Something that blends: corners `from .. to`, and how far away it is.
+type Glass = { from: u32, to: u32, far: i64 }
+    where from <= to, (to - from) % 3 == 0
+
+fact glasses_ok(gs: list<Glass>, n: u32) -> bool
+{
+    len(gs) <= 12288 && (all i in 0 .. len(gs) :: gs[i].to <= n)
+}
+
+fn see_through(p: Paint, blend: bool, other_way: bool, nearer: i64) -> Paint
+    requires nearer >= 0, nearer <= 4096
+    uses     { }
+{
+    Paint { at: p.at, wide: p.wide, stride: p.stride, over: p.over, shade: p.shade,
+            remap: p.remap, fog: p.fog,
+            kind: 2 + (if blend { 4 } else { 0 }) + (if blend && other_way { 16 } else { 0 }),
+            nearer: nearer, lo: p.lo, hi: p.hi }
+}
+
+// ── grilles ───────────────────────────────────────────────────────────
+
+fn grille(xs: &mut list<Corner>, m: Map, e: Eye, a: Atlas, r: Remaps, clock: u32,
+          h: Hinge, v: Visit, i: u32) -> bool
+    requires whole(xs), v.sector < len(m.sectors), i < len(m.walls)
+    ensures  whole(xs), len(xs) >= old(len(xs))
+    uses     { clock.deadline }
+{
+    let w = m.walls[i];
+    let n = m.walls[w.point2];
+    let s = m.sectors[v.sector];
+    if w.next_sector == NONE() || !has(w.stat, 16) || has(w.stat, 32)
+        || w.over_pic >= 6144 { false } else {
+        let o = m.sectors[w.next_sector];
+        let j = hinge(m, w.next_sector);
+        let k = a[moving(a, w.over_pic, clock)];
+        let x1 = from_eye(w.x, e.x);
+        let y1 = from_eye(w.y, e.y);
+        let x2 = from_eye(n.x, e.x);
+        let y2 = from_eye(n.y, e.y);
+        if k.w == 0 || k.h == 0 || area(x1, y2) - area(x2, y1) <= 0 { false } else {
+            let t1 = high(ceiling(m, e, v.sector, h, w.x, w.y),
+                          ceiling(m, e, w.next_sector, j, w.x, w.y));
+            let t2 = high(ceiling(m, e, v.sector, h, n.x, n.y),
+                          ceiling(m, e, w.next_sector, j, n.x, n.y));
+            let b1 = low(floor(m, e, v.sector, h, w.x, w.y),
+                         floor(m, e, w.next_sector, j, w.x, w.y));
+            let b2 = low(floor(m, e, v.sector, h, n.x, n.y),
+                         floor(m, e, w.next_sector, j, n.x, n.y));
+            let zero = if has(w.stat, 4) { low(from_height(s.floor_z, e.z), from_height(o.floor_z, e.z)) }
+                       else { high(from_height(s.ceil_z, e.z), from_height(o.ceil_z, e.z)) };
+            let p = see_through(paint(k, w.shade, remap(r, w.pal), fog(s), v),
+                                has(w.stat, 128), has(w.stat, 512), 0);
+            face(xs, side(e, w, n, k, w, Tall(zero)), p, Tall(t1), Tall(b1), Tall(t2), Tall(b2))
+        }
+    }
+}
+
+// How far ahead the middle of something is.
+fn ahead(e: Eye, x: Near, y: Near) -> i64
+    uses { }
+{
+    let c = e.cos;
+    let s = e.sin;
+    turned(x, c) + turned(y, s)
+}
+
+fn turned(a: Near, b: Turn) -> i64
+    ensures result >= -4294967296, result <= 4294967296
+    uses    { }
+{
+    a * b
+}
+
+// ── sprites ───────────────────────────────────────────────────────────
+
+type Rep = i64 where this >= 0, this <= 255
+
+// How it stands: its texture, which way round, and the heights of its head
+// and foot from the eye.
+type Stance = { k: Skin, rx: i64, ry: i64, left: i64, top: i64, foot: i64 }
+    where rx >= 0, rx <= 255, ry >= 1, ry <= 255,
+          left >= -65536, left <= 65536,
+          top >= -134217728, top <= 134217728, foot >= -134217728, foot <= 134217728
+
+type Offset = i64 where this >= -256, this <= 255
+
+fn stance(k: Skin, s: Sprite, e: Eye, upright: bool) -> Stance
+    uses { }
+{
+    let rx = Rep(s.x_repeat % 256);
+    let ry = Rep(high(1, Rep(s.y_repeat % 256)));
+    let x0: i64 = s.x_off;
+    let y0: i64 = s.y_off;
+    let x1 = clip(k.x_off + clip(x0, 127), 255);
+    let y1 = clip(k.y_off + clip(y0, 127), 255);
+    let xo = if has(s.stat, 4) { 0 - x1 } else { x1 };
+    let yo = if has(s.stat, 8) && !upright { 0 - y1 } else { y1 };
+    let z = from_height(s.z, e.z);
+    let half = if has(s.stat, 128) { by(ry, k.h / 2 * 4 + (if k.h % 2 == 1 { 2 } else { 0 })) } else { 0 };
+    let foot = z - by(ry, yo * 4) + half;
+    Stance { k: k, rx: rx, ry: ry, left: k.w / 2 + xo,
+             top: foot - by(ry, k.h * 4), foot: foot }
+}
+
+fn by(a: Rep, b: i64) -> i64
+    requires b >= -131072, b <= 131072
+    ensures  result >= -33423360, result <= 33423360
+    uses     { }
+{
+    a * b
+}
+
+type Texels = i64 where this >= -131072, this <= 131072
+
+// 2048ths of a texel down from the top.
+fn part_down(t: Stance, z: i64, flipped: bool) -> i64
+    requires z >= -268435456, z <= 268435456
+    uses     { }
+{
+    let v = (z - t.top) * 512 / t.ry;
+    if flipped { t.k.h * 2048 - v } else { v }
+}
+
+// Always square on to the eye.
+fn facing(xs: &mut list<Corner>, t: Stance, p: Paint, x: Near, y: Near, stat: u32) -> bool
+    requires whole(xs)
+    ensures  whole(xs), len(xs) >= old(len(xs))
+    uses     { }
+{
+    let l = 0 - by(Rep(t.rx), Texels(t.left)) * 256 / 5;
+    let r = l + by(Rep(t.rx), Texels(t.k.w)) * 256 / 5;
+    let top = Tall(clip(t.top, 16777216));
+    let foot = Tall(clip(t.foot, 16777216));
+    let u1 = if has(stat, 4) { t.k.w * 2048 } else { 0 };
+    let u2 = t.k.w * 2048 - u1;
+    let v1 = part_down(t, top, has(stat, 8));
+    let v2 = part_down(t, foot, has(stat, 8));
+    let a = beside(x, y, top, u1, v1, p, l);
+    let b = beside(x, y, top, u2, v1, p, r);
+    let c = beside(x, y, foot, u2, v2, p, r);
+    let d = beside(x, y, foot, u1, v2, p, l);
+    triangle(xs, a, b, c);
+    triangle(xs, a, c, d)
+}
+
+fn spread(a: Near, by: i64) -> Near
+    requires by >= -4398046511104, by <= 4398046511104
+    uses     { }
+{
+    Near(clip(a + by, 262144))
+}
+
+// Texels by a repeat by a sine, in units.
+fn reach(n: Texels, rep: Rep, t: Turn) -> i64
+    ensures result >= -8355841, result <= 8355841
+    uses    { }
+{
+    slid(by(rep, n), t) / 65536
+}
+
+fn slid(a: i64, b: Turn) -> i64
+    requires a >= -33423360, a <= 33423360
+    ensures  result >= -547608330240, result <= 547608330240
+    uses     { }
+{
+    a * b
+}
+
+// Flat against a wall, or standing alone like one.
+fn hung(xs: &mut list<Corner>, t: Stance, p: Paint, x: Near, y: Near, stat: u32,
+        sin: Turn, cos: Turn, ceil: Tall, floor: Tall) -> bool
+    requires whole(xs)
+    ensures  whole(xs), len(xs) >= old(len(xs))
+    uses     { }
+{
+    let x1 = spread(x, 0 - reach(Texels(t.left), Rep(t.rx), sin));
+    let y1 = spread(y, reach(Texels(t.left), Rep(t.rx), cos));
+    let x2 = spread(x1, reach(Texels(t.k.w), Rep(t.rx), sin));
+    let y2 = spread(y1, 0 - reach(Texels(t.k.w), Rep(t.rx), cos));
+    let top = Tall(high(clip(t.top, 16777216), ceil));
+    let foot = Tall(low(clip(t.foot, 16777216), floor));
+    let front = area(x1, y2) - area(x2, y1) > 0;
+    if top >= foot || has(stat, 64) && !front { false } else {
+        let u1 = if has(stat, 4) { t.k.w * 2048 } else { 0 };
+        let u2 = t.k.w * 2048 - u1;
+        let v1 = part_down(t, top, has(stat, 8));
+        let v2 = part_down(t, foot, has(stat, 8));
+        let a = corner(x1, y1, top, u1, v1, p);
+        let b = corner(x2, y2, top, u2, v1, p);
+        let c = corner(x2, y2, foot, u2, v2, p);
+        let d = corner(x1, y1, foot, u1, v2, p);
+        triangle(xs, a, b, c);
+        triangle(xs, a, c, d)
+    }
+}
+
+// Lying on a floor, or under a ceiling.
+fn lying(xs: &mut list<Corner>, t: Stance, p: Paint, x: Near, y: Near, z: Tall,
+         stat: u32, yo: Offset, sin: Turn, cos: Turn) -> bool
+    requires whole(xs)
+    ensures  whole(xs), len(xs) >= old(len(xs))
+    uses     { }
+{
+    if has(stat, 64) && (z < 0) == !has(stat, 8) { false } else {
+        let across = Texels(t.left);
+        let up = Texels(t.k.h / 2 + yo);
+        let rx = Rep(t.rx);
+        let ry = Rep(t.ry);
+        let x1 = spread(x, reach(across, rx, sin) + reach(up, ry, cos));
+        let y1 = spread(y, reach(up, ry, sin) - reach(across, rx, cos));
+        let wide = Texels(t.k.w);
+        let tall = Texels(t.k.h);
+        let x2 = spread(x1, 0 - reach(wide, rx, sin));
+        let y2 = spread(y1, reach(wide, rx, cos));
+        let x3 = spread(x2, 0 - reach(tall, ry, cos));
+        let y3 = spread(y2, 0 - reach(tall, ry, sin));
+        let x4 = spread(x1, 0 - reach(tall, ry, cos));
+        let y4 = spread(y1, 0 - reach(tall, ry, sin));
+        let u1 = if has(stat, 4) { t.k.w * 2048 } else { 0 };
+        let u2 = t.k.w * 2048 - u1;
+        let v = t.k.h * 2048;
+        let a = corner(x1, y1, z, u1, 0, p);
+        let b = corner(x2, y2, z, u2, 0, p);
+        let c = corner(x3, y3, z, u2, v, p);
+        let d = corner(x4, y4, z, u1, v, p);
+        triangle(xs, a, b, c);
+        triangle(xs, a, c, d)
+    }
+}
+
+fn on_grid(s: Sprite) -> bool
+    ensures result == (s.x >= -131072 && s.x <= 131072 && s.y >= -131072 && s.y <= 131072)
+    uses    { }
+{
+    s.x >= -131072 && s.x <= 131072 && s.y >= -131072 && s.y <= 131072
+}
+
+type Unsigned = i64 where this >= -2147483648, this <= 2147483647
+
+fn degrees(v: i32) -> Deg
+    uses { }
+{
+    let w: i64 = v;
+    let r = w % 2048;
+    Deg(if r < 0 { r + 2048 } else { r })
+}
+
+fn prop(xs: &mut list<Corner>, m: Map, e: Eye, a: Atlas, r: Remaps, t: Sines,
+        clock: u32, s: Sprite, hi: i64) -> bool
+    requires whole(xs), s.sector < len(m.sectors), hi >= 0, hi <= 4096
+    ensures  whole(xs), len(xs) >= old(len(xs))
+    uses     { clock.deadline }
+{
+    if has(s.stat, 32768) || s.x_repeat == 0 || s.y_repeat == 0 || s.pic >= 6144
+        || !on_grid(s) { false } else {
+        let k = a[moving(a, s.pic, clock)];
+        if k.w == 0 || k.h == 0 { false } else {
+            let c = m.sectors[s.sector];
+            let x = from_eye(s.x, e.x);
+            let y = from_eye(s.y, e.y);
+            let q = paint(k, s.shade, remap(r, s.pal), fog(c), Visit { sector: s.sector, lo: 0, hi: hi });
+            let p = see_through(q, has(s.stat, 2), has(s.stat, 512),
+                                if has(s.stat, 16) || has(s.stat, 32) { 24 } else { 64 });
+            let angle = degrees(s.angle);
+            if has(s.stat, 16) {
+                let top: i64 = if has(c.ceil_stat, 1) { -16777216 } else { from_height(c.ceil_z, e.z) };
+                let foot: i64 = if has(c.floor_stat, 1) { 16777216 } else { from_height(c.floor_z, e.z) };
+                hung(xs, stance(k, s, e, false), p, x, y, s.stat, sine(t, angle), cosine(t, angle),
+                     Tall(top), Tall(foot))
+            } else {
+                if has(s.stat, 32) {
+                    let o: i64 = s.y_off;
+                    let n = clip(k.y_off + clip(o, 127), 255);
+                    lying(xs, stance(k, s, e, false), p, x, y, from_height(s.z, e.z), s.stat,
+                          Offset(if has(s.stat, 8) { 0 - n } else { n }),
+                          sine(t, angle), cosine(t, angle))
+                } else {
+                    if ahead(e, x, y) <= 65536 { false } else {
+                        facing(xs, stance(k, s, e, true), p, x, y, s.stat)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ── the lot ───────────────────────────────────────────────────────────
+
+fn shelve(gs: &mut list<Glass>, from: u32, to: u32, far: i64) -> bool
+    requires from <= to, (to - from) % 3 == 0, glasses_ok(gs, from)
+    ensures  glasses_ok(gs, to)
+    uses     { clock.deadline }
+{
+    if to > from && len(gs) < 12288 {
+        gs = append(gs, Glass { from: from, to: to, far: far })
+    };
+    true
+}
+
+fn grilles(xs: &mut list<Corner>, gs: &mut list<Glass>, m: Map, e: Eye, a: Atlas,
+           r: Remaps, clock: u32, v: Visit, blend: bool) -> bool
+    requires whole(xs), v.sector < len(m.sectors), glasses_ok(gs, len(xs))
+    ensures  whole(xs), len(xs) >= old(len(xs)), glasses_ok(gs, len(xs)),
+             !blend ==> len(gs) == old(len(gs))
+    uses     { clock.deadline }
+{
+    let h = hinge(m, v.sector);
+    let s = m.sectors[v.sector];
+    let was = len(xs);
+    let had = len(gs);
+    let i: u32 = 0;
+    while i < s.walls
+        invariant i <= s.walls, whole(xs), len(xs) >= was, glasses_ok(gs, len(xs)),
+                  sector_ok(s, len(m.walls)), v.sector < len(m.sectors),
+                  !blend ==> len(gs) == had
+        decreases s.walls - i
+    {
+        let w = m.walls[s.wall + i];
+        if has(w.stat, 128) == blend {
+            let from = len(xs);
+            grille(xs, m, e, a, r, clock, h, v, s.wall + i);
+            if blend {
+                let n = m.walls[w.point2];
+                shelve(gs, from, len(xs), ahead(e, Near((from_eye(w.x, e.x) + from_eye(n.x, e.x)) / 2),
+                                                Near((from_eye(w.y, e.y) + from_eye(n.y, e.y)) / 2)))
+            } else { false }
+        } else { false };
+        i = i + 1
+    };
+    true
+}
+
+type Lit = { yes: bool }
+
+fn lit(m: Map, vs: list<Visit>) -> list<Lit>
+    requires all i in 0 .. len(vs) :: vs[i].sector < len(m.sectors)
+    ensures  len(result) == len(m.sectors)
+    uses     { clock.deadline }
+{
+    let out: list<Lit> = [];
+    while len(out) < len(m.sectors)
+        invariant len(out) <= len(m.sectors)
+        decreases len(m.sectors) - len(out)
+    {
+        out = append(out, Lit { yes: false })
+    };
+    let i: u32 = 0;
+    while i < len(vs)
+        invariant len(out) == len(m.sectors),
+                  all j in 0 .. len(vs) :: vs[j].sector < len(m.sectors)
+        decreases len(vs) - i
+    {
+        out[vs[i].sector].yes = true;
+        i = i + 1
+    };
+    out
+}
+
+fn sprites(xs: &mut list<Corner>, gs: &mut list<Glass>, m: Map, ss: list<Sprite>, e: Eye,
+           a: Atlas, r: Remaps, t: Sines, clock: u32, on: list<Lit>, blend: bool) -> bool
+    requires whole(xs), len(on) == len(m.sectors), glasses_ok(gs, len(xs))
+    ensures  whole(xs), len(xs) >= old(len(xs)), glasses_ok(gs, len(xs)),
+             !blend ==> len(gs) == old(len(gs))
+    uses     { clock.deadline }
+{
+    let was = len(xs);
+    let had = len(gs);
+    let i: u32 = 0;
+    while i < len(ss)
+        invariant whole(xs), len(xs) >= was, glasses_ok(gs, len(xs)),
+                  len(on) == len(m.sectors), !blend ==> len(gs) == had
+        decreases len(ss) - i
+    {
+        let s = ss[i];
+        if s.sector < len(m.sectors) && has(s.stat, 2) == blend {
+            if on[s.sector].yes {
+                let from = len(xs);
+                prop(xs, m, e, a, r, t, clock, s, e.width - 1);
+                if blend && on_grid(s) {
+                    shelve(gs, from, len(xs), ahead(e, from_eye(s.x, e.x), from_eye(s.y, e.y)))
+                } else { false }
+            } else { false }
+        } else { false };
+        i = i + 1
+    };
+    true
+}
+
+// The farthest first. There are never many.
+
+fn furthest(gs: list<Glass>, below: i64, after: u32) -> u32
+    ensures result <= len(gs)
+    uses    { clock.deadline }
+{
+    let best = len(gs);
+    let i: u32 = 0;
+    while i < len(gs)
+        invariant best <= len(gs)
+        decreases len(gs) - i
+    {
+        let f = gs[i].far;
+        if f < below || f == below && i > after {
+            if best == len(gs) { best = i } else {
+                if f > gs[best].far { best = i }
+            }
+        };
+        i = i + 1
+    };
+    best
+}
+
+fn blended(ps: &mut list<Pass>, gs: list<Glass>, n: u32) -> bool
+    requires passes_ok(ps, n), glasses_ok(gs, n), len(ps) <= 100000
+    ensures  passes_ok(ps, n)
+    uses     { clock.deadline }
+{
+    let below: i64 = 9223372036854775807;
+    let after: u32 = 0;
+    let i: u32 = 0;
+    while i < len(gs)
+        invariant i <= len(gs), passes_ok(ps, n), glasses_ok(gs, n),
+                  len(ps) <= 100000 + i
+        decreases len(gs) - i
+    {
+        let k = furthest(gs, below, after);
+        if k < len(gs) {
+            ps = append(ps, Pass { from: gs[k].from, to: gs[k].to, how: 3 });
+            below = gs[k].far;
+            after = k
+        };
+        i = i + 1
+    };
+    true
+}
+
+// Everything in sight that can be seen past. `ss` is the sprites, which in a
+// game are not where the map put them.
+fn props(xs: &mut list<Corner>, ps: &mut list<Pass>, m: Map, ss: list<Sprite>, e: Eye,
+         a: Atlas, r: Remaps, t: Sines, clock: u32, vs: list<Visit>) -> bool
+    requires whole(xs), passes_ok(ps, len(xs)), len(ps) <= 50000,
+             all i in 0 .. len(vs) :: vs[i].sector < len(m.sectors)
+    ensures  whole(xs), passes_ok(ps, len(xs))
+    uses     { clock.deadline }
+{
+    let gs: list<Glass> = [];
+    let from = len(xs);
+    let on = lit(m, vs);
+    every_grille(xs, gs, m, e, a, r, clock, vs, false);
+    sprites(xs, gs, m, ss, e, a, r, t, clock, on, false);
+    ps = append(ps, Pass { from: from, to: len(xs), how: 0 });
+    every_grille(xs, gs, m, e, a, r, clock, vs, true);
+    sprites(xs, gs, m, ss, e, a, r, t, clock, on, true);
+    blended(ps, gs, len(xs))
+}
+
+fn every_grille(xs: &mut list<Corner>, gs: &mut list<Glass>, m: Map, e: Eye, a: Atlas,
+                r: Remaps, clock: u32, vs: list<Visit>, blend: bool) -> bool
+    requires whole(xs), glasses_ok(gs, len(xs)),
+             all i in 0 .. len(vs) :: vs[i].sector < len(m.sectors)
+    ensures  whole(xs), len(xs) >= old(len(xs)), glasses_ok(gs, len(xs))
+    uses     { clock.deadline }
+{
+    let was = len(xs);
+    let i: u32 = 0;
+    while i < len(vs)
+        invariant whole(xs), len(xs) >= was, glasses_ok(gs, len(xs)),
+                  all j in 0 .. len(vs) :: vs[j].sector < len(m.sectors)
+        decreases len(vs) - i
+    {
+        grilles(xs, gs, m, e, a, r, clock, vs[i], blend);
+        i = i + 1
+    };
+    true
+}

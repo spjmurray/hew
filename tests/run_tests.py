@@ -2113,6 +2113,50 @@ case("...and one whose type was not imported is nobody's",
      Checker(_v, "app").check() != [])
 shutil.rmtree(d2, ignore_errors=True)
 
+# `Short(x)` builds a refined integer in one module and is a sum's in the
+# next. The second captured the first.
+VARS = {"a.hew": "type Short = i32 where this >= -9, this <= 9\n"
+                 "fn sa(n: bool) -> i32 uses { } { Short(if n { 3 } else { 4 }) }\n",
+        "b.hew": "type R = | Short | Long(u32)\n"
+                 "fn rb(n: u32) -> R uses { } { if n < 1 { Short } else { Long(n) } }\n"
+                 "fn vb(r: R) -> i32 uses { } { match r { Short => 20, Long(n) => 30 } }\n"}
+d2 = _mod({**VARS, "app.hew":
+           "use a { sa }\nuse b { R, rb, vb }\n"
+           "fn go() -> i32 uses { }\n"
+           "{ sa(true) + vb(rb(0)) + vb(Short) }\n"})
+_v = hewmod.load(os.path.join(d2, "app.hew"))
+case("a constructor does not capture another module's type",
+     Checker(_v, "app").check() == []
+     and call(Interp(_v, "app"), "go", []) == ("ok", 43),
+     f"{Checker(_v, 'app').check()}")
+shutil.rmtree(d2, ignore_errors=True)
+d2 = _mod({**VARS, "app.hew":
+           "use a { Short, sa }\nuse b { R, rb, vb }\n"
+           "fn go() -> i32 uses { } { vb(Short) }\n"})
+try:
+    hewmod.load(os.path.join(d2, "app.hew")); _why = "loaded"
+except hewmod.ModuleError as e:
+    _why = str(e)
+case("...and a name that could be either is refused",
+     "both a constructor" in _why, _why)
+shutil.rmtree(d2, ignore_errors=True)
+
+# What a constructor holds is renamed with everything else.
+VARS = {"a.hew": "type P = { n: u32 }\nfn pa() -> u32 uses { } { P { n: 1 }.n }\n",
+        "b.hew": "type P = { n: u32, k: u32 }\ntype O = | One(P) | None\n"
+                 "fn ob() -> O uses { } { One(P { n: 2, k: 3 }) }\n"
+                 "fn vb(o: O) -> u32 uses { }\n"
+                 "{ match o { One(p) => p.n + p.k, None => 0 } }\n"}
+d2 = _mod({**VARS, "app.hew":
+           "use a { pa }\nuse b { ob, vb }\n"
+           "fn go() -> u32 uses { } { pa() + vb(ob()) }\n"})
+_v = hewmod.load(os.path.join(d2, "app.hew"))
+case("a constructor's payload follows a type two modules both name",
+     Checker(_v, "app").check() == []
+     and call(Interp(_v, "app"), "go", []) == ("ok", 6),
+     f"{Checker(_v, 'app').check()}")
+shutil.rmtree(d2, ignore_errors=True)
+
 # THE property: a dependency adding a declaration must not break a
 # consumer. With a wildcard import it would, which is the argument
 # against wildcards — the variance law says additions are safe.

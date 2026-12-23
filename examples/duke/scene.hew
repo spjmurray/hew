@@ -1,0 +1,666 @@
+// The world as triangles: what the eye's sectors look like, in the terms
+// `duke.glsl` draws them in.
+//
+// Every number a corner carries is worked out here from the map by the
+// original's own rules, and the shader only follows them. Places are from
+// the eye, so what is near is exact.
+
+use screen { Screen, Corner, Word, screen, view, corners, clear, draw }
+use map { Map, Sector, Wall, NONE, sector_ok, wall_ok }
+use fixed { Turn, Near, Tall, clip, int, low, high, has, area, length }
+use sight { Eye, Visit, from_eye }
+use atlas { Atlas, Skin, Remaps, moving }
+
+// Corners `from .. to`, one of `draw`'s ways.
+type Pass = { from: u32, to: u32, how: u32 }
+    where from <= to, how <= 4, (to - from) % 3 == 0
+
+fact whole(xs: list<Corner>) -> bool { len(xs) % 3 == 0 && len(xs) <= 3000000 }
+
+// What a surface is made of. `at` 0 and `wide` 1 is nothing at all.
+type Paint = { at: i64, wide: i64, stride: i64, over: i64, shade: i64, remap: i64,
+               fog: i64, kind: i64, nearer: i64, lo: i64, hi: i64 }
+    where wide >= 1, wide <= 32768, over >= 1, over <= 32768,
+          at >= 0, at <= 16777216, stride >= 0, stride <= 32768,
+          shade >= -1024, shade <= 1024, remap >= 0, remap <= 16777216,
+          fog >= 0, fog <= 16384, kind >= 0, kind <= 31,
+          nearer >= 0, nearer <= 4096, lo >= 0, lo <= 4096, hi >= 0, hi <= 4096
+
+fn corner(x: Near, y: Near, z: Tall, u: i64, v: i64, p: Paint) -> Corner
+    uses { }
+{
+    beside(x, y, z, u, v, p, 0)
+}
+
+// The same, `right` 256ths of a unit across the picture from there.
+fn beside(x: Near, y: Near, z: Tall, u: i64, v: i64, p: Paint, right: i64) -> Corner
+    uses { }
+{
+    Corner {
+        a0: int(x), a1: int(y), a2: int(z), a3: int(u),
+        b0: int(v), b1: int(p.at), b2: int(p.wide), b3: int(p.stride),
+        c0: int(p.over), c1: int(p.shade), c2: int(p.remap), c3: int(p.fog),
+        d0: int(p.hi * 65536 + p.lo), d1: int(right), d2: int(p.kind), d3: int(p.nearer)
+    }
+}
+
+fn triangle(xs: &mut list<Corner>, a: Corner, b: Corner, c: Corner) -> bool
+    requires whole(xs)
+    ensures  whole(xs), len(xs) >= old(len(xs))
+    uses     { }
+{
+    if len(xs) > 2999990 { false } else {
+        xs = append(xs, a);
+        xs = append(xs, b);
+        xs = append(xs, c);
+        true
+    }
+}
+
+fn from_height(z: i32, eye: i64) -> Tall
+    requires eye >= -16777216, eye <= 16777216
+    uses     { }
+{
+    let w: i64 = z;
+    Tall(clip(w - eye, 16777216))
+}
+
+// How dark a sector makes things with distance: 1024 is a shade every 1024
+// units.
+fn fog(s: Sector) -> i64
+    ensures result >= 0, result <= 16384
+    uses    { }
+{
+    if s.visibility == 0 { 1024 } else {
+        let v: i64 = Byte8((s.visibility % 256 + 16) % 256);
+        v * 64
+    }
+}
+
+type Byte8 = i64 where this >= 0, this <= 255
+
+fn remap(r: Remaps, pal: u32) -> i64
+    ensures result >= 0, result <= 16777216
+    uses    { }
+{
+    r[pal % 256].at
+}
+
+// ── slopes ────────────────────────────────────────────────────────────
+
+// A sloped ceiling or floor hinges on the sector's first wall. `rise` is
+// 4096ths of a unit up for each along, 256 of the first to the second.
+type Hinge = { x: i64, y: i64, dx: Near, dy: Near, len: i64 }
+    where x >= -131072, x <= 131072, y >= -131072, y <= 131072,
+          len >= 1, len <= 2147483648
+
+fn hinge(m: Map, s: u32) -> Hinge
+    requires s < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let w = m.walls[m.sectors[s].wall];
+    let n = m.walls[w.point2];
+    let dx = from_eye(n.x, w.x);
+    let dy = from_eye(n.y, w.y);
+    Hinge { x: w.x, y: w.y, dx: dx, dy: dy,
+            len: high(1, length(dx, dy)) }
+}
+
+// How far a place is to the side of the hinge, times its length.
+fn aside(h: Hinge, x: i64, y: i64) -> i64
+    requires x >= -131072, x <= 131072, y >= -131072, y <= 131072
+    ensures  result >= -137438953472, result <= 137438953472
+    uses     { }
+{
+    area(h.dx, Near(y - h.y)) - area(h.dy, Near(x - h.x))
+}
+
+fn along(h: Hinge, x: i64, y: i64) -> i64
+    requires x >= -131072, x <= 131072, y >= -131072, y <= 131072
+    ensures  result >= -137438953472, result <= 137438953472
+    uses     { }
+{
+    area(h.dx, Near(x - h.x)) + area(h.dy, Near(y - h.y))
+}
+
+type Hein = i64 where this >= -32768, this <= 32767
+
+fn tilt(slope: Hein, off: i64) -> i64
+    requires off >= -137438953472, off <= 137438953472
+    ensures  result >= -4503599627370496, result <= 4503599627370496
+    uses     { }
+{
+    slope * off
+}
+
+fn slope(v: i32) -> Hein
+    uses { }
+{
+    let w: i64 = v;
+    Hein(if w > 32767 { 32767 } else { if w < -32768 { -32768 } else { w } })
+}
+
+// The height of a sloped plane somewhere, from the eye.
+fn sloped(z: Tall, by: i32, h: Hinge, x: i64, y: i64) -> Tall
+    requires x >= -131072, x <= 131072, y >= -131072, y <= 131072
+    uses     { }
+{
+    let up = clip(tilt(slope(by), aside(h, x, y)) / h.len / 256, 1099511627776);
+    Tall(clip(z + up, 16777216))
+}
+
+fn ceiling(m: Map, e: Eye, s: u32, h: Hinge, x: i64, y: i64) -> Tall
+    requires s < len(m.sectors),
+             x >= -131072, x <= 131072, y >= -131072, y <= 131072
+    uses     { }
+{
+    let t = m.sectors[s];
+    let z = from_height(t.ceil_z, e.z);
+    if has(t.ceil_stat, 2) { sloped(z, t.ceil_slope, h, x, y) } else { z }
+}
+
+fn floor(m: Map, e: Eye, s: u32, h: Hinge, x: i64, y: i64) -> Tall
+    requires s < len(m.sectors),
+             x >= -131072, x <= 131072, y >= -131072, y <= 131072
+    uses     { }
+{
+    let t = m.sectors[s];
+    let z = from_height(t.floor_z, e.z);
+    if has(t.floor_stat, 2) { sloped(z, t.floor_slope, h, x, y) } else { z }
+}
+
+// ── ceilings and floors ───────────────────────────────────────────────
+
+// How a flat's texture lies: which way u and v run, and where they start.
+// `scale` is 2048ths of a texel to a unit. `drift` takes whole tiles off,
+// so that what is near the eye has small coordinates.
+type Lay = { stat: u32, slope: i32, u0: i64, v0: i64, drift_u: i64, drift_v: i64 }
+    where u0 >= 0, u0 <= 67108864, v0 >= 0, v0 <= 67108864,
+          drift_u >= -4398046511104, drift_u <= 4398046511104,
+          drift_v >= -4398046511104, drift_v <= 4398046511104
+
+type Uv = { u: i64, v: i64 }
+    where u >= -1099511627776, u <= 1099511627776,
+          v >= -1099511627776, v <= 1099511627776
+
+fn uv(stat: u32, slope: i32, h: Hinge, x: i64, y: i64) -> Uv
+    requires x >= -131072, x <= 131072, y >= -131072, y <= 131072
+    uses     { clock.deadline }
+{
+    let scale: i64 = if has(stat, 8) { 256 } else { 128 };
+    let a = if has(stat, 64) { along(h, x, y) * scale / h.len } else { x * scale };
+    let b = if has(stat, 64) { stretch(aside(h, x, y) * scale / h.len, stat, slope) }
+            else { 0 - y * scale };
+    let p = clip(a, 1099511627776);
+    let q = clip(b, 1099511627776);
+    let u = if has(stat, 4) { q } else { p };
+    let v = if has(stat, 4) { p } else { q };
+    Uv { u: if has(stat, 16) { 0 - u } else { u },
+         v: if has(stat, 32) { 0 - v } else { v } }
+}
+
+// A texture that follows its sector's first wall also follows the slope.
+fn stretch(v: i64, stat: u32, by: i32) -> i64
+    uses { clock.deadline }
+{
+    if !has(stat, 2) { v } else {
+        let s = slope(by);
+        let k = low(length(Near(s), Near(4096)), 65536);
+        times16(clip(v, 1073741824), high(k, 0)) / 4096
+    }
+}
+
+fn times16(a: i64, b: i64) -> i64
+    requires a >= -1073741824, a <= 1073741824, b >= 0, b <= 65536
+    ensures  result >= -70368744177664, result <= 70368744177664
+    uses     { }
+{
+    a * b
+}
+
+// The multiple of `n` nearest zero from `v`.
+fn tiles_in(v: i64, n: i64) -> i64
+    requires v >= -1099511627776, v <= 1099511627776, n >= 1, n <= 67108864
+    ensures  result >= -1099511627776, result <= 1099511627776
+    uses     { }
+{
+    clip(v - v % n, 1099511627776)
+}
+
+fn paint(k: Skin, shade: i32, pal: i64, dark: i64, v: Visit) -> Paint
+    requires pal >= 0, pal <= 16777216, dark >= 0, dark <= 16384
+    uses     { }
+{
+    let s: i64 = shade;
+    Paint { at: k.at, wide: if k.w >= 1 { k.w } else { 1 }, stride: k.h, over: k.over,
+            shade: clip(s, 1024), remap: pal, fog: dark, kind: 0, nearer: 0,
+            lo: v.lo, hi: v.hi }
+}
+
+// One flat, as a fan from the sector's first corner. Drawn twice: first
+// flipping whether each pixel is inside, so that a hole or a hollow comes
+// out right, then filling what is.
+fn flat(xs: &mut list<Corner>, ps: &mut list<Pass>, m: Map, e: Eye, a: Atlas,
+        r: Remaps, clock: u32, h: Hinge, v: Visit, top: bool) -> bool
+    requires whole(xs), v.sector < len(m.sectors), len(ps) <= 100000
+    ensures  whole(xs), len(xs) >= old(len(xs)),
+             len(ps) >= old(len(ps)), len(ps) <= old(len(ps)) + 2,
+             all i in 0 .. old(len(ps)) :: ps[i] == old(ps)[i],
+             all i in old(len(ps)) .. len(ps) :: ps[i].to <= len(xs)
+    uses     { clock.deadline }
+{
+    let s = m.sectors[v.sector];
+    let stat = if top { s.ceil_stat } else { s.floor_stat };
+    let pic = if top { s.ceil_pic } else { s.floor_pic };
+    let here = if top { ceiling(m, e, v.sector, h, e.x, e.y) }
+               else { floor(m, e, v.sector, h, e.x, e.y) };
+    if has(stat, 1) || pic >= 6144 || top && here >= 0 || !top && here <= 0 { false } else {
+        let k = a[moving(a, pic, clock)];
+        if k.w == 0 || k.h == 0 { false } else {
+            let p = paint(k, if top { s.ceil_shade } else { s.floor_shade },
+                          remap(r, if top { s.ceil_pal } else { s.floor_pal }), fog(s), v);
+            let q = with_wrap(p, k);
+            let l = lay(k, stat, if top { s.ceil_slope } else { s.floor_slope },
+                        if top { s.ceil_x } else { s.floor_x },
+                        if top { s.ceil_y } else { s.floor_y }, h, e);
+            let from = len(xs);
+            fan(xs, m, e, h, v, top, q, l);
+            let to = len(xs);
+            ps = append(ps, Pass { from: from, to: to, how: 1 });
+            ps = append(ps, Pass { from: from, to: to, how: 2 });
+            true
+        }
+    }
+}
+
+fn with_wrap(p: Paint, k: Skin) -> Paint
+    uses { }
+{
+    Paint { at: k.at, wide: k.wide, stride: k.tall, over: k.tall,
+            shade: p.shade, remap: p.remap, fog: p.fog, kind: p.kind,
+            nearer: p.nearer, lo: p.lo, hi: p.hi }
+}
+
+fn lay(k: Skin, stat: u32, slope: i32, pan_u: u32, pan_v: u32, h: Hinge, e: Eye) -> Lay
+    uses { clock.deadline }
+{
+    let o = uv(stat, slope, h, e.x, e.y);
+    let pu = Byte8(pan_u % 256);
+    let pv = Byte8(pan_v % 256);
+    Lay { stat: stat, slope: slope, u0: pan(pu, k.wide), v0: pan(pv, k.tall),
+          drift_u: tiles_in(o.u, k.wide * 2048), drift_v: tiles_in(o.v, k.tall * 2048) }
+}
+
+// 256ths of a tile.
+fn pan(by: Byte8, size: i64) -> i64
+    requires size >= 1, size <= 32768
+    ensures  result >= 0, result <= 67108864
+    uses     { }
+{
+    by * size * 8
+}
+
+fn flat_corner(m: Map, e: Eye, h: Hinge, s: u32, top: bool, p: Paint, l: Lay,
+               x: i64, y: i64) -> Corner
+    requires s < len(m.sectors),
+             x >= -131072, x <= 131072, y >= -131072, y <= 131072
+    uses     { clock.deadline }
+{
+    let z = if top { ceiling(m, e, s, h, x, y) } else { floor(m, e, s, h, x, y) };
+    let t = uv(l.stat, l.slope, h, x, y);
+    corner(Near(x - e.x), Near(y - e.y), z, t.u - l.drift_u + l.u0,
+           t.v - l.drift_v + l.v0, p)
+}
+
+fn fan(xs: &mut list<Corner>, m: Map, e: Eye, h: Hinge, v: Visit, top: bool,
+       p: Paint, l: Lay) -> bool
+    requires whole(xs), v.sector < len(m.sectors)
+    ensures  whole(xs), len(xs) >= old(len(xs))
+    uses     { clock.deadline }
+{
+    let s = m.sectors[v.sector];
+    let w = m.walls[s.wall];
+    let first = flat_corner(m, e, h, v.sector, top, p, l, w.x, w.y);
+    let was = len(xs);
+    let i: u32 = 0;
+    while i < s.walls
+        invariant i <= s.walls, whole(xs), len(xs) >= was,
+                  sector_ok(s, len(m.walls)), v.sector < len(m.sectors)
+        decreases s.walls - i
+    {
+        let a = m.walls[s.wall + i];
+        let b = m.walls[a.point2];
+        triangle(xs, first, flat_corner(m, e, h, v.sector, top, p, l, a.x, a.y),
+                 flat_corner(m, e, h, v.sector, top, p, l, b.x, b.y));
+        i = i + 1
+    };
+    true
+}
+
+// ── walls ─────────────────────────────────────────────────────────────
+
+// A wall's ends from the eye, and its texture's height there: `zero` is the
+// height v is 0 at, and `rate` how many 2048ths of a texel a unit is.
+type Side = { x1: Near, y1: Near, x2: Near, y2: Near, u1: i64, u2: i64,
+              zero: i64, rate: i64, pan: i64, over: bool }
+    where u1 >= 0, u1 <= 8388608, u2 >= 0, u2 <= 8388608,
+          zero >= -16777216, zero <= 16777216, rate >= 0, rate <= 255,
+          pan >= 0, pan <= 67108864
+
+fn down(s: Side, z: Tall) -> i64
+    ensures result >= -1099511627776, result <= 1099511627776
+    uses    { }
+{
+    let v = rated(z - s.zero, s.rate) + s.pan;
+    if s.over { 0 - v } else { v }
+}
+
+fn rated(a: i64, b: i64) -> i64
+    requires a >= -33554432, a <= 33554432, b >= 0, b <= 255
+    ensures  result >= -8556380160, result <= 8556380160
+    uses     { }
+{
+    a * b
+}
+
+// From `t` down to `b` at each end. Where the two cross, only the part the
+// right way up.
+fn face(xs: &mut list<Corner>, s: Side, p: Paint, t1: Tall, b1: Tall, t2: Tall, b2: Tall) -> bool
+    requires whole(xs)
+    ensures  whole(xs), len(xs) >= old(len(xs))
+    uses     { }
+{
+    if b1 <= t1 && b2 <= t2 { false } else {
+        let base = tiles_in(down(s, t1), p.over * 2048);
+        if b1 >= t1 && b2 >= t2 {
+            let a = corner(s.x1, s.y1, t1, s.u1, down(s, t1) - base, p);
+            let b = corner(s.x2, s.y2, t2, s.u2, down(s, t2) - base, p);
+            let c = corner(s.x2, s.y2, b2, s.u2, down(s, b2) - base, p);
+            let d = corner(s.x1, s.y1, b1, s.u1, down(s, b1) - base, p);
+            triangle(xs, a, b, c);
+            triangle(xs, a, c, d)
+        } else {
+            let gap1 = b1 - t1;
+            let gap2 = t2 - b2;
+            let all_of = if gap1 > 0 { gap1 + gap2 } else { 0 - gap1 - gap2 };
+            let part = if gap1 > 0 { gap1 } else { 0 - gap1 };
+            if all_of <= 0 { false } else {
+                let x = between(s.x1, s.x2, part, all_of, 262144);
+                let y = between(s.y1, s.y2, part, all_of, 262144);
+                let z = between(t1, t2, part, all_of, 16777216);
+                let u = between(s.u1, s.u2, part, all_of, 8388608);
+                let mid = corner(Near(x), Near(y), Tall(z), u, down(s, Tall(z)) - base, p);
+                if gap1 > 0 {
+                    triangle(xs, corner(s.x1, s.y1, t1, s.u1, down(s, t1) - base, p), mid,
+                             corner(s.x1, s.y1, b1, s.u1, down(s, b1) - base, p))
+                } else {
+                    triangle(xs, mid, corner(s.x2, s.y2, t2, s.u2, down(s, t2) - base, p),
+                             corner(s.x2, s.y2, b2, s.u2, down(s, b2) - base, p))
+                }
+            }
+        }
+    }
+}
+
+// `part` of `of` the way from `a` to `b`.
+fn between(a: i64, b: i64, part: i64, of: i64, most: i64) -> i64
+    requires of > 0, part >= 0, part <= 67108864, most >= 0, most <= 16777216,
+             a >= 0 - most, a <= most, b >= 0 - most, b <= most
+    ensures  result >= 0 - most, result <= most
+    uses     { }
+{
+    clip(a + clip(shares(b - a, part) / of, 1099511627776), most)
+}
+
+fn shares(a: i64, b: i64) -> i64
+    requires a >= -33554432, a <= 33554432, b >= 0, b <= 67108864
+    ensures  result >= -2251799813685248, result <= 2251799813685248
+    uses     { }
+{
+    a * b
+}
+
+type Rep = i64 where this >= 0, this <= 255
+
+fn side(e: Eye, w: Wall, n: Wall, skin: Skin, look: Wall, zero: Tall) -> Side
+    requires w.x >= -131072, w.x <= 131072, w.y >= -131072, w.y <= 131072,
+             n.x >= -131072, n.x <= 131072, n.y >= -131072, n.y <= 131072
+    uses     { }
+{
+    let rep: i64 = Rep(w.x_repeat % 256);
+    let left: i64 = Rep(look.x_pan % 256);
+    let pv = Byte8(look.y_pan % 256);
+    let start = left * 2048;
+    let end = left * 2048 + rep * 16384;
+    let turned = has(w.stat, 8);
+    Side { x1: from_eye(w.x, e.x), y1: from_eye(w.y, e.y),
+           x2: from_eye(n.x, e.x), y2: from_eye(n.y, e.y),
+           u1: if turned { end } else { start }, u2: if turned { start } else { end },
+           zero: zero, rate: Rep(w.y_repeat % 256), pan: pan(pv, skin.over),
+           over: has(look.stat, 256) }
+}
+
+// Everything one wall of a sector has to show, bar what can be seen through.
+fn wall(xs: &mut list<Corner>, m: Map, e: Eye, a: Atlas, r: Remaps, clock: u32,
+        h: Hinge, v: Visit, i: u32, k: Heavens) -> bool
+    requires whole(xs), v.sector < len(m.sectors), i < len(m.walls)
+    ensures  whole(xs), len(xs) >= old(len(xs))
+    uses     { clock.deadline }
+{
+    let w = m.walls[i];
+    let n = m.walls[w.point2];
+    let s = m.sectors[v.sector];
+    let x1 = from_eye(w.x, e.x);
+    let y1 = from_eye(w.y, e.y);
+    let x2 = from_eye(n.x, e.x);
+    let y2 = from_eye(n.y, e.y);
+    if area(x1, y2) - area(x2, y1) <= 0 { false } else {
+        let c1 = ceiling(m, e, v.sector, h, w.x, w.y);
+        let c2 = ceiling(m, e, v.sector, h, n.x, n.y);
+        let f1 = floor(m, e, v.sector, h, w.x, w.y);
+        let f2 = floor(m, e, v.sector, h, n.x, n.y);
+        let alone = w.next_sector == NONE() || has(w.stat, 32);
+        if alone || !has(m.sectors[w.next_sector].ceil_stat, 1) {
+            sky(xs, a, r, e, s, v, k, true, x1, y1, x2, y2, c1, c2)
+        };
+        if alone || !has(m.sectors[w.next_sector].floor_stat, 1) {
+            sky(xs, a, r, e, s, v, k, false, x1, y1, x2, y2, f1, f2)
+        };
+        if alone {
+            solid(xs, m, e, a, r, clock, v, w, n, c1, c2, f1, f2)
+        } else {
+            let o = m.sectors[w.next_sector];
+            let j = hinge(m, w.next_sector);
+            let d1 = ceiling(m, e, w.next_sector, j, w.x, w.y);
+            let d2 = ceiling(m, e, w.next_sector, j, n.x, n.y);
+            let g1 = floor(m, e, w.next_sector, j, w.x, w.y);
+            let g2 = floor(m, e, w.next_sector, j, n.x, n.y);
+            if !has(s.ceil_stat, 1) || !has(o.ceil_stat, 1) {
+                let zero = if has(w.stat, 4) { s.ceil_z } else { o.ceil_z };
+                step(xs, e, a, r, clock, v, s, w, n, w, from_height(zero, e.z),
+                     c1, Tall(low(d1, f1)), c2, Tall(low(d2, f2)))
+            };
+            if !has(s.floor_stat, 1) || !has(o.floor_stat, 1) {
+                let like = if has(w.stat, 2) { m.walls[w.next_wall] } else { w };
+                let zero = if has(like.stat, 4) { s.ceil_z } else { o.floor_z };
+                step(xs, e, a, r, clock, v, s, w, n, like, from_height(zero, e.z),
+                     Tall(high(g1, c1)), f1, Tall(high(g2, c2)), f2)
+            };
+            true
+        }
+    }
+}
+
+// The part of a portal above or below the way through, textured like `like`.
+fn step(xs: &mut list<Corner>, e: Eye, a: Atlas, r: Remaps, clock: u32, v: Visit,
+        s: Sector, w: Wall, n: Wall, like: Wall, zero: Tall,
+        t1: Tall, b1: Tall, t2: Tall, b2: Tall) -> bool
+    requires whole(xs),
+             w.x >= -131072, w.x <= 131072, w.y >= -131072, w.y <= 131072,
+             n.x >= -131072, n.x <= 131072, n.y >= -131072, n.y <= 131072
+    ensures  whole(xs), len(xs) >= old(len(xs))
+    uses     { clock.deadline }
+{
+    if like.pic >= 6144 || b1 <= t1 && b2 <= t2 { false } else {
+        let k = a[moving(a, like.pic, clock)];
+        if k.w == 0 || k.h == 0 { false } else {
+            let p = paint(k, like.shade, remap(r, like.pal), fog(s), v);
+            face(xs, side(e, w, n, k, like, zero), p, t1, b1, t2, b2)
+        }
+    }
+}
+
+fn solid(xs: &mut list<Corner>, m: Map, e: Eye, a: Atlas, r: Remaps, clock: u32,
+         v: Visit, w: Wall, n: Wall, c1: Tall, c2: Tall, f1: Tall, f2: Tall) -> bool
+    requires whole(xs), v.sector < len(m.sectors),
+             w.next_sector == NONE() || w.next_sector < len(m.sectors),
+             w.x >= -131072, w.x <= 131072, w.y >= -131072, w.y <= 131072,
+             n.x >= -131072, n.x <= 131072, n.y >= -131072, n.y <= 131072
+    ensures  whole(xs), len(xs) >= old(len(xs))
+    uses     { clock.deadline }
+{
+    let s = m.sectors[v.sector];
+    let end = w.next_sector == NONE();
+    let pic = if end { w.pic } else { w.over_pic };
+    let zero = if end { if has(w.stat, 4) { s.floor_z } else { s.ceil_z } } else {
+        if has(w.stat, 4) { s.ceil_z } else { m.sectors[w.next_sector].ceil_z } };
+    if pic >= 6144 { false } else {
+        let k = a[moving(a, pic, clock)];
+        if k.w == 0 || k.h == 0 { false } else {
+            let p = paint(k, w.shade, remap(r, w.pal), fog(s), v);
+            face(xs, side(e, w, n, k, w, from_height(zero, e.z)), p, c1, f1, c2, f2)
+        }
+    }
+}
+
+// ── sky ───────────────────────────────────────────────────────────────
+
+// The sky is behind nothing: it hangs above every wall that something other
+// than sky is behind, and hides what is past it. `turns` is which of its
+// tiles each eighth of the way round is, three bits each.
+type Heavens = { pic: u32, turns: i64 }
+    where turns >= 0, turns <= 16777215
+
+fn sky(xs: &mut list<Corner>, a: Atlas, r: Remaps, e: Eye, s: Sector, v: Visit,
+       k: Heavens, up: bool, x1: Near, y1: Near, x2: Near, y2: Near,
+       z1: Tall, z2: Tall) -> bool
+    requires whole(xs)
+    ensures  whole(xs), len(xs) >= old(len(xs))
+    uses     { }
+{
+    let stat = if up { s.ceil_stat } else { s.floor_stat };
+    let pic = if up { s.ceil_pic } else { s.floor_pic };
+    if !has(stat, 1) || pic >= 6144 { false } else {
+        let t = a[pic];
+        if t.w == 0 || t.h == 0 { false } else {
+            let q = paint(t, if up { s.ceil_shade } else { s.floor_shade },
+                          remap(r, if up { s.ceil_pal } else { s.floor_pal }), fog(s), v);
+            let p = Paint { at: q.at, wide: q.wide, stride: q.stride, over: q.over,
+                            shade: q.shade, remap: q.remap, fog: q.fog, kind: 1,
+                            nearer: 0, lo: q.lo, hi: q.hi };
+            let by: i64 = Byte8((if up { s.ceil_y } else { s.floor_y }) % 256);
+            let down = t.h / 2 * 256 + by * t.over;
+            let far: i64 = if up { -16777216 } else { 16777216 };
+            let c = corner(x1, y1, z1, k.turns, down, p);
+            let d = corner(x2, y2, z2, k.turns, down, p);
+            let f = corner(x2, y2, Tall(far), k.turns, down, p);
+            let g = corner(x1, y1, Tall(far), k.turns, down, p);
+            triangle(xs, c, d, f);
+            triangle(xs, c, f, g)
+        }
+    }
+}
+
+// ── the lot ───────────────────────────────────────────────────────────
+
+fn walls(xs: &mut list<Corner>, m: Map, e: Eye, a: Atlas, r: Remaps, clock: u32,
+         h: Hinge, v: Visit, k: Heavens) -> bool
+    requires whole(xs), v.sector < len(m.sectors)
+    ensures  whole(xs), len(xs) >= old(len(xs))
+    uses     { clock.deadline }
+{
+    let s = m.sectors[v.sector];
+    let was = len(xs);
+    let i: u32 = 0;
+    while i < s.walls
+        invariant i <= s.walls, whole(xs), len(xs) >= was,
+                  sector_ok(s, len(m.walls)), v.sector < len(m.sectors)
+        decreases s.walls - i
+    {
+        wall(xs, m, e, a, r, clock, h, v, s.wall + i, k);
+        i = i + 1
+    };
+    true
+}
+
+fact passes_ok(ps: list<Pass>, n: u32) -> bool
+{
+    all i in 0 .. len(ps) :: ps[i].to <= n
+}
+
+// Everything in sight that is not seen through: walls, then flats.
+fn world(xs: &mut list<Corner>, ps: &mut list<Pass>, m: Map, e: Eye, a: Atlas,
+         r: Remaps, clock: u32, vs: list<Visit>, k: Heavens) -> bool
+    requires whole(xs), len(ps) == 0, len(vs) <= 4096,
+             all i in 0 .. len(vs) :: vs[i].sector < len(m.sectors)
+    ensures  whole(xs), passes_ok(ps, len(xs)), len(ps) <= 8193 * 2
+    uses     { clock.deadline }
+{
+    let from = len(xs);
+    let i: u32 = 0;
+    while i < len(vs)
+        invariant i <= len(vs), whole(xs), len(xs) >= from, len(ps) == 0,
+                  all j in 0 .. len(vs) :: vs[j].sector < len(m.sectors)
+        decreases len(vs) - i
+    {
+        walls(xs, m, e, a, r, clock, hinge(m, vs[i].sector), vs[i], k);
+        i = i + 1
+    };
+    ps = append(ps, Pass { from: from, to: len(xs), how: 0 });
+    i = 0;
+    while i < len(vs)
+        invariant i <= len(vs), whole(xs), len(vs) <= 4096,
+                  len(ps) <= 1 + 4 * i, passes_ok(ps, len(xs)),
+                  all j in 0 .. len(vs) :: vs[j].sector < len(m.sectors)
+        decreases len(vs) - i
+    {
+        let h = hinge(m, vs[i].sector);
+        flat(xs, ps, m, e, a, r, clock, h, vs[i], true);
+        flat(xs, ps, m, e, a, r, clock, h, vs[i], false);
+        i = i + 1
+    };
+    true
+}
+
+fn draw_all(s: &mut Screen, ps: list<Pass>) -> bool
+    requires s.programs == 2, passes_ok(ps, s.corners)
+    ensures  s.programs == 2, s.corners == old(s.corners),
+             s.width == old(s.width), s.height == old(s.height)
+    uses     { screen.screen, clock.deadline }
+{
+    let w = s.width;
+    let h = s.height;
+    let c = s.corners;
+    let i: u32 = 0;
+    while i < len(ps)
+        invariant i <= len(ps), s.programs == 2, passes_ok(ps, s.corners),
+                  s.width == w, s.height == h, s.corners == c
+        decreases len(ps) - i
+    {
+        draw(s, ps[i].from, ps[i].to, ps[i].how);
+        i = i + 1
+    };
+    true
+}
+
+// A frame: what the shaders are told, the corners, and the passes over them.
+fn paint_all(s: &mut Screen, cs: list<Corner>, ps: list<Pass>, ws: list<Word>) -> bool
+    requires s.programs == 2, passes_ok(ps, len(cs)), len(ws) == 16
+    ensures  s.programs == 2, s.width == old(s.width), s.height == old(s.height)
+    uses     { screen.screen, clock.deadline }
+{
+    view(s, ws);
+    corners(s, cs);
+    clear(s);
+    draw_all(s, ps)
+}

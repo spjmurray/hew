@@ -10,6 +10,8 @@ what showed it, since a fault nobody can reproduce is a rumour.
 |---|---|---|---|---|
 | 1 | `interpreter/hewmod.py` | The loader renames a declaration whose name clashes between modules, and renamed locals of that name with it, so a program could be refused or mean something else | two modules, one with a local named after the other's function | fixed, two tests |
 | 7 | `interpreter/hewmod.py` | A sum type's constructors were never told apart between modules, though the loader said they were: with an `Other` in each of two, whichever was declared last was both | the player uses `grp` and `strip` together | fixed, three tests |
+| 8 | `interpreter/hewmod.py` | Likewise a constructor and a type: with `type Short = i32 where ...` in one module and `\| Short` in another, the first module's `Short(x)` meant the second's | the loader's `Opened` with `bytes.hew` | fixed, two tests |
+| 9 | `interpreter/hewmod.py` | What a constructor holds was never renamed, so `Loaded(Map)` named no type once two modules each had a `Map` | `map.hew` with `grp.hew`, once 8 was fixed | fixed, one test |
 
 ## In `examples/synth/midi.hew`
 

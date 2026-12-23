@@ -1,0 +1,128 @@
+// Bounded integers for geometry: every one of these is an i64 whose range is
+// its type, so that a product of two is a constant bound and proves.
+
+use io { Byte }
+use bytes { inside, short }
+
+type Turn = i64 where this >= -16384, this <= 16384        // a sine
+type Near = i64 where this >= -262144, this <= 262144      // a place, from another
+type Tall = i64 where this >= -16777216, this <= 16777216  // a height, likewise
+type Int  = i32 where this >= -2147483648, this <= 2147483647
+type Deg  = u32 where this <= 2047
+
+fn clip(v: i64, most: i64) -> i64
+    requires most >= 0, most <= 1099511627776
+    ensures  result >= 0 - most, result <= most,
+             v >= 0 - most && v <= most ==> result == v
+    uses     { }
+{
+    if v > most { most } else { if v < 0 - most { 0 - most } else { v } }
+}
+
+fn int(v: i64) -> i32
+    uses { }
+{
+    Int(clip(v, 2147483647))
+}
+
+fn low(a: i64, b: i64) -> i64
+    ensures result <= a, result <= b, result == a || result == b
+    uses    { }
+{
+    if a < b { a } else { b }
+}
+
+fn high(a: i64, b: i64) -> i64
+    ensures result >= a, result >= b, result == a || result == b
+    uses    { }
+{
+    if a > b { a } else { b }
+}
+
+// Is this bit of a status word set?
+fn has(stat: u32, bit: u32) -> bool
+    requires bit >= 1
+    uses     { }
+{
+    stat / bit % 2 == 1
+}
+
+// The original's own sines: 2048 to the circle, out of TABLES.DAT.
+type Sine = { v: Turn }
+type Sines = list<Sine> where len(this) == 2048
+
+fn sines(xs: list<Byte>, at: u32) -> Sines
+    requires inside(at, 4096, len(xs))
+    uses     { clock.deadline }
+{
+    let out: list<Sine> = [];
+    while len(out) < 2048
+        invariant len(out) <= 2048, inside(at, 4096, len(xs))
+        decreases 2048 - len(out)
+    {
+        let v: i64 = short(xs, at + 2 * len(out));
+        out = append(out, Sine { v: Turn(clip(v, 16384)) })
+    };
+    Sines(out)
+}
+
+fn sine(t: Sines, a: Deg) -> Turn
+    uses { }
+{
+    t[a].v
+}
+
+fn cosine(t: Sines, a: Deg) -> Turn
+    uses { }
+{
+    t[(a + 512) % 2048].v
+}
+
+fn times(a: Near, b: Turn) -> i64
+    ensures result >= -4294967296, result <= 4294967296
+    uses    { }
+{
+    a * b
+}
+
+fn area(a: Near, b: Near) -> i64
+    ensures result >= -68719476736, result <= 68719476736
+    uses    { }
+{
+    a * b
+}
+
+// To the nearest below, for anything that fits 31 bits.
+fn root(n: i64) -> i64
+    requires n >= 0
+    ensures  result >= 0, result <= 2147483648
+    uses     { clock.deadline }
+{
+    let out: i64 = 0;
+    let bit: i64 = 1073741824;
+    while bit > 0
+        invariant bit >= 0, bit <= 1073741824, out >= 0,
+                  out <= 2147483648 - 2 * bit
+        decreases bit
+    {
+        let up = out + bit;
+        if n / up >= up { out = up };
+        bit = bit / 2
+    };
+    out
+}
+
+// The length of a side.
+fn length(a: Near, b: Near) -> i64
+    ensures result >= 0, result <= 2147483648
+    uses    { clock.deadline }
+{
+    root(square(a) + square(b))
+}
+
+fn square(a: Near) -> i64
+    ensures result >= 0, result <= 68719476736
+    uses    { }
+{
+    a * a
+}

@@ -1,0 +1,205 @@
+// What a program that draws Duke is given on standard input: the archive,
+// then `duke.glsl`, then whatever that program wants. No file is opened, so
+// what it may read is settled by whoever starts it.
+
+use io { Byte, read }
+use bytes { inside, Wide }
+use grp { Grp, grp_open }
+use palette { Palette, palette_open }
+use fixed { Sines, Sine, sines, Deg, Near, clip, Turn, sine, cosine }
+use atlas { Atlas, Remaps, atlas, remaps, named }
+use screen { Screen, Word, program, memory, screen }
+use map { Map }
+use scene { Heavens }
+use sight { Eye }
+
+fn slurp() -> list<Byte>
+    uses { io.read, clock.deadline }
+{
+    let buf: list<Byte> = [];
+    let go = true;
+    while go && len(buf) <= 4294967295 - 1048576
+        invariant true
+        decreases if go { 4294967295 - len(buf) } else { 0 }
+    {
+        go = read(buf, 1048576) > 0
+    };
+    buf
+}
+
+// The four shaders end to end, each ended by a line of four dashes.
+type Shaders = { ok: bool, a: u32, b: u32, c: u32, d: u32, e: u32 }
+    where ok ==> a < b && b < c && c < d && d < e
+
+// Where the next one ends, or `at`.
+fn cut(xs: list<Byte>, at: u32) -> u32
+    requires at <= len(xs)
+    ensures  result >= at, result <= len(xs)
+    uses     { clock.deadline }
+{
+    let i = at;
+    let go = true;
+    while go && inside(i, 5, len(xs))
+        invariant i <= len(xs), i >= at
+        decreases if go && inside(i, 5, len(xs)) { len(xs) - i } else { 0 }
+    {
+        go = !(xs[i].b == 45 && xs[i + 1].b == 45 && xs[i + 2].b == 45
+               && xs[i + 3].b == 45 && xs[i + 4].b == 10);
+        i = if go { i + 1 } else { i + 5 }
+    };
+    if go { at } else { i }
+}
+
+fn shaders(xs: list<Byte>, at: u32) -> Shaders
+    requires at <= len(xs)
+    ensures  result.ok ==> result.e <= len(xs)
+    uses     { clock.deadline }
+{
+    let b = cut(xs, at);
+    let c = cut(xs, b);
+    let d = cut(xs, c);
+    let e = cut(xs, d);
+    if at < b && b < c && c < d && d < e {
+        Shaders { ok: true, a: at, b: b, c: c, d: d, e: e }
+    } else { Shaders { ok: false, a: 0, b: 0, c: 0, d: 0, e: 0 } }
+}
+
+type Kit = { grp: Grp, atlas: Atlas, remaps: Remaps, sines: Sines, pal: Palette,
+             shaders: Shaders }
+
+type Opened = | Ready(Kit) | Short
+
+
+fn kit(xs: list<Byte>) -> Opened
+    ensures match result {
+                Ready(k) => len(xs) <= 16777216 && len(xs) >= 1
+                    && k.shaders.ok && k.shaders.e <= len(xs) && k.pal.ok
+                    && k.pal.shades <= 256
+                    && inside(k.pal.colours, 768, len(xs))
+                    && inside(k.pal.shade_at, k.pal.shades * 256, len(xs))
+                    && inside(k.pal.blend_at, 65536, len(xs))
+                    && (all i in 0 .. len(k.grp.files) ::
+                           inside(k.grp.files[i].at, k.grp.files[i].size, len(xs)))
+                    && (all i in 0 .. len(k.grp.files) ::
+                           inside(k.grp.files[i].name, 12, len(xs))),
+                Short => true,
+            }
+    uses    { clock.deadline }
+{
+    let g = grp_open(xs);
+    if !g.ok || g.end > len(xs) || len(xs) > 16777216 || len(xs) < 1 { Short } else {
+        let p = named(xs, g, 1346456645, 1414808878);    // PALETTE.
+        let l = named(xs, g, 1280266059, 1431318084);    // LOOKUP.D
+        let t = named(xs, g, 1413562956, 1163079236);    // TABLES.D
+        let s = shaders(xs, g.end);
+        if !p.ok || !l.ok || !t.ok || t.size < 4096 || !s.ok { Short } else {
+            let pal = palette_open(xs, p.at, p.size);
+            if !pal.ok { Short } else {
+                Ready(Kit { grp: g, atlas: atlas(xs, g), remaps: remaps(xs, l.at, l.size),
+                            sines: sines(xs, t.at), pal: pal, shaders: s })
+            }
+        }
+    }
+}
+
+// Give the screen its programs and everything they read.
+fn dress(s: &mut Screen, xs: list<Byte>, k: Kit) -> bool
+    requires s.programs == 0, len(xs) >= 1, len(xs) <= 16777216,
+             k.shaders.ok, k.shaders.e <= len(xs)
+    ensures  s.programs == 2, s.corners == old(s.corners),
+             s.width == old(s.width), s.height == old(s.height)
+    uses     { screen.screen }
+{
+    program(s, xs, k.shaders.a, k.shaders.b, k.shaders.c);
+    program(s, xs, k.shaders.c, k.shaders.d, k.shaders.e);
+    memory(s, xs)
+}
+
+// ── the eye ───────────────────────────────────────────────────────────
+
+type Size = i64 where this >= 16, this <= 4096
+
+// `level` is the original's `horiz`: 100 is straight ahead, and more is up.
+fn eye(t: Sines, x: i64, y: i64, z: i64, sector: u32, angle: Deg, level: i64,
+       width: Size, height: Size) -> Eye
+    ensures result.sector == sector, result.width == width, result.height == height
+    uses    { }
+{
+    let tip = clip(clip(level, 100000) - 100, 1000);
+    Eye { x: clip(x, 131072), y: clip(y, 131072), z: clip(z, 16777216), sector: sector,
+          angle: angle, cos: cosine(t, angle), sin: sine(t, angle),
+          width: width, height: height,
+          horizon: clip(below(scaled(tip, width), 320) + height / 2, 65536) }
+}
+
+fn below(a: i64, b: i64) -> i64
+    requires b > 0, a >= -4611686018427387904, a <= 4611686018427387904,
+             b <= 1048576
+    ensures  result <= 0 || result <= a, result >= 0 || result >= a - 1
+    uses     { }
+{
+    let q = a / b;
+    if q * b > a { q - 1 } else { q }
+}
+
+// ── the sky ───────────────────────────────────────────────────────────
+
+// Which tiles go round, and how far the sky moves for the horizon's one, in
+// 65536ths. The level's last open sector says which sky it is.
+type Backdrop = { h: Heavens, squash: i64 } where squash >= 0, squash <= 65536
+
+fn sky_of(pic: u32, b: Backdrop) -> Backdrop
+    uses { }
+{
+    if pic == 78 { Backdrop { h: Heavens { pic: pic, turns: 0 }, squash: 65536 } } else {
+    if pic == 80 { Backdrop { h: Heavens { pic: pic, turns: 270544 }, squash: 32768 } } else {
+    if pic == 84 { Backdrop { h: Heavens { pic: pic, turns: 6848768 }, squash: 32768 } } else {
+    if pic == 89 { Backdrop { h: Heavens { pic: pic, turns: 6833745 }, squash: 17408 } } else {
+        b
+    } } } }
+}
+
+fn backdrop(m: Map) -> Backdrop
+    uses { clock.deadline }
+{
+    let b = Backdrop { h: Heavens { pic: 0, turns: 0 }, squash: 32768 };
+    let i: u32 = 0;
+    while i < len(m.sectors)
+        invariant true
+        decreases len(m.sectors) - i
+    {
+        if m.sectors[i].ceil_stat % 2 == 1 { b = sky_of(m.sectors[i].ceil_pic, b) };
+        i = i + 1
+    };
+    b
+}
+
+// ── what the shaders are told ─────────────────────────────────────────
+
+fn word(v: i64) -> Word
+    uses { }
+{
+    Word { n: Number(clip(v, 2147483647)) }
+}
+
+type Number = i32 where this >= -2147483648, this <= 2147483647
+
+fn told(k: Kit, e: Eye, b: Backdrop, tint: i64) -> list<Word>
+    ensures len(result) == 16
+    uses    { }
+{
+    let mid = e.height / 2;
+    let sky = below(scaled(e.horizon - mid, b.squash), 65536) + mid;
+    [word(e.cos), word(e.sin), word(e.width), word(e.height), word(e.horizon),
+     word(e.width * 65536 / 320), word(Wide(k.pal.shade_at)), word(Wide(k.pal.colours)),
+     word(Wide(k.pal.blend_at)), word(Wide(k.pal.shades)), word(Wide(e.angle)),
+     word(sky), word(tint), word(0), word(0), word(0)]
+}
+
+fn scaled(a: i64, b: i64) -> i64
+    requires a >= -131072, a <= 131072, b >= 0, b <= 65536
+    ensures  result >= -8589934592, result <= 8589934592
+    uses     { }
+{
+    a * b
+}
