@@ -13,3 +13,7 @@ batch,commit,machine,benchmark,size,implementation,wall_s,cpu_s,peak_mb,runs,not
 2026-12-23T13:48Z,2009955,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",k-nucleotide,25000000,"C, Zerfas, threads",2.1582,3.9731,158,3,first record
 2026-12-23T13:48Z,2009955,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",k-nucleotide,25000000,Rust #8,4.0556,4.0445,153,3,first record
 2026-12-23T13:48Z,2009955,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",k-nucleotide,25000000,"Go #7, threads",7.5209,14.2472,243,3,first record
+2026-12-23T14:19Z,b210674,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",satlib-uf250,20,hew,34.0394,33.8999,,1,first 20 by name
+2026-12-23T14:19Z,b210674,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",satlib-uf250,20,MiniSat,23.7384,23.6466,,1,first 20 by name
+2026-12-23T14:19Z,b210674,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",satlib-uuf250,20,hew,102.7056,102.3793,,1,first 20 by name
+2026-12-23T14:19Z,b210674,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",satlib-uuf250,20,MiniSat,81.0156,80.7485,,1,first 20 by name
