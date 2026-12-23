@@ -695,6 +695,12 @@ for label, frag, src in [
     ("R9  a match arm from an unrelated type", "mixes variants of",
      'type S = | Sat | Unsat | Unknown\ntype C = | Red | Green\n'
      'fn evasive(s: S) -> u32 { match s { Sat => 1, Red => 2 } }'),
+    ("R9c a sum's payload taken by field name", "has no names",
+     'type S = | P(u32, u32) | Q\n'
+     'fn f(s: S) -> u32 { match s { P { a, b } => b, Q => 2 } }'),
+    ("R9d a match arm binding more than is carried", "which carries 2",
+     'type S = | P(u32, u32) | Q\n'
+     'fn f(s: S) -> u32 { match s { P(a, b, c) => a, _ => 2 } }'),
     ("R9b a match arm naming no variant at all", "is not a variant of any type",
      'type S = | Sat | Unsat\nfn f(s: S) -> u32 { match s { Nonesuch => 1 } }'),
     ("R10 `min` over a list is partial; only the 2-arity form is total",

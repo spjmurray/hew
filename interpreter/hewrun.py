@@ -515,10 +515,8 @@ class Checker:
 
     def check_match(self, node, owner):
         covered = {a[0] for a in node.arms}
-        if "_" in covered:
-            return
         owners, unknown = set(), set()
-        for c in covered:
+        for c in covered - {"_"}:
             o = self.variant_owner.get(c)
             (owners.add(o) if o else unknown.add(c))
         if unknown:
@@ -532,11 +530,23 @@ class Checker:
                      f"{sorted(owners)}; a match scrutinises one type")
             return
         if not owners:
-            self.err(node.line, f"match in {owner} has no arms")
+            if "_" not in covered:
+                self.err(node.line, f"match in {owner} has no arms")
             return
         t = self.types[owners.pop()]
+        carries = {vn: len(fs) for vn, fs in t.variants}
+        for vn, binds, _ in node.arms:
+            # A sum's payload is positional, so a named one binds nothing.
+            if any(isinstance(b, str) for b in binds):
+                self.err(node.line,
+                         f"match in {owner} takes {vn} by field name, but a "
+                         f"sum's payload has no names. Write {vn}(..)")
+            elif len(binds) > carries.get(vn, len(binds)):
+                self.err(node.line,
+                         f"match in {owner} binds {len(binds)} values from "
+                         f"{vn}, which carries {carries[vn]}")
         missing = {vn for vn, _ in t.variants} - covered
-        if missing:
+        if missing and "_" not in covered:
             self.err(node.line,
                      f"non-exhaustive match in {owner}: {t.name} variants "
                      f"{sorted(missing)} are not covered")
