@@ -1,0 +1,253 @@
+// A tour of hew: one program that uses every construct the language has.
+// docs/GUIDE.md quotes from this file, so the suite refuses a guide whose
+// syntax has drifted. If something is not here, the guide should not
+// claim it.
+
+// ── Types ────────────────────────────────────────────────────────────
+
+// A record. Fields are named and typed; nothing is inferred.
+type Point = { x: u32, y: u32 }
+
+// A refinement. `where` states what is true of EVERY value of the type,
+// and is checked wherever one is built. In a record's `where` you name
+// the fields directly.
+type Pixel = { x: u32, y: u32 }
+    where x <= 1920,
+          y <= 1080
+
+// A refined scalar. The binder is `this`. Acquiring the refinement is
+// explicit — `Small(n)` — while forgetting it is free, because a Small
+// IS a u32.
+type Small = u32 where this <= 100
+
+// A plain alias carries no obligation and is interchangeable with u32.
+type Count = u32
+
+// A sum type. Variants may carry values.
+type Shape = | Dot | Line(u32) | Box(u32, u32)
+
+// A linear value is consumed exactly once, on every path. The named
+// function is what consumes it.
+linear type Handle = { fd: u32 } discharged_by close
+
+// A collection with an invariant over its elements.
+type Cell = { v: u32 }
+// Stated over POSITIONS rather than elements. An indexed write relates
+// `this[i]` at each position; an element quantifier asks about
+// membership, which a write does not relate, so an element-quantified
+// invariant cannot be re-established after one.
+type Bag  = list<Cell> where all i in 0 .. len(this) :: this[i].v <= 1000
+
+// ── Effects ──────────────────────────────────────────────────────────
+
+// An effect groups operations a function must declare before using. An
+// operation may carry its own precondition.
+effect store {
+    put(key: u32, value: u32) -> bool
+        requires key > 0
+    get(key: u32) -> u32
+}
+
+// ── Declarations ─────────────────────────────────────────────────────
+
+// A `fact` is total, pure and effect-free. Its body IS its contract, so
+// it is unfolded wherever it is used, and it is the only thing a
+// specification may call. It declares `ensures` and nothing else.
+fact area(s: Shape) -> u32
+    // Not `result >= 0`: every u32 satisfies that, and a tautology is
+    // REFUTED rather than ignored. An `ensures` must say something.
+    ensures s == Dot ==> result == 1
+{
+    match s {
+        Dot => 1,
+        Line(n) => n,
+        Box(w, h) => if w > 65535 || h > 65535 { 0 } else { w * h },
+    }
+}
+
+fact in_bounds(p: Point) -> bool
+{
+    p.x <= 1920 && p.y <= 1080
+}
+
+// A `fn` with NO body is host-provided: nobody verifies it, so its
+// signature is the whole of what is trusted.
+fn now() -> u32
+    ensures result >= 1
+
+fn close(h: Handle) -> bool
+    uses { }
+
+// A `fn` with a body, carrying every clause kind, in the one order the
+// parser accepts: requires, ensures, decreases, uses, fails, budget.
+fn scale(p: Point, k: u32) -> Pixel
+    // A specification must be total, so `/` needs a non-zero LITERAL
+    // divisor — there is nothing in a contract to raise to. Bound the
+    // operands instead.
+    requires k >= 1,
+             k <= 2,
+             p.x <= 960,
+             p.y <= 540
+    ensures  result.x == p.x * k,
+             result.y == p.y * k
+    uses     { }
+    budget   20_000
+{
+    Pixel { x: p.x * k, y: p.y * k }
+}
+
+// ── Control flow ─────────────────────────────────────────────────────
+
+fn flow(n: u32, flag: bool) -> u32
+    requires n <= 1000
+    uses     { clock.deadline }
+{
+    // `let` binds. A declared type is optional, and is what gives an
+    // empty collection its element type.
+    let total = 0;
+    let seen: list<Cell> = [];
+
+    // `if` is an expression; both arms must agree in type.
+    let base = if flag { 10 } else { 20 };
+
+    // A loop names an invariant and a measure. Every back-edge owes
+    // both, and the row must admit `clock.deadline`.
+    let i = 0;
+    while i < n
+        invariant i <= n,
+                  // What keeps `total + base` inside u32. A loop is
+                  // summarised by its invariant and nothing else — a
+                  // fact about `base` from outside it must be restated.
+                  base <= 20,
+                  total < 1000
+        decreases n - i
+    {
+        total = (total + base) % 1000;
+        i = i + 1
+    };
+
+    // `match` on a sum type. Arms bind a variant's payload.
+    // Every arm's value must be bounded, or the sum below overflows.
+    // A match is a choice between exits, and the caller gets whichever
+    // the arm it took leaves behind.
+    let shp = Line(3);
+    let a = match shp {
+        Dot => 0,
+        Line(k) => k % 1000,
+        Box(w, h) => w % 100 + h % 100,
+    };
+
+    // `within` opens a budget in milliseconds. The else arm runs if it
+    // is exhausted. It is the only interruption an author may catch.
+    let guarded = within 50 { slow(n) } else { 0 };
+
+    total % 1000 + a + guarded + len(seen)
+}
+
+fn slow(n: u32) -> u32
+    // Without this the caller adds an unbounded u32 and the sum is
+    // refuted. A recursive function owes a measure as a loop does.
+    requires  n <= 1000
+    ensures   result == 0
+    decreases n
+    uses      { clock.deadline }
+{
+    if n == 0 { 0 } else { slow(n - 1) }
+}
+
+// ── Failure ──────────────────────────────────────────────────────────
+
+// `fails` is the complete list of what may be raised, each with the
+// condition under which it can happen. Nothing is implied.
+fn take(b: Bag, i: u32) -> u32
+    // Without this the caller knows nothing about the result, even
+    // though Bag's own `where` bounds every element. A caller reads the
+    // signature, never the body.
+    ensures result <= 1000
+    uses    { clock.deadline }
+    fails { Empty when len(b) == 0,
+            OutOfRange { want: u32 } when i >= len(b) }
+{
+    if len(b) == 0 {
+        raise Empty
+    } else {
+        if i >= len(b) { raise OutOfRange { want: i } } else { b[i].v }
+    }
+}
+
+// A call must handle every variant the callee can raise, or declare it.
+// `let ... else` translates them into a value.
+fn take_or(b: Bag, i: u32) -> u32
+    ensures result <= 1000
+    uses    { clock.deadline }
+{
+    let v = take(b, i) else {
+        Empty => 0,
+        OutOfRange { want } => if want > 1000 { 1000 } else { 0 },
+    };
+    v
+}
+
+// ── Mutation ─────────────────────────────────────────────────────────
+
+// `&mut` lends a place. `old(e)` names what `e` was on entry, and is
+// legal in an `ensures` and in a loop invariant.
+fn shift(p: &mut Point, dx: u32) -> bool
+    requires p.x <= 4294967295 - dx
+    ensures  p.x == old(p.x) + dx,
+             p.y == old(p.y)
+    uses     { }
+{
+    p.x = p.x + dx;
+    true
+}
+
+// A list is a value: binding one copies it. Writing an element means
+// writing a field of a record held in the list — there is no `set_at`.
+fn bump(b: &mut Bag, i: u32) -> bool
+    requires i < len(b),
+             b[i].v < 1000
+    ensures  len(b) == old(len(b))
+    uses     { clock.deadline }
+{
+    b[i].v = b[i].v + 1;
+    true
+}
+
+// ── Quantifiers ──────────────────────────────────────────────────────
+
+// `all` and `any` over a collection's ELEMENTS.
+fact all_small(b: Bag) -> bool
+{
+    all c in b :: c.v <= 1000
+}
+
+// `one` asserts exactly one match; `the` is its elimination form and
+// owes existence and uniqueness.
+fact unique_zero(b: Bag) -> bool
+{
+    one c in b :: c.v == 0
+}
+
+// A range is half-open: `lo .. hi` runs from lo up to but NOT including
+// hi. Ranges are how a claim about POSITIONS is written; element
+// quantifiers say nothing about where a value sits.
+fact ordered(b: Bag) -> bool
+{
+    all i in 1 .. len(b) :: b[i - 1].v <= b[i].v
+}
+
+// `count` exists in the grammar and the prover cannot express it, so
+// anything using it is UNMODELLED — which is never a pass. It is left
+// out of this file deliberately.
+
+// ── Effects in use ───────────────────────────────────────────────────
+
+// Every effect operation a function may reach is in its row. The row is
+// the whole truth: a caller never reads the body.
+fn record(k: u32, v: u32) -> bool
+    requires k > 0
+    uses     { store.put }
+{
+    store.put(k, v)
+}
