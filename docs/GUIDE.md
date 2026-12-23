@@ -413,6 +413,38 @@ fn note(q: &mut Log, c: Cell) -> bool
 }
 ```
 
+**`append` promises the length and membership, and nothing about
+positions**, not even `result[len(xs)] == x` or that earlier elements
+stayed put. To know the positions, grow the list first and then write it
+by index:
+
+```hew
+fn count_up(n: u32) -> list<Cell>
+    ensures len(result) == n,
+            all i in 0 .. n :: result[i].v == i
+    uses    { clock.deadline }
+{
+    let xs: list<Cell> = [];
+    while len(xs) < n
+        invariant len(xs) <= n
+        decreases n - len(xs)
+    {
+        xs = append(xs, Cell { v: 0 })
+    };
+    let k = 0;
+    while k < n
+        invariant k <= n,
+                  len(xs) == n,
+                  all i in 0 .. k :: xs[i].v == i
+        decreases n - k
+    {
+        xs[k].v = k;
+        k = k + 1
+    };
+    xs
+}
+```
+
 `append(xs, x)` returns a new list. Binding a list copies it, so
 `let xs = h.cells` then writing `xs[i].v` does not touch `h`; write back
 explicitly.
@@ -476,6 +508,33 @@ A quantifier is a back-edge, so a quantified `ensures` forces
 at run time. A quantified `where` is re-checked on **every field write**
 to that record: a dozen operations can run several hundred dynamic
 checks.
+
+**Under a quantifier the prover does not know an element's type
+bounds.** `b[i].v` may be a u32 and the witness will still have -1 in it,
+so `n == 0` does not rule out `b[i].v < n`. Outside a quantifier the
+bounds are known. A `where` on the element's type does not help. Say the
+bound in the fact:
+
+```hew
+fact under(b: Bag, i: u32, n: u32) -> bool
+{
+    i < len(b) && 0 <= b[i].v && b[i].v < n
+}
+```
+
+With it this proves; without `0 <= b[i].v` the `ensures` is refuted:
+
+```hew
+fn none_under(b: Bag, n: u32) -> bool
+    requires n == 0
+    ensures  all i in 0 .. len(b) :: !under(b, i, n)
+    uses     { clock.deadline }
+{
+    true
+}
+```
+
+The tell is an impossible number in the witness, such as `mk_Pos(-1)`.
 
 ---
 
@@ -592,6 +651,8 @@ costs you only where you actually write.
 | `loop invariant preserved` refuted | the body can leave a state the invariant forbids | strengthen the guard or weaken the invariant |
 | `postcondition non-trivial` refuted | the `ensures` is a tautology | say something |
 | `variant reachable` refuted | a `fails` row names a variant the contract makes impossible | delete it |
+| refuted, with an impossible number in the witness, such as `mk_Pos(-1)` | under a quantifier an element's type bounds are not known | say the bound in the fact: `0 <= b[i].v && ...` |
+| refuted about where an appended element sits | `append` promises only the length and membership | grow the list first, then write by index |
 | `not an assignable place` (static) | `xs[i] = v` on a list of scalars | hold records: `xs[i].f = v` |
 | `two live borrows` (static) | one call takes the same place twice, one `&mut` | read the value into a local first |
 | `a later argument of the same call writes` (static) | a borrow starts where its argument is evaluated, so the arguments after it are inside it | bind that argument first |

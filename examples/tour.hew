@@ -354,3 +354,48 @@ fn nodes(t: Tree, room: u32) -> u32
         },
     }
 }
+
+// ── Elements, under a quantifier and in a grown list ─────────────────
+
+// Under a quantifier an element's type says nothing: `b[i].v` is a u32, and
+// the prover will still try -1. So a fact used there states the bound.
+// Without `0 <= b[i].v` the `ensures` of `none_under` is REFUTED.
+fact under(b: Bag, i: u32, n: u32) -> bool
+{
+    i < len(b) && 0 <= b[i].v && b[i].v < n
+}
+
+fn none_under(b: Bag, n: u32) -> bool
+    requires n == 0
+    ensures  all i in 0 .. len(b) :: !under(b, i, n)
+    uses     { clock.deadline }
+{
+    true
+}
+
+// `append` promises a length and a member, not where anything sits. To
+// know the positions, grow the list first and then write it by index.
+fn count_up(n: u32) -> list<Cell>
+    ensures len(result) == n,
+            all i in 0 .. n :: result[i].v == i
+    uses    { clock.deadline }
+{
+    let xs: list<Cell> = [];
+    while len(xs) < n
+        invariant len(xs) <= n
+        decreases n - len(xs)
+    {
+        xs = append(xs, Cell { v: 0 })
+    };
+    let k = 0;
+    while k < n
+        invariant k <= n,
+                  len(xs) == n,
+                  all i in 0 .. k :: xs[i].v == i
+        decreases n - k
+    {
+        xs[k].v = k;
+        k = k + 1
+    };
+    xs
+}
