@@ -1812,6 +1812,13 @@ checked at run time, as are the widths.
   done in a type that holds both, operands are pinned when a later one may
   write, and a narrowing the checker let through is refused.
 
+`benchmarks/sudoku/sudoku.hew` is the first real program through it: a
+watched-literal CDCL solver. Every index, overflow and measure is proved.
+Four facts are not, and are tested at run time: a clause id is in range, a
+row a call did not touch kept its length, the trail has room, and a jump
+goes backwards. **Nor is it proved that an answer satisfies the clauses, or
+that CDCL terminates**; it stops after a step budget.
+
 Law 6 now has a third party. `tests/fuzzc.py` runs generated programs both
 ways under the address and undefined-behaviour sanitisers, and `--break`
 shows it can find a backend broken on purpose. It bypasses the proof gate,

@@ -90,9 +90,12 @@ class Local:
 
 class Val:
     """A C expression and its hew type. `temp` marks an owned temporary,
-       whose storage may be taken. `place` marks one that can be lent."""
-    def __init__(self, c, ty, temp=False, place=False):
+       whose storage may be taken. `place` marks one that can be lent.
+       `lits` is every value it could hold, when all are literals: it has
+       no width of its own yet, exactly as one literal has none."""
+    def __init__(self, c, ty, temp=False, place=False, lits=None):
         self.c, self.ty, self.temp, self.place = c, ty, temp, temp or place
+        self.lits = [ty] if type(ty) is int else lits
 
 
 class Emitter:
@@ -236,8 +239,8 @@ static void {name}_show(const {name} *a) {{
         ty, t = self.norm(ty), self.norm(v.ty)
         if not is_num(t):
             return
-        if type(t) is int:
-            ok = fits(t, ty)
+        if v.lits:
+            ok = all(fits(x, ty) for x in v.lits)
         else:
             w = INTS[t.name]
             ok = fits((1 << w - signed(t)) - 1, ty) and \
@@ -426,10 +429,17 @@ static void {name}_show(const {name} *a) {{
         t, tside = self.capture(lambda: self.arm(n.then, want))
         e, eside = self.capture(lambda: self.arm(n.els, want)) \
             if n.els is not None else (None, [])
-        dst = ty = None
+        dst = ty = lits = None
         if want:
-            ty = join(self.norm(t.ty), self.norm(e.ty)) \
-                if is_num(self.norm(t.ty)) else t.ty
+            lits = t.lits + e.lits if t.lits and e.lits else None
+            if lits:
+                ty = concrete(max(lits, key=abs)) if min(lits) >= 0 \
+                    else Prim("i64")
+            elif is_num(self.norm(t.ty)):
+                ty = e.ty if t.lits else t.ty if e.lits else \
+                    join(self.norm(t.ty), self.norm(e.ty))
+            else:
+                ty = t.ty
             dst = self.fresh(ty)
             for v, side in ((t, tside), (e, eside)):
                 self.out, saved = side, self.out
@@ -441,7 +451,7 @@ static void {name}_show(const {name} *a) {{
             self.emit("} else {")
             self.out += eside
         self.emit("}")
-        return Val(dst, concrete(ty), True) if want else None
+        return Val(dst, concrete(ty), True, lits=lits) if want else None
 
     def arm(self, n, want):
         return self.block(n, want) if isinstance(n, Block) \
@@ -729,15 +739,26 @@ static void {name}_show(const {name} *a) {{
         for i, (p, t) in enumerate(zip(fn.params, params)):
             self.line = fn.line
             nt = self.norm(t)
-            if isinstance(t, Ref) or not is_num(nt):
-                self.refuse(f"{name} as an entry point: {p.name} is a {t}, "
-                            f"and only integers come from the command line")
+            many = isinstance(nt, App) and nt.name == "list"
+            et = nt.args[0] if many else nt
+            if isinstance(t, Ref) or not is_num(et) or many and \
+                    any(isinstance(x, Named) for x in declared(t, self.types)):
+                self.refuse(f"{name} as an entry point: {p.name} is a {t}, and "
+                            f"only integers and lists of them come from the "
+                            f"command line")
             c = self.fresh(t, "v_" + p.name)
-            w = INTS[nt.name]
-            lo = -(1 << w - 1) if signed(nt) else 0
-            self.emit(f"{c} = ({self.ctype(t)})hew_arg(argv[{i + 1}], "
-                      f"{'INT64_MIN' if lo == -(1 << 63) else lo}, "
-                      f"{(1 << w - signed(nt)) - 1}ULL);")
+            w = INTS[et.name]
+            lo = -(1 << w - 1) if signed(et) else 0
+            span = f"{'INT64_MIN' if lo == -(1 << 63) else lo}, " \
+                   f"{(1 << w - signed(et)) - 1}ULL"
+            if many:
+                self.emit(f"for (const char *s = hew_open(argv[{i + 1}]); *s;) {{")
+                self.emit(f"{self.ctype(t)}_room(&{c}, hew_next({c}.len));")
+                self.emit(f"{c}.at[{c}.len++] = ({self.ctype(et)})"
+                          f"hew_item(&s, {span}); }}")
+            else:
+                self.emit(f"{c} = ({self.ctype(t)})hew_arg(argv[{i + 1}], "
+                          f"{span});")
             self.env[p.name] = Local(c, t)
             for d in self.refinements(t):
                 for e in d.where:
@@ -747,9 +768,10 @@ static void {name}_show(const {name} *a) {{
         for e in fn.requires:
             self.guard(e, f"precondition failed in {name}")
         args = [self.env[p.name].c for p in fn.params]
+        lent = ["&" * self.owning(p) + c for c, p in zip(args, params)]
         rc = self.ctype(ret)
         self.emit("hew_deadline();")
-        self.emit(f"{rc} r = {cname}({', '.join(args)});")
+        self.emit(f"{rc} r = {cname}({', '.join(lent)});")
         self.emit(f'printf("{name}(");')
         for i, (c, p) in enumerate(zip(args, params)):
             if i:
@@ -760,8 +782,12 @@ static void {name}_show(const {name} *a) {{
         self.emit('printf("\\n");')
         if self.owning(ret):
             self.emit(f"{rc}_free(&r);")
+        for c, t in self.vars:
+            if self.owning(t):
+                self.emit(f"{self.ctype(t)}_free(&{c});")
         self.emit("return 0;")
-        decl = [f"    {self.ctype(t)} {c};" for c, t in self.vars]
+        decl = [f"    {self.ctype(t)} {c}{' = {0}' if self.owning(t) else ''};"
+                for c, t in self.vars]
         return ("int main(int argc, char **argv) {\n" + "\n".join(decl) + "\n"
                 + "\n".join("    " + s for s in self.out) + "\n}")
 
@@ -780,6 +806,17 @@ static void {name}_show(const {name} *a) {{
     def guard(self, e, why):
         v = self.expr(e)
         self.emit(f"if (!{v.c}) hew_die(\"{why}\");")
+
+
+def declared(t, types):
+    """The names a list type is spelled with. A refined one owes a `where`
+       that nothing at the entry point checks element by element."""
+    out = [t]
+    while isinstance(t, Named) and types[t.name].kind == "alias":
+        t = resolve(types[t.name].base, types, "", [])
+        out.append(t)
+    return [x for x in out if isinstance(x, Named) and types[x.name].where] \
+        + [a for a in getattr(t, "args", ()) if isinstance(a, Named)]
 
 
 def same_place(a, b):
@@ -832,16 +869,41 @@ static void hew_deadline(void) {
     signal(SIGALRM, hew_alarm);
     setitimer(ITIMER_REAL, &t, 0);
 }
+__attribute__((unused)) static __int128 hew_int(
+        const char *s, char **end, int64_t lo, uint64_t hi) {
+    __int128 v;
+    errno = 0;
+    if (*s == '-') v = strtoll(s, end, 10);
+    else if (*s >= '0' && *s <= '9') v = strtoull(s, end, 10);
+    else hew_die("an argument is not an integer");
+    if (errno) hew_die("an argument does not fit its type");
+    if (v < lo || v > (__int128)hi) hew_die("an argument does not fit its type");
+    return v;
+}
 __attribute__((unused)) static __int128 hew_arg(
         const char *s, int64_t lo, uint64_t hi) {
     char *end;
-    __int128 v;
-    errno = 0;
-    if (*s == '-') v = strtoll(s, &end, 10);
-    else if (*s >= '0' && *s <= '9') v = strtoull(s, &end, 10);
-    else hew_die("an argument is not an integer");
-    if (errno || *end) hew_die("an argument is not an integer");
-    if (v < lo || v > (__int128)hi) hew_die("an argument does not fit its type");
+    __int128 v = hew_int(s, &end, lo, hi);
+    if (*end) hew_die("an argument is not an integer");
+    return v;
+}
+// A list argument is `[1, 2, 3]`. Each step consumes one item and what
+// follows it, so an empty string is the end.
+__attribute__((unused)) static const char *hew_open(const char *s) {
+    if (*s != '[') hew_die("an argument is not a list");
+    s++;
+    return s[0] == ']' && !s[1] ? s + 1 : s;
+}
+__attribute__((unused)) static __int128 hew_item(
+        const char **s, int64_t lo, uint64_t hi) {
+    char *end;
+    while (**s == ' ') (*s)++;
+    __int128 v = hew_int(*s, &end, lo, hi);
+    while (*end == ' ') end++;
+    if (*end == ',') *s = end + 1;
+    else if (end[0] == ']' && !end[1]) return *s = end + 1, v;
+    else hew_die("an argument is not a list of integers");
+    if (!**s) hew_die("an argument is not a list of integers");
     return v;
 }
 __attribute__((unused)) static uint32_t hew_next(uint32_t n) {

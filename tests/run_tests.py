@@ -1983,6 +1983,34 @@ with tempfile.TemporaryDirectory() as _t:
     case("a compiled loop is interrupted at its back-edge",
          _g.returncode == 1 and "interrupted" in _g.stderr, _g.stderr)
 
+    SUDOKU = os.path.join(ROOT, "benchmarks", "sudoku", "sudoku.hew")
+    _s = os.path.join(_t, "sud")
+    hewc.build(SUDOKU, "sudoku", _s)
+
+    def _solve(clues, *a):
+        return subprocess.run([_s, f"[{', '.join(clues)}]", *a], text=True,
+                              capture_output=True)
+    _clues = ("1000070900300200080096005000053009000100800026000040003000000"
+              "10040000007007000300")
+    _want = ("1628574935341296787896435214753129869135867426287941353564782"
+             "19241935867897261354")
+    for _first in "01":
+        _g = _solve(_clues, "2", _first)
+        case(f"compiled CDCL solves a hard Sudoku, guessing {_first} first",
+             "status: 1" in _g.stdout
+             and f"grid: [{', '.join(_want)}]" in _g.stdout, _g.stdout)
+    _g = _solve("11" + _clues[2:], "1", "0")
+    case("compiled CDCL reports an impossible Sudoku",
+         "status: 0" in _g.stdout, _g.stdout + _g.stderr)
+    _g = _solve(_clues[:80], "1", "0")
+    case("a compiled entry point checks a list's length",
+         _g.returncode == 1 and "precondition" in _g.stderr, _g.stderr)
+    for _bad in ("[1, 2", "1, 2]", "[1,, 2]", "[1, x]", "[1, 2,]", "[-1]"):
+        _g = subprocess.run([_s, _bad, "1", "0"], text=True,
+                            capture_output=True)
+        case(f"a compiled entry point refuses the list {_bad!r}",
+             _g.returncode == 1 and "an argument" in _g.stderr, _g.stderr)
+
     for _label, _frag, _src in [
         ("an unproved program", "not proved",
          "fn f(n: u32) -> u32 uses { } { n + 1 }"),

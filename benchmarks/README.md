@@ -10,6 +10,14 @@ design's constraints buy when applied to Go code. See DESIGN §13.
   then `go test -run TestAgreement -v` (answers must agree) and
   `go test -bench .`. The trail solver deliberately uses go-sat's decision
   heuristic so that only the data structures differ.
+- `sudoku/` — a CDCL solver in hew, ported from `sat/trail.go`, against that
+  and go-sat on four grids. Both ports must report the same conflict count.
+  hew: `python3 interpreter/hewc.py benchmarks/sudoku/sudoku.hew sudoku OUT`,
+  then `time OUT "[6,0,...]" REPS 0`; the last argument is 1 to guess false
+  first, as go-sat now does. Go: a module as for `sat/`, but against go-sat's
+  `main`, holding `trail.go` and `sudoku_test.go` only, then
+  `go test -bench Sudoku`. It checks every answer, so it fails on a go-sat
+  whose `clause.reset` does not clear `numDefined`.
 - `fannkuch/` — hew itself, timed. Compiled:
   `python3 interpreter/hewc.py benchmarks/fannkuch/fannkuch.hew fannkuch /tmp/hk && time /tmp/hk 10 3628800`,
   against `/tmp/fk 10` below. The same algorithm, line for line, in hew,

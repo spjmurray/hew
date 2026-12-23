@@ -15,23 +15,25 @@ func mkLit(v int, neg bool) Lit {
 	}
 	return Lit(2 * v)
 }
-func (l Lit) v() int   { return int(l) >> 1 }
+func (l Lit) v() int    { return int(l) >> 1 }
 func (l Lit) neg() bool { return l&1 == 1 }
 func (l Lit) not() Lit  { return l ^ 1 }
 
 const undef int8 = -1
 
 type Solver struct {
-	nvars   int
-	clauses [][]Lit
-	watches [][]int32 // per literal: clause indices watching it
-	value   []int8    // per var: 0 false, 1 true, -1 unassigned
-	level   []int32
-	reason  []int32
-	trail   []Lit
-	lim     []int32
-	qhead   int
-	seen    []bool
+	nvars     int
+	clauses   [][]Lit
+	watches   [][]int32 // per literal: clause indices watching it
+	value     []int8    // per var: 0 false, 1 true, -1 unassigned
+	level     []int32
+	reason    []int32
+	trail     []Lit
+	lim       []int32
+	qhead     int
+	seen      []bool
+	conflicts int
+	phase     bool // the value guessed first is !phase
 }
 
 func New(nvars int) *Solver {
@@ -212,7 +214,7 @@ func (s *Solver) decide() bool {
 	for v := 0; v < s.nvars; v++ {
 		if s.value[v] == undef {
 			s.lim = append(s.lim, int32(len(s.trail)))
-			s.assign(mkLit(v, false), -1) // value true, matching DefaultChooser
+			s.assign(mkLit(v, s.phase), -1) // true by default, as go-sat 0.4.1 did
 			return true
 		}
 	}
@@ -226,6 +228,7 @@ func (s *Solver) Solve() bool {
 			if len(s.lim) == 0 {
 				return false
 			}
+			s.conflicts++
 			learned, bt := s.analyse(conflict)
 			s.backjump(bt)
 			if len(learned) == 1 {

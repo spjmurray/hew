@@ -1,0 +1,654 @@
+// CDCL, solving Sudoku. A port of ../sat/trail.go: two watched literals,
+// first-UIP learning, non-chronological backjumping, and deciding on the
+// first unassigned variable, so that only the language differs.
+//
+// What is proved is that nothing here can go out of range, overflow or
+// loop forever. What is NOT proved is that the answer is right: the four
+// places that would need a deeper invariant test it at run time instead,
+// and set `bad`, which the caller sees as status 3.
+//
+// A literal is 2v for v and 2v + 1 for not-v.
+
+type Lit = { x: u32 } where x < 2048
+type Num = { v: u32 }
+type Tri = { v: u8 }  where v <= 2          // 0 false, 1 true, 2 unassigned
+type Flag = { on: bool }
+
+type Clause = { ls: list<Lit> }          where len(ls) >= 2
+type Row    = { at: list<Num>, n: u32 }  where n <= len(at)
+type Learnt = { ls: list<Lit>, back: u32, ok: bool } where len(ls) >= 1
+
+type S = {
+    nvars:  u32,
+    cs:     list<Clause>,
+    ws:     list<Row>,       // per literal, the clauses to visit when it is true
+    val:    list<Tri>,
+    level:  list<Num>,
+    reason: list<Num>,
+    seen:   list<Flag>,
+    trail:  list<Lit>,
+    nt:     u32,
+    lim:    list<Num>,
+    nl:     u32,
+    qhead:  u32,
+    bad:    bool,
+}
+    where nvars <= 1024,
+          len(ws) == 2048,
+          len(val) == 1024,
+          len(level) == 1024,
+          len(reason) == 1024,
+          len(seen) == 1024,
+          len(trail) == 1024,
+          len(lim) == 1024,
+          nt <= 1024,
+          nl <= 1024,
+          qhead <= nt
+
+type Answer = { status: u32, conflicts: u32, grid: list<u32> }
+
+fact none() -> u32 { 4294967295 }
+
+fact neg(l: u32) -> u32 { if l % 2 == 0 { l + 1 } else { l - 1 } }
+
+fact plus(a: u32, b: u32) -> u32
+{
+    if a > 4294967295 - b { 4294967295 } else { a + b }
+}
+
+fn lit_val(s: S, l: u32) -> u8
+    requires l < 2048
+    ensures  result <= 2
+    uses     { }
+{
+    let v = s.val[l / 2].v;
+    if v == 2 { 2 } else { if l % 2 == 1 { 1 - v } else { v } }
+}
+
+fn assign(s: &mut S, l: u32, why: u32) -> bool
+    requires l < 2048
+    ensures  s.qhead == old(s.qhead),
+             s.nl == old(s.nl),
+             len(s.cs) == old(len(s.cs))
+    uses     { }
+{
+    if s.nt < 1024 {
+        let v = l / 2;
+        s.val[v].v = if l % 2 == 1 { 0 } else { 1 };
+        s.level[v].v = s.nl;
+        s.reason[v].v = why;
+        s.trail[s.nt].x = l;
+        s.nt = s.nt + 1;
+        true
+    } else {
+        s.bad = true;
+        false
+    }
+}
+
+fn watch(s: &mut S, l: u32, ci: u32) -> bool
+    requires l < 2048
+    ensures  s.qhead == old(s.qhead),
+             s.nl == old(s.nl),
+             len(s.cs) == old(len(s.cs))
+    uses     { }
+{
+    let n = s.ws[l].n;
+    if n < len(s.ws[l].at) {
+        s.ws[l].at[n].v = ci;
+        s.ws[l].n = n + 1;
+        true
+    } else {
+        if n < 4294967295 {
+            s.ws[l].at = append(s.ws[l].at, Num { v: ci });
+            s.ws[l].n = n + 1;
+            true
+        } else {
+            s.bad = true;
+            false
+        }
+    }
+}
+
+// The first literal after the two watched ones that is not false, or the
+// clause's length if there is none.
+fn spare(s: S, ci: u32) -> u32
+    requires ci < len(s.cs)
+    ensures  result >= 2
+    uses     { clock.deadline }
+{
+    let n = len(s.cs[ci].ls);
+    let k = 2;
+    let go = true;
+    while go && k < n
+        invariant k >= 2,
+                  k <= n,
+                  ci < len(s.cs),
+                  n == len(s.cs[ci].ls)
+        decreases if go { n - k + 1 } else { 0 }
+    {
+        if lit_val(s, s.cs[ci].ls[k].x) != 0 {
+            go = false
+        } else {
+            k = k + 1;
+            go = true
+        }
+    };
+    k
+}
+
+// `p` became true. 0: the watch moved. 1: it stays. 2: conflict.
+fn visit(s: &mut S, p: u32, ci: u32) -> u32
+    requires p < 2048
+    ensures  s.qhead == old(s.qhead),
+             s.nl == old(s.nl),
+             len(s.cs) == old(len(s.cs))
+    uses     { clock.deadline }
+{
+    if ci >= len(s.cs) {
+        s.bad = true;
+        1
+    } else {
+        let a = s.cs[ci].ls[0].x;
+        if neg(a) == p {
+            s.cs[ci].ls[0].x = s.cs[ci].ls[1].x;
+            s.cs[ci].ls[1].x = a
+        };
+        let first = s.cs[ci].ls[0].x;
+        let fv = lit_val(s, first);
+        if fv == 1 {
+            1
+        } else {
+            let k = spare(s, ci);
+            if k < len(s.cs[ci].ls) {
+                let q = s.cs[ci].ls[k].x;
+                s.cs[ci].ls[k].x = s.cs[ci].ls[1].x;
+                s.cs[ci].ls[1].x = q;
+                watch(s, neg(q), ci);
+                0
+            } else {
+                if fv == 0 {
+                    2
+                } else {
+                    assign(s, first, ci);
+                    1
+                }
+            }
+        }
+    }
+}
+
+// Visit every clause watching `p`, keeping the watches that stay. Once a
+// conflict is found the rest are kept unvisited.
+fn sweep(s: &mut S, p: u32) -> u32
+    requires p < 2048
+    ensures  s.qhead == old(s.qhead),
+             s.nl == old(s.nl),
+             len(s.cs) == old(len(s.cs))
+    uses     { clock.deadline }
+{
+    let hit = none();
+    let n = s.ws[p].n;
+    let i = 0;
+    let j = 0;
+    while i < n
+        invariant i <= n,
+                  j <= i,
+                  p < 2048,
+                  s.qhead == old(s.qhead),
+                  s.nl == old(s.nl),
+                  len(s.cs) == old(len(s.cs))
+        decreases n - i
+    {
+        // `visit` never touches this row, which is not proved.
+        if i < s.ws[p].n {
+            let ci = s.ws[p].at[i].v;
+            let r = if hit == none() { visit(s, p, ci) } else { 1 };
+            if r == 2 { hit = ci };
+            if r != 0 {
+                if j < s.ws[p].n { s.ws[p].at[j].v = ci };
+                j = j + 1
+            }
+        };
+        i = i + 1
+    };
+    if j <= s.ws[p].n { s.ws[p].n = j };
+    hit
+}
+
+fn propagate(s: &mut S) -> u32
+    ensures s.nl == old(s.nl),
+            len(s.cs) == old(len(s.cs))
+    uses    { clock.deadline }
+{
+    let hit = none();
+    while hit == none() && s.qhead < s.nt
+        invariant s.nl == old(s.nl),
+                  len(s.cs) == old(len(s.cs))
+        decreases 1024 - s.qhead
+    {
+        let p = s.trail[s.qhead].x;
+        s.qhead = s.qhead + 1;
+        hit = sweep(s, p)
+    };
+    hit
+}
+
+// Mark the literals of a clause, from `from` on. Those below this level go
+// to the learnt clause; the count of those at it is returned.
+fn mark(s: &mut S, ci: u32, from: u32, out: &mut Learnt) -> u32
+    requires ci < len(s.cs)
+    ensures  s.nl == old(s.nl),
+             s.nt == old(s.nt),
+             len(s.cs) == old(len(s.cs))
+    uses     { clock.deadline }
+{
+    let n = len(s.cs[ci].ls);
+    let k = from;
+    let got: u32 = 0;
+    while k < n
+        invariant ci < len(s.cs),
+                  n == len(s.cs[ci].ls),
+                  len(out.ls) >= 1,
+                  s.nl == old(s.nl),
+                  s.nt == old(s.nt),
+                  len(s.cs) == old(len(s.cs))
+        decreases if k < n { n - k } else { 0 }
+    {
+        let q = s.cs[ci].ls[k].x;
+        let v = q / 2;
+        if !s.seen[v].on && s.level[v].v != 0 {
+            s.seen[v].on = true;
+            if s.level[v].v >= s.nl {
+                got = plus(got, 1)
+            } else {
+                // `append` owes room for one more.
+                if len(out.ls) == 4294967295 { s.bad = true };
+                if len(out.ls) < 4294967295 {
+                    out.ls = append(out.ls, Lit { x: q })
+                };
+                got = got
+            }
+        };
+        k = k + 1
+    };
+    got
+}
+
+// Walk the trail back to the first unique implication point.
+fn analyse(s: &mut S, conflict: u32) -> Learnt
+    ensures s.nl == old(s.nl),
+            len(s.cs) == old(len(s.cs))
+    uses    { clock.deadline }
+{
+    let out = Learnt { ls: [Lit { x: 0 }], back: 0, ok: false };
+    let ci = conflict;
+    let from = 0;
+    let open: u32 = 0;
+    let idx = s.nt;
+    let go = true;
+    while go && idx > 0
+        invariant idx <= 1024,
+                  s.nl == old(s.nl),
+                  len(s.cs) == old(len(s.cs))
+        decreases idx
+    {
+        let was = idx;
+        // A literal with no reason ends the walk, so this always holds.
+        if ci < len(s.cs) { open = plus(open, mark(s, ci, from, out)) };
+        while idx > 0 && !s.seen[s.trail[idx - 1].x / 2].on
+            invariant idx <= was,
+                      was <= 1024
+            decreases idx
+        {
+            idx = idx - 1
+        };
+        if idx > 0 {
+            let p = s.trail[idx - 1].x;
+            s.seen[p / 2].on = false;
+            idx = idx - 1;
+            if open <= 1 {
+                out.ls[0].x = neg(p);
+                out.ok = true;
+                go = false
+            } else {
+                open = open - 1;
+                ci = s.reason[p / 2].v;
+                from = 1;
+                go = true
+            }
+        }
+    };
+    settle(s, out);
+    out
+}
+
+// Put the literal to backjump to second, and unmark everything.
+fn settle(s: &mut S, out: &mut Learnt) -> bool
+    ensures s.nl == old(s.nl),
+            len(s.cs) == old(len(s.cs))
+    uses    { clock.deadline }
+{
+    let n = len(out.ls);
+    let best = 0;
+    let top: u32 = 0;
+    let k = 0;
+    while k < n
+        invariant n == len(out.ls),
+                  k <= n,
+                  best < n,
+                  s.nl == old(s.nl),
+                  len(s.cs) == old(len(s.cs))
+        decreases n - k
+    {
+        let v = out.ls[k].x / 2;
+        s.seen[v].on = false;
+        if k > 0 && (best == 0 || s.level[v].v > top) {
+            top = s.level[v].v;
+            best = k
+        };
+        k = k + 1
+    };
+    if best > 0 {
+        let a = out.ls[1].x;
+        out.ls[1].x = out.ls[best].x;
+        out.ls[best].x = a;
+        out.back = top
+    };
+    true
+}
+
+fn backjump(s: &mut S, to: u32) -> bool
+    ensures len(s.cs) == old(len(s.cs))
+    uses    { clock.deadline }
+{
+    if to < s.nl {
+        let start = s.lim[to].v;
+        s.nl = to;
+        if start <= s.nt {
+            s.qhead = start;
+            while s.nt > start
+                invariant s.qhead == start,
+                          len(s.cs) == old(len(s.cs))
+                decreases s.nt
+            {
+                s.nt = s.nt - 1;
+                s.val[s.trail[s.nt].x / 2].v = 2
+            };
+            true
+        } else {
+            s.bad = true;
+            false
+        }
+    } else {
+        false
+    }
+}
+
+// Guess the first unassigned variable: true if `first` is 0, false if it is
+// 1. Returns false when there is none left.
+fn decide(s: &mut S, first: u32) -> bool
+    requires first <= 1
+    uses { clock.deadline }
+{
+    let v = 0;
+    while v < s.nvars && s.val[v].v != 2
+        invariant v <= s.nvars
+        decreases s.nvars - v
+    {
+        v = v + 1
+    };
+    if v < s.nvars && s.nl < 1024 {
+        s.lim[s.nl].v = s.nt;
+        s.nl = s.nl + 1;
+        assign(s, 2 * v + first, none())
+    } else {
+        false
+    }
+}
+
+fn add(s: &mut S, c: Clause) -> bool
+    uses { }
+{
+    let ci = len(s.cs);
+    if ci < 4294967294 {
+        s.cs = append(s.cs, c);
+        watch(s, neg(c.ls[0].x), ci);
+        watch(s, neg(c.ls[1].x), ci)
+    } else {
+        s.bad = true;
+        false
+    }
+}
+
+fn learn(s: &mut S, l: Learnt) -> bool
+    uses { }
+{
+    if len(l.ls) == 1 {
+        assign(s, l.ls[0].x, none())
+    } else {
+        let ci = len(s.cs);
+        add(s, Clause { ls: l.ls });
+        assign(s, l.ls[0].x, ci)
+    }
+}
+
+// 0: unsatisfiable. 1: satisfiable. 2: gave up after `fuel` steps, since
+// that CDCL terminates is not proved. 3: an unproved assumption failed.
+fn solve(s: &mut S, fuel: u32, first: u32) -> Num
+    requires first <= 1
+    uses { clock.deadline }
+{
+    let left = fuel;
+    let status: u32 = 2;
+    let conflicts: u32 = 0;
+    while status == 2 && left > 0
+        invariant first <= 1
+        decreases left
+    {
+        left = left - 1;
+        let hit = propagate(s);
+        if s.bad {
+            status = 3
+        } else {
+            if hit != none() {
+                conflicts = plus(conflicts, 1);
+                if s.nl == 0 {
+                    status = 0
+                } else {
+                    let l = analyse(s, hit);
+                    if l.ok {
+                        backjump(s, l.back);
+                        learn(s, l);
+                        status = 2
+                    } else {
+                        status = 3
+                    }
+                }
+            } else {
+                if decide(s, first) { status = 2 } else { status = if s.bad { 3 } else { 1 } }
+            }
+        }
+    };
+    s.nl = 0;
+    s.lim[0].v = conflicts;
+    Num { v: status }
+}
+
+fn fresh(nvars: u32) -> S
+    requires nvars <= 1024
+    uses     { clock.deadline }
+{
+    let ws: list<Row> = [];
+    let val: list<Tri> = [];
+    let num: list<Num> = [];
+    let seen: list<Flag> = [];
+    let trail: list<Lit> = [];
+    let i = 0;
+    while i < 1024
+        invariant i <= 1024,
+                  len(ws) == 2 * i,
+                  len(val) == i,
+                  len(num) == i,
+                  len(seen) == i,
+                  len(trail) == i
+        decreases 1024 - i
+    {
+        ws = append(ws, Row { at: [Num { v: 0 }], n: 0 });
+        ws = append(ws, Row { at: [Num { v: 0 }], n: 0 });
+        val = append(val, Tri { v: 2 });
+        num = append(num, Num { v: 0 });
+        seen = append(seen, Flag { on: false });
+        trail = append(trail, Lit { x: 0 });
+        i = i + 1
+    };
+    let cs: list<Clause> = [];
+    S { nvars: nvars, cs: cs, ws: ws, val: val, level: num, reason: num,
+        seen: seen, trail: trail, nt: 0, lim: num, nl: 0, qhead: 0,
+        bad: false }
+}
+
+// Row i, column j, digit d + 1.
+fact var(i: u32, j: u32, d: u32) -> u32
+{
+    if i < 9 && j < 9 && d < 9 { 81 * i + 9 * j + d } else { 0 }
+}
+
+// The k-th of the nine variables in group (kind, a, b).
+fact member(kind: u32, a: u32, b: u32, k: u32) -> u32
+{
+    if kind == 0 { var(a, b, k) }
+    else { if kind == 1 { var(a, k, b) }
+    else { if kind == 2 { var(k, a, b) }
+    else { if a < 9 && k < 9 { var(a / 3 * 3 + k / 3, a % 3 * 3 + k % 3, b) }
+    else { 0 } } } }
+}
+
+fn at_most_one(s: &mut S, kind: u32, a: u32, b: u32) -> bool
+    requires kind < 4, a < 9, b < 9
+    uses     { clock.deadline }
+{
+    let x = 0;
+    while x < 9
+        invariant x <= 9, kind < 4, a < 9, b < 9
+        decreases 9 - x
+    {
+        let y = x + 1;
+        while y < 9
+            invariant y <= 9, x < 9, kind < 4, a < 9, b < 9
+            decreases 9 - y
+        {
+            add(s, Clause { ls: [Lit { x: 2 * member(kind, a, b, x) + 1 },
+                                 Lit { x: 2 * member(kind, a, b, y) + 1 }] });
+            y = y + 1
+        };
+        x = x + 1
+    };
+    true
+}
+
+fn rules() -> S
+    uses { clock.deadline }
+{
+    let s = fresh(729);
+    let a = 0;
+    while a < 9
+        invariant a <= 9
+        decreases 9 - a
+    {
+        let b = 0;
+        while b < 9
+            invariant b <= 9, a < 9
+            decreases 9 - b
+        {
+            add(s, Clause { ls: [
+                Lit { x: 2 * var(a, b, 0) }, Lit { x: 2 * var(a, b, 1) },
+                Lit { x: 2 * var(a, b, 2) }, Lit { x: 2 * var(a, b, 3) },
+                Lit { x: 2 * var(a, b, 4) }, Lit { x: 2 * var(a, b, 5) },
+                Lit { x: 2 * var(a, b, 6) }, Lit { x: 2 * var(a, b, 7) },
+                Lit { x: 2 * var(a, b, 8) }] });
+            at_most_one(s, 0, a, b);
+            at_most_one(s, 1, a, b);
+            at_most_one(s, 2, a, b);
+            at_most_one(s, 3, a, b);
+            b = b + 1
+        };
+        a = a + 1
+    };
+    s
+}
+
+fn give(s: &mut S, clues: list<u32>) -> bool
+    requires len(clues) == 81
+    uses     { clock.deadline }
+{
+    let k = 0;
+    let ok = true;
+    while k < 81
+        invariant k <= 81, len(clues) == 81
+        decreases 81 - k
+    {
+        let d = clues[k];
+        if d >= 1 && d <= 9 {
+            let l = 2 * var(k / 9, k % 9, d - 1);
+            let now = lit_val(s, l);
+            if now == 0 { ok = false };
+            if now == 2 { assign(s, l, none()); ok = ok }
+        };
+        k = k + 1
+    };
+    ok
+}
+
+fn read(s: S) -> list<u32>
+    uses { clock.deadline }
+{
+    let out: list<u32> = [];
+    let k = 0;
+    while k < 81
+        invariant k <= 81
+        decreases 81 - k
+    {
+        let d = 0;
+        let found: u32 = 0;
+        while d < 9
+            invariant d <= 9, k < 81, found <= 9
+            decreases 9 - d
+        {
+            if s.val[var(k / 9, k % 9, d)].v == 1 { found = d + 1 };
+            d = d + 1
+        };
+        out = append(out, found);
+        k = k + 1
+    };
+    out
+}
+
+// Solve the same grid `reps` times, from a copy of the rules each time.
+fn sudoku(clues: list<u32>, reps: u32, first: u32) -> Answer
+    requires len(clues) == 81,
+             first <= 1
+    uses     { clock.deadline }
+{
+    let base = rules();
+    let blank: list<u32> = [];
+    let out = Answer { status: 2, conflicts: 0, grid: blank };
+    let i = 0;
+    while i < reps
+        invariant i <= reps, len(clues) == 81, first <= 1
+        decreases reps - i
+    {
+        let s = base;
+        if give(s, clues) {
+            let r = solve(s, 1000000, first);
+            out.status = r.v;
+            out.conflicts = s.lim[0].v;
+            out.grid = read(s);
+            out.status = r.v
+        } else {
+            out.status = 0
+        };
+        i = i + 1
+    };
+    out
+}
