@@ -150,8 +150,8 @@ trusted kernel. Unaddressed.
 | arenas, `Exhausted`, failable alloc | **designed** |
 | fork at trust boundaries | **designed**, cost measured |
 | `refutes`, `lemma`, `assume` | **designed**, Z3-modelled only |
-| codegen: integers, `bool`, records, sums, `match`, lists, loops, `fn` and `fact` | **implemented** — `hewc.py`, through C; see §12o |
-| codegen: types that contain themselves, comparing sums or records, strings, sets, tuples, `linear`, effects, `fails`, `within`, recursion, quantifiers in code, a program's own host functions | **missing** — refused by name |
+| codegen: integers, `bool`, records, sums, `match`, types that contain themselves, lists, loops, `fn` and `fact` | **implemented** — `hewc.py`, through C; see §12o |
+| codegen: a record inside itself with no sum between, comparing sums or records, strings, sets, tuples, `linear`, effects, `fails`, `within`, recursion, quantifiers in code, a program's own host functions | **missing** — refused by name |
 | `std/io.hew`: bytes in and out; `fn main() -> u8` | **implemented** — two trusted functions, in the interpreter and the backend |
 
 Fourteen example programs run, including a DPLL SAT solver written in hew.
@@ -1804,11 +1804,19 @@ checked at run time, as are the widths.
 - **Lists are values, and that is where the speed goes.** Copied literally,
   rebinding a list in a loop allocates every pass and building one is
   quadratic. Storage therefore lives at function scope and is reused, a
-  temporary is moved, and `xs = append(xs, e)` grows in place. There is no
-  general last-use analysis yet: any other dead value is still copied.
+  temporary is moved, so is a local at its last use, and
+  `xs = append(xs, e)` grows in place. `Deaths` finds that use by walking
+  backwards; in doubt it calls a name live, which costs a copy and never a
+  value.
 - **A sum is a tag and a union**, and all zeroes is an empty one. A name
   bound by `match` is a value of its own, but is read where it lies when
   neither it nor what it came from is written while it is in scope.
+- **A sum that can contain itself is a pointer to a node**, one `malloc` for
+  each value that carries anything. One that does not is its tag, in place
+  of the pointer. Freeing or copying puts each part on a list rather than
+  calling itself, so depth costs heap and never C stack. Printing does
+  descend, and stops with an error when the stack runs out. A record that
+  reaches itself through a list alone has no node to be, and is refused.
 - **Every back-edge still polls** (law 12): one relaxed load, set by a timer
   from `HEW_DEADLINE_MS`. An interruption ends the process, because nothing
   the backend accepts could catch it.

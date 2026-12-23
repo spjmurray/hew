@@ -1962,6 +1962,7 @@ shutil.rmtree(d, ignore_errors=True)
 # ───────────────────────────────────────────────────────────── summary
 
 # ── the C backend: what it accepts, what it refuses, and that it agrees
+import resource                                                      # noqa: E402
 import subprocess                                                    # noqa: E402
 import tempfile                                                      # noqa: E402
 import fuzzc                                                         # noqa: E402
@@ -2134,6 +2135,32 @@ fn f(n: u32) -> H requires n < 9 uses { }
   let q = poke(h.all[1], n);
   h.i = match h.i { Z => B(C { v: q }, 3), _ => Z }; h.s = s; h }""",
          ([0], [1], [2])),
+        ("a tree", """type Tree = | Leaf | Node(Tree, u32, Tree)
+type Pair = { a: Tree, b: Tree }
+fn top(t: Tree) -> u32 uses { }
+{ match t { Leaf => 0, Node(l, v, r) => match l { Leaf => v, Node(a, w, b) => w } } }
+fn grow(t: &mut Tree, k: u32) -> u32 uses { }
+{ t = Node(t, k, Leaf); let u = t; t = Node(u, k, u); top(u) }
+fn f(n: u32) -> Pair uses { clock.deadline }
+{ let t = Leaf; let i: u32 = 0;
+  while i < 3 invariant i <= 3 decreases 3 - i { t = Node(Leaf, i, t); i = i + 1 };
+  let u = t; let q = grow(t, n); let p = Pair { a: t, b: u };
+  match t { Leaf => 0, Node(l, v, r) => { p.b = l; t = r; v } };
+  p.a = Node(p.a, q, p.b);
+  p.a = match p.a { Leaf => t, Node(l, v, r) => Node(r, top(t), l) }; p }""",
+         ([9],)),
+        ("a type inside itself through a record and a list",
+         """type J = | Null | Num(u32) | Arr(list<J>) | Obj(list<KV>) | Two(P2)
+type KV = { k: u32, v: J, xs: list<u32> }
+type P2 = { l: J, r: J }
+fn f(n: u32) -> J uses { clock.deadline }
+{ let xs: list<J> = [Null, Num(n)]; let j = Arr(xs);
+  let ns: list<u32> = [n, 2]; let i: u32 = 0;
+  while i < 3 invariant i <= 3, len(xs) == i + 2 decreases 3 - i
+  { xs = append(xs, j);
+    j = Two(P2 { l: Arr(xs), r: Obj([KV { k: i, v: j, xs: ns }]) }); i = i + 1 };
+  let k = j; match k { Two(p) => { p.l = Null; j = p.r; 0 }, _ => 1 };
+  Two(P2 { l: j, r: k }) }""", ([4],)),
     ]:
         _p, _b = os.path.join(_t, "b.hew"), os.path.join(_t, "b")
         with open(_p, "w") as _f:
@@ -2148,6 +2175,34 @@ fn f(n: u32) -> H requires n < 9 uses { }
                  _g.stdout == _want and not _g.returncode,
                  f"want {_want}got  {_g.stdout}{_g.stderr[:900]}")
 
+    # A million deep, on a quarter of a megabyte of stack. A dead value that
+    # is copied, not moved, makes this quadratic, and it times out.
+    _p, _b = os.path.join(_t, "deep.hew"), os.path.join(_t, "deep")
+    with open(_p, "w") as _f:
+        _f.write("""type T = | Leaf | Node(T, T)
+fn deep(n: u32) -> T uses { clock.deadline }
+{ let t = Leaf; let i: u32 = 0;
+  while i < n invariant i <= n decreases n - i
+  { t = if i % 2 == 0 { Node(t, Leaf) } else { Node(Leaf, t) }; i = i + 1 }; t }
+fn full(t: T) -> bool uses { } { match t { Leaf => false, Node(l, r) => true } }
+fn f(n: u32) -> bool uses { clock.deadline }
+{ let a = deep(n); let b = a; a = Node(b, a); full(a) && full(b) }""")
+
+    def _small():
+        resource.setrlimit(resource.RLIMIT_STACK, (1 << 18, 1 << 18))
+    for _fn, _good in (("f", lambda g: g.stdout == "f(1000000) = True\n"),
+                       ("deep", lambda g: g.returncode == 1
+                        and "out of stack" in g.stderr)):
+        hewc.build(_p, _fn, _b)
+        try:
+            _g = subprocess.run([_b, "1000000"], text=True, timeout=20,
+                                capture_output=True, preexec_fn=_small)
+            _ok, _why = _good(_g), f"{_g.returncode} {_g.stderr}"
+        except subprocess.TimeoutExpired:
+            _ok, _why = False, "timed out"
+        case("a deep tree is " + ("copied and freed" if _fn == "f" else
+             "refused printing") + " without overflowing the stack", _ok, _why)
+
     for _label, _frag, _src in [
         ("an unproved program", "not proved",
          "fn f(n: u32) -> u32 uses { } { n + 1 }"),
@@ -2156,8 +2211,11 @@ fn f(n: u32) -> H requires n < 9 uses { }
          "{ if n == 0 { 0 } else { f(n - 1) } }"),
         ("comparing sums", "`==` on S and S",
          "type S = | A | B(u32) fn f(n: u32) -> bool uses { } { B(n) == A }"),
-        ("a type that contains itself", "contains itself",
-         "type T = | L | N(T, T) fn f(n: u32) -> T uses { } { N(L, L) }"),
+        ("a record inside itself with no sum between", "no sum type between",
+         "type R = { kids: list<R>, v: u32 } fn f(n: u32) -> R uses { } "
+         "{ let e: list<R> = []; R { kids: e, v: n } }"),
+        ("a type with no finite value", "no finite value",
+         "type T = | N(T, T) fn f(n: u32) -> u32 uses { } { n }"),
         ("a host function", "no body",
          "fn h() -> u32 fn f(n: u32) -> u32 uses { } { h() }"),
         ("a function that can fail", "can fail",

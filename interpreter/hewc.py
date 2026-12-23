@@ -20,9 +20,10 @@ What cannot be compiled is refused by name. It is never approximated.
 Values are values (law 11). A type holding a list owns heap storage, and
 `own` below is the only place a copy is decided on. Storage belongs to a
 local or a temporary, all of which live at function scope, so a loop
-that rebinds a list reuses its buffer. Two copies are skipped because
-nothing can observe them: a temporary is moved, and `xs = append(xs, e)`
-writes in place.
+that rebinds a list reuses its buffer. A copy is skipped where nothing
+can observe it: a temporary is moved, so is a local at its last use, and
+`xs = append(xs, e)` writes in place. A sum that can contain itself is a
+pointer to a node of its own.
 """
 import os
 import re
@@ -87,8 +88,98 @@ def join(a, b):
 
 
 class Local:
-    def __init__(self, c, ty):
-        self.c, self.ty = c, ty
+    """`movable` marks storage this function owns, so whose value may be
+       taken at its last use."""
+    def __init__(self, c, ty, movable=False):
+        self.c, self.ty, self.movable = c, ty, movable
+
+
+class Deaths:
+    """Which uses of a name are its last, found by walking backwards with
+       the set of names still wanted. `last` holds the id of each such node.
+
+       Every doubt is settled by calling a name wanted, which costs a copy
+       and never a value. So a name bound twice in a function is never
+       taken to die where one of them is written, and an operand counts as
+       wanted until every operand after it has run, because C may read it
+       that late."""
+    def __init__(self, fn):
+        self.last, bound = set(), [p.name for p in fn.params]
+        for n in walk(fn.body):
+            if isinstance(n, Let):
+                bound.append(n.name)
+            elif isinstance(n, Match):
+                bound += self.binders(n)
+        self.once = {b for b in bound if bound.count(b) == 1}
+        self.go(fn.body, frozenset())
+
+    @staticmethod
+    def binders(n):
+        return [nm for _, binds, _ in n.arms for _, nm in binds]
+
+    @staticmethod
+    def names(ns):
+        return frozenset(x.id for n in ns for x in walk(n)
+                         if isinstance(x, Name))
+
+    def seq(self, ns, live):
+        """Operands, evaluated left to right and read at the end."""
+        for i in reversed(range(len(ns))):
+            self.go(ns[i], live | self.names(ns[:i]))
+            live |= self.names([ns[i]])
+        return live
+
+    def go(self, n, live):
+        """What is wanted before `n`, given what is wanted after it."""
+        if n is None or isinstance(n, Lit):
+            return live
+        if isinstance(n, Name):
+            (self.last.discard if n.id in live else self.last.add)(id(n))
+            return live | {n.id}
+        if isinstance(n, (Un, Return)):
+            return self.go(n.e, live)
+        if isinstance(n, Bin):
+            return self.seq([n.l, n.r], live)
+        if isinstance(n, FieldGet):
+            return self.go(n.obj, live)
+        if isinstance(n, Index):
+            return self.seq([n.obj, n.key], live)
+        if isinstance(n, RecordLit):
+            return self.seq([e for _, e in n.fields], live)
+        if isinstance(n, Call):
+            return self.seq(n.args, live)
+        if isinstance(n, Block):
+            for s in reversed(n.stmts):
+                live = self.go(s, live)
+            return live
+        if isinstance(n, If):
+            return self.go(n.cond, self.go(n.then, live)
+                           | self.go(n.els, live))
+        if isinstance(n, Match):
+            before = frozenset().union(*(self.go(b, live)
+                                         for _, _, b in n.arms))
+            return self.go(n.scrut, before
+                           - self.once.intersection(self.binders(n)))
+        if isinstance(n, Let) and n.handler is None:
+            return self.go(n.value, live - self.once.intersection([n.name]))
+        if isinstance(n, Assign):
+            if isinstance(n.target, Name):
+                live -= self.once.intersection([n.target.id])
+            else:
+                live = self.go(n.target, live)
+            return self.go(n.value, live)
+        if isinstance(n, While):
+            body = frozenset()
+            while True:         # each pass wants more, and the last decides
+                head = self.go(n.cond, live | body)
+                again = self.go(n.body, head)
+                if again == body:
+                    return head
+                body = again
+        # Nothing the emitter accepts. Take nothing.
+        for x in walk(n):
+            self.last.discard(id(x))
+        return live | self.names([n])
 
 
 class Val:
@@ -111,6 +202,7 @@ class Emitter:
         self.written, self.writes = interp.written, interp.writes
         self.tc = TypeChecker(checker)
         self.structs, self.struct_c = {}, []
+        self.held, self.late, self.nest, self.deep = {}, [], 0, False
         self.fn_c, self.done, self.protos = [], {}, []
         self.line = 0
 
@@ -118,11 +210,14 @@ class Emitter:
         raise Refused(f"{at(self.path, self.line)}: cannot compile {why}")
 
     # ── types
-    def norm(self, t):
+    def norm(self, t, within=()):
         if type(t) is int:
             return t
+        if t in within:
+            self.refuse(f"{t}, which contains itself with no sum type between")
+        within += (t,)
         t = underlying(strip(t), self.types)
-        return App(t.name, tuple(self.norm(a) for a in t.args)) \
+        return App(t.name, tuple(self.norm(a, within) for a in t.args)) \
             if isinstance(t, App) else t
 
     def fields(self, t):
@@ -132,7 +227,7 @@ class Emitter:
     def owning(self, t):
         """Does a value of this type hold heap storage?"""
         t = self.norm(t)
-        if isinstance(t, App):
+        if isinstance(t, App) or self.boxed(t):
             return True
         return isinstance(t, Named) and any(self.owning(p)
                                             for p in self.parts(t))
@@ -152,17 +247,32 @@ class Emitter:
             return [p for _, ps in self.variants(t) for p in ps]
         return [f for _, f in self.fields(t)]
 
-    def within_itself(self, t):
-        """Can a value of this type hold another?"""
+    def inside(self, t, through=lambda p: True):
+        """Every type a value of this type can hold, itself included only
+           if it can hold another."""
         seen, todo = set(), self.parts(t)
         while todo:
             p = todo.pop()
-            if p == t:
-                return True
             if p not in seen:
                 seen.add(p)
-                todo += self.parts(p)
-        return False
+                if through(p):
+                    todo += self.parts(p)
+        return seen
+
+    def ring(self, t):
+        """The types that `t` can hold and that can hold `t`: empty unless
+           it can contain itself."""
+        if t not in self.held:
+            self.held[t] = {p for p in self.inside(t) if t in self.inside(p)}
+        return self.held[t]
+
+    def is_sum(self, t):
+        return isinstance(t, Named) and self.types[t.name].kind == "sum"
+
+    def boxed(self, t):
+        """A sum that can contain itself is a pointer to a node. Every other
+           type on the ring reaches itself through one of those."""
+        return self.is_sum(t) and bool(self.ring(t))
 
     def ctype(self, t):
         t = self.norm(concrete(t))
@@ -174,12 +284,28 @@ class Emitter:
             self.refuse(f"the type {t}")
         if t in self.structs:
             return self.structs[t]
-        if self.within_itself(t):
-            self.refuse(f"{t}, a type that contains itself")
+        if self.nest:
+            return self.declare(t)
+        self.nest = 1
+        try:
+            name = self.declare(t)
+            while self.late:
+                self.node_type(*self.late.pop())
+            return name
+        finally:
+            self.nest = 0
+
+    def declare(self, t):
+        ring = self.ring(t)
+        if not self.is_sum(t) and \
+                t in self.inside(t, lambda p: not self.is_sum(p)):
+            self.refuse(f"{t}, which contains itself with no sum type "
+                        f"between")
+        free, copy = self.verbs(ring)
         if isinstance(t, Named):
             d = self.types[t.name]
             if d.kind == "sum" and not d.linear:
-                return self.sum_type(t)
+                return self.box_type(t) if ring else self.sum_type(t)
             if d.kind != "record" or d.linear:
                 self.refuse(f"{t}: only plain records and sums are supported")
             fs = [(self.ctype(ft), fn, ft) for fn, ft in self.fields(t)]
@@ -190,13 +316,17 @@ class Emitter:
             if self.owning(t):
                 own = [(f, c) for c, f, ft in fs if self.owning(ft)]
                 rest = [f for c, f, ft in fs if not self.owning(ft)]
+                ty = dict(self.fields(t))
                 self.struct_c.append(
-                    f"static void {name}_free({name} *a) {{ "
-                    + " ".join(f"{c}_free(&a->m_{f});" for f, c in own) + " }\n"
-                    f"static void {name}_copy({name} *a, const {name} *b) {{ "
-                    + " ".join([f"{c}_copy(&a->m_{f}, &b->m_{f});"
+                    f"static void {name}_{free(t)}({name} *a) {{ "
+                    + " ".join(f"{c}_{free(ty[f])}(&a->m_{f});"
+                               for f, c in own) + " }\n"
+                    f"static void {name}_{copy(t)}({name} *a, const {name} *b) {{ "
+                    + " ".join([f"{c}_{copy(ty[f])}(&a->m_{f}, &b->m_{f});"
                                 for f, c in own]
                                + [f"a->m_{f} = b->m_{f};" for f in rest]) + " }")
+                if ring:
+                    self.struct_c.append(DRAINED.replace("NAME", name))
             show = f'printf("{t} {{");'
             for i, (c, f, ft) in enumerate(fs):
                 show += f' printf("{", " if i else ""}{f}: ");' \
@@ -209,22 +339,22 @@ class Emitter:
             e = self.ctype(et)
             name = self.structs[t] = f"L{len(self.structs)}"
             deep = self.owning(et)
-            free = f"for (uint32_t i = 0; i < a->cap; i++) {e}_free(&a->at[i]);" \
+            each = f"for (uint32_t i = 0; i < a->cap; i++) {e}_{free(et)}(&a->at[i]);" \
                 if deep else ""
-            copy = f"for (uint32_t i = 0; i < b->len; i++) " \
-                   f"{e}_copy(&a->at[i], &b->at[i]);" if deep else \
+            fill = f"for (uint32_t i = 0; i < b->len; i++) " \
+                   f"{e}_{copy(et)}(&a->at[i], &b->at[i]);" if deep else \
                    f"if (b->len) memcpy(a->at, b->at, b->len * sizeof({e}));"
             self.struct_c.append(f"""\
 typedef struct {{ {e} *at; uint32_t len, cap; }} {name};   // {t}
-static void {name}_free({name} *a) {{ {free} free(a->at); }}
+static void {name}_{free(t)}({name} *a) {{ {each} free(a->at); }}
 static void {name}_room({name} *a, uint32_t n) {{
     if (n <= a->cap) return;
     a->at = hew_grow(a->at, &a->cap, n, sizeof({e}), {int(deep)});
 }}
-static inline void {name}_copy({name} *a, const {name} *b) {{
+static inline void {name}_{copy(t)}({name} *a, const {name} *b) {{
     if (a == b) return;
     {name}_room(a, b->len);
-    {copy}
+    {fill}
     a->len = b->len;
 }}
 static void {name}_show(const {name} *a) {{
@@ -235,47 +365,123 @@ static void {name}_show(const {name} *a) {{
     }}
     printf("]");
 }}""")
+            if ring:
+                self.struct_c.append(DRAINED.replace("NAME", name))
             return name
         self.refuse(f"the type {t}")
+
+    @staticmethod
+    def verbs(ring):
+        """What a type's own `free` and `copy` call for a part. One on the
+           same ring is put off (`drop`, `dup`) and not descended into, so
+           the depth of a value is never the depth of the C stack."""
+        return (lambda p: "drop" if p in ring else "free",
+                lambda p: "dup" if p in ring else "copy")
+
+    def payloads(self, t):
+        """A sum's variants with their C types, the C union that holds them,
+           and the `switch` that frees and the one that copies them."""
+        vs = [(vn, ps, [self.ctype(p) for p in ps])
+              for vn, ps in self.variants(t)]
+        union = " ".join("struct { " + " ".join(
+            f"{c} m{i};" for i, c in enumerate(cs)) + f" }} v{k};"
+            for k, (_, _, cs) in enumerate(vs) if cs)
+        free, copy = self.verbs(self.ring(t))
+
+        def cases(tag, line):
+            out = ""
+            for k, (_, ps, cs) in enumerate(vs):
+                do = " ".join(filter(None, (
+                    line(c, f"u.v{k}.m{i}", p)
+                    for i, (p, c) in enumerate(zip(ps, cs)))))
+                out += f"case {k}: {do} break; " if do else ""
+            return f"switch ({tag}) {{ {out}default: break; }}"
+        return vs, f"union {{ {union} }} u; " * bool(union), \
+            lambda tag: cases(tag, lambda c, f, p: self.owning(p)
+                              and f"{c}_{free(p)}(&a->{f});"), \
+            lambda tag: cases(tag, lambda c, f, p:
+                              f"{c}_{copy(p)}(&a->{f}, &b->{f});"
+                              if self.owning(p) else f"a->{f} = b->{f};")
 
     def sum_type(self, t):
         """A tag and a union. All zeroes is the first variant holding
            nothing, so a slot that will hold a sum starts as an empty one."""
-        vs = [(vn, ps, [self.ctype(p) for p in ps])
-              for vn, ps in self.variants(t)]
+        vs, union, free, copy = self.payloads(t)
         name = self.structs[t] = f"S{len(self.structs)}"
-        union = " ".join("struct { " + " ".join(
-            f"{c} m{i};" for i, c in enumerate(cs)) + f" }} v{k};"
-            for k, (_, _, cs) in enumerate(vs) if cs)
-        self.struct_c.append(f"typedef struct {{ uint32_t tag; "
-                             + f"union {{ {union} }} u; " * bool(union)
-                             + f"}} {name};   // {t}")
-
-        def cases(line, only=lambda p: True):
-            """A `switch` doing `line` to each payload that needs it."""
-            out = ""
-            for k, (_, ps, cs) in enumerate(vs):
-                do = " ".join(line(c, f"u.v{k}.m{i}", p)
-                              for i, (p, c) in enumerate(zip(ps, cs))
-                              if only(p))
-                out += f"case {k}: {do} break; " if do else ""
-            return f"switch (a->tag) {{ {out}default: break; }}"
+        self.struct_c.append(f"typedef struct {{ uint32_t tag; {union}}} "
+                             f"{name};   // {t}")
         if self.owning(t):
-            free = cases(lambda c, f, p: f"{c}_free(&a->{f});", self.owning)
-            copy = cases(lambda c, f, p: f"{c}_copy(&a->{f}, &b->{f});"
-                         if self.owning(p) else f"a->{f} = b->{f};")
             self.struct_c.append(f"""\
-static void {name}_free({name} *a) {{ {free} }}
+static void {name}_free({name} *a) {{ {free("a->tag")} }}
 static void {name}_copy({name} *a, const {name} *b) {{
     if (a == b) return;
     if (a->tag != b->tag) {{ {name}_free(a); *a = ({name}){{0}}; }}
     a->tag = b->tag;
-    {copy}
+    {copy("a->tag")}
 }}""")
         self.struct_c.append(f"static void {name}_show(const {name} *a) {{ "
                              + self.show_sum(vs, "a->tag", "a->u.v{}.m{}")
                              + " }")
         return name
+
+    def box_type(self, t):
+        """A pointer. Its node comes later, once everything that can be in
+           one has been declared."""
+        name = self.structs[t] = f"S{len(self.structs)}"
+        self.struct_c.append(
+            f"typedef struct {name}_node *{name};   // {t}\n"
+            f"static inline void {name}_drop({name} *a);\n"
+            f"static inline void {name}_dup({name} *a, const {name} *b);\n"
+            f"static inline void {name}_free({name} *a);\n"
+            f"static void {name}_copy({name} *a, const {name} *b);\n"
+            f"static void {name}_show(const {name} *a);")
+        self.late.append((t, name))
+        return name
+
+    def node_type(self, t, name):
+        """One allocation for each value that carries anything. One that does
+           not is its tag, in place of the pointer, so NULL is as empty here
+           as zero is everywhere else. The node needs a tag only if more
+           than one variant can be in it."""
+        self.deep = True
+        vs, union, free, copy = self.payloads(t)
+        full = [k for k, (_, ps, _) in enumerate(vs) if ps]
+        many = len(full) > 1
+        self.struct_c.append(f"""\
+struct {name}_node {{ {"uint32_t tag; " * many}{union}}};
+#define {name}_IS_NODE(p) ((uintptr_t)(p) >= {len(vs)})
+#define {name}_TAG(p) ({name}_IS_NODE(p) ? {"(p)->tag" if many else full[0]} \\
+    : (uint32_t)(uintptr_t)(p))
+static inline {name} {name}_new(uint32_t tag) {{
+    {name} a = malloc(sizeof *a);
+    if (!a) hew_die("out of memory");
+    *a = (struct {name}_node){{0}};
+    {"a->tag = tag" if many else "(void)tag"};
+    return a;
+}}
+static void {name}_free_node(void *p, const void *none) {{
+    {name} a = p;
+    (void)none;
+    {free(f"{name}_TAG(a)")}
+    free(a);
+}}
+static void {name}_copy_node(void *to, const void *from) {{
+    const struct {name}_node *b = from;
+    {name} a = {name}_new({name}_TAG(b));
+    *({name} *)to = a;
+    {copy(f"{name}_TAG(b)")}
+}}
+static inline void {name}_drop({name} *a) {{
+    if ({name}_IS_NODE(*a)) hew_later({name}_free_node, *a, 0);
+}}
+static inline void {name}_dup({name} *a, const {name} *b) {{
+    if ({name}_IS_NODE(*b)) hew_later({name}_copy_node, a, *b);
+    else *a = *b;
+}}""" + DRAINED.replace("NAME", name))
+        self.struct_c.append(f"static void {name}_show(const {name} *a) {{ "
+                             f"HEW_DEEP(0, \"printing\"); "
+                             + self.show_sum(vs, f"{name}_TAG(*a)",
+                                             "(*a)->u.v{}.m{}") + " }")
 
     def show_sum(self, vs, tag, field):
         out = ""
@@ -391,7 +597,8 @@ static void {name}_copy({name} *a, const {name} *b) {{
         if isinstance(n, Name):
             if n.id in self.env:
                 v = self.env[n.id]
-                return Val(v.c, v.ty, place=True)
+                return Val(v.c, v.ty, place=True, temp=v.movable
+                           and id(n) in self.last and self.owning(v.ty))
             if n.id in self.tc.variant_payload:
                 return self.variant(n.id, [])
             self.refuse(f"the name {n.id}")
@@ -555,6 +762,15 @@ static void {name}_copy({name} *a, const {name} *b) {{
         vs = self.exprs(args)
         k = [vn for vn, _ in self.variants(ty)].index(name)
         t = self.fresh(ty)
+        if self.boxed(ty):
+            if not args:
+                self.emit(f"{c}_free(&{t}); {t} = ({c})(uintptr_t){k};")
+                return Val(t, ty, True)
+            self.emit(f"{{ {c} n = {c}_new({k});")
+            for i, (v, p) in enumerate(zip(vs, self.tc.variant_payload[name])):
+                self.own(f"n->u.v{k}.m{i}", v, p)
+            self.emit(f"{c}_free(&{t}); {t} = n; }}")
+            return Val(t, ty, True)
         if self.owning(ty):
             self.emit(f"{c}_free(&{t}); {t} = ({c}){{0}};")
         self.emit(f"{t}.tag = {k};")
@@ -565,7 +781,8 @@ static void {name}_copy({name} *a, const {name} *b) {{
     def match(self, n, want):
         """A binder is a value of its own. Copying is skipped where nothing
            can tell: neither it nor what it came from is written while it is
-           in scope, so it is read where it lies."""
+           in scope, so it is read where it lies. If what it came from is
+           dead, it may be taken from there."""
         v = self.expr(n.scrut)
         ty = self.norm(v.ty)
         if not (isinstance(ty, Named) and self.types[ty.name].kind == "sum"):
@@ -577,11 +794,16 @@ static void {name}_copy({name} *a, const {name} *b) {{
         arms = []
         for vn, binds, body in n.arms:
             arms.append((vn, *self.capture(
-                lambda: self.match_arm(vn, binds, body, m, order, src, want))))
+                lambda: self.match_arm(vn, binds, body, m, order, src, want,
+                                       v.temp))))
             if vn == "_":
                 break
         dst = self.settle([(a, side) for _, a, side in arms]) if want else None
-        self.emit(f"{{ const {c} *{m} = &{v.c}; switch ({m}->tag) {{")
+        if self.boxed(ty):
+            self.emit(f"{{ {c} {m} = {v.c}; switch ({c}_TAG({m})) {{")
+        else:
+            self.emit(f"{{ {'' if v.temp else 'const '}{c} *{m} = &{v.c}; "
+                      f"switch ({m}->tag) {{")
         for i, (vn, _, side) in enumerate(arms):
             # The arms are exhaustive, so the last needs no test.
             self.emit(f"case {order.index(vn)}: {{" if i < len(arms) - 1
@@ -591,19 +813,23 @@ static void {name}_copy({name} *a, const {name} *b) {{
         self.emit("} }")
         return dst
 
-    def match_arm(self, vn, binds, body, m, order, src, want):
+    def match_arm(self, vn, binds, body, m, order, src, want, dead):
         def go():
             written = self.writes(body)
+            # Taking what they came from is as good as writing it.
+            gone = isinstance(src, Name) and (src.id in written or any(
+                isinstance(x, Name) and x.id == src.id and id(x) in self.last
+                for x in walk(body)))
             for (_, nm), (i, p) in zip(binds, enumerate(
                     self.tc.variant_payload.get(vn, ()))):
-                at_ = Val(f"{m}->u.v{order.index(vn)}.m{i}", strip(p))
-                if not self.owning(p) or nm in written or \
-                        isinstance(src, Name) and src.id in written:
+                at_ = Val(f"{m}->u.v{order.index(vn)}.m{i}", strip(p),
+                          dead and self.owning(p))
+                if not self.owning(p) or nm in written or gone:
                     self.ctype(p)
                     own = self.fresh(p, "v_" + nm)
                     self.own(own, at_, p)
-                    at_ = Val(own, strip(p))
-                self.env[nm] = Local(at_.c, at_.ty)
+                    at_ = Val(own, strip(p), True)
+                self.env[nm] = Local(at_.c, at_.ty, at_.temp)
             return self.arm(body, want)
         return self.scoped(go)
 
@@ -651,7 +877,7 @@ static void {name}_copy({name} *a, const {name} *b) {{
         self.ctype(ty)
         c = self.fresh(ty, "v_" + s.name)
         self.own(c, v, ty)
-        local = self.env[s.name] = Local(c, ty)
+        local = self.env[s.name] = Local(c, ty, True)
         local.let = s
         return Val(c, ty)
 
@@ -829,7 +1055,7 @@ static void {name}_copy({name} *a, const {name} *b) {{
         if fn.name in self.done:
             return self.done[fn.name]
         saved = {k: self.__dict__.get(k) for k in
-                 ("out", "vars", "env", "n", "lets", "again", "line")}
+                 ("out", "vars", "env", "n", "lets", "again", "line", "last")}
         self.line = fn.line
         if fn.body is None:
             return self.host(fn)
@@ -840,7 +1066,7 @@ static void {name}_copy({name} *a, const {name} *b) {{
         safe = re.sub(r"[^A-Za-z0-9]", "_", fn.name)
         name = self.done[fn.name] = f"f{len(self.done)}_{safe}"
         params, ret = self.tc.fn_sig[fn.name]
-        self.lets = {}
+        self.lets, self.last = {}, Deaths(fn).last
         while True:
             self.out, self.vars, self.env, self.n = [], [], {}, 0
             self.again = False
@@ -853,12 +1079,12 @@ static void {name}_copy({name} *a, const {name} *b) {{
                     self.env[p.name] = Local(f"(*p_{p.name})", strip(t))
                 elif self.owning(t):
                     sig.append(f"const {c} *p_{p.name}")
-                    place = f"(*p_{p.name})"
-                    if p.name in written:
+                    place, mine = f"(*p_{p.name})", p.name in written
+                    if mine:
                         v = Val(place, strip(t))
                         place = self.fresh(strip(t), "v_" + p.name)
                         self.own(place, v, v.ty)
-                    self.env[p.name] = Local(place, strip(t))
+                    self.env[p.name] = Local(place, strip(t), mine)
                 else:
                     sig.append(f"{c} p_{p.name}")
                     self.env[p.name] = Local(f"p_{p.name}", strip(t))
@@ -903,7 +1129,7 @@ static void {name}_copy({name} *a, const {name} *b) {{
         cname = self.function(fn)
         params, ret = self.tc.fn_sig[name]
         self.out, self.vars, self.env, self.n = [], [], {}, 0
-        self.lets, self.again = {}, False
+        self.lets, self.again, self.last = {}, False, set()
         self.ctype(ret)
         self.emit(f"if (argc != {len(params) + 1}) "
                   f"hew_die(\"expected {len(params)} argument(s)\");")
@@ -942,6 +1168,8 @@ static void {name}_copy({name} *a, const {name} *b) {{
         lent = ["&" * self.owning(p) + c for c, p in zip(args, params)]
         rc = self.ctype(ret)
         self.emit("hew_deadline();")
+        if self.deep:
+            self.emit("hew_stack();")
         self.emit(f"{rc} r = {cname}({', '.join(lent)});")
         if name == "main":
             if params or ret != Prim("u8"):
@@ -1105,6 +1333,69 @@ __attribute__((unused)) static void *hew_grow(
 """
 
 
+# For types that contain themselves. Work on a part is put on a list, not
+# done by a call, so a deep value costs heap and never C stack.
+DEEP = r"""
+#include <pthread.h>
+
+typedef void hew_do(void *, const void *);
+static struct hew_job { hew_do *f; void *a; const void *b; } *hew_jobs;
+static size_t hew_njobs, hew_maxjobs;
+
+__attribute__((noinline, cold)) static void hew_more_jobs(void) {
+    hew_maxjobs = hew_maxjobs ? hew_maxjobs * 2 : 64;
+    hew_jobs = realloc(hew_jobs, hew_maxjobs * sizeof *hew_jobs);
+    if (!hew_jobs) hew_die("out of memory");
+}
+__attribute__((unused)) static inline void hew_later(
+        hew_do *f, void *a, const void *b) {
+    if (hew_njobs == hew_maxjobs) hew_more_jobs();
+    hew_jobs[hew_njobs++] = (struct hew_job){f, a, b};
+}
+__attribute__((unused)) static inline void hew_finish(size_t from) {
+    while (hew_njobs > from) {
+        struct hew_job j = hew_jobs[--hew_njobs];
+        j.f(j.a, j.b);
+    }
+}
+
+// What does descend checks first that there is stack left to do it in.
+static intptr_t hew_floor;
+static void hew_stack(void) {
+    pthread_attr_t a;
+    void *low;
+    size_t size;
+    if (pthread_getattr_np(pthread_self(), &a)
+        || pthread_attr_getstack(&a, &low, &size))
+        hew_die("cannot find the stack's limit");
+    pthread_attr_destroy(&a);
+    hew_floor = (intptr_t)low + 128 * 1024;
+}
+#define HEW_DEEP(need, what) do { if (__builtin_expect( \
+    (intptr_t)__builtin_frame_address(0) - hew_floor < (intptr_t)(need), 0)) \
+    hew_die("out of stack: too deep at " what); } while (0)
+"""
+
+# `free` and `copy` of a type that can contain itself, from `drop` and `dup`,
+# which put off anything that could go deeper. The copy is finished before
+# what it replaces is freed: either may be part of the other.
+DRAINED = """
+static inline void NAME_free(NAME *a) {
+    size_t from = hew_njobs;
+    NAME_drop(a);
+    hew_finish(from);
+}
+static void NAME_copy(NAME *a, const NAME *b) {
+    if (a == b) return;
+    NAME t = {0};
+    size_t from = hew_njobs;
+    NAME_dup(&t, b);
+    hew_finish(from);
+    NAME_free(a);
+    *a = t;
+}"""
+
+
 # What `std/` declares and does not define.
 HOST = {
     "io.read": r"""static uint32_t NAME(LIST *restrict a, uint32_t max) {
@@ -1133,11 +1424,31 @@ def compile_c(path, entry):
     decls, checker = program(path)
     if checker.errors:
         raise Refused("\n".join(checker.errors))
+    for t in endless(checker):
+        raise Refused(f"{at(path, checker.types[t].line)}: cannot compile "
+                      f"{t}, a type with no finite value")
     from hew import unproved
     bad = unproved(path, checker)
     if bad:
         raise Refused("not proved, so not compiled:\n  " + "\n  ".join(bad))
     return emit(decls, checker, path, entry)
+
+
+def endless(checker):
+    """The types no finite value has: every way to build one needs another."""
+    tc, types, built = TypeChecker(checker), checker.types, set()
+
+    def buildable(t):
+        t = underlying(strip(t), types)
+        return not isinstance(t, Named) or t.name in built
+    while True:
+        more = {n for n, d in types.items() if n not in built and (
+            any(all(map(buildable, tc.variant_payload[vn]))
+                for vn, _ in d.variants) if d.kind == "sum" else
+            all(buildable(tc.field_ty[(n, f.name)]) for f in d.fields))}
+        if not more:
+            return sorted(set(types) - built)
+        built |= more
 
 
 def emit(decls, checker, path, entry):
@@ -1147,7 +1458,8 @@ def emit(decls, checker, path, entry):
     main_c = em.main(entry)
     return "\n".join(["// Generated by hewc from "
                       + os.path.basename(path) + ". Do not edit.",
-                      RUNTIME, "\n".join(em.struct_c), "",
+                      "#define _GNU_SOURCE" + RUNTIME + DEEP if em.deep
+                      else RUNTIME, "\n".join(em.struct_c), "",
                       "\n\n".join(em.fn_c), "", main_c, ""])
 
 
