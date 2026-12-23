@@ -431,6 +431,116 @@ fn track(xs: list<Byte>, at: u32, limit: u32, song: &mut Song) -> u32
     } }
 }
 
+// ── EMIDI ─────────────────────────────────────────────────────────────
+
+// Apogee's MIDI files hold several arrangements at once, one per sound
+// card, and controllers 110 and 111 say which tracks belong to which.
+// A player that ignores them plays every arrangement simultaneously.
+// The rule is from the Apogee Sound System: an include naming our card
+// includes the track; an include naming another card excludes it, but
+// only if no include has already claimed it; an exclude naming our card
+// always wins. Tracks mentioning neither are played.
+//
+// 0 is General MIDI. 127 means every card.
+fact CARD() -> u32 { 0 }
+
+fact affects_us(v: u32) -> bool { v == 127 || v == CARD() }
+
+// Step over the events of a track, reading only the two controllers
+// that decide whether it is ours.
+fn included(xs: list<Byte>, at: u32, limit: u32) -> bool
+    requires at <= limit,
+             limit <= len(xs)
+    uses     { clock.deadline }
+{
+    let yes = true;
+    let found = false;
+
+    if limit - at < 8 { yes } else {
+    if !tag4(xs, at, 77, 84, 114, 107) { yes } else {
+        let size = be32(xs, at + 4);
+        let body = at + 8;
+        if limit - body < size { yes } else {
+            let stop = body + size;
+            let p = body;
+            let status: u8 = 0;
+            let have = false;
+            let live = true;
+
+            while live && p < stop
+                invariant p >= body,
+                          p <= stop
+                decreases if live { stop - p } else { 0 }
+            {
+                let d = vlq(xs, p);
+                if !d.ok || d.pos >= stop { live = false } else {
+                    p = d.pos;
+                    let b: u8 = xs[p].b;
+                    if b >= 128 { status = b; have = true; p = p + 1 };
+
+                    if !have { live = false } else {
+                        let r = skip_event(xs, p, stop, status);
+                        // a control change carrying 110 or 111
+                        if r.live && status >= 176 && status <= 191
+                               && stop - p >= 2 {
+                            let cc: u32 = xs[p].b;
+                            let v: u32 = xs[p + 1].b;
+                            if cc == 110 {
+                                if affects_us(v) { found = true; yes = true }
+                                else { if !found { found = true; yes = false } }
+                            };
+                            if cc == 111 && affects_us(v) { yes = false }
+                        };
+                        p = r.pos;
+                        live = r.live
+                    }
+                }
+            }
+        }
+    } };
+    yes
+}
+
+// Where the event after this one starts, without recording anything.
+fn skip_event(xs: list<Byte>, p: u32, stop: u32, status: u8) -> Step
+    requires p <= stop,
+             stop <= len(xs)
+    ensures  result.pos >= p,
+             result.pos <= stop
+    uses     { clock.deadline }
+{
+    if status == 255 {
+        if stop - p < 2 { Step { pos: stop, live: false } } else {
+            let kind: u8 = xs[p].b;
+            let n = vlq(xs, p + 1);
+            if !n.ok || n.pos > stop || stop - n.pos < n.value {
+                Step { pos: stop, live: false }
+            } else { Step { pos: n.pos + n.value, live: kind != 47 } }
+        }
+    } else {
+    if status == 240 || status == 247 { sysex(xs, p, stop) } else {
+    if status < 128 { Step { pos: stop, live: false } } else {
+        let want = data_bytes(status);
+        if stop - p < want { Step { pos: stop, live: false } }
+        else { Step { pos: p + want, live: true } }
+    } } }
+}
+
+fn skip_track(xs: list<Byte>, at: u32, limit: u32) -> u32
+    requires at <= limit,
+             limit <= len(xs)
+    ensures  result >= at,
+             result <= limit
+    uses     { }
+{
+    if limit - at < 8 { limit } else {
+    if !tag4(xs, at, 77, 84, 114, 107) { limit } else {
+        let size = be32(xs, at + 4);
+        let body = at + 8;
+        if limit - body < size { limit } else { body + size }
+    } }
+}
+
 // Header, then every track it promised.
 fn parse(xs: list<Byte>, at: u32, song: &mut Song) -> bool
     requires at <= len(xs)
@@ -444,7 +554,13 @@ fn parse(xs: list<Byte>, at: u32, song: &mut Song) -> bool
             invariant p <= len(xs)
             decreases h.tracks - n
         {
-            p = track(xs, p, len(xs), song);
+            // decide first, then read: a track for another sound card
+            // is stepped over rather than sounded
+            if included(xs, p, len(xs)) {
+                p = track(xs, p, len(xs), song)
+            } else {
+                p = skip_track(xs, p, len(xs))
+            };
             n = n + 1
         };
         true
