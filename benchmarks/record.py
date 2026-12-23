@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Time hew against published programs, and keep the figures.
 
-    python3 benchmarks/record.py [--rivals DIR] [--runs N] [--note TEXT] [NAME ...]
+    python3 benchmarks/record.py [--rivals DIR] [--satlib DIR] [--runs N]
+                                 [--note TEXT] [NAME ...]
     python3 benchmarks/record.py --show
 
 Appends one row per program and implementation to `results.csv`, then
@@ -22,6 +23,7 @@ import resource
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -41,6 +43,13 @@ BENCH = {
     "k-nucleotide": ("knucleotide/knucleotide.hew", "main", [], 25000000,
                      "25000000"),
 }
+# name: the family's directory in --satlib. A row is the total over its
+# instances, the best of N totals.
+SATLIB = {
+    "satlib-uf250": "UF250.1065.100",
+    "satlib-uuf250": "UUF250.1065.100",
+}
+LIMIT = 10              # seconds an instance
 # name: [(label, file in DIR, arguments)]. INPUT is the FASTA file's path.
 RIVALS = {
     "fannkuch-redux": [
@@ -57,6 +66,8 @@ RIVALS = {
         ("C, Zerfas, threads", "kn_cmp", ["INPUT"]),
         ("Rust #8", "kn_rust", ["INPUT"]),
         ("Go #7, threads", "kn_go", ["INPUT"])],
+    "satlib-uf250": [("MiniSat", "minisat", ["INPUT"])],
+    "satlib-uuf250": [("MiniSat", "minisat", ["INPUT"])],
 }
 
 
@@ -76,12 +87,17 @@ def machine():
     return f"{cpu}, {os.cpu_count()} cores"
 
 
-def once(cmd, inp, out):
+def once(cmd, inp, out, limit=None):
     with open(inp or os.devnull, "rb") as i, open(out, "wb") as o:
         t = time.perf_counter()
         p = subprocess.Popen(cmd, stdin=i, stdout=o, stderr=subprocess.DEVNULL)
+        timer = threading.Timer(limit, p.kill) if limit else None
+        if timer:
+            timer.start()
         _, status, use = os.wait4(p.pid, 0)
         t = time.perf_counter() - t
+        if timer:
+            timer.cancel()
     return t, use.ru_utime + use.ru_stime, use.ru_maxrss // 1024, status
 
 
@@ -101,6 +117,75 @@ def answer(name, path):
     return h.hexdigest()
 
 
+def clauses(path):
+    out, one = [], []
+    with open(path) as f:
+        for line in f:
+            if line.startswith("%"):
+                break
+            if not line.startswith(("c", "p")):
+                for x in map(int, line.split()):
+                    if x:
+                        one.append(x)
+                    else:
+                        out.append(one)
+                        one = []
+    return out
+
+
+def models(cnf, out):
+    """Whether the `v` lines satisfy every clause of the file."""
+    with open(out) as f:
+        true = {int(x) for line in f if line.startswith("v ")
+                for x in line.split()[1:]}
+    return all(true.intersection(c) for c in clauses(cnf))
+
+
+def family(files, field, runs, out):
+    """Total the implementations over the instances, interleaved. Gives
+       each its best total, how many ran out of time, and whether all its
+       answers were right: the same verdict as every other that finished,
+       and for hew a model that holds."""
+    best, late, wrong = {}, {}, set()
+    for r in range(runs):
+        total = {label: (0, 0, 0) for label, _ in field}
+        slow = dict.fromkeys(total, 0)
+        for cnf in files:
+            said = {}
+            for label, cmd in field:
+                hew = label == "hew"
+                argv = cmd if hew else [cnf if x == "INPUT" else x for x in cmd]
+                wall, cpu, mb, status = once(argv, cnf if hew else None, out,
+                                             LIMIT)
+                code = os.waitstatus_to_exitcode(status)
+                if code == -9 or wall >= LIMIT:
+                    slow[label] += 1
+                    wall = LIMIT
+                elif code not in (10, 20) or \
+                        hew and code == 10 and not models(cnf, out):
+                    wrong.add(label)
+                else:
+                    said[label] = code
+                w, c, m = total[label]
+                total[label] = (w + wall, c + cpu, max(m, mb))
+            if len(set(said.values())) > 1:
+                wrong.update(said)
+        for label, t in total.items():
+            if label not in best or t < best[label]:
+                best[label], late[label] = t, slow[label]
+    return best, late, wrong
+
+
+def keep(rows, head, name, size, label, wall, cpu, mb):
+    # A child starts as a copy of this process, so a peak no higher than
+    # ours says nothing about it.
+    if mb <= resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024:
+        mb = ""
+    rows.append({**head, "benchmark": name, "size": size,
+                 "implementation": label, "wall_s": f"{wall:.4f}",
+                 "cpu_s": f"{cpu:.4f}", "peak_mb": mb})
+
+
 def show(rows):
     for name in dict.fromkeys(r["benchmark"] for r in rows):
         mine = [r for r in rows if r["benchmark"] == name]
@@ -118,6 +203,7 @@ def show(rows):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--rivals", default="")
+    ap.add_argument("--satlib", default="")
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--note", default="")
     ap.add_argument("--show", action="store_true")
@@ -138,7 +224,34 @@ def main():
     rows, bad = [], 0
     with tempfile.TemporaryDirectory() as tmp:
         fasta = os.path.join(a.rivals, "fasta_1_gcc")
-        for name in a.names or BENCH:
+        for name in a.names or [*BENCH, *SATLIB]:
+            if name in SATLIB:
+                d = os.path.join(a.satlib, SATLIB[name])
+                if not a.satlib or not os.path.isdir(d):
+                    continue
+                files = sorted(os.path.join(d, f) for f in os.listdir(d)
+                               if f.endswith(".cnf"))
+                exe = os.path.join(tmp, "hew")
+                hewc.build(os.path.join(HERE, "satlib", "satlib.hew"),
+                           "main", exe)
+                field = [("hew", [exe])]
+                for label, f, extra in RIVALS[name]:
+                    p = os.path.join(a.rivals, f)
+                    if a.rivals and os.path.exists(p):
+                        field.append((label, [p, *extra]))
+                best, late, wrong = family(files, field, a.runs,
+                                           os.path.join(tmp, "out"))
+                for label, (wall, cpu, mb) in best.items():
+                    if label in wrong:
+                        print(f"{name}: {label} gave the wrong answer")
+                        bad += 1
+                        continue
+                    note = "; ".join(x for x in (
+                        a.note, f"{late[label]} over {LIMIT} s"
+                        if late[label] else "") if x)
+                    keep(rows, {**head, "note": note}, name, str(len(files)),
+                         label, wall, cpu, mb)
+                continue
             src, entry, args, letters, size = BENCH[name]
             exe, inp = os.path.join(tmp, "hew"), None
             if letters:
@@ -174,14 +287,7 @@ def main():
                     print(f"{name}: {label} gave the wrong answer")
                     bad += 1
                     continue
-                # A child starts as a copy of this process, so a peak no
-                # higher than ours says nothing about it.
-                if mb <= resource.getrusage(resource.RUSAGE_SELF).ru_maxrss \
-                        // 1024:
-                    mb = ""
-                rows.append({**head, "benchmark": name, "size": size,
-                             "implementation": label, "wall_s": f"{wall:.4f}",
-                             "cpu_s": f"{cpu:.4f}", "peak_mb": mb})
+                keep(rows, head, name, size, label, wall, cpu, mb)
     new = not old
     with open(OUT, "a", newline="") as f:
         w = csv.DictWriter(f, COLS)

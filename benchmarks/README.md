@@ -27,6 +27,12 @@ design's constraints buy when applied to Go code. See DESIGN §13.
   and `time python3 benchmarks/fannkuch/fannkuch.py 8`. hew's second argument is
   n factorial; `even - odd` must equal the checksum the others print.
 
+- `satlib/` — a DIMACS CDCL solver in hew, against MiniSat over SATLIB's
+  `UF250.1065.100` and `UUF250.1065.100`, taken from `benchmarks/` in
+  `msakai/toysolver`. MiniSat is `minisat` from `--rivals DIR`; instances
+  from `--satlib DIR`. A row is the total for 100 instances, one stopped at
+  10 s counting as 10 s.
+
 ## The record
 
 `results.csv` is every figure taken, appended by `record.py` and never
@@ -52,5 +58,8 @@ What to look at first, and why it is believed:
   slot layout and hash have had no tuning.
 - **fannkuch**: the back-edge poll; build with `-DHEW_NO_SAFEPOINT` to see
   its share.
+- **satlib**: propagation is about 80%, by `gprof` with `-fno-inline` on one
+  `uuf250` (it shows `lit_val` as `L18_copy`); the linear scan for the next
+  variable is about 7%, so it has no heap yet.
 - **Memory**: a file is read whole into a list that doubles, so the peak is
   above the input's size.
