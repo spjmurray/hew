@@ -29,7 +29,8 @@ design's constraints buy when applied to Go code. See DESIGN §13.
 
 - `satlib/` — a DIMACS CDCL solver in hew, against MiniSat over SATLIB's
   `UF250.1065.100` and `UUF250.1065.100`, taken from `benchmarks/` in
-  `msakai/toysolver`. MiniSat is `minisat` from `--rivals DIR`; instances
+  `msakai/toysolver`. MiniSat is `minisat` from `--rivals DIR`, built
+  from `agurfinkel/minisat` with `g++ -O3 -march=native -DNDEBUG`; instances
   from `--satlib DIR`. A row is the total for 100 instances, one stopped at
   10 s counting as 10 s.
 
