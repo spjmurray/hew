@@ -1,0 +1,707 @@
+// What a SoundFont says about one note.
+//
+// An instrument's zones set generators and a preset's add to them; a first
+// zone that names nothing is the default for the rest. Every zone whose key
+// and velocity ranges admit the note sounds: taking only the first plays
+// one side of anything sampled in stereo.
+
+use io { Byte }
+use midi { Sf2, fits, tab16, tab32, span }
+use dsp { Tables, Level, gain_of, level_of }
+
+fact GENS() -> u32 { 61 }
+
+// A generator as the file has it: sixteen bits, signed.
+type Gen = { v: i32 } where v >= -65536, v <= 65535
+
+type Gens = list<Gen> where len(this) == 61
+
+type Amount = i64 where this >= 0, this <= 65535
+type Signed = i32 where this >= -65536, this <= 65535
+
+fn signed(raw: u32) -> Signed
+    requires raw <= 65535
+    uses     { }
+{
+    let v: i64 = Amount(raw);
+    Signed(if v >= 32768 { v - 65536 } else { v })
+}
+
+fn blank() -> Gens
+    uses { clock.deadline }
+{
+    let g: list<Gen> = [];
+    while len(g) < 61
+        invariant len(g) <= 61
+        decreases 61 - len(g)
+    {
+        g = append(g, Gen { v: 0 })
+    };
+    Gens(g)
+}
+
+// A preset adds, so its generators begin at nothing, but it admits
+// everything until it says otherwise.
+fn preset_defaults() -> Gens
+    uses { clock.deadline }
+{
+    let g = blank();
+    g[43].v = 32512;
+    g[44].v = 32512;
+    g
+}
+
+fn instrument_defaults() -> Gens
+    uses { clock.deadline }
+{
+    let g = preset_defaults();
+    g[8].v = 13500;
+    let i: u32 = 21;
+    while i <= 38
+        invariant i >= 21, i <= 39
+        decreases 39 - i
+    {
+        // the delays, attacks, holds, decays and releases: a millisecond
+        if i == 21 || i == 23 || i >= 25 && i <= 28 || i == 30
+           || i >= 33 && i <= 36 || i == 38 { g[i].v = -12000 };
+        i = i + 1
+    };
+    g[56].v = 100;
+    g[58].v = -1;
+    g
+}
+
+// Lay a zone's generators over what is there. True if it names the thing
+// `want` does: 41 an instrument, 53 a sample.
+fn lay(xs: list<Byte>, base: u32, bytes: u32, from: u32, to: u32,
+       want: u32, g: &mut Gens) -> bool
+    requires fits(xs, base, bytes),
+             from <= to,
+             to <= bytes / 4
+    uses     { clock.deadline }
+{
+    let named = false;
+    let i = from;
+    while i < to
+        invariant i >= from, i <= to, to <= bytes / 4,
+                  fits(xs, base, bytes)
+        decreases to - i
+    {
+        let op = tab16(xs, base, bytes, i * 4);
+        let raw = tab16(xs, base, bytes, i * 4 + 2);
+        if op < 61 { note(g, op, raw) } else { true };
+        if op == want { named = true };
+        i = i + 1
+    };
+    named
+}
+
+fn note(g: &mut Gens, op: u32, raw: u32) -> bool
+    requires op < 61, raw <= 65535
+    uses     { }
+{
+    // ranges and the two links are not signed
+    if op == 43 || op == 44 || op == 41 || op == 53 {
+        g[op].v = Signed(Amount(raw))
+    } else {
+        g[op].v = signed(raw)
+    };
+    true
+}
+
+fn admits(g: Gens, key: u32, vel: u32) -> bool
+    requires key <= 127, vel <= 127
+    uses     { }
+{
+    within_range(g[43].v, key) && within_range(g[44].v, vel)
+}
+
+fn within_range(r: i32, v: u32) -> bool
+    requires v <= 127
+    uses     { }
+{
+    let x: i32 = Signed(Amount(v));
+    r >= 0 && x >= r % 256 && x <= r / 256
+}
+
+// Which generators a preset may add to. The rest are the sample's own.
+fact adds(op: u32) -> bool
+{
+    op >= 5 && op != 12 && op != 41 && (op < 43 || op > 47)
+        && op != 50 && op != 53 && op != 54 && op < 57
+}
+
+fn plus(a: Gens, b: Gens) -> Gens
+    uses { clock.deadline }
+{
+    let g = a;
+    let i: u32 = 0;
+    while i < 61
+        invariant i <= 61
+        decreases 61 - i
+    {
+        let v: i64 = a[i].v;
+        let w: i64 = b[i].v;
+        let s = v + w;
+        if adds(i) {
+            g[i].v = Signed(if s > 65535 { 65535 } else {
+                            if s < -65536 { -65536 } else { s } })
+        };
+        i = i + 1
+    };
+    g
+}
+
+// ── modulators ────────────────────────────────────────────────────────
+
+// A modulator adds to a generator an amount scaled by how the note was
+// played. `src` and `by` are the file's packed controllers: seven bits of
+// which, one of whether it is a MIDI controller, then direction, polarity
+// and curve.
+type Mod = { src: u32, dest: u32, amount: i32, by: u32, abs: u32 }
+    where src <= 65535, by <= 65535, dest <= 65535, abs <= 65535,
+          amount >= -65536, amount <= 65535
+
+type Mods = list<Mod> where len(this) <= 64
+
+// Harder is louder: 96 dB of it, on a concave curve. The one default that
+// belongs to the note; volume, expression, bend and pan move while it
+// sounds and are the channel's.
+fn default_mods() -> Mods
+    uses { }
+{
+    let ms: list<Mod> = [];
+    Mods(append(ms, Mod { src: 1282, dest: 48, amount: 960, by: 0, abs: 0 }))
+}
+
+// The place of a modulator with the same sources and target, or the end.
+fn same(ms: Mods, m: Mod) -> u32
+    ensures result <= len(ms)
+    uses    { clock.deadline }
+{
+    let i: u32 = 0;
+    let hit = false;
+    while !hit && i < len(ms)
+        invariant i <= len(ms)
+        decreases if hit { 0 } else { len(ms) - i + 1 }
+    {
+        if ms[i].src == m.src && ms[i].dest == m.dest && ms[i].by == m.by
+           && ms[i].abs == m.abs { hit = true };
+        if !hit { i = i + 1 }
+    };
+    i
+}
+
+// An instrument's modulator replaces one like it; a preset's adds to it.
+fn merge(ms: &mut Mods, m: Mod, adding: bool) -> bool
+    uses { clock.deadline }
+{
+    let i = same(ms, m);
+    if i < len(ms) {
+        let a: i64 = ms[i].amount;
+        let b: i64 = m.amount;
+        ms[i].amount = bounded(if adding { a + b } else { b });
+        true
+    } else {
+        if len(ms) < 64 { ms = Mods(append(ms, m)); true } else { false }
+    }
+}
+
+fn bounded(v: i64) -> Signed
+    uses { }
+{
+    Signed(if v > 65535 { 65535 } else { if v < -65536 { -65536 } else { v } })
+}
+
+fn merge_all(ms: &mut Mods, more: Mods) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < len(more)
+        invariant true
+        decreases if i < len(more) { len(more) - i } else { 0 }
+    {
+        merge(ms, more[i], true);
+        i = i + 1
+    };
+    true
+}
+
+fn lay_mods(xs: list<Byte>, base: u32, bytes: u32, from: u32, to: u32,
+            ms: &mut Mods) -> bool
+    requires fits(xs, base, bytes),
+             from <= to,
+             to <= bytes / 10
+    uses     { clock.deadline }
+{
+    let i = from;
+    while i < to
+        invariant i >= from, i <= to, to <= bytes / 10,
+                  fits(xs, base, bytes)
+        decreases to - i
+    {
+        let o = i * 10;
+        merge(ms, Mod { src: tab16(xs, base, bytes, o),
+                        dest: tab16(xs, base, bytes, o + 2),
+                        amount: signed(tab16(xs, base, bytes, o + 4)),
+                        by: tab16(xs, base, bytes, o + 6),
+                        abs: tab16(xs, base, bytes, o + 8) }, false);
+        i = i + 1
+    };
+    true
+}
+
+type Part = i64 where this >= -65536, this <= 65536
+
+fact parted(v: i64) -> i64
+    ensures result >= -65536, result <= 65536
+{
+    if v < -65536 { -65536 } else { if v > 65536 { 65536 } else { v } }
+}
+
+// 20/48ths of a decade to full: how a SoundFont bends a straight line. `v`
+// is Q16, and so is what comes back: 0 at 0 and 65536 at 65536.
+fn convex(t: Tables, v: i64) -> Part
+    requires v >= 0, v <= 65536
+    ensures  result >= 0
+    uses     { }
+{
+    if v < 1 { Part(0) } else {
+        let l: i64 = level_of(t, v * 256);
+        let r = parted(65536 + l * 8220 / 65536);
+        Part(if r < 0 { 0 } else { r })
+    }
+}
+
+fn curved(t: Tables, kind: u32, v: i64) -> Part
+    requires v >= 0, v <= 65536
+    ensures  result >= 0
+    uses     { }
+{
+    if kind == 0 { Part(v) } else {
+    if kind == 1 { let r: i64 = convex(t, 65536 - v); Part(parted(65536 - r)) } else {
+    if kind == 2 { convex(t, v) } else {
+        if v >= 32768 { Part(65536) } else { Part(0) }
+    } } }
+}
+
+// What a controller is worth to a note, Q16. The key and the velocity are
+// the note's; anything else is at rest, which is what a controller nobody
+// has touched is.
+fn source(t: Tables, src: u32, key: u32, vel: u32) -> Part
+    requires src <= 65535, key <= 127, vel <= 127
+    uses     { }
+{
+    let which = src % 256;
+    let down = src / 256 % 2 == 1;
+    let both = src / 512 % 2 == 1;
+    let kind = src / 1024;
+    let raw: i64 = if which == 2 { vel_part(vel) } else {
+                   if which == 3 { vel_part(key) } else {
+                   if which == 0 { 65536 } else { 0 } } };
+    if !both {
+        if kind != 1 && kind != 2 {
+            // a switch turned over is off where it was on
+            let p: i64 = curved(t, kind, raw);
+            Part(parted(if down { 65536 - p } else { p }))
+        } else { curved(t, kind, if down { 65536 - raw } else { raw }) }
+    } else {
+        let up = raw * 2 - 65536;
+        let p: i64 = curved(t, kind, if up < 0 { 0 - up } else { up });
+        Part(if (up < 0) != down { 0 - p } else { p })
+    }
+}
+
+fn vel_part(v: u32) -> i64
+    requires v <= 127
+    ensures  result >= 0, result <= 65024
+    uses     { }
+{
+    let a: i64 = Amount(v);
+    a * 512
+}
+
+// A modulator's worth to this note, in 256ths of its target's unit.
+fn worth(t: Tables, m: Mod, key: u32, vel: u32) -> i64
+    requires key <= 127, vel <= 127
+    ensures  result >= -16777216, result <= 16777216
+    uses     { }
+{
+    let a: i64 = source(t, m.src, key, vel);
+    let b: i64 = source(t, m.by, key, vel);
+    let c = parted(a * b / 65536);
+    let n: i64 = m.amount;
+    let r = n * c / 256;
+    if m.abs == 2 && r < 0 { 0 - r } else { r }
+}
+
+// Move the generators, and hand back what is owed to attenuation, which is
+// finer than a generator.
+fn modulated(t: Tables, g: &mut Gens, ms: Mods, key: u32, vel: u32) -> i64
+    requires key <= 127, vel <= 127
+    ensures  result >= -1073741824, result <= 1073741824
+    uses     { clock.deadline }
+{
+    let quiet: i64 = 0;
+    let i: u32 = 0;
+    while i < len(ms)
+        invariant quiet >= -1073741824, quiet <= 1073741824
+        decreases if i < len(ms) { len(ms) - i } else { 0 }
+    {
+        let w = worth(t, ms[i], key, vel);
+        let d = ms[i].dest;
+        if d == 48 {
+            // sixty-four of the largest there can be come to exactly this
+            quiet = max(-1073741824, min(1073741824, quiet + w))
+        } else {
+            if d < 61 {
+                let was: i64 = g[d].v;
+                g[d].v = bounded(was + w / 256)
+            }
+        };
+        i = i + 1
+    };
+    quiet
+}
+
+// ── a patch ───────────────────────────────────────────────────────────
+
+// A delay, attack, hold, decay and release in frames.
+type Shape = { delay: u32, attack: u32, hold: u32, decay: u32, release: u32 }
+    where delay <= 2822400, attack >= 1, attack <= 2822400,
+          hold <= 2822400, decay >= 1, decay <= 2822400,
+          release >= 1, release <= 2822400
+
+// One sample and everything about how to play it. Pitch is in cents,
+// `atten` in 256ths of a centibel below full, `drop` the centibels a held
+// note falls to.
+type Patch = {
+    start: u32, stop: u32, lstart: u32, lend: u32,
+    loops: bool, until: bool,          // while held only: `until`
+    rate: u32, cents: i32,
+    atten: i32, pan: i32, drop: i32,
+    amp: Shape, shape: Shape, sag: i32,
+    cutoff: i32, resonance: i32,
+    bend_env: i32, open_env: i32,
+    bend_lfo: i32, open_lfo: i32, loud_lfo: i32, lfo: i32, lfo_after: u32,
+    vibrato: i32, vib: i32, vib_after: u32,
+    group: i32
+}
+where start < stop,
+      lstart >= start, lstart <= lend, lend <= stop,
+      loops ==> lstart < lend,
+      rate >= 400, rate <= 192000,
+      cents >= -100000, cents <= 100000,
+      atten >= 0, atten <= 368640,
+      pan >= -500, pan <= 500,
+      drop >= 0, drop <= 1440,
+      sag >= 0, sag <= 1000,
+      cutoff >= 1500, cutoff <= 13500,
+      resonance >= 0, resonance <= 960,
+      bend_env >= -12000, bend_env <= 12000,
+      open_env >= -12000, open_env <= 12000,
+      bend_lfo >= -12000, bend_lfo <= 12000,
+      open_lfo >= -12000, open_lfo <= 12000,
+      loud_lfo >= -960, loud_lfo <= 960,
+      lfo >= -16000, lfo <= 4500,
+      vibrato >= -12000, vibrato <= 12000,
+      vib >= -16000, vib <= 4500,
+      lfo_after <= 2822400, vib_after <= 2822400
+
+fact held_to(v: i32, lo: i32, hi: i32) -> i32
+    ensures lo <= hi ==> result >= lo && result <= hi
+{
+    if v < lo { lo } else { if v > hi { hi } else { v } }
+}
+
+// Timecents to frames: 1200 to a doubling, and none of them a second.
+// A minute is the most anything here waits for.
+type Frames = u32 where this <= 2822400
+
+fn frames(t: Tables, tc: i32) -> Frames
+    uses { }
+{
+    let c: i64 = held_to(tc, -16000, 8000);
+    let g: i64 = gain_of(t, Level(c * 65536 / 1200));
+    let n = g / 256 * 44100 / 65536;
+    Frames(if n < 0 { 0 } else { if n > 2822400 { 2822400 } else { n } })
+}
+
+fn one_at_least(n: Frames) -> Frames
+    ensures result >= 1
+    uses    { }
+{
+    if n < 1 { Frames(1) } else { n }
+}
+
+// `per` is timecents for each key away from middle C.
+fn keyed(tc: i32, per: i32, key: u32) -> i32
+    requires key <= 127, tc >= -65536, tc <= 65535, per >= -65536, per <= 65535
+    uses     { }
+{
+    let k: i32 = Signed(Amount(key));
+    held_to(tc, -32768, 32767) + held_to(per, -1200, 1200) * (60 - k)
+}
+
+fn amp_shape(t: Tables, g: Gens, key: u32) -> Shape
+    requires key <= 127
+    uses     { }
+{
+    Shape { delay: frames(t, g[33].v), attack: one_at_least(frames(t, g[34].v)),
+            hold: frames(t, keyed(g[35].v, g[39].v, key)),
+            decay: one_at_least(frames(t, keyed(g[36].v, g[40].v, key))),
+            release: one_at_least(frames(t, g[38].v)) }
+}
+
+fn mod_shape(t: Tables, g: Gens, key: u32) -> Shape
+    requires key <= 127
+    uses     { }
+{
+    Shape { delay: frames(t, g[25].v), attack: one_at_least(frames(t, g[26].v)),
+            hold: frames(t, keyed(g[27].v, g[31].v, key)),
+            decay: one_at_least(frames(t, keyed(g[28].v, g[32].v, key))),
+            release: one_at_least(frames(t, g[30].v)) }
+}
+
+// ── the sample ────────────────────────────────────────────────────────
+
+// Where a point of the sample is, once two of its generators have moved it:
+// one by samples, one by 32768 of them.
+type Place = u32 where this <= 4294967295
+type Wide  = i64 where this >= 0, this <= 4294967295
+
+fn moved(at: u32, by: i32, far: i32) -> u32
+    requires by >= -65536, by <= 65535, far >= -65536, far <= 65535
+    uses     { }
+{
+    let a: i64 = Wide(at);
+    let b: i64 = by;
+    let c: i64 = far;
+    let n = a + b + c * 32768;
+    Place(if n < 0 { 0 } else { if n > 4294967295 { 4294967295 } else { n } })
+}
+
+type Found = | Sounds(Patch) | Mute
+
+fn pitch(g: Gens, key: u32, orig: u32, correct: i32) -> i32
+    requires key <= 127, orig <= 255, correct >= -128, correct <= 127
+    ensures  result >= -100000, result <= 100000
+    uses     { }
+{
+    let k: i32 = Signed(Amount(key));
+    let o: i32 = Signed(Amount(orig));
+    let own = g[58].v;
+    let root = if own >= 0 && own <= 127 { own } else {
+               if o <= 127 { o } else { 60 } };
+    let v = (k - root) * held_to(g[56].v, 0, 1200)
+            + held_to(g[51].v, -120, 120) * 100
+            + held_to(g[52].v, -99, 99) + correct;
+    held_to(v, -100000, 100000)
+}
+
+fn patch(xs: list<Byte>, sf: Sf2, t: Tables, g: Gens, key: u32, soft: i64) -> Found
+    requires key <= 127, soft >= -1073741824, soft <= 1073741824,
+             fits(xs, sf.shdr, sf.shdr_b)
+    uses     { }
+{
+    let link = g[53].v;
+    let id = Place(Wide(if link < 0 { 0 } else { link }));
+    let n = sf.shdr_b / 46;
+    if n < 1 { Mute } else { if id >= n - 1 { Mute } else {
+        let o = id * 46;
+        let start = moved(tab32(xs, sf.shdr, sf.shdr_b, o + 20), g[0].v, g[4].v);
+        let stop = moved(tab32(xs, sf.shdr, sf.shdr_b, o + 24), g[1].v, g[12].v);
+        let lstart = moved(tab32(xs, sf.shdr, sf.shdr_b, o + 28), g[2].v, g[45].v);
+        let lend = moved(tab32(xs, sf.shdr, sf.shdr_b, o + 32), g[3].v, g[50].v);
+        let rate = tab32(xs, sf.shdr, sf.shdr_b, o + 36);
+        let tuned = tab16(xs, sf.shdr, sf.shdr_b, o + 40);
+        if start >= stop || stop > sf.smpl_b / 2 || rate < 400 || rate > 192000 {
+            Mute
+        } else {
+            let fair = lstart >= start && lstart < lend && lend <= stop;
+            Sounds(finish(t, g, key, start, stop,
+                          if fair { lstart } else { start },
+                          if fair { lend } else { stop }, fair, rate, tuned, soft))
+        }
+    } }
+}
+
+type Quiet = i32 where this >= 0, this <= 368640
+
+fn finish(t: Tables, g: Gens, key: u32, start: u32, stop: u32, lstart: u32,
+          lend: u32, fair: bool, rate: u32, tuned: u32, soft: i64) -> Patch
+    requires key <= 127, soft >= -1073741824, soft <= 1073741824,
+             start < stop, lstart >= start, lstart < lend, lend <= stop,
+             rate >= 400, rate <= 192000, tuned <= 65535
+    ensures  result.stop == stop
+    uses     { }
+{
+    let mode = g[54].v % 4;
+    let c: i32 = Signed(Amount(tuned / 256));
+    // FluidSynth, and the hardware these fonts were made on, give a
+    // centibel of a font's own attenuation four tenths of its value
+    let own: i64 = g[48].v;
+    let q = own * 1024 / 10 + soft;
+    let quiet = Quiet(if q < 0 { 0 } else { if q > 368640 { 368640 } else { q } });
+    Patch {
+        start: start, stop: stop, lstart: lstart, lend: lend,
+        loops: fair && (mode == 1 || mode == 3), until: mode == 3,
+        rate: rate,
+        cents: pitch(g, key, tuned % 256, if c >= 128 { c - 256 } else { c }),
+        atten: quiet, pan: held_to(g[17].v, -500, 500),
+        drop: held_to(g[37].v, 0, 1440),
+        amp: amp_shape(t, g, key), shape: mod_shape(t, g, key),
+        sag: held_to(g[29].v, 0, 1000),
+        cutoff: held_to(g[8].v, 1500, 13500),
+        resonance: held_to(g[9].v, 0, 960),
+        bend_env: held_to(g[7].v, -12000, 12000),
+        open_env: held_to(g[11].v, -12000, 12000),
+        bend_lfo: held_to(g[5].v, -12000, 12000),
+        open_lfo: held_to(g[10].v, -12000, 12000),
+        loud_lfo: held_to(g[13].v, -960, 960),
+        lfo: held_to(g[22].v, -16000, 4500),
+        lfo_after: frames(t, g[21].v),
+        vibrato: held_to(g[6].v, -12000, 12000),
+        vib: held_to(g[24].v, -16000, 4500),
+        vib_after: frames(t, g[23].v),
+        group: g[57].v
+    }
+}
+
+// ── the lookup ────────────────────────────────────────────────────────
+
+fact readable(xs: list<Byte>, sf: Sf2) -> bool
+{
+    fits(xs, sf.smpl, sf.smpl_b) && sf.smpl_b >= 2
+        && fits(xs, sf.phdr, sf.phdr_b) && fits(xs, sf.pbag, sf.pbag_b)
+        && fits(xs, sf.pgen, sf.pgen_b) && fits(xs, sf.inst, sf.inst_b)
+        && fits(xs, sf.ibag, sf.ibag_b) && fits(xs, sf.igen, sf.igen_b)
+        && fits(xs, sf.shdr, sf.shdr_b)
+        && fits(xs, sf.imod, sf.imod_b) && fits(xs, sf.pmod, sf.pmod_b)
+}
+
+fact NONE() -> u32 { 4294967295 }
+
+// The preset record for a bank and program. The last is a terminator.
+fn preset(xs: list<Byte>, sf: Sf2, bank: u32, prog: u32) -> u32
+    requires fits(xs, sf.phdr, sf.phdr_b)
+    ensures  result == NONE() || result < sf.phdr_b / 38
+    uses     { clock.deadline }
+{
+    let n = sf.phdr_b / 38;
+    let found = NONE();
+    let i: u32 = 0;
+    while found == NONE() && n >= 1 && i < n - 1
+        invariant n == sf.phdr_b / 38, i <= n,
+                  found == NONE() || found < n
+        decreases if found == NONE() && i <= n { n + 1 - i } else { 0 }
+    {
+        if tab16(xs, sf.phdr, sf.phdr_b, i * 38 + 20) == prog
+           && tab16(xs, sf.phdr, sf.phdr_b, i * 38 + 22) == bank { found = i }
+        else { i = i + 1 }
+    };
+    found
+}
+
+// Add a patch for every zone of one instrument that the note is in.
+fn instrument(xs: list<Byte>, sf: Sf2, t: Tables, id: u32, key: u32, vel: u32,
+              more: Gens, extra: Mods, out: &mut list<Patch>) -> bool
+    requires readable(xs, sf),
+             key <= 127, vel <= 127,
+             len(out) <= 16
+    ensures  len(out) <= 16
+    uses     { clock.deadline }
+{
+    let n = sf.inst_b / 22;
+    if n < 1 { false } else { if id >= n - 1 { false } else {
+        let zones = span(xs, sf.inst, sf.inst_b, id * 22, 22, 20, sf.ibag_b / 4);
+        if !zones.ok { false } else {
+            let common = instrument_defaults();
+            let shared = default_mods();
+            let z = zones.from;
+            while z < zones.to
+                invariant z >= zones.from, zones.to <= sf.ibag_b / 4,
+                          len(out) <= 16, readable(xs, sf),
+                          key <= 127, vel <= 127
+                decreases if z < zones.to { zones.to - z } else { 0 }
+            {
+                let s = span(xs, sf.ibag, sf.ibag_b, z * 4, 4, 0, sf.igen_b / 4);
+                if s.ok {
+                    let g = common;
+                    let ms = shared;
+                    let named = lay(xs, sf.igen, sf.igen_b, s.from, s.to, 53, g);
+                    let m = span(xs, sf.ibag, sf.ibag_b, z * 4, 4, 2, sf.imod_b / 10);
+                    if m.ok { lay_mods(xs, sf.imod, sf.imod_b, m.from, m.to, ms) }
+                    else { true };
+                    if !named && z == zones.from { common = g; shared = ms };
+                    if named && len(out) < 16 && admits(g, key, vel) {
+                        merge_all(ms, extra);
+                        add(xs, sf, t, plus(g, more), ms, key, vel, out)
+                    } else { true }
+                } else { true };
+                z = z + 1
+            };
+            true
+        }
+    } }
+}
+
+fn add(xs: list<Byte>, sf: Sf2, t: Tables, from: Gens, ms: Mods, key: u32,
+       vel: u32, out: &mut list<Patch>) -> bool
+    requires key <= 127, vel <= 127, fits(xs, sf.shdr, sf.shdr_b), len(out) < 16
+    ensures  len(out) <= 16
+    uses     { clock.deadline }
+{
+    let g = from;
+    let soft = modulated(t, g, ms, key, vel);
+    match patch(xs, sf, t, g, key, soft) {
+        Sounds(p) => { out = append(out, p); true },
+        Mute => false,
+    }
+}
+
+fn patches(xs: list<Byte>, sf: Sf2, t: Tables, bank: u32, prog: u32, key: u32,
+           vel: u32) -> list<Patch>
+    requires readable(xs, sf),
+             key <= 127, vel <= 127
+    ensures  len(result) <= 16
+    uses     { clock.deadline }
+{
+    let out: list<Patch> = [];
+    let found = preset(xs, sf, bank, prog);
+    // a kit or a variation the font has not got is its first one
+    let id = if found == NONE() { preset(xs, sf, bank, 0) } else { found };
+    if id == NONE() { out } else {
+        let zones = span(xs, sf.phdr, sf.phdr_b, id * 38, 38, 24, sf.pbag_b / 4);
+        if !zones.ok { out } else {
+            let common = preset_defaults();
+            let none_yet: list<Mod> = [];
+            let shared = Mods(none_yet);
+            let z = zones.from;
+            while z < zones.to
+                invariant z >= zones.from, zones.to <= sf.pbag_b / 4,
+                          len(out) <= 16, readable(xs, sf),
+                          key <= 127, vel <= 127
+                decreases if z < zones.to { zones.to - z } else { 0 }
+            {
+                let s = span(xs, sf.pbag, sf.pbag_b, z * 4, 4, 0, sf.pgen_b / 4);
+                if s.ok {
+                    let g = common;
+                    let ms = shared;
+                    let named = lay(xs, sf.pgen, sf.pgen_b, s.from, s.to, 41, g);
+                    let m = span(xs, sf.pbag, sf.pbag_b, z * 4, 4, 2, sf.pmod_b / 10);
+                    if m.ok { lay_mods(xs, sf.pmod, sf.pmod_b, m.from, m.to, ms) }
+                    else { true };
+                    if !named && z == zones.from { common = g; shared = ms };
+                    if named && admits(g, key, vel) {
+                        let i = g[41].v;
+                        instrument(xs, sf, t, Place(Wide(if i < 0 { 0 } else { i })),
+                                   key, vel, g, ms, out)
+                    } else { true }
+                } else { true };
+                z = z + 1
+            };
+            out
+        }
+    }
+}

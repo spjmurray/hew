@@ -1,0 +1,512 @@
+// A MIDI file as something that happens, rather than something to render:
+// a cursor in each track, moved on a slice at a time. Controllers and bends
+// reach notes that are already sounding, which is where Duke's music keeps
+// most of its expression.
+
+use io { Byte }
+use midi { Sf2, fits, header, included, skip_track, vlq }
+use dsp { Tables, Q24, Frame }
+use font { Patch, patches, readable }
+use voice { Voice, Channel, Chan, Seven, Slice, channel, start, speak, release }
+
+type Cursor = { at: u32, stop: u32, due: u64, status: u32, live: bool }
+    where at <= stop, due <= 1152921504606846976, status <= 239
+
+// `now` is in 2^-22ths of a tick.
+type Player = { cursors: list<Cursor>, now: u64, division: u32, uspq: u32 }
+    where division >= 1, division <= 32767,
+          uspq >= 1, uspq <= 16777215,
+          now <= 4611686018427387904,
+          len(cursors) <= 64
+
+type Channels = list<Channel> where len(this) == 16
+// A voice in a seat, so that putting one there is a single write.
+type Seat     = { v: Voice }
+type Voices   = list<Seat> where len(this) <= 96
+
+type Opened = | Playing(Player) | NotMusic
+
+// Every cursor lies in the bytes it reads.
+fact inside_all(p: Player, n: u32) -> bool
+{
+    all i in 0 .. len(p.cursors) :: p.cursors[i].stop <= n
+}
+
+fn channels() -> Channels
+    uses { clock.deadline }
+{
+    let cs: list<Channel> = [];
+    while len(cs) < 16
+        invariant len(cs) <= 16
+        decreases 16 - len(cs)
+    {
+        cs = append(cs, channel())
+    };
+    Channels(cs)
+}
+
+// The track chunk at `at`, as a cursor on its first event.
+fn cursor(xs: list<Byte>, at: u32, end: u32) -> Cursor
+    requires at <= end, end <= len(xs)
+    ensures  result.stop <= end
+    uses     { clock.deadline }
+{
+    if end - at < 8 {
+        Cursor { at: at, stop: at, due: 0, status: 0, live: false }
+    } else {
+        let d = vlq(xs, at + 8);
+        if !d.ok || d.pos > end {
+            Cursor { at: at, stop: at, due: 0, status: 0, live: false }
+        } else {
+            Cursor { at: d.pos, stop: end, due: Wide(d.value), status: 0,
+                     live: true }
+        }
+    }
+}
+
+type Wide = u64 where this <= 4294967295
+
+fn open_song(xs: list<Byte>, at: u32, size: u32) -> Opened
+    requires fits(xs, at, size)
+    ensures  match result { Playing(p) => inside_all(p, len(xs)), NotMusic => true }
+    uses     { clock.deadline }
+{
+    let h = header(xs, at);
+    if !h.ok || h.division < 1 || h.division > 32767 { NotMusic } else {
+        let cs = tracks(xs, h.pos, h.tracks);
+        Playing(Player { cursors: cs, now: 0, division: h.division, uspq: 500000 })
+    }
+}
+
+fn tracks(xs: list<Byte>, at: u32, n: u32) -> list<Cursor>
+    requires at <= len(xs)
+    ensures  len(result) <= 64,
+             all i in 0 .. len(result) :: result[i].stop <= len(xs)
+    uses     { clock.deadline }
+{
+    let cs: list<Cursor> = [];
+    let p = at;
+    let i: u32 = 0;
+    while i < n && i < 64 && p < len(xs)
+        invariant p <= len(xs), i <= 64, len(cs) <= i,
+                  all j in 0 .. len(cs) :: cs[j].stop <= len(xs)
+        decreases if i < 64 { 64 - i } else { 0 }
+    {
+        let end = skip_track(xs, p, len(xs));
+        // tracks meant for another sound card are not played
+        if included(xs, p, len(xs)) && end >= p {
+            cs = append(cs, cursor(xs, p, end))
+        };
+        p = if end > p { end } else { len(xs) };
+        i = i + 1
+    };
+    cs
+}
+
+// ── what an event does ────────────────────────────────────────────────
+
+type Cents = i32 where this >= -2400, this <= 2400
+type Amount = i64 where this >= 0, this <= 4294967295
+
+fn note_off(t: Tables, vs: &mut Voices, chan: u32, key: u32, pedal: bool) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < len(vs)
+        invariant true
+        decreases if i < len(vs) { len(vs) - i } else { 0 }
+    {
+        if vs[i].v.live && vs[i].v.down && vs[i].v.chan == chan && vs[i].v.key == key {
+            if pedal { hang(vs, i) } else { let_go(t, vs, i) }
+        } else { true };
+        i = i + 1
+    };
+    true
+}
+
+fn hang(vs: &mut Voices, i: u32) -> bool
+    requires i < len(vs)
+    ensures  len(vs) == old(len(vs))
+    uses     { }
+{
+    vs[i].v.kept = true;
+    vs[i].v.down = false;
+    true
+}
+
+fn let_go(t: Tables, vs: &mut Voices, i: u32) -> bool
+    requires i < len(vs)
+    ensures  len(vs) == old(len(vs))
+    uses     { }
+{
+    let v = vs[i].v;
+    release(t, v);
+    replace(vs, i, v)
+}
+
+fn replace(vs: &mut Voices, i: u32, v: Voice) -> bool
+    requires i < len(vs)
+    ensures  len(vs) == old(len(vs))
+    uses     { }
+{
+    vs[i].v = v;
+    true
+}
+
+fn pedal_up(t: Tables, vs: &mut Voices, chan: u32) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < len(vs)
+        invariant true
+        decreases if i < len(vs) { len(vs) - i } else { 0 }
+    {
+        if vs[i].v.live && vs[i].v.kept && vs[i].v.chan == chan { let_go(t, vs, i) }
+        else { true };
+        i = i + 1
+    };
+    true
+}
+
+// A closed hi-hat stops an open one: a voice in the same group goes quickly.
+fn choke(t: Tables, vs: &mut Voices, chan: u32, group: i32) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < len(vs)
+        invariant true
+        decreases if i < len(vs) { len(vs) - i } else { 0 }
+    {
+        if group != 0 && vs[i].v.live && vs[i].v.chan == chan
+           && vs[i].v.p.group == group && vs[i].v.age > 64 {
+            let_go(t, vs, i);
+            hurry(vs, i)
+        } else { true };
+        i = i + 1
+    };
+    true
+}
+
+fn hurry(vs: &mut Voices, i: u32) -> bool
+    requires i < len(vs)
+    ensures  len(vs) == old(len(vs))
+    uses     { }
+{
+    vs[i].v.p.amp.release = 1000;
+    true
+}
+
+// A free place, or the oldest voice's once there are none.
+fn place_for(vs: Voices) -> u32
+    ensures result <= len(vs)
+    uses    { clock.deadline }
+{
+    let best = len(vs);
+    let age: u32 = 0;
+    let free = false;
+    let i: u32 = 0;
+    while !free && i < len(vs)
+        invariant best <= len(vs)
+        decreases if !free && i < len(vs) { len(vs) - i } else { 0 }
+    {
+        if !vs[i].v.live { best = i; free = true } else {
+            if len(vs) >= 96 && vs[i].v.age >= age { best = i };
+            age = max(age, vs[i].v.age);
+            free = false
+        };
+        i = i + 1
+    };
+    best
+}
+
+fn sound(vs: &mut Voices, v: Voice) -> bool
+    uses { clock.deadline }
+{
+    let i = place_for(vs);
+    if i < len(vs) { replace(vs, i, v) } else {
+        if len(vs) < 96 { vs = Voices(append(vs, Seat { v: v })); true } else { false }
+    }
+}
+
+fn note_on(xs: list<Byte>, sf: Sf2, t: Tables, c: Channel, vs: &mut Voices,
+           chan: Chan, key: Seven, vel: Seven) -> bool
+    requires readable(xs, sf)
+    uses     { clock.deadline }
+{
+    // ten is the drums, and a kit is a preset in bank 128
+    let ps = patches(xs, sf, t, if chan == 9 { 128 } else { 0 }, c.prog, key, vel);
+    let i: u32 = 0;
+    while i < len(ps)
+        invariant len(ps) <= 16
+        decreases if i < len(ps) { len(ps) - i } else { 0 }
+    {
+        choke(t, vs, chan, ps[i].group);
+        i = i + 1
+    };
+    i = 0;
+    while i < len(ps)
+        invariant len(ps) <= 16
+        decreases if i < len(ps) { len(ps) - i } else { 0 }
+    {
+        sound(vs, start(ps[i], chan, key, vel));
+        i = i + 1
+    };
+    true
+}
+
+fn control(t: Tables, cs: &mut Channels, vs: &mut Voices, chan: Chan,
+           cc: Seven, v: Seven) -> bool
+    uses { clock.deadline }
+{
+    if cc == 7 { cs[chan].volume = v };
+    if cc == 11 { cs[chan].expression = v };
+    if cc == 10 { cs[chan].pan = v };
+    if cc == 1 { cs[chan].wheel = v };
+    if cc == 101 { cs[chan].param = v * 128 };
+    if cc == 100 { cs[chan].param = cs[chan].param / 128 % 128 * 128 + v };
+    // registered parameter 0 is how far a bend goes
+    if cc == 6 && cs[chan].param == 0 { cs[chan].range = min(v, 24) };
+    // a non-registered one is nobody's business here, but it is not that
+    if cc == 98 || cc == 99 { cs[chan].param = 16383 };
+    if cc == 64 { cs[chan].pedal = v >= 64 };
+    if cc == 64 && v < 64 { pedal_up(t, vs, chan) } else {
+    if cc == 123 || cc == 120 { quiet(t, vs, chan) } else { true } }
+}
+
+fn quiet(t: Tables, vs: &mut Voices, chan: u32) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < len(vs)
+        invariant true
+        decreases if i < len(vs) { len(vs) - i } else { 0 }
+    {
+        if vs[i].v.live && (vs[i].v.down || vs[i].v.kept) && vs[i].v.chan == chan {
+            let_go(t, vs, i)
+        } else { true };
+        i = i + 1
+    };
+    true
+}
+
+fn bent(lo: Seven, hi: Seven, range: u32) -> Cents
+    requires range <= 24
+    uses     { }
+{
+    let v = Amount(hi * 128 + lo) - 8192;
+    let r = Amount(range);
+    let c = v * (r * 100) / 8192;
+    Cents(if c > 2400 { 2400 } else { if c < -2400 { -2400 } else { c } })
+}
+
+fn happens(xs: list<Byte>, sf: Sf2, t: Tables, cs: &mut Channels,
+           vs: &mut Voices, status: u32, a: Seven, b: Seven) -> bool
+    requires readable(xs, sf), status >= 128, status <= 239
+    uses     { clock.deadline }
+{
+    let chan = Chan(status % 16);
+    let kind = status / 16;
+    if kind == 9 && b >= 1 { note_on(xs, sf, t, cs[chan], vs, chan, a, b) } else {
+    if kind == 9 || kind == 8 { note_off(t, vs, chan, a, cs[chan].pedal) } else {
+    if kind == 11 { control(t, cs, vs, chan, a, b) } else {
+    if kind == 12 { cs[chan].prog = a; true } else {
+    if kind == 14 { let by = bent(a, b, cs[chan].range); cs[chan].bend = by; true }
+    else { true } } } } }
+}
+
+// ── reading one ───────────────────────────────────────────────────────
+
+type Read = { at: u32, status: u32, a: Seven, b: Seven, tempo: u32, live: bool }
+    where status <= 255, tempo <= 16777215
+
+fn over(at: u32) -> Read
+    ensures result.at == at, result.status == 0, !result.live
+    uses    { }
+{
+    Read { at: at, status: 0, a: Seven(0), b: Seven(0), tempo: 0, live: false }
+}
+
+// One event at `at`, under running status `was`. A status of 0 coming back
+// is an event that is nothing to a synthesiser.
+fn read_event(xs: list<Byte>, at: u32, stop: u32, was: u32) -> Read
+    requires at < stop, stop <= len(xs), was <= 239
+    ensures  result.at > at, result.at <= stop,
+             result.status == 0 || result.status >= 128 && result.status <= 239
+    uses     { clock.deadline }
+{
+    let first: u32 = xs[at].b;
+    let status = if first >= 128 { first } else { was };
+    let p = if first >= 128 { at + 1 } else { at };
+    if status < 128 { over(stop) } else {
+    if status >= 240 { read_other(xs, p, stop, status) } else {
+        let two = status < 192 || status >= 224;
+        let need: u32 = if two { 2 } else { 1 };
+        if stop - p < need { over(stop) } else {
+            let a: u32 = xs[p].b;
+            let b: u32 = if two { xs[p + 1].b } else { 0 };
+            Read { at: p + need, status: status, a: Seven(a % 128),
+                   b: Seven(b % 128), tempo: 0, live: true }
+        }
+    } }
+}
+
+fn read_other(xs: list<Byte>, p: u32, stop: u32, status: u32) -> Read
+    requires p >= 1, p <= stop, stop <= len(xs), status >= 240
+    ensures  result.at >= p, result.at <= stop, result.status == 0,
+             result.live ==> result.at > p
+    uses     { clock.deadline }
+{
+    let meta = status == 255;
+    if stop - p < 2 { over(stop) } else {
+        let kind: u32 = if meta { xs[p].b } else { 0 };
+        let n = vlq(xs, if meta { p + 1 } else { p });
+        if !n.ok || n.pos > stop { over(stop) } else {
+        if stop - n.pos < n.value || meta && kind == 47 { over(stop) } else {
+            let tempo = if meta && kind == 81 && n.value == 3 {
+                tempo_at(xs, n.pos) } else { 0 };
+            Read { at: n.pos + n.value, status: 0, a: Seven(0), b: Seven(0),
+                   tempo: tempo, live: true }
+        } }
+    }
+}
+
+fn tempo_at(xs: list<Byte>, at: u32) -> u32
+    requires at <= len(xs), len(xs) - at >= 3
+    ensures  result <= 16777215
+    uses     { }
+{
+    let a: u32 = xs[at].b;
+    let b: u32 = xs[at + 1].b;
+    let c: u32 = xs[at + 2].b;
+    a * 65536 + b * 256 + c
+}
+
+// ── a slice of time ───────────────────────────────────────────────────
+
+type Ticks = u64 where this <= 1152921504606846976
+
+// The same cursor after everything due by `now`.
+type Turn = { c: Cursor, tempo: u32 } where tempo <= 16777215
+
+fn turn(xs: list<Byte>, sf: Sf2, t: Tables, cs: &mut Channels, vs: &mut Voices,
+        from: Cursor, now: u64) -> Turn
+    requires readable(xs, sf), from.stop <= len(xs)
+    ensures  result.c.stop == from.stop
+    uses     { clock.deadline }
+{
+    let at = from.at;
+    let status = from.status;
+    let due: u64 = from.due;
+    let live = from.live;
+    let tempo: u32 = 0;
+    while live && due <= now && at < from.stop
+        invariant at <= from.stop, from.stop <= len(xs), status <= 239,
+                  due <= 1152921504606846976, tempo <= 16777215,
+                  readable(xs, sf)
+        decreases if live { from.stop - at } else { 0 }
+    {
+        let e = read_event(xs, at, from.stop, status);
+        if e.status >= 128 {
+            happens(xs, sf, t, cs, vs, e.status, e.a, e.b);
+            status = e.status
+        };
+        tempo = if e.tempo > 0 { e.tempo } else { tempo };
+        if e.at >= from.stop || !e.live { live = false; at = from.stop } else {
+            let d = vlq(xs, e.at);
+            live = d.ok && d.pos < from.stop;
+            at = if live { d.pos } else { from.stop };
+            due = Ticks(min(due + d.value, 1152921504606846976));
+            at = if at < from.stop { at } else { from.stop }
+        }
+    };
+    Turn { c: Cursor { at: at, stop: from.stop, due: due, status: status,
+                       live: live && at < from.stop },
+           tempo: tempo }
+}
+
+// Everything due before the end of this slice, track by track. False once
+// every track has run out.
+fn events(xs: list<Byte>, sf: Sf2, t: Tables, p: &mut Player,
+          cs: &mut Channels, vs: &mut Voices) -> bool
+    requires readable(xs, sf), inside_all(p, len(xs))
+    ensures  inside_all(p, len(xs))
+    uses     { clock.deadline }
+{
+    let now = p.now / 4194304;
+    let tempo = p.uspq;
+    let going = false;
+    let i: u32 = 0;
+    while i < len(p.cursors)
+        invariant inside_all(p, len(xs)), readable(xs, sf),
+                  tempo >= 1, tempo <= 16777215
+        decreases if i < len(p.cursors) { len(p.cursors) - i } else { 0 }
+    {
+        let r = turn(xs, sf, t, cs, vs, p.cursors[i], now);
+        move_to(p, i, r.c, len(xs));
+        if r.tempo > 0 { tempo = r.tempo };
+        going = going || r.c.live;
+        i = i + 1
+    };
+    p.uspq = tempo;
+    advance(p);
+    going
+}
+
+fn move_to(p: &mut Player, i: u32, c: Cursor, n: u32) -> bool
+    requires i < len(p.cursors), inside_all(p, n)
+    ensures  inside_all(p, n), len(p.cursors) == old(len(p.cursors))
+    uses     { clock.deadline }
+{
+    // the end never moves, so a cursor is inside its track at every write
+    p.cursors[i].at = min(c.at, p.cursors[i].stop);
+    p.cursors[i].due = c.due;
+    p.cursors[i].status = c.status;
+    p.cursors[i].live = c.live && c.at < p.cursors[i].stop;
+    true
+}
+
+// Sixty-four frames, in ticks.
+fn advance(p: &mut Player) -> bool
+    ensures len(p.cursors) == old(len(p.cursors)),
+            p.cursors == old(p.cursors)
+    uses    { }
+{
+    let d: u64 = p.division;
+    let u: u64 = p.uspq;
+    let by = d * 268435456000000 / (u * 44100);
+    p.now = min(p.now + min(by, 1125899906842624), 4611686018427387904);
+    true
+}
+
+fn sing(xs: list<Byte>, sf: Sf2, t: Tables, cs: Channels, vs: &mut Voices,
+        stems: &mut Slice) -> bool
+    requires readable(xs, sf)
+    uses     { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < len(vs)
+        invariant readable(xs, sf)
+        decreases if i < len(vs) { len(vs) - i } else { 0 }
+    {
+        if vs[i].v.live && vs[i].v.p.stop <= sf.smpl_b / 2 {
+            speak(xs, sf, t, vs[i].v, cs[vs[i].v.chan], stems)
+        } else { true };
+        i = i + 1
+    };
+    true
+}
+
+fn hush(stems: &mut Slice) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < 1024
+        invariant i <= 1024
+        decreases 1024 - i
+    {
+        stems[i].l = Q24(0);
+        stems[i].r = Q24(0);
+        i = i + 1
+    };
+    true
+}

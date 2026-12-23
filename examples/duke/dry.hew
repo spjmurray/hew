@@ -1,0 +1,121 @@
+// The synthesiser with nothing after it, for synthcheck.py to hold against
+// FluidSynth. In: a song and a font, framed by examples/synth/pack.py. Out:
+// stereo Q24, as 32-bit little-endian numbers.
+
+use io { Byte, read, write }
+use midi { frame, sf2_open }
+use dsp { Tables, Frame, Q24, tables, sum2 }
+use font { readable }
+use echo { silence }
+use voice { Voice, Slice }
+use song { Player, Channels, Voices, Seat, Opened, open_song, channels,
+           events, sing, hush, inside_all }
+
+fn slurp() -> list<Byte>
+    uses { io.read, clock.deadline }
+{
+    let buf: list<Byte> = [];
+    let go = true;
+    while go && len(buf) <= 4294967295 - 1048576
+        invariant true
+        decreases if go { 4294967295 - len(buf) } else { 0 }
+    {
+        go = read(buf, 1048576) > 0
+    };
+    buf
+}
+
+type Word  = i64 where this >= 0, this <= 4294967295
+type Octet = i64 where this >= 0, this <= 255
+type Small = u8 where this <= 255
+
+fn put(out: &mut list<Byte>, v: Q24) -> bool
+    requires len(out) <= 4096
+    ensures  len(out) == old(len(out)) + 4
+    uses     { }
+{
+    let w: i64 = v;
+    let u = Word(if w < 0 { w + 4294967296 } else { w });
+    out = append(out, Byte { b: Small(Octet(u % 256)) });
+    out = append(out, Byte { b: Small(Octet(u / 256 % 256)) });
+    out = append(out, Byte { b: Small(Octet(u / 65536 % 256)) });
+    out = append(out, Byte { b: Small(Octet(u / 16777216)) });
+    true
+}
+
+fn emit(stems: Slice) -> bool
+    uses { io.write, clock.deadline }
+{
+    let out: list<Byte> = [];
+    let i: u32 = 0;
+    while i < 64
+        invariant i <= 64, len(out) == i * 8
+        decreases 64 - i
+    {
+        let f = Frame { l: Q24(0), r: Q24(0) };
+        let c: u32 = 0;
+        while c < 16
+            invariant c <= 16, i < 64
+            decreases 16 - c
+        {
+            f = sum2(f, stems[c * 64 + i]);
+            c = c + 1
+        };
+        put(out, f.l);
+        put(out, f.r);
+        i = i + 1
+    };
+    write(out, 0, len(out))
+}
+
+fn anyone(vs: Voices) -> bool
+    uses { clock.deadline }
+{
+    let yes = false;
+    let i: u32 = 0;
+    while i < len(vs)
+        invariant true
+        decreases if i < len(vs) { len(vs) - i } else { 0 }
+    {
+        yes = yes || vs[i].v.live;
+        i = i + 1
+    };
+    yes
+}
+
+fn main() -> u8
+    uses { io.read, io.write, clock.deadline }
+{
+    let xs = slurp();
+    let f = frame(xs);
+    if !f.ok { 1 } else {
+        let sf = sf2_open(xs, f.sf2_at);
+        if !sf.ok || !readable(xs, sf) { 2 } else {
+            match open_song(xs, f.midi_at, f.midi_len) {
+                NotMusic => 3,
+                Playing(p) => {
+                    let t = tables();
+                    let player = p;
+                    let cs = channels();
+                    let seats: list<Seat> = [];
+                    let vs = Voices(seats);
+                    let stems = Slice(silence(1024));
+                    let go = true;
+                    let left: u32 = 1000000;      // twenty-four minutes
+                    while go && left > 0
+                        invariant readable(xs, sf), inside_all(player, len(xs))
+                        decreases left
+                    {
+                        left = left - 1;
+                        let more = events(xs, sf, t, player, cs, vs);
+                        hush(stems);
+                        sing(xs, sf, t, cs, vs, stems);
+                        emit(stems);
+                        go = more || anyone(vs)
+                    };
+                    0
+                },
+            }
+        }
+    }
+}
