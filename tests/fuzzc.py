@@ -410,12 +410,22 @@ def one(src, args, tmp):
     return "agree", ""
 
 
+def legal(r, tries=40):
+    """A program that passes the static checks. Most of what fails lends one
+       place twice in a call, which nothing here tries to avoid."""
+    for _ in range(tries):
+        src = Gen(r).program()
+        if not Checker(parse(src, "fuzz.hew"), "fuzz.hew").check():
+            break
+    return src
+
+
 def fuzz(n, seed, verbose=False, first=False):
     tally, bad, why = {}, [], {}
     with tempfile.TemporaryDirectory() as tmp:
         for i in range(n):
             r = random.Random(f"{seed}/{i}")
-            src = Gen(r).program()
+            src = legal(r)
             verdict, detail = one(src, (r.randint(0, 60), r.randint(0, 60)), tmp)
             tally[verdict] = tally.get(verdict, 0) + 1
             if verdict == "DISAGREE":

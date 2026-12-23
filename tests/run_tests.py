@@ -701,6 +701,27 @@ for label, frag, src in [
     ("R9d a match arm binding more than is carried", "which carries 2",
      'type S = | P(u32, u32) | Q\n'
      'fn f(s: S) -> u32 { match s { P(a, b, c) => a, _ => 2 } }'),
+    ("R10a a borrow begins where its argument is evaluated",
+     "a later argument of the same call writes `r`",
+     'type C = { v: u32 }\ntype R = { c: C }\n'
+     'fn fill(r: &mut R) -> u32 uses { } { r = R { c: C { v: 7 } }; 1 }\n'
+     'fn add(c: &mut C, n: u32) -> bool uses { } { c.v = n; true }\n'
+     'fn f(r: &mut R) -> bool uses { } { add(r.c, fill(r)) }'),
+    ("R10b two elements of a list that could be one", "Two live borrows",
+     'type C = { v: u32 }\n'
+     'fn both(a: &mut C, b: &mut C) -> bool uses { } { a.v = 1; b.v = 2; true }\n'
+     'fn f(xs: &mut list<C>, i: u32) -> bool requires i < len(xs), len(xs) > 0 '
+     'uses { } { both(xs[0], xs[i]) }'),
+    ("R10c an element and the list it is in", "Two live borrows",
+     'type C = { v: u32 }\n'
+     'fn both(a: &mut C, b: list<C>) -> bool uses { } { a.v = 1; true }\n'
+     'fn f(xs: &mut list<C>) -> bool requires len(xs) > 0 '
+     'uses { } { both(xs[0], xs) }'),
+    ("R10d an index that writes while it is lent", "Bind the index first",
+     'type C = { v: u32 }\nfn inc(n: &mut u32) -> u32 uses { } { n = 0; 0 }\n'
+     'fn one1(a: &mut C) -> bool uses { } { a.v = 1; true }\n'
+     'fn f(xs: &mut list<C>, i: u32) -> bool requires len(xs) > 0 '
+     'uses { } { one1(xs[inc(i)]) }'),
     ("R9b a match arm naming no variant at all", "is not a variant of any type",
      'type S = | Sat | Unsat\nfn f(s: S) -> u32 { match s { Nonesuch => 1 } }'),
     ("R10 `min` over a list is partial; only the 2-arity form is total",
@@ -1521,6 +1542,7 @@ fn sum_to(n: u32) -> u32
         "fallback": lambda: [_box(1)], "fact_ensures": lambda: [1],
         "divide": lambda: [5, 0], "wide_literal": lambda: [4294967296],
         "copy_argument": lambda: [_box(1)],
+        "copy_operand": lambda: [_box(1)],
         "copy_binding": lambda: [_box(1)], "scope": lambda: [True],
         "missing_when_payload": lambda: [200],
     }

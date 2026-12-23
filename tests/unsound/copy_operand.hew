@@ -1,0 +1,17 @@
+// An argument passed by value was shared with the place it came from, so a
+// later argument that wrote there changed it too, as this claims. The
+// interpreter was wrong. Law 11.
+type Box = { v: u32 }
+
+fn poke(b: &mut Box) -> u32
+    ensures b.v == 9
+{ b.v = 9; 1 }
+
+fn first(b: Box, n: u32) -> u32
+    ensures result == b.v
+{ b.v }
+
+fn lies(b: Box) -> u32
+    requires b.v == 1
+    ensures  result == 9
+{ first(b, poke(b)) }

@@ -564,6 +564,7 @@ costs you only where you actually write.
 | `variant reachable` refuted | a `fails` row names a variant the contract makes impossible | delete it |
 | `not an assignable place` (static) | `xs[i] = v` on a list of scalars | hold records: `xs[i].f = v` |
 | `two live borrows` (static) | one call takes the same place twice, one `&mut` | read the value into a local first |
+| `a later argument of the same call writes` (static) | a borrow starts where its argument is evaluated, so the arguments after it are inside it | bind that argument first |
 | `branches of 'if' have types … and …` (static) | an `if` with an `else` whose arms end in assignments of different types | end both arms the same way |
 | `UNKNOWN` / `canceled` | the query exceeded the solver's step budget | see below |
 | `UNMODELLED` | the prover cannot express it | isolate it in a one-line `fn` |

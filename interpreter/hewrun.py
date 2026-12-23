@@ -1022,6 +1022,7 @@ class Interp:
         self.checks = {"refinement": 0, "requires": 0, "ensures": 0, "when": 0}
         self.old_entry = None       # entry snapshot, while in a postcondition
         self._written = {}
+        self._writes = {}
         self.variant_owner = {}
         for t in self.types.values():
             for vn, _ in t.variants:
@@ -1403,8 +1404,7 @@ class Interp:
                 return o[n.name]
             raise HewError(f"{at(self.file, n.line)}: no field {n.name!r} on {o!r}")
         if isinstance(n, Index):
-            o = self.eval(n.obj, env)
-            k = self.eval(n.key, env)
+            o, k = self.operands([n.obj, n.key], env)
             if isinstance(o, dict):
                 return o.get(k, set())
             return o[k]
@@ -1635,6 +1635,28 @@ class Interp:
                     return self.eval(body, env)
         raise HewError(f"{at(self.file, n.line)}: no match arm for {name}")
 
+    def operands(self, nodes, env, callee=None):
+        """Left to right, each a value (law 11). One that something later can
+           write is given a copy of its own, unless it is lent: an operand
+           after it, or the callee through a `&mut`."""
+        kinds = [p.ty.name for p in callee.params] if callee else []
+        shared = any(k.startswith("&mut") for k in kinds)
+        out = []
+        for i, a in enumerate(nodes):
+            v = self.eval(a, env)
+            if isinstance(v, (Record, Variant, list)) \
+                    and not (i < len(kinds) and kinds[i].startswith("&")) \
+                    and (shared or any(map(self.may_write, nodes[i + 1:]))):
+                v = own(v, self.types)
+            out.append(v)
+        return out
+
+    def may_write(self, node):
+        # Keyed on the node, which is kept so that its id stays its own.
+        if id(node) not in self._writes:
+            self._writes[id(node)] = node, bool(self.writes(node))
+        return self._writes[id(node)][1]
+
     def do_call(self, n, env):
         if isinstance(n.fn, Name):
             name = n.fn.id
@@ -1648,7 +1670,7 @@ class Interp:
                 e2 = dict(env)
                 e2.update(self.old_entry)
                 return self.eval(n.args[0], e2)
-            args = [self.eval(a, env) for a in n.args]
+            args = self.operands(n.args, env, self.fns.get(name))
             if name == "append":
                 if len(args[0]) >= (1 << 32) - 1:
                     raise HewError(f"{at(self.file, n.line)}: `append` to a "
@@ -1675,7 +1697,7 @@ class Interp:
                         self.store(place, now, env, n.line)
         if isinstance(n.fn, FieldGet) and isinstance(n.fn.obj, Name):
             opname = f"{n.fn.obj.id}.{n.fn.name}"
-            args = [self.eval(a, env) for a in n.args]
+            args = self.operands(n.args, env)
             eff = self.effects.get(n.fn.obj.id)
             if eff:
                 op = next((o for o in eff.ops if o.name == n.fn.name), None)
@@ -1797,8 +1819,7 @@ class Interp:
             return truthy(self.eval(n.l, env)) or truthy(self.eval(n.r, env))
         if op == "==>":
             return (not truthy(self.eval(n.l, env))) or truthy(self.eval(n.r, env))
-        a = self.eval(n.l, env)
-        b = self.eval(n.r, env)
+        a, b = self.operands([n.l, n.r], env)
         if op == "in":
             if isinstance(b, dict):
                 return a in b

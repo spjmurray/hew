@@ -48,6 +48,42 @@ def place(n):
     return None
 
 
+def reach(n):
+    """What lending an expression lends. As `place`, but through an index:
+       `xs[0]` and `xs[1]` are disjoint, and an index that is not a literal
+       could be any, so it lends the whole list."""
+    if isinstance(n, Name):
+        return (n.id,)
+    if isinstance(n, FieldGet):
+        p = reach(n.obj)
+        return p and (p if whole(n.obj) else p + (n.name,))
+    if isinstance(n, Index):
+        p = reach(n.obj)
+        return p and (p + (f"[{n.key.value}]",) if isinstance(n.key, Lit)
+                      and not whole(n.obj) else p)
+    return None
+
+
+def whole(n):
+    """Is there an index in this path that could be any?"""
+    while isinstance(n, (FieldGet, Index)):
+        if isinstance(n, Index) and not isinstance(n.key, Lit):
+            return True
+        n = n.obj
+    return False
+
+
+def named(n):
+    """The names that decide which place an expression is: its indices'."""
+    from hewrun import walk
+    out = set()
+    while isinstance(n, (FieldGet, Index)):
+        if isinstance(n, Index):
+            out |= {(x.id,) for x in walk(n.key) if isinstance(x, Name)}
+        n = n.obj
+    return out
+
+
 def overlaps(a, b):
     """Two paths alias when one is a prefix of the other. `x.a` and `x.b`
        are disjoint; `x` and `x.a` are not."""
@@ -312,6 +348,19 @@ class BorrowChecker:
                 state[q] = "moved"
         return state
 
+    def writes(self, nodes):
+        """The places evaluating these may write."""
+        from hewrun import walk
+        for x in (x for n in nodes for x in walk(n)):
+            if isinstance(x, Assign):
+                yield reach(x.target)
+            elif isinstance(x, Call) and isinstance(x.fn, Name) \
+                    and x.fn.id in self.c.fns:
+                yield from filter(None, (
+                    reach(a) for a, p in zip(
+                        x.args, self.c.fns[x.fn.id].params)
+                    if p.ty.name.startswith("&mut ")))
+
     def walk_call(self, n, state, fn, owned):
         for a in n.args:
             state = self.walk(a, state, fn, owned)
@@ -324,7 +373,7 @@ class BorrowChecker:
             kinds = [p.ty.name for p in callee.params]
             for i in range(len(n.args)):
                 for j in range(i + 1, len(n.args)):
-                    pi, pj = place(n.args[i]), place(n.args[j])
+                    pi, pj = reach(n.args[i]), reach(n.args[j])
                     if pi is None or pj is None or not overlaps(pi, pj):
                         continue
                     ki = kinds[i] if i < len(kinds) else ""
@@ -337,6 +386,27 @@ class BorrowChecker:
                                  f"call, and at least one is `&mut`.\n"
                                  f"        Two live borrows of the same "
                                  f"place, one of them exclusive")
+
+            # A borrow starts where its argument is evaluated, which is
+            # before the arguments after it. Those are inside it.
+            for i, a in enumerate(n.args[:len(kinds)]):
+                p = reach(a)
+                if p is None or not kinds[i].startswith("&"):
+                    continue
+                for w in self.writes([a]):
+                    self.err(n.line,
+                             f"{fn.name} lends `{show(p)}` to {callee.name}, "
+                             f"and finding it writes `{show(w)}`.\n"
+                             f"        Bind the index first")
+                    break
+                for w in self.writes(n.args[i + 1:]):
+                    if any(overlaps(q, w) for q in {p} | named(a)):
+                        self.err(n.line,
+                                 f"{fn.name} lends `{show(p)}` to "
+                                 f"{callee.name}, and a later argument of the "
+                                 f"same call writes `{show(w)}`.\n"
+                                 f"        Bind that argument first")
+                        break
 
         # MOVE. A linear argument passed by value leaves this frame.
         if callee is not None:
