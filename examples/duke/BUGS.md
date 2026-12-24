@@ -39,3 +39,4 @@ source alone.
 | 13 | `addclipline`, 5021 | Writes to `clipit[512]` and never asks whether it is full. `clipsectorlist[512]` is the same | read |
 | 14 | `loadboard`, 1935 | Reads as many sectors, walls and sprites as the file claims into arrays of 1024, 8192 and 4096, then follows whatever links they hold | read |
 | 15 | `drawrooms` | Leaves part of the picture undrawn when the eye is somewhere the walls do not enclose | shown: `framecheck.py`'s poses, E1L4 |
+| 16 | `processinput`, the step sounds | An `else` under the wrong `if`: off the ground, the flag that a step has sounded is never put down again, so the first step after a jump can be silent | shown: `walkcheck.py` parts from it otherwise, and it is kept here |
