@@ -5,7 +5,8 @@
 The original is `refgame`: it takes a level, a skill, whether there are no
 monsters, and five numbers a tick, and writes a line for the state before the
 first tick and after each. WILD=1 plays everything the keys can do; DEMO=file plays one of
-the recordings the game came with. DUMP=t makes either write the whole world after
+the recordings the game came with, and HARD=1 with it does so at the hardest skill, where the dead
+get up again. DUMP=t makes either write the whole world after
 tick t. Prints, for each map, how many ticks were the same, and what was
 different first."""
 
@@ -215,7 +216,7 @@ def main():
     plays = [(x, skill, peace, ticks(x, n, bool(os.environ.get("WILD")))) for x in levels]
     if os.environ.get("DEMO"):
         level, skill, play = recording(os.environ["DEMO"])
-        plays = [(level, skill, 2, play)]
+        plays = [(level, 4 if os.environ.get("HARD") else skill, 2, play)]
     for level, skill, peace, play in plays:
         if os.environ.get("HUDS"):
             a = huds(ours(prog, grp, level, skill, peace, play, -4)[1])
