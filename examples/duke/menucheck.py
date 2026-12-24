@@ -8,18 +8,21 @@ later edition.
 Both are given the same presses, at random, from the first menu and from the one
 with a game going on. After each: what was heard, which page and line, what
 came of it, and every picture on the screen with where and how. What this
-version greys out for want of it (options, saving, loading) is looked for in
-grey, and `refgame` comes straight back from it."""
+version greys out for want of it (options, user maps) is looked for in
+grey, and `refgame` comes straight back from it. The three games saved are
+`refgame`'s own; it shows how they looked at half the size, two lines higher up,
+and is run where it can leave them."""
 
 import os
 import random
 import struct
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-GREY = {0: (83, 99), 50: (83, 99, 115), 100: (140 if os.environ.get("ATOMIC") else 120,)}
-LINES = (0, 50, 100, 110)
+GREY = {0: (83,), 50: (115,), 100: (140 if os.environ.get("ATOMIC") else 120,)}
+LINES = (0, 50, 100, 110, 300, 351)
 
 
 def rows(b, n):
@@ -40,14 +43,22 @@ def presses(r, n):
     out = []
     for _ in range(n):
         k = r.random()
-        out.append((r.randrange(1, 5), 0, 0, 0) if k < .45 else (0, 1, 0, 0) if k < .75 else
-                   (0, 0, 1, 0) if k < .85 else
-                   (0, 0, 0, r.choice((6, 11, 15, 17, 18, 20, 22, 24, 28, 30, 31, 32, 33, 75, 78))))
+        out.append((9, 0, 0, r.choice((300, 351, 15001)), 0) if k < .04 else (r.randrange(1, 5), 0, 0, 0, 0) if k < .4 else
+                   (0, 1, 0, 40, 0) if k < .65 else (0, 0, 1, 41, 0) if k < .7 else
+                   (0, 0, 0, 42, 0) if k < .73 else (0, 0, 0, 0, r.randrange(33, 127)) if k < .85 else
+                   (0, 0, 0, r.choice((6, 11, 15, 17, 18, 20, 22, 24, 28, 30, 31, 32, 33, 75, 78)), 0))
     return out
+
+
+SAVES = (300, 351, *range(360, 370), *range(1000, 1010), *range(2000, 2010))
+SHOTS = (9213, 9215)                          # `refgame` has room for more tiles
 
 
 def like_ours(page, marks):
     """The original's, with what we have not got in grey."""
+    if page in SAVES:
+        marks = [m[:2] + (65536,) + m[3:4] + (6141,) + m[5:] if m[4] in SHOTS else
+                 m[:1] + (m[1] + 131072,) + m[2:] if m[1] >> 16 in (156, 168) and m[4] < 2940 else m for m in marks]
     return sorted(m[:6] + (1,) + m[7:] if m[4] >= 2940 and m[7] == 26 and m[1] >> 16 in
                   [y - 12 for y in GREY.get(page, ())] else m for m in marks)
 
@@ -60,9 +71,9 @@ def main():
     bad = 0
     for going in (0, 1):
         ps = presses(random.Random(going), n)
-        raw = b"".join(struct.pack("<4i", *p) for p in ps)
+        raw = b"".join(struct.pack("<5i", *p) for p in ps)
         got, _ = rows(subprocess.run([theirs, path, "menu", str(going)], input=raw,
-                                     capture_output=True, timeout=300).stdout, n)
+                                     capture_output=True, timeout=300, cwd=tempfile.mkdtemp()).stdout, n)
         mine, rest = rows(subprocess.run([ours], input=front + raw + struct.pack("<2i", going, n),
                                          capture_output=True, timeout=300).stdout, n)
         same, pages, deeds = 0, set(), set()

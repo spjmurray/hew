@@ -69,6 +69,25 @@ fn skin(t: Tile) -> Skin
     }
 }
 
+// A tile there is not in the archive, 100 by 160, its bytes at `at`.
+fn with_shot(a: Atlas, n: u32, at: u32) -> Atlas
+    requires n <= 6143, at <= 67108864
+    uses     { clock.deadline }
+{
+    let r = a;
+    let k = skin(Tile { num: n, w: 100, h: 160, anim: 0, at: at, size: 16000 });
+    r[n].at = k.at;
+    r[n].w = k.w;
+    r[n].h = k.h;
+    r[n].wide = k.wide;
+    r[n].tall = k.tall;
+    r[n].over = k.over;
+    r[n].x_off = 0;
+    r[n].y_off = 0;
+    r[n].anim = 0;
+    r
+}
+
 fn blank() -> Skin
     uses { }
 {

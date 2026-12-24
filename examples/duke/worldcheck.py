@@ -116,7 +116,7 @@ def called(level):
 
 def ours(prog, grp, level, skill, peace, play, dump):
     n = len(play) // 20
-    tail = called(level).encode().ljust(12, b"\0") + struct.pack("<4i", skill, peace | (4 if os.environ.get("FULL") else 0), dump, n)
+    tail = called(level).encode().ljust(12, b"\0") + struct.pack("<4i", skill + (256 if os.environ.get("KEEP") else 0), peace | (4 if os.environ.get("FULL") else 0), dump, n)
     p = subprocess.run([prog], input=grp + play + tail, capture_output=True, timeout=300)
     return p.returncode, p.stdout
 

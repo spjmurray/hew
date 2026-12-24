@@ -4019,7 +4019,7 @@ with tempfile.TemporaryDirectory() as _t:
                           ("film", 250), ("cinema", 120), ("fixtures", 1000), ("monitor", 190), ("mirror", 500), ("stack", 400), ("sight", 200),
                           ("tape", 250), ("words", 150), ("chart", 800), ("ink", 550), ("shoulder", 100),
                           ("glass", 240), ("gear", 600), ("keys", 800), ("cheat", 600), ("hud", 1000), ("slime", 1700),
-                          ("con", 1000), ("load", 200)):
+                          ("con", 1000), ("load", 200), ("keep", 700), ("save", 100)):
         _x = os.path.join(DUKE, _file + ".hew")
         _own = {d.name for d in hewast.parse(open(_x, encoding="utf-8").read(), _x)
                 if hasattr(d, "name")}
@@ -4029,6 +4029,10 @@ with tempfile.TemporaryDirectory() as _t:
              f"{len(_obs)} {_bad[:3]}")
     for _file, _old, _new, _fn in [
             ("ears.hew", "len(e.voices) > 15 || ", "", "starts"),
+            ("save.hew", " || n == 0 || n > 19 {", " || n == 0 {", "entry"),
+            ("save.hew", "back < 0 || back > 11 {", "back < 0 {", "unpacked"),
+            ("keep.hew", "if !r.ok || r.at >= len(xs) || most == 0", "if !r.ok || most == 0", "sevens"),
+            ("menu.hew", "p.sign < 127 && n < 19", "p.sign < 127", "named"),
             ("mixer.hew", "let n = if left < 32768 { left } else { 32768 };", "let n = left;", "chunk"),
             ("mixer.hew", "sort == 1 && n >= 2", "sort == 1", "block"),
             ("menu.hew", "ours && e > i + 4", "ours", "text"),
@@ -4059,6 +4063,42 @@ with tempfile.TemporaryDirectory() as _t:
             hewc.program(os.path.join(_dir, _file))[1], {_fn})}
         case(f"duke: `{_fn}` without its check is refuted",
              _src.count(_old) == 1 and "REFUTED" in _kinds, f"{_kinds}")
+
+# A saved game. That all of it comes back is `KEEP=1 worldcheck.py`'s to say;
+# here is that nothing has been added to it and left out, that numbers come back,
+# and what is not one is not taken for one.
+_r = subprocess.run([sys.executable, os.path.join(DUKE, "keep.py"), "--check"], capture_output=True, text=True)
+case("duke: a saved game has everything there is in it", _r.returncode == 0, _r.stdout + _r.stderr)
+with tempfile.TemporaryDirectory() as _t:
+    _p = os.path.join(shutil.copytree(DUKE, os.path.join(_t, "duke")), "keep.hew")
+    with open(_p, "a", encoding="utf-8") as _f:
+        _f.write("""
+fn there_and_back(v: i64) -> i64
+    uses { clock.deadline }
+{
+    let o: list<Byte> = [];
+    put(o, v);
+    let r = Reader { at: 0, ok: true };
+    let n = whole(o, r);
+    if r.ok && r.at == len(o) { n } else { 12345 }
+}
+""")
+    _it = Interp(hewc.program(_p)[0], _p)
+_bytes = lambda b: [hewrun.Record("Byte", {"b": _k}) for _k in b]
+_odd = [0, 1, -1, 63, -64, 64, 2 ** 31 - 1, -2 ** 31, 2 ** 63 - 1, -2 ** 63]
+_back = [_it.call("there_and_back", [_n]) for _n in _odd]
+case("duke: a number saved is the number loaded", _back == _odd, f"{_back}")
+_r = hewrun.Record("Reader", {"at": 0, "ok": True})
+_it.call("whole", [_bytes([128, 128]), _r])
+case("duke: a number cut short is not one", _r.fields["ok"] is False)
+_p = os.path.join(DUKE, "save.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_save = lambda mark=b"HEWS", n=3: mark + struct.pack("<6I", 1, 2, 1, 4, 3, n) + b"TOP".ljust(20, b"\0") + bytes(16000)
+_said = [_it.call("entry", [_bytes(_b)]) for _b in (_save(), _save(b"HEWT"), _save(n=0), _save(n=20), _save()[:-1])]
+case("duke: a saved game says what it is, and what is not one says nothing",
+     [_e.fields["there"] for _e in _said] == [True, False, False, False, False]
+     and [_c.fields["d"] for _c in _said[0].fields["name"]] == list(b"TOP")
+     and [_said[0].fields[_k] for _k in ("episode", "level", "skill")] == [1, 3, 3], f"{_said[0]}")
 
 # What covers a window however the picture in it is rolled, and a picture
 # turned into a tile. How it looks is `framecheck.py`'s to say.

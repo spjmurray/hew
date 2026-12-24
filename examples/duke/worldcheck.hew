@@ -17,6 +17,7 @@ use atlas { Found, named, four }
 use con { Con, con_open }
 use small { sh, signed, slot }
 use world { faces, World, Book, Mind, rehum }
+use keep { Reader, put_world, get_world }
 use pose { View, noted, pose }
 use player { Player }
 use window { Part, moved, watched }
@@ -221,7 +222,7 @@ fn main() -> u8
                     Refused(why, which) => 2,
                     Loaded(m) => {
                         let c = con_open(xs, k.grp);
-                        let w = begin(book(k, c), m, called(xs, tail).level, skill(le32(xs, tail + 12)),
+                        let w = begin(book(k, c), m, called(xs, tail).level, skill(le32(xs, tail + 12) % 256),
                                       le32(xs, tail + 16) % 2 == 1, le32(xs, tail + 16) / 4 % 2 == 1, afresh(book(k, c)));
                         let loud = le32(xs, tail + 20) == 4294967291;
                         w.ears = ears(k.arcs, c.noises, voices(xs, k.grp, c.noises), loud);
@@ -323,6 +324,7 @@ fn play(o: &mut Out, w: &mut World, b: Book, kit: Kit, xs: list<Byte>, qc: Con, 
     let l = if at_ == -7 { leant(upright(), 0) } else { upright() };
     let c = chart();
     let lv = called(xs, tail);
+    let first = w;
     shows(o, w, b, xs, qc, lv, at_, t, ss, ws);
     while !over && k < n && k < 1000000
         invariant k <= 1000000
@@ -334,6 +336,7 @@ fn play(o: &mut Out, w: &mut World, b: Book, kit: Kit, xs: list<Byte>, qc: Con, 
             let typed = le32(xs, from + k * 20 + 12) / 65536;
             if typed > 0 && typed <= 26 { works(w, b, typed - 1) } else { true };
             if typed == 18 { c = told_all(c) };
+            if le32(xs, tail + 12) >= 256 && k % 7 == 3 { over = !again(w, first) };
             let was = w.p;
             let before = w.m;
             tick(w, b, wish(xs, from + k * 20, told));
@@ -342,11 +345,24 @@ fn play(o: &mut Out, w: &mut World, b: Book, kit: Kit, xs: list<Byte>, qc: Con, 
             if at_ == -6 || at_ == -7 { l = seen_by(o, w, b, kit, before, was, l, t) };
             if at_ == -8 { c = looked(c, w.m, w.p.sector); charted(o, w, b, c, t) } else { true };
             if at_ == -5 { taped(o, r, w, xs) } else { true };
-            over = at_ == t || w.me.over != 0
+            over = over || at_ == t || w.me.over != 0
         } else { over = true };
         k = k + 1
     };
     true
+}
+
+// The world into bytes, and out of them again over another.
+fn again(w: &mut World, first: World) -> bool
+    uses { clock.deadline }
+{
+    let o: list<Byte> = [];
+    put_world(o, w);
+    let r = Reader { at: 0, ok: true };
+    let v = get_world(o, r, first);
+    v.ears = w.ears;
+    w = v;
+    r.ok && r.at == len(o) && len(o) > 100000
 }
 
 // The map from above, at all sorts of sizes, every eighth tick.

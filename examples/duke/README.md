@@ -21,7 +21,10 @@ on, and without one there is none. W, A, S and D walk, the mouse looks and
 shoots, E opens, space jumps, the number keys choose a weapon, escape brings up the menu.
 Tab puts the map over the picture, then in its place, then away; - and = are
 further and nearer, and F lets go of the player to look about. F7 looks over the
-player's shoulder. `does` in `duke.hew` has the rest. The recordings the game came with play behind
+player's shoulder. F2 saves and F3 loads; F6 saves where the last was, and F9
+goes back to it. Saved games are `HEW0.SAV` to `HEW9.SAV` beside the `GRP`, or in
+the folder `SAVES` names; the original's are left alone, and cannot be read.
+`does` in `duke.hew` has the rest. The recordings the game came with play behind
 the menus if they are beside the `GRP`. They were made with
 an earlier version than the source that was released, which goes astray in two of
 them, as this does on the same tick: the player dies, after 659 of 2164 ticks in
@@ -64,6 +67,7 @@ word is done with. At the hardest skill there are none.
 | `ears` `mixer` | which sounds are heard, and the noise they make |
 | `midi` `font` `voice` `song` `strip` `room` `echo` `dsp` `band` | the music |
 | `front` `menu`, `menu.txt` | the title, the menus, and what they say |
+| `save` `keep` | a saved game: what it is called and how it looked, and all the rest of it. `keep.py` writes `keep.hew`, from the types |
 | `tally` | between levels: how it was done, and the end of the first episode |
 | `monitor` | what a security camera sees, on the monitor |
 | `film` `cinema` | the full game's films: unwinding one, and showing it |
@@ -92,6 +96,7 @@ unit, by a script that says what it compares:
 | `CHEATS=clip@50,stuff@90 worldcheck.py` | the same, with words typed before those ticks |
 | `MONSTERS=BOSS1,BOSS3 worldcheck.py` | the same, with those, or `REACTOR`, `DUCK` and the like, in place of the monsters that are there |
 | `ARMS=1 worldcheck.py` | the same, forever changing between the shrinker and what is either side of it |
+| `KEEP=1 worldcheck.py` | the same, saved and loaded every seventh tick |
 | `FULL=1`, `SEED=3 worldcheck.py` | the same, as if it were the full game; and another player |
 | `menucheck.py` | the title, and thousands of presses in the menus: every picture, page and sound. `FULL=1` and `ATOMIC=1` for the other editions |
 | `tallycheck.py` | what is up between levels, against the released `dobonus` itself |
@@ -108,7 +113,7 @@ says otherwise. That is also the count of what was found, there and in hew.
 
 ## What is not here
 
-- Options, saving and loading, which the menus show in grey; other players.
+- Options and user maps, which the menus show in grey; other players.
 - Neither the full game nor the Atomic Edition has been tried with its own
   `GRP`. Their episodes, menus, weapons and monsters, the bosses among them, do
   what the original's do tick by tick, but with the shareware's, which has their

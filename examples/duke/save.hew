@@ -1,0 +1,168 @@
+// A saved game: into bytes, and back. First which it is and what it is called,
+// 48 bytes of it, then how it looked, 160 by 100 and kept as a tile is, and
+// then everything there is, by `keep.hew`.
+//
+// One that was saved by another version, or from another archive, still has its
+// name, as the original's do, and will not load.
+
+use io { Byte }
+use bytes { le32, put_le32 }
+use hud { Digit }
+use menu { Entry, nothing_saved }
+use world { World }
+use chart { Chart }
+use load { Backdrop, Episode, Number }
+use keep { Reader, I64, made_of, put, whole, put_world, get_world, put_chart, get_chart, put_backdrop, get_backdrop }
+
+fact HEAD() -> u32 { 48 }
+fact SHOT() -> u32 { 16000 }
+fact MARK() -> u32 { 1398228296 }              // "HEWS"
+
+type Stored = { xs: list<Byte> }
+
+// What there is to a game besides what `play` can work out again.
+type Kept = { ok: bool, w: World, episode: Episode, level: Number, back: u32, chart: Chart, leant: bool, sky: Backdrop }
+    where back <= 11
+
+fn packed(v: Kept, name: list<Digit>, size: u32, shot: list<Byte>) -> list<Byte>
+    requires len(shot) == SHOT(), len(name) <= 19
+    ensures  len(result) >= HEAD() + SHOT()
+    uses     { clock.deadline }
+{
+    let o: list<Byte> = [];
+    put_le32(o, MARK());
+    put_le32(o, made_of());
+    put_le32(o, size);
+    put_le32(o, v.episode);
+    put_le32(o, v.level);
+    put_le32(o, plain(v.w.skill));
+    put_le32(o, len(name));
+    called(o, name);
+    let i: u32 = 0;
+    while i < SHOT()
+        invariant i <= SHOT(), len(shot) == SHOT(), len(o) == HEAD() + i
+        decreases SHOT() - i
+    {
+        o = append(o, shot[i]);
+        i = i + 1
+    };
+    let body: list<Byte> = [];
+    put_world(body, v.w);
+    put(body, I64(v.back));
+    put_chart(body, v.chart);
+    put(body, if v.leant { 1 } else { 0 });
+    put_backdrop(body, v.sky);
+    joined(o, body)
+}
+
+fn plain(n: i32) -> u32
+    uses { }
+{
+    if n >= 0 { Small(n) } else { 0 }
+}
+
+type Small = u32 where this <= 2147483647
+
+fn called(o: &mut list<Byte>, name: list<Digit>) -> bool
+    requires len(o) == 28, len(name) <= 19
+    ensures  len(o) == HEAD()
+    uses     { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < 20
+        invariant i <= 20, len(o) == 28 + i, len(name) <= 19
+        decreases 20 - i
+    {
+        o = append(o, Byte { b: if i < len(name) { Octet(name[i].d % 256) } else { 0 } });
+        i = i + 1
+    };
+    true
+}
+
+type Octet = u8 where this <= 255
+
+fn joined(a: list<Byte>, b: list<Byte>) -> list<Byte>
+    ensures len(result) >= len(a)
+    uses    { clock.deadline }
+{
+    let o = a;
+    let i: u32 = 0;
+    while i < len(b) && len(o) < 67108864
+        invariant i <= len(b), len(o) >= len(a)
+        decreases len(b) - i
+    {
+        o = append(o, b[i]);
+        i = i + 1
+    };
+    o
+}
+
+// What the menu has to say of one, if it is one.
+fn entry(xs: list<Byte>) -> Entry
+    uses { clock.deadline }
+{
+    if len(xs) < HEAD() + SHOT() { nothing_saved() } else {
+        let n = le32(xs, 24);
+        if le32(xs, 0) != MARK() || n == 0 || n > 19 { nothing_saved() } else {
+            let name: list<Digit> = [];
+            let i: u32 = 0;
+            while i < n
+                invariant i <= n, n <= 19, len(name) == i, len(xs) >= HEAD() + SHOT()
+                decreases n - i
+            {
+                name = append(name, Digit { d: xs[28 + i].b });
+                i = i + 1
+            };
+            let l = le32(xs, 16);
+            Entry { there: true, name: name, episode: le32(xs, 12), level: if l > 0 { l - 1 } else { 0 },
+                    skill: le32(xs, 20) }
+        }
+    }
+}
+
+// How it looked.
+fn shot_of(xs: list<Byte>) -> list<Byte>
+    ensures len(result) == SHOT()
+    uses    { clock.deadline }
+{
+    let o: list<Byte> = [];
+    let i: u32 = 0;
+    while i < SHOT()
+        invariant i <= SHOT(), len(o) == i
+        decreases SHOT() - i
+    {
+        o = append(o, if HEAD() + i < len(xs) { xs[HEAD() + i] } else { Byte { b: 0 } });
+        i = i + 1
+    };
+    o
+}
+
+// It again, or what there was, which is `was`, and that it is not all right.
+// The sounds are always what there was.
+fn unpacked(xs: list<Byte>, size: u32, was: Kept) -> Kept
+    ensures !result.ok ==> result == refused(was)
+    uses    { clock.deadline }
+{
+    if len(xs) < HEAD() + SHOT() { refused(was) } else {
+        let e = le32(xs, 12);
+        let n = le32(xs, 16);
+        if le32(xs, 0) != MARK() || le32(xs, 4) != made_of() || le32(xs, 8) != size || e > 3 || n < 1 || n > 11 { refused(was) } else {
+            let r = Reader { at: HEAD() + SHOT(), ok: true };
+            let w = get_world(xs, r, was.w);
+            let back = whole(xs, r);
+            let c = get_chart(xs, r, was.chart);
+            let l = whole(xs, r);
+            let sky = get_backdrop(xs, r, was.sky);
+            if !r.ok || r.at != len(xs) || back < 0 || back > 11 { refused(was) } else {
+                Kept { ok: true, w: w, episode: Episode(e), level: Number(n), back: Eleven(back), chart: c, leant: l == 1, sky: sky }
+            }
+        }
+    }
+}
+
+type Eleven = u32 where this <= 11
+
+fact refused(was: Kept) -> Kept
+{
+    Kept { ok: false, w: was.w, episode: was.episode, level: was.level, back: was.back, chart: was.chart, leant: was.leant, sky: was.sky }
+}

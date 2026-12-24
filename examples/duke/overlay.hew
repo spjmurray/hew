@@ -36,6 +36,21 @@ fn sized(n: i64, size: i64) -> i64
     n * size
 }
 
+type Box = { left: i64, right: i64, top: i64, foot: i64 }
+
+// A corner of a picture, so far right of its middle and down from it before
+// it is turned, by quarters and clockwise.
+fn pinned(r: Room, m: Mark, right: i64, down: i64, u: i64, v: i64, p: Paint) -> Corner
+    requires right >= -4611686018427387904, right <= 4611686018427387904, down >= -4611686018427387904, down <= 4611686018427387904
+    uses     { }
+{
+    let a = clip(right, 4294967296);
+    let b = clip(down, 4294967296);
+    let x = clip(m.x, 4294967296) + (if m.turn == 512 { 0 - b } else { if m.turn == 1024 { 0 - a } else { if m.turn == 1536 { b } else { a } } });
+    let y = clip(m.y, 4294967296) + (if m.turn == 512 { a } else { if m.turn == 1024 { 0 - b } else { if m.turn == 1536 { 0 - a } else { b } } });
+    corner(lands(r, x, 160, r.w), lands(r, y, 100, r.h), Tall(0), u, v, p)
+}
+
 // One picture. Half a turn about its middle, or upside down, or both, which
 // is the picture in a glass.
 fn mark(xs: &mut list<Corner>, r: Room, a: Atlas, rs: Remaps, clock: u32, m: Mark) -> bool
@@ -49,28 +64,18 @@ fn mark(xs: &mut list<Corner>, r: Room, a: Atlas, rs: Remaps, clock: u32, m: Mar
             let edge = has(m.stat, 16);
             let xo = if edge { 0 } else { k.x_off + k.w / 2 };
             let yo = if edge { 0 } else { k.y_off + k.h / 2 };
-            let back = m.turn == 1024;
-            let flip = has(m.stat, 4) != back;
             let size = clip(m.size, 262144);
             let big = if size < 0 { 0 } else { size };
-            let left = if back { sized(xo, big) } else { sized(0 - xo, big) };
-            let right = if back { sized(xo - k.w, big) } else { sized(k.w - xo, big) };
-            let top = if flip { sized(yo, big) } else { sized(0 - yo, big) };
-            let foot = if flip { sized(yo - k.h, big) } else { sized(k.h - yo, big) };
-            let x = clip(m.x, 4294967296);
-            let y = clip(m.y, 4294967296);
-            let x1 = lands(r, x + left, 160, r.w);
-            let x2 = lands(r, x + right, 160, r.w);
-            let y1 = lands(r, y + top, 100, r.h);
-            let y2 = lands(r, y + foot, 100, r.h);
+            let b = Box { left: sized(0 - xo, big), right: sized(k.w - xo, big),
+                          top: if has(m.stat, 4) { sized(yo, big) } else { sized(0 - yo, big) },
+                          foot: if has(m.stat, 4) { sized(yo - k.h, big) } else { sized(k.h - yo, big) } };
             let p = flatly(paint(k, 0, remap(rs, m.pal), 0, Visit { sector: 0, lo: 0, hi: r.w - 1 }), m);
-            let z = Tall(0);
             let u = k.w * 2048;
             let v = k.h * 2048;
-            let c1 = corner(x1, y1, z, 0, 0, p);
-            let c3 = corner(x2, y2, z, u, v, p);
-            triangle(xs, c1, corner(x2, y1, z, u, 0, p), c3);
-            triangle(xs, c1, c3, corner(x1, y2, z, 0, v, p))
+            let c1 = pinned(r, m, b.left, b.top, 0, 0, p);
+            let c3 = pinned(r, m, b.right, b.foot, u, v, p);
+            triangle(xs, c1, pinned(r, m, b.right, b.top, u, 0, p), c3);
+            triangle(xs, c1, c3, pinned(r, m, b.left, b.foot, 0, v, p))
         }
     }
 }

@@ -550,6 +550,25 @@ fn written(ms: &mut list<Mark>, a: Atlas, cs: list<Digit>, x: i64, y: i64) -> bo
     true
 }
 
+// The smallest letters, up to a whole line of them, from the left.
+fn minor(ms: &mut list<Mark>, x: i64, y: i64, pal: u32, cs: list<Digit>) -> bool
+    requires x >= 0, x <= 320
+    uses     { clock.deadline }
+{
+    let at = x;
+    let i: u32 = 0;
+    while i < len(cs) && i < 80
+        invariant i <= 80, at >= 0, at <= 320 + Pos(i) * 5
+        decreases 80 - i
+    {
+        let c = cs[i].d;
+        if c >= 33 && c <= 126 { add(ms, at, y, MINIFONT() - 33 + c, 0, pal, 26) } else { true };
+        at = at + (if c == 32 { 5 } else { 4 });
+        i = i + 1
+    };
+    true
+}
+
 // Tiny ones, by their letters.
 fn tiny(ms: &mut list<Mark>, x: i64, y: i64, pal: u32, cs: list<Digit>) -> bool
     requires x >= 0, x <= 320

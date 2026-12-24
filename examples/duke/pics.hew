@@ -402,6 +402,7 @@ fact ORGANTIC() -> u32 { 2420 }
 fact BETAVERSION() -> u32 { 2440 }
 fact F1HELP() -> u32 { 2445 }
 fact GROWSPARK() -> u32 { 2448 }
+fact MENUSCREEN() -> u32 { 2456 }
 fact MENUBAR() -> u32 { 2457 }
 fact FIRSTAID_ICON() -> u32 { 2460 }
 fact HEAT_ICON() -> u32 { 2461 }
@@ -414,6 +415,10 @@ fact DIGITALNUM() -> u32 { 2472 }
 fact DUKECAR() -> u32 { 2491 }
 fact DREALMS() -> u32 { 2492 }
 fact BETASCREEN() -> u32 { 2493 }
+fact WINDOWBORDER1() -> u32 { 2494 }
+fact TEXTBOX() -> u32 { 2495 }
+fact WINDOWBORDER2() -> u32 { 2496 }
+fact SNAPSHOT() -> u32 { 6141 }
 fact DUKENUKEM() -> u32 { 2497 }
 fact THREEDEE() -> u32 { 2498 }
 fact INGAMEDUKETHREEDEE() -> u32 { 2499 }
