@@ -43,3 +43,9 @@ batch,commit,machine,benchmark,size,implementation,wall_s,cpu_s,peak_mb,runs,not
 2026-12-24T13:20Z,9fb1b81,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",lrat-uuf250,100,hew,27.8338,27.6481,124,3,
 2026-12-24T13:20Z,9fb1b81,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",lrat-uuf250,100,lrat-check,60.9614,60.6812,,3,
 2026-12-24T13:20Z,9fb1b81,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",lrat-uuf250,100,cake_lpr,196.3713,195.6366,2006,3,
+2026-12-24T13:43Z,f2270e9,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",satlib-uf250,20,hew,35.5015,35.3900,,2,first 20 by name
+2026-12-24T13:43Z,f2270e9,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",satlib-uf250,20,"hew, checking its own proofs",38.5140,38.3845,86,2,first 20 by name
+2026-12-24T13:43Z,f2270e9,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",satlib-uf250,20,MiniSat,23.6416,23.5347,,2,first 20 by name
+2026-12-24T13:43Z,f2270e9,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",satlib-uuf250,20,hew,100.1846,99.9714,,2,first 20 by name
+2026-12-24T13:43Z,f2270e9,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",satlib-uuf250,20,"hew, checking its own proofs",111.3911,111.1586,91,2,first 20 by name
+2026-12-24T13:43Z,f2270e9,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",satlib-uuf250,20,MiniSat,80.2191,80.0619,,2,first 20 by name
