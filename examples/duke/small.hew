@@ -131,3 +131,10 @@ fn grid(v: i64) -> Grid
 {
     Grid(clip(v, 131072))
 }
+
+// With those bits the other way.
+fn flipped(v: u32, by: u32) -> u32
+    uses { }
+{
+    v ^ by
+}

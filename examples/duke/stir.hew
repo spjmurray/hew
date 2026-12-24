@@ -154,6 +154,21 @@ fn scrap(w: &mut World, b: Book, i: u32) -> bool
     true
 }
 
+fn many(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let left = n;
+    while left > 0
+        invariant left <= n
+        decreases left
+    {
+        left = left - 1;
+        scrap(w, b, i)
+    };
+    true
+}
+
 fn flash(w: &mut World, red: i32, green: i32, blue: i32, ticks: i32) -> bool
     uses { }
 {

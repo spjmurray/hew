@@ -50,6 +50,7 @@ word is done with. At the hardest skill there are none.
 | `sight` `scene` `props` `pose` `window` | what can be seen, as triangles |
 | `hud` `overlay` `glass` | what is over the picture |
 | `chart` `ink` | the map: its lines, its floors, and small letters |
+| `fixtures` | what only the full game has standing about: reactors, force spheres, the range |
 | `shoulder` | the view from behind the player |
 | `space` `clip` `scan` `seen` `player` | where things are, moving, and lines of sight |
 | `world` `things` `level` `tick` | a level, and one thirtieth of a second of it |
@@ -82,7 +83,7 @@ unit, by a script that says what it compares:
 | `EYES=0`, `EYES=1`, `MAP=1 worldcheck.py` | where it is seen from, and from over the shoulder; every line of the map |
 | `OVER=1`, `UP=1`, `UP=2` with `HUDS=1` or `POSES=1` | the same as those, from over the shoulder or with the map up |
 | `CHEATS=clip@50,stuff@90 worldcheck.py` | the same, with words typed before those ticks |
-| `MONSTERS=BOSS1,BOSS3 worldcheck.py` | the same, with those in place of the monsters that are there |
+| `MONSTERS=BOSS1,BOSS3 worldcheck.py` | the same, with those, or `REACTOR`, `DUCK` and the like, in place of the monsters that are there |
 | `FULL=1`, `SEED=3 worldcheck.py` | the same, as if it were the full game; and another player |
 | `menucheck.py` | the title, and thousands of presses in the menus: every picture, page and sound |
 | `tallycheck.py` | what is up between levels, against the released `dobonus` itself |
@@ -105,8 +106,7 @@ says otherwise. That is also the count of what was found, there and in hew.
   by tick, but with the shareware's, which has their rules and not their maps
   or pictures; its first six levels stood in for the rest, and made-up films
   for the ones it starts and ends with.
-- A few things that only stand about in the full game: reactors, force
-  spheres, ducks and targets, rubbish.
+- The tongue, which nothing in the game puts out.
 - What the Atomic Edition changed.
 - The picture leaning when the player does, or dies. The tick has the angle
   (`lean`), but `sight` would have to draw wider than the window.

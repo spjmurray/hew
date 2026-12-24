@@ -1,26 +1,25 @@
 // Debris, monsters and everything else that stands about waiting: the
-// original's `moveexplosions`, `moveactors` and `movestandables`. Left out are
-// the things no map of the shareware has in it: reactors, force
-// spheres, ducks and targets, rubbish, side bolts, ooze.
+// original's `moveexplosions`, `moveactors` and `movestandables`. What only the
+// full game has is in `fixtures`.
 
 use pics { APLAYER, ARMJIB1, BLOOD, BLOODPOOL, BLOODSPLAT1, BLOODSPLAT2, BLOODSPLAT3,
             BLOODSPLAT4, BOLT1, BOUNCEMINE, BOX, BURNING, BURNING2, CAMERA1, CANWITHSOMETHING,
             CANWITHSOMETHING2, CANWITHSOMETHING3, CANWITHSOMETHING4, CEILINGSTEAM, CONE, CRACK1,
             CRACK4, CRANE, DUKECAR, DUKEGUN, DUKELEG, DUKETORSO, EXPLODINGBARREL, EXPLOSION2,
             EXPLOSION2BOT, FECES, FIREBARREL, FIREEXT, FIRELASER, FIREVASE, FLOORFLAME,
-            FORCERIPPLE, FRAMEEFFECT1, FRAMEEFFECT1_13, GLASSPIECES, GREENSLIME, HEADJIB1, HEAVYHBOMB,
+            FORCERIPPLE, FORCESPHERE, FRAMEEFFECT1, FRAMEEFFECT1_13, GLASSPIECES, GREENSLIME, HEADJIB1, HEAVYHBOMB,
             HELECOPT, HORSEONSIDE, HURTRAIL, JIBS1, JIBS2, JIBS3, JIBS4, JIBS5, JIBS6,
             LASERLINE, LASERSITE, LEGJIB1, LIZMANARM1, LIZMANHEAD1, LIZMANLEG1, MAIL,
             MASTERSWITCH, MONEY, MORTER, NEON1, NEON2, NEON3, NEON4, NEON5, NEON6, NUKEBARREL,
             NUKEBARRELDENTED, NUKEBARRELLEAKED, NUKEBUTTON, OOZ, OOZ2, OOZFILTER, PAPER, PIGCOP,
             POCKET, PUKE, QUEBALL, RADIUSEXPLOSION, RAT, RECON, RESPAWNMARKERGREEN,
             RESPAWNMARKERRED, RESPAWNMARKERYELLOW, RPG, RUBBERCAN, SCRAP1, SCRAP3, SCRAP5,
-            SCRAP6, SEENINE, SEENINEDEAD, SHELL, SHOTGUNSHELL, SHRINKEREXPLOSION, SMALLSMOKE,
+            SCRAP6, SEENINE, SEENINEDEAD, SHELL, SHOTGUNSHELL, SHRINKEREXPLOSION, SIDEBOLT1, SMALLSMOKE,
             STEAM, STRIPEBALL, S_DUKE_GET, S_DUKE_GRUNT, S_DUKE_LONGTERM_PAIN,
             S_GLASS_HEAVYBREAK, S_ITEM_SPLASH, S_LASERTRIP_ARMING, S_LASERTRIP_EXPLODE,
             S_PIPEBOMB_BOUNCE, S_PIPEBOMB_EXPLODE, S_RATTY, S_RECO_ATTACK, S_RECO_PAIN,
             S_RECO_ROAM, S_RPG_EXPLODE, S_SHORT_CIRCUIT, S_SOMETHING_DRIPPING, S_TELEPORTER,
-            S_VENT_BUST, S_WAR_AMBIENCE2, TIRE, TOILETWATER, TOUCHPLATE, TRANSPORTERBEAM,
+            S_VENT_BUST, S_WAR_AMBIENCE2, TIRE, TOILETWATER, TOUCHPLATE, TRANSPORTERBEAM, TRASH,
             TRANSPORTERSTAR, TREE1, TREE2, TRIPBOMB, VIEWSCREEN, VIEWSCREEN2, WATERBUBBLE,
             WATERBUBBLEMAKER, WATERDRIP, WATERSPLASH2, WOODENHORSE }
 use map { Map, Sprite, NONE }
@@ -30,12 +29,12 @@ use things { Status, first, after, remove, to_sector, to_status }
 use clip { Bulk, Hit, Vect, clipmove }
 use player { tick, rise }
 use machine { operate, activate, masters, fields, busy }
-use small { I32, U32, Pos, sh, sc, uc, big, lg, mag, signed, slot, circle, far, grid, with, only }
+use small { flipped, I32, U32, Pos, sh, sc, uc, big, lg, mag, signed, slot, circle, far, grid, with, only }
 use world { stood_in, faces, turns_to, World, Book, Mind, Made, rand, chance, heard, badguy, among, sense,
             sized, tag_bits, kind_of, limit, floor_at, place, starry, make, shift, go, drop_litter,
             makeitfall, numbered, sounding, once }
 use seen { cansee }
-use stir { way, turning, floor_under, guts, flash, scrap, from_player, apart, apart3 }
+use stir { way, turning, floor_under, guts, flash, scrap, many, from_player, apart, apart3 }
 use scan { hits, faced }
 use spawn { spawn }
 use harm { hit_wall, facing }
@@ -44,6 +43,7 @@ use fire { shoot }
 use gear { Kind, load, arm, most }
 use act { act, hit_by, stride, near_door }
 use slime { slimes }
+use fixtures { a_prop, does, swells, blows_about, side_bolt }
 use effects { locator }
 use fly { was_at, tag_at, blasts }
 
@@ -103,7 +103,8 @@ fn settles2(w: &mut World, b: Book, i: u32) -> bool
     if p == MONEY() || p == MAIL() || p == PAPER() { floats(w, b, i) } else {
     if p == MONEY() + 1 || p == MAIL() + 1 || p == PAPER() + 1 { lies(w, i) } else {
     if p >= NUKEBUTTON() && p <= NUKEBUTTON() + 3 { counts(w, i) } else {
-    if a_neon(p) { glows(w, i) } else { true } } } } } } } } }
+    if p == FORCESPHERE() { swells(w, b, i) } else {
+    if a_neon(p) { glows(w, i) } else { true } } } } } } } } } }
 }
 
 fn glows(w: &mut World, i: u32) -> bool
@@ -504,21 +505,6 @@ fn shard_flies(w: &mut World, b: Book, i: u32) -> bool
 
 // ── monsters, and what moves like them ────────────────────────────────
 
-fn many(w: &mut World, b: Book, i: u32, n: u32) -> bool
-    requires i <= 4095
-    uses     { clock.deadline }
-{
-    let left = n;
-    while left > 0
-        invariant left <= n
-        decreases left
-    {
-        left = left - 1;
-        scrap(w, b, i)
-    };
-    true
-}
-
 fn acts(w: &mut World, b: Book, i: u32) -> bool
     requires i <= 4095
     uses     { clock.deadline }
@@ -528,6 +514,7 @@ fn acts(w: &mut World, b: Book, i: u32) -> bool
     if s.x_repeat == 0 || s.sector >= len(w.m.sectors) { remove(w.o, i) } else {
         was_at(w, i);
         if p == HEAVYHBOMB() || p == BOUNCEMINE() || p == MORTER() { bomb(w, b, i, s.sector) } else {
+        if a_prop(p) { does(w, b, i, s.sector) } else {
         if p == RECON() { scout(w, b, i, s.sector) } else {
         if among(p, GREENSLIME(), GREENSLIME() + 7) {
             if put_away(w, i) { true } else { slimes(w, b, i) }
@@ -540,7 +527,7 @@ fn acts(w: &mut World, b: Book, i: u32) -> bool
         if p == RESPAWNMARKERRED() || p == RESPAWNMARKERYELLOW() || p == RESPAWNMARKERGREEN() {
             marker(w, b, i);
             acts_so(w, b, i)
-        } else { acts_so(w, b, i) } } } } } } } } }
+        } else { acts_so(w, b, i) } } } } } } } } } }
     }
 }
 
@@ -1077,12 +1064,6 @@ fn bomb_slows(w: &mut World, b: Book, i: u32, n: u32, h: i64) -> bool
     true
 }
 
-fn flipped(v: u32, by: u32) -> u32
-    uses { }
-{
-    v ^ by
-}
-
 fn goes_off(w: &mut World, b: Book, i: u32, mine: bool, x: i64) -> bool
     requires i <= 4095
     uses     { clock.deadline }
@@ -1204,11 +1185,13 @@ fn stands2(w: &mut World, b: Book, i: u32, n: u32) -> bool
     if a_doer(p) { let x = from_player(w, i); act(w, b, i, x) } else {
     if p == VIEWSCREEN() || p == VIEWSCREEN2() { if s.x_repeat == 0 { remove(w.o, i) } else { screen(w, i) } } else {
     if p >= BOLT1() && p <= BOLT1() + 3 { bolts(w, i, n) } else {
+    if p >= SIDEBOLT1() && p <= SIDEBOLT1() + 3 { side_bolt(w, i, n) } else {
+    if p == TRASH() { blows_about(w, b, i) } else {
     if p == WATERDRIP() { drips(w, b, i) } else {
     if p == TOUCHPLATE() { plate(w, b, i, n) } else {
     if p == CANWITHSOMETHING() || p == CANWITHSOMETHING2() || p == CANWITHSOMETHING3() || p == CANWITHSOMETHING4() {
         can(w, b, i)
-    } else { true } } } } } }
+    } else { true } } } } } } } }
 }
 
 fn screen(w: &mut World, i: u32) -> bool

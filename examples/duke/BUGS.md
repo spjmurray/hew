@@ -83,12 +83,14 @@ source alone.
 | 56 | `SECTOR.C`, `checksectors`, 2913 | Walking out by a floor marked as the way out goes to the first level after any past the sixth, as though every episode had six. A switch that does the same thing knows that the others have eleven | read; put right here |
 | 57 | `GAME.C`, `dobonus`, 9133, and `DUKE3D.H` | Time is meant to go by at 26 ticks a second, and `TICSPERFRAME` is 120 / 26, which as a whole number is 4: it goes at 30. The screen after a level still divides by 26, so a minute's play is shown as 1:09 | shown: `tallycheck.py`; kept here |
 | 58 | `GAME.C`, `dobonus`, 9133 | The minutes are shown modulo 60: a level that took an hour and five minutes is said to have taken five | shown: `tallycheck.py`; kept here |
+| 60 | `ACTORS.C`, `REACTOR`, 4292 | A reactor going up deletes the first other thing in its sector, four times over, without asking what it is. The player is one | read; kept here |
 
 JFDuke, which the comparisons run, has some of its own. `MV_16BitReverb` in
 `mix.c` was assembler, and its C takes the sign with the top byte, so an echo
 reads the next table down for anything below zero. Its menus say "75%%" for
 75%, and put the lone spinning sign eight across from where it was. They are
-put right in the copy compared with.
+put right in the copy compared with, and there the side bolt (39) flips as the
+upright one does, which is what is done here.
 
 The demos the game came with (`DEMO=file worldcheck.py`) play the same here as
 in the released source, every tick. In two of the three the player dies early

@@ -620,3 +620,7 @@ fact S_ENDSEQVOL3SND3() -> u32 { 30 }
 fact S_ENDSEQVOL3SND5() -> u32 { 289 }
 fact S_WIND_AMBIENCE() -> u32 { 91 }
 fact S_WIND_REPEAT() -> u32 { 308 }
+fact REACTOR2BURNT() -> u32 { 579 }
+fact REACTOR2SPARK() -> u32 { 580 }
+fact REACTORSPARK() -> u32 { 1092 }
+fact REACTORBURNT() -> u32 { 1096 }

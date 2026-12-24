@@ -1,0 +1,402 @@
+// What only the full game's maps have standing about in them: reactors, force
+// spheres, targets at the range, rubbish that blows about, and side bolts.
+
+use pics { DUCK, FORCESPHERE, HURTRAIL, MASTERSWITCH, REACTOR, REACTOR2, REACTOR2BURNT, REACTOR2SPARK,
+           REACTORBURNT, REACTORSPARK, SECTOREFFECTOR, SIDEBOLT1, S_DUKE_LONGTERM_PAIN, S_SHORT_CIRCUIT, TARGET }
+use map { NONE }
+use fixed { Turn, clip, low, high, has, sine, cosine }
+use space { halve }
+use things { Status, first, after, remove }
+use small { flipped, U32, Pos, sh, uc, big, lg, signed, slot, circle }
+use world { put_at, World, Book, rand, heard, sized, tag_bits, limit, makeitfall, shift, sounding }
+use machine { activate, masters, fields }
+use stir { flash, many, from_player }
+use spawn { spawn }
+use hurt { blast, Blast }
+use act { hit_by }
+
+fn a_prop(p: u32) -> bool
+    uses { }
+{
+    a_target(p) || a_reactor(p) || p == FORCESPHERE()
+}
+
+fn a_target(p: u32) -> bool
+    uses { }
+{
+    p == DUCK() || p == TARGET()
+}
+
+fn a_reactor(p: u32) -> bool
+    uses { }
+{
+    p == REACTOR() || p == REACTOR2()
+}
+
+fn does(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let p = w.o.ss[i].pic;
+    if a_target(p) { stood_up(w, b, i) } else {
+    if a_reactor(p) { reacts(w, b, i, n) } else { surrounds(w, b, i, n) } }
+}
+
+// ── the range ─────────────────────────────────────────────────────────
+
+fn stood_up(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    if has(w.o.ss[i].stat, 32) {
+        let t = big(lg(w.hs[i].h.a) + 1);
+        w.hs[i].h.a = if t > 60 { 0 } else { t };
+        if t > 60 { w.o.ss[i].stat = 401; w.o.ss[i].extra = 1 };
+        true
+    } else {
+        if !hit_by(w, b, i) { true } else {
+            w.o.ss[i].stat = 160;
+            let tag = w.o.ss[i].lotag;
+            if !all_as_wanted(w, i) { true } else {
+                activate(w, b, tag, false);
+                fields(w, i, tag);
+                masters(w, tag)
+            }
+        }
+    }
+}
+
+// Whether every one of the set that is to be down is, and no other.
+fn all_as_wanted(w: World, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let j = first(w.o.stats, 1);
+    let left: u32 = 4096;
+    let good = true;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let t = w.o.ss[j];
+        if t.lotag == s.lotag && t.pic == s.pic && (t.hitag != 0) != has(t.stat, 32) { good = false };
+        j = after(w.o.stats, j)
+    };
+    good
+}
+
+// ── reactors ──────────────────────────────────────────────────────────
+
+// `a` and `d` are counted and never read, as in the original; `b` is how long
+// since it was broken, `c` the picture, and `e` says that it has gone.
+fn reacts(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    if w.hs[i].h.e == 1 { burnt(w, n) } else {
+        if w.hs[i].h.b >= 20 { w.hs[i].h.e = 1; true } else {
+            let t = big(lg(w.hs[i].h.c) + 1);
+            w.hs[i].h.c = if t == 4 { 0 } else { t };
+            if from_player(w, i) < 4096 {
+                if rand(w) % 256 < 16 { shocks(w, i) } else { true };
+                w.hs[i].h.a = big(lg(w.hs[i].h.a) + 128);
+                if w.hs[i].h.d == 0 { w.hs[i].h.d = 1 };
+                true
+            } else { w.hs[i].h.d = 0; true };
+            if w.hs[i].h.b != 0 { melts(w, b, i, n) } else {
+                if hit_by(w, b, i) {
+                    many(w, b, i, 32);
+                    if w.o.ss[i].extra < 0 { w.hs[i].h.b = 1 };
+                    true
+                } else { true }
+            }
+        }
+    }
+}
+
+fn shocks(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let you = w.you;
+    if sounding(w, Pos(S_DUKE_LONGTERM_PAIN())) < 1 { heard(w, S_DUKE_LONGTERM_PAIN(), you) } else { true };
+    heard(w, S_SHORT_CIRCUIT(), i);
+    w.o.ss[you].extra = sh(lg(w.o.ss[you].extra) - 1);
+    flash(w, 32, 0, 0, 32)
+}
+
+// It throws scrap from top to bottom of the room, and takes with it what else
+// is there.
+fn melts(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let t = big(lg(w.hs[i].h.b) + 1);
+    w.hs[i].h.b = t;
+    let z = w.o.ss[i].z;
+    let c = w.m.sectors[n];
+    let room = lg(c.floor_z) - c.ceil_z;
+    let r = Pos(rand(w) % 65536);
+    w.o.ss[i].z = big(lg(c.floor_z) - (if room > 0 { r % room } else { 0 }));
+    if t == 3 {
+        let hurt = clip(lg(limit(b, 1)) * 4, 65536);
+        blast(w, b, i, Blast { r: 4096, h1: hurt, h2: hurt, h3: hurt, h4: hurt });
+        let tag = w.o.ss[i].hitag;
+        thrown(w, tag)
+    } else {
+        if t == 4 || t == 7 || t == 10 || t == 15 { takes_one(w, i, n) } else { true }
+    };
+    many(w, b, i, 16);
+    w.o.ss[i].z = z;
+    w.hs[i].h.e = 0;
+    true
+}
+
+fn thrown(w: &mut World, tag: i32) -> bool
+    uses { clock.deadline }
+{
+    let j = first(w.o.stats, 6);
+    let left: u32 = 4096;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let s = w.o.ss[j];
+        if s.pic == MASTERSWITCH() && s.hitag == tag && s.y_vel == 0 { w.o.ss[j].y_vel = 1 };
+        j = after(w.o.stats, j)
+    };
+    true
+}
+
+fn takes_one(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let j = first(w.o.sects, n);
+    let k = if j == i { after(w.o.sects, i) } else { j };
+    if k <= 4095 { remove(w.o, k) } else { true }
+}
+
+fn burnt(w: &mut World, n: u32) -> bool
+    requires n <= 1023
+    uses     { clock.deadline }
+{
+    let j = first(w.o.sects, n);
+    let left: u32 = 4096;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let s = w.o.ss[j];
+        if s.pic == SECTOREFFECTOR() && s.lotag == 1 { w.o.ss[j].lotag = -1; w.o.ss[j].hitag = -1 };
+        if s.pic == REACTOR() { w.o.ss[j].pic = REACTORBURNT() };
+        if s.pic == REACTOR2() { w.o.ss[j].pic = REACTOR2BURNT() };
+        if s.pic == REACTORSPARK() || s.pic == REACTOR2SPARK() { w.o.ss[j].stat = 32768 };
+        j = after(w.o.sects, j)
+    };
+    true
+}
+
+// ── force spheres ─────────────────────────────────────────────────────
+
+// The middle of one, which nobody sees: `b` is whether it is shrinking, `c`
+// how often it has been hit, and `d` how long it has left.
+fn surrounds(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    if w.o.ss[i].y_vel == 0 { w.o.ss[i].y_vel = 1; shells_out(w, b, i) } else { true };
+    let t = w.hs[i].h.d;
+    if t > 0 {
+        let s = w.o.ss[i];
+        let v = if s.z_vel < 6144 { sh(lg(s.z_vel) + 192) } else { s.z_vel };
+        w.o.ss[i].z_vel = v;
+        w.o.ss[i].z = big(low(lg(s.z) + v, lg(w.m.sectors[n].floor_z)));
+        w.hs[i].h.d = t - 1;
+        if t == 1 { remove(w.o, i) } else { true }
+    } else {
+        if w.hs[i].h.c > 10 { w.hs[i].h.d = 64; gives_way(w, i) } else { true }
+    }
+}
+
+fn shells_out(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let c: u32 = 0;
+    while c < 128
+        invariant c <= 128
+        decreases 128 - c
+    {
+        shell_out(w, b, i, c);
+        c = c + 1
+    };
+    true
+}
+
+fn shell_out(w: &mut World, b: Book, i: u32, c: u32) -> bool
+    requires i <= 4095, c < 128
+    uses     { clock.deadline }
+{
+    let l = circle(512 + Pos(c / 16) * 128);
+    let up = halve(sine(b.sines, l), 32);
+    let out = halve(cosine(b.sines, l), 512);
+    let k = spawn(w, b, i, FORCESPHERE());
+    if k <= 4095 {
+        w.o.ss[k].stat = 385;
+        w.o.ss[k].clip = 64;
+        w.o.ss[k].angle = signed(c % 16 * 128);
+        w.o.ss[k].z_vel = big(up);
+        w.o.ss[k].x_vel = big(out);
+        w.o.ss[k].owner = signed(i);
+        true
+    } else { true }
+}
+
+fn gives_way(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let j = first(w.o.stats, 5);
+    let left: u32 = 4096;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        if w.o.ss[j].owner == signed(i) && w.o.ss[j].pic == FORCESPHERE() { w.hs[j].h.b = signed(1 + rand(w) % 64) };
+        j = after(w.o.stats, j)
+    };
+    true
+}
+
+// One of those round it: `a` is how far out it is, `b` how long it has left.
+fn swells(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let t = w.hs[i].h.b;
+    if t > 0 { w.hs[i].h.b = t - 1 };
+    if t == 1 { remove(w.o, i) } else {
+        let k = slot(w.o.ss[i].owner);
+        swells_by(w, b, i, if k <= 4095 { k } else { i })
+    }
+}
+
+fn swells_by(w: &mut World, b: Book, i: u32, k: u32) -> bool
+    requires i <= 4095, k <= 4095
+    uses     { clock.deadline }
+{
+    let u = w.hs[k].h;
+    let by = swell(w.hs[i].h.a, u.b == 0);
+    let out = big(lg(w.hs[i].h.a) + by);
+    w.hs[i].h.a = out;
+    let s = w.o.ss[k];
+    put_at(w.o, i, s.x, s.y, s.z);
+    w.o.ss[i].angle = sh(lg(w.o.ss[i].angle) + u.a);
+    resized(w, i, 3 * by);
+    moves_out(w, b, i, out)
+}
+
+fn swell(a: i32, out: bool) -> i64
+    ensures result >= -1, result <= 1
+    uses    { }
+{
+    if out { if a < 64 { 1 } else { 0 } } else { if a > 64 { -1 } else { 0 } }
+}
+
+fn resized(w: &mut World, i: u32, by: i64) -> bool
+    requires i <= 4095, by >= -3, by <= 3
+    uses     { }
+{
+    let wide = high(low(Pos(w.o.ss[i].x_repeat % 256) + by, 64), 1);
+    let v = uc(wide);
+    sized(w, i, v, v);
+    w.o.ss[i].shade = big(halve(wide, 2) - 48);
+    true
+}
+
+fn moves_out(w: &mut World, b: Book, i: u32, n: i32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let left: u32 = if n > 0 { U32(low(lg(n), 1024)) } else { 0 };
+    while left > 0
+        invariant true
+        decreases left
+    {
+        left = left - 1;
+        shift(w, b, i)
+    };
+    true
+}
+
+// ── rubbish and bolts ─────────────────────────────────────────────────
+
+fn blows_about(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    if w.o.ss[i].x_vel == 0 { w.o.ss[i].x_vel = 1 };
+    if !shift(w, b, i) { remove(w.o, i) } else {
+        makeitfall(w, b, i);
+        if rand(w) % 2 == 1 { w.o.ss[i].z_vel = sh(lg(w.o.ss[i].z_vel) - 256) };
+        let v = w.o.ss[i].x_vel;
+        if v > -48 && v < 48 { w.o.ss[i].x_vel = sh(lg(v) + Pos(rand(w) % 4)) };
+        true
+    }
+}
+
+// Hidden, it waits; and one that is to hide for no time at all is as likely to
+// again, and again.
+fn side_bolt(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095, n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    if from_player(w, i) > 20480 { true } else {
+        let t = w.hs[i].h.c;
+        if t != 0 { w.hs[i].h.c = big(lg(t) - 1); true } else {
+            let h = w.hs[i].h;
+            if w.o.ss[i].x_repeat == 0 && w.o.ss[i].y_repeat == 0 {
+                sized(w, i, tag_bits(h.a) % 256, tag_bits(h.b) % 256)
+            } else { true };
+            if hides(w) {
+                w.hs[i].h.a = signed(w.o.ss[i].x_repeat % 256);
+                w.hs[i].h.b = signed(w.o.ss[i].y_repeat % 256);
+                w.hs[i].h.c = 3;
+                sized(w, i, 0, 0)
+            } else { jumps(w, i, n) }
+        }
+    }
+}
+
+fn hides(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    let long = w.luck / 4 % 2 == 1;
+    let left: u32 = 4096;
+    let again = rand(w) / 8 % 2 == 0;
+    while again && !long && left > 0
+        invariant left <= 4096
+        decreases if again { left } else { 0 }
+    {
+        left = left - 1;
+        again = rand(w) / 8 % 2 == 0
+    };
+    again && long
+}
+
+fn jumps(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095, n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    if w.luck % 2 == 1 { w.o.ss[i].stat = flipped(s.stat, 2) };
+    if rand(w) % 2 == 1 && w.m.sectors[n].floor_pic == HURTRAIL() { heard(w, S_SHORT_CIRCUIT(), i) } else { true };
+    w.o.ss[i].pic = if s.pic >= SIDEBOLT1() + 3 { SIDEBOLT1() } else { s.pic % 65536 + 1 };
+    true
+}

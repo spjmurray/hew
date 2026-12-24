@@ -3964,7 +3964,7 @@ with tempfile.TemporaryDirectory() as _t:
         case(f"duke: `{_main}` is well formed", not _gc.errors, f"{_gc.errors[:1]}")
     for _file, _least in (("small", 100), ("seen", 150), ("ears", 450), ("mixer", 550),
                           ("overlay", 150), ("things", 100), ("menu", 240), ("front", 65), ("tally", 115),
-                          ("film", 250), ("cinema", 120),
+                          ("film", 250), ("cinema", 120), ("fixtures", 1000),
                           ("tape", 250), ("words", 150), ("chart", 800), ("ink", 550), ("shoulder", 100),
                           ("glass", 240), ("gear", 600), ("keys", 800), ("cheat", 600), ("hud", 1000), ("slime", 1700),
                           ("con", 1000), ("load", 200)):
@@ -3984,6 +3984,7 @@ with tempfile.TemporaryDirectory() as _t:
             ("tally.hew", "n / 1560 % 60", "n / 1560", "timed"),
             ("film.hew", "while i < n && d + i < 64000", "while i < n", "painted"),
             ("film.hew", "if d + n > 64000 { 64000 } else { d + n }", "d + n", "along"),
+            ("fixtures.hew", "if room > 0 { r % room } else { 0 }", "r % room", "melts"),
             ("con.hew", "k == 107 && n >= 0 && n <= 3", "k == 107 && n >= 0", "aside"),
             ("words.hew", " || was.n > 5000000000000", "", "typed"),
             ("ink.hew", "&& len(ls) < 2048", "", "flats"),
