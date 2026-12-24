@@ -416,7 +416,7 @@ fn struck(w: World, i: u32) -> bool
 {
     let k = lg(w.o.ss[i].hitag) + 1;
     if k == 0 { false } else {
-        let r = Pos(w.luck) / k;
+        let r = lg(sh(Pos(w.luck))) / k;
         (r % 32 + 32) % 32 < 4
     }
 }

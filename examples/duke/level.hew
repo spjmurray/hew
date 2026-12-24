@@ -2,11 +2,12 @@
 // in it.
 
 use pics { APLAYER, BIGFORCE, CYCLER, DIPSWITCH, DIPSWITCH2, FANSHADOW, FANSPRITE, FEMPIC1,
-            FEMPIC2, FEMPIC3, FRANKENSTINESWITCH, GPSPEED, HANDSWITCH, LIGHTSWITCH,
-            LIGHTSWITCH2, LOCKSWITCH1, MIRROR, POWERSWITCH1, POWERSWITCH2, PULLSWITCH,
-            SCREENBREAK1, SCREENBREAK19, SCREENBREAK5, SCREENBREAK6, SCREENBREAK8, SCREENBREAK9,
-            SECTOREFFECTOR, SLOTDOOR, SPACEDOORSWITCH, SPACELIGHTSWITCH, W_FORCEFIELD,
-            W_TECHWALL1, W_TECHWALL2, W_TECHWALL3, W_TECHWALL4 }
+            FEMPIC2, FEMPIC3, FLOORPLASMA, FLOORSLIME, FRANKENSTINESWITCH, GPSPEED, HANDSWITCH,
+            HURTRAIL, LIGHTSWITCH, LIGHTSWITCH2, LOCKSWITCH1, MIRROR, POWERSWITCH1,
+            POWERSWITCH2, PULLSWITCH, SCREENBREAK1, SCREENBREAK13, SCREENBREAK14, SCREENBREAK15,
+            SCREENBREAK16, SCREENBREAK17, SCREENBREAK18, SCREENBREAK19, SCREENBREAK5,
+            SCREENBREAK6, SCREENBREAK8, SCREENBREAK9, SECTOREFFECTOR, SLOTDOOR, SPACEDOORSWITCH,
+            SPACELIGHTSWITCH, W_FORCEFIELD, W_TECHWALL1, W_TECHWALL2, W_TECHWALL3, W_TECHWALL4 }
 use map { Map, Sector, Wall, Sprite, NONE, sector_ok, wall_ok }
 use fixed { Deg, clip, has }
 use space { sector_at }
@@ -31,7 +32,7 @@ fn filled(m: Map) -> Map
                   all i in 0 .. len(ws) :: wall_ok(ws[i], len(m.sectors), 8192)
         decreases 8192 - len(ws)
     {
-        ws = append(ws, Wall { x: 131072, y: 131072, point2: 0, next_wall: NONE(),
+        ws = append(ws, Wall { x: 131072, y: 131072, point2: len(ws), next_wall: NONE(),
                                next_sector: NONE(), stat: 0, pic: 0, over_pic: 0, shade: 0, pal: 0,
                                x_repeat: 0, y_repeat: 0, x_pan: 0, y_pan: 0, lotag: 0, hitag: 0,
                                extra: 0 })
@@ -155,7 +156,7 @@ fn begin(b: Book, at: Map, skill: i32, peace: bool) -> World
     let none: list<Cycler> = [];
     let still: list<Moving> = [];
     let quiet: list<Heard> = [];
-    let w = World { m: m, o: things(m), hs: minds(), p: born(m), you: 0, prints: 0, seed: 17,
+    let w = World { m: m, o: things(m), hs: minds(), p: born(m), you: 0, seed: 17,
                     skill: skill, peace: peace, cyclers: none, movers: still, corners: corners(), used: 0,
                     litter: litter(), dropped: 0, kills: 0, dead: 0, secrets: 0, noise: quiet, exit_x: 0,
                     exit_y: 0, me: fresh(limit(b, 3)), arms: arms(), drives: drives(), driving: 0,
@@ -171,6 +172,7 @@ fn begin(b: Book, at: Map, skill: i32, peace: bool) -> World
     w.p.horizon = Tick(140);
     w.p.centring = 9;
     enter(w, b);
+    if on_something_hot(w) { bare(w, limit(b, 3)) } else { true };
     w.me.old_x = big(w.p.x); w.me.old_y = big(w.p.y); w.me.old_z = big(w.p.z);
     w.me.old_angle = signed(w.p.angle);
     w.me.last_health = w.o.ss[w.you].extra;
@@ -373,7 +375,9 @@ fn fielded(m: &mut Map, i: u32) -> bool
 fn a_screen(p: u32) -> bool
     uses { }
 {
-    among(p, SCREENBREAK1(), SCREENBREAK5()) || among(p, SCREENBREAK9(), SCREENBREAK19())
+    among(p, SCREENBREAK1(), SCREENBREAK5()) || among(p, SCREENBREAK9(), SCREENBREAK13())
+        || p == SCREENBREAK14() || p == SCREENBREAK15() || p == SCREENBREAK16() || p == SCREENBREAK17()
+        || p == SCREENBREAK18() || p == SCREENBREAK19()
 }
 
 // Walls whose pictures move.
@@ -482,6 +486,32 @@ fn lift(w: &mut World, i: u32, s: Sprite) -> bool
         };
         true
     }
+}
+
+fn on_something_hot(w: World) -> bool
+    uses { }
+{
+    let i = w.you;
+    if i > 4095 { false } else {
+        let n = w.o.ss[i].sector;
+        if n >= len(w.m.sectors) { false } else {
+            let p = w.m.sectors[n].floor_pic;
+            p == HURTRAIL() || p == FLOORSLIME() || p == FLOORPLASMA()
+        }
+    }
+}
+
+// Whoever starts on a floor like that starts with nothing.
+fn bare(w: &mut World, shield: i32) -> bool
+    uses { clock.deadline }
+{
+    w.me = fresh(shield);
+    w.arms = arms();
+    w.arms[1].got = false;
+    w.arms[1].shots = 0;
+    w.me.weapon = 0;
+    w.me.kick = 0;
+    true
 }
 
 fn enter(w: &mut World, b: Book) -> bool

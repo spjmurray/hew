@@ -19,7 +19,7 @@ use space { Grid, High, halve, heights, sector_at }
 use things { Status, first, after, remove, to_sector }
 use clip { Bulk, Hit, Moved, Vect, clipmove, pushmove }
 use player { Player, Wish, Cue, Ground, Fall, Feet, Fast, Seed, Tick, tick, rise, ground, tilted, swim, upright, walk, look, pull }
-use world { World, Book, Made, I32, U32, Pos, sh, sc, big, lg, rand, chance, sound, heard, say, mag, signed,
+use world { grip, World, Book, Made, I32, U32, Pos, sh, sc, big, lg, rand, chance, sound, heard, say, mag, signed,
             slot, circle, far, grid, badguy, with, only, sized, tag_bits, kind_of, shut, locked, limit,
             place, starry, make, shift, gone, makeitfall, tagged }
 use stir { way, turning, guts, flash, quickkill, apart3 }
@@ -521,7 +521,7 @@ fn walks(w: &mut World, b: Book, n: Low, g: Ground, k: Wish, f: Fall, z: i64) ->
                       quick: m.jet == 0 && m.steroids > 0 && m.steroids < 400,
                       kicking: m.weapon == 0 && m.kick > 10,
                       warm_x: conveyed(m.warm_x), warm_y: conveyed(m.warm_y),
-                      grip: high(clip(limit(b, 6), 65536), 8192) };
+                      grip: grip(b) };
     let v = walk(w.m, b.sines, p, g, k, f, feet, Seed(w.seed), Deg(p.bob), cs);
     w.p.vx = v.vx;
     w.p.vy = v.vy;
@@ -1219,6 +1219,7 @@ fn think(w: &mut World, b: Book, k: Wish) -> bool
     if w.p.sector > 1023 && health(w) > 0 { quickkill(w, b); heard(w, S_SQUISHED(), you) } else { true };
     let n = low_sector(w);
     let g = around(w, b, n, k);
+    w.under = big(g.under);
     takes(w);
     if leaves(w) { true } else {
         counts(w);

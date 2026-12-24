@@ -76,7 +76,7 @@ type Arm = { got: bool, shots: i32 }
 // a number for a sector is good for as long as the level lasts.
 type World = {
     m: Map, o: Things, hs: list<Head>,
-    p: Player, you: u32, prints: u32,                   // and how many bloody ones it has left
+    p: Player, you: u32,
     seed: u32, skill: i32, peace: bool,
     cyclers: list<Cycler>, movers: list<Moving>,
     corners: list<Corner2>, used: u32,          // where the walls that turn were
@@ -92,7 +92,7 @@ type World = {
 }
 where len(arms) == 12, under >= -2147483648, under <= 2147483647, len(drives) == 64, driving <= 63, len(m.sectors) == 1024, len(m.walls) == 8192, len(hs) == 4096,
       len(corners) == 2048, len(litter) == 64, dropped <= 63, you <= 4095,
-      prints <= 65535, kills <= 65535,
+      kills <= 65535,
       used <= 2048, len(cyclers) <= 256, len(movers) <= 512, len(noise) <= 512
 
 // ── small numbers ─────────────────────────────────────────────────────
@@ -666,7 +666,7 @@ fn pushed(w: World, b: Book, i: u32, dx: i64, dy: i64, bad: bool, k: Stops) -> M
     uses     { clock.deadline }
 {
     let s = w.o.ss[i];
-    let tall = if s.pic < 6144 { b.atlas[s.pic].tall } else { 0 };
+    let tall = if s.pic < 6144 { b.atlas[s.pic].h } else { 0 };
     let z = big(lg(s.z) - clip(tall, 65536) * Pos(s.y_repeat % 256) * 2);
     clipmove(w.m, w.o, b.atlas, b.sines, grid(s.x), grid(s.y), High(z), s.sector,
              Vect(dx * 8192), Vect(dy * 8192),
@@ -742,6 +742,14 @@ fn shift(w: &mut World, b: Book, i: u32) -> bool
 // ── neighbours ────────────────────────────────────────────────────────
 
 // Move a sector's floor or its ceiling, or give it another tag.
+// How much of its speed the player keeps.
+fn grip(b: Book) -> i64
+    ensures result >= 8192, result <= 65536
+    uses    { }
+{
+    high(clip(limit(b, 6), 65536), 8192)
+}
+
 fn floor_at(m: &mut Map, n: u32, v: i32) -> bool
     requires n < len(m.sectors)
     ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))

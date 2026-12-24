@@ -390,7 +390,7 @@ fn footprint(w: &mut World, i: u32, j: u32) -> bool
         if k == 4 { gone(w, i) } else { sized(w, i, 0, 0) }
     } else {
         if j <= 4095 {
-            w.o.ss[i].stat = 32 + w.prints % 2 * 4;
+            w.o.ss[i].stat = 32 + tag_bits(w.me.prints) % 2 * 4;
             w.o.ss[i].angle = w.o.ss[j].angle
         };
         if s.sector < len(w.m.sectors) { w.o.ss[i].z = w.m.sectors[s.sector].floor_z };

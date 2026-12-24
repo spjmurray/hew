@@ -18,7 +18,7 @@ use space { Grid, High, halve, heights, sector_at }
 use things { Status, first, after, remove, to_sector, to_status }
 use clip { Bulk, pushmove }
 use player { Fast, Player, tick, rise }
-use world { World, Book, Mind, Made, I32, U32, Pos, sh, sc, big, lg, rand, chance, sound, heard, say, mag, signed,
+use world { grip, World, Book, Mind, Made, I32, U32, Pos, sh, sc, big, lg, rand, chance, sound, heard, say, mag, signed,
             slot, circle, far, grid, badguy, with, only, among, sense, sized, tag_bits, kind_of, shut, locked,
             limit, floor_at, place, go, starry }
 use stir { way, turning, cansee, guts, flash }
@@ -1348,7 +1348,7 @@ fn pace(w: &mut World, b: Book, i: u32, x: i64) -> Pace
     let a = lg(s.angle);
     if !badguy(s.pic) || s.pic == ROTATEGUN() { Pace { v: v, a: a, go: true } } else {
         if x < 960 && s.x_repeat > 16 {
-            crowds(w, x);
+            crowds(w, b, x);
             Pace { v: clip(x - 1024, 1024), a: Pos(way(b, lg(big(w.p.x)) - s.x, lg(big(w.p.y)) - s.y)), go: true }
         } else {
             if s.pic == DRONE() || s.pic == SHARK() || s.pic == COMMANDER() { Pace { v: v, a: a, go: true } } else {
@@ -1362,18 +1362,19 @@ fn pace(w: &mut World, b: Book, i: u32, x: i64) -> Pace
     }
 }
 
-fn crowds(w: &mut World, x: i64) -> bool
+fn crowds(w: &mut World, b: Book, x: i64) -> bool
     uses { }
 {
-    w.p.vx = if x < 512 { Fast(0) } else { dragged(w.p.vx) };
-    w.p.vy = if x < 512 { Fast(0) } else { dragged(w.p.vy) };
+    w.p.vx = if x < 512 { Fast(0) } else { dragged(w.p.vx, grip(b) - 8192) };
+    w.p.vy = if x < 512 { Fast(0) } else { dragged(w.p.vy, grip(b) - 8192) };
     true
 }
 
-fn dragged(v: Fast) -> Fast
+fn dragged(v: Fast, by: i64) -> Fast
+    requires by >= 0, by <= 65536
     uses { }
 {
-    quick(halve(v * 44032, 65536))
+    quick(halve(v * by, 65536))
 }
 
 fn stride(v: i64, s: Turn) -> i64
