@@ -754,8 +754,9 @@ fn serves(n: u32) -> u32 uses { clock.deadline }
   let ok = close(s); i }
 """
 d = parse(src, "<r3>")
-case("R3  the created-resource cases pass the checker",
-     Checker(d, "<r3>").check() == [])
+_e = Checker(d, "<r3>").check()
+case("R3  one a function creates and loses is refused, and only that",
+     len(_e) == 1 and "leaks returns without consuming" in _e[0], f"{_e}")
 it = Interp(d, "<r3>")
 k, v = call(it, "leaks", [7])
 case("R3  a linear value a function CREATES is must-consume checked",
@@ -1309,6 +1310,142 @@ for label, src in [
     errs = Checker(parse(src, "<bw>"), "<bw>").check()
     case(f"rejected: {label}", bool(errs), "accepted")
 
+# What a raise carries was never looked at, so it could be anything or
+# nothing, and whoever caught it bound a name to what was not there.
+for label, ty, sent, says in [
+    ("nothing where something is owed", "u32", "", "carries ['at']"),
+    ("a field by another name", "u32", "{ to: 1 }", "carries ['at']"),
+    ("a field twice", "u32", "{ at: 1, at: 2 }", "carries ['at']"),
+    ("a field of another type", "u32", "{ at: true }", "expected u32"),
+    ("a name that is nowhere", "u32", "{ at: nosuch }", "not in scope"),
+    ("a number never shown to be small", "Low", "{ at: 200 }", "expected Low"),
+    ("just what it says", "u32", "{ at: n }", None),
+    ("a number shown to be small", "Low", "{ at: Low(3) }", None),
+]:
+    errs = Checker(parse(
+        "type Low = u32 where this <= 9\n"
+        f"fn g(n: u32) -> u32 fails {{ Bad {{ at: {ty} }} when true }} "
+        f"{{ raise Bad {sent} }}", "<rz>"), "<rz>").check()
+    case(f"{'rejected' if says else 'accepted'}: raising with {label}",
+         any(says in e for e in errs) if says else errs == [], f"{errs}")
+
+# Every value has one receiver, wherever it was made. Only parameters were
+# followed once, so each of these was accepted; and what each says is part of
+# it, since a program may be refused for something else.
+_Q = _P + ("fn open(n: u32) -> Socket { Socket { fd: n } }\n"
+           "fn peek(s: &Socket) -> u32 { s.fd }\n"
+           "fn may(n: u32) -> u32 fails { No when n > 3 } "
+           "{ if n > 3 { raise No } else { n } }\n"
+           "fn both(s: Socket, n: u32) -> u32 { close(s) + 0 * n }\n"
+           "type Conn = { s: Socket, id: u32 }\n"
+           "type Got = | None | Some(Socket)\n"
+           "type Bag = { xs: list<Socket> }\n")
+for label, src, says in [
+    ("a field read is not the whole consumed",
+     "fn f(s: Socket) -> u32 { s.fd }", "without consuming"),
+    ("a field passed on is not either",
+     "fn f(s: Socket) -> u32 { may2(s.fd) }\nfn may2(n: u32) -> u32 { n }",
+     "without consuming"),
+    ("a local never consumed", "fn f() -> u32 { let s = open(1); 2 }",
+     "without consuming"),
+    ("a local that is a record holding one",
+     "fn f() -> u32 { let k = Conn { s: open(1), id: 2 }; k.id }",
+     "without consuming"),
+    ("a local consumed twice",
+     "fn f() -> u32 { let s = open(1); let n = close(s); n + close(s) }",
+     "was moved"),
+    ("a local consumed on one branch only",
+     "fn f(c: bool) -> u32 { let s = open(1); if c { close(s) } else { 0 } }",
+     "on at least one path"),
+    ("one consumed only if the left of `&&` holds",
+     "fn f(c: bool) -> bool { let s = open(1); c && close(s) == 1 }",
+     "on at least one path"),
+    ("one left in an inner block",
+     "fn f() -> u32 { let n = { let s = open(1); s.fd }; n }",
+     "without consuming"),
+    ("one made and dropped", "fn f() -> u32 { open(1); 2 }", "drops it"),
+    ("one made and only looked at", "fn f() -> u32 { peek(open(1)) }",
+     "drops it"),
+    ("one made for a field of it", "fn f() -> u32 { open(1).fd }", "drops it"),
+    ("one written over",
+     "fn f() -> u32 { let s = open(1); s = open(2); close(s) }",
+     "writes over"),
+    ("one lent, written over",
+     "fn f(s: &mut Socket) -> u32 { s = open(2); 1 }", "writes over"),
+    ("one lent, inside a record, moved out",
+     "fn f(k: &mut Conn) -> u32 { close(k.s) }", "only lent"),
+    ("used under its old name after being bound to another",
+     "fn f() -> u32 { let s = open(1); let t = s; close(t) + s.fd }",
+     "was moved"),
+    ("made in a loop and left there",
+     "fn f(n: u32) -> u32 uses { clock.deadline } { let i = 0; while i < n "
+     "invariant i <= n decreases n - i { let s = open(i); i = i + 1 }; i }",
+     "without consuming"),
+    ("a sum that holds one, never matched",
+     "fn f(g: Got) -> u32 { 1 }", "without consuming"),
+    ("a piece of a sum, bound and left",
+     "fn f(g: Got) -> u32 { match g { None => 0, Some(s) => s.fd } }",
+     "without consuming"),
+    ("a sum taken apart by an arm that names nothing",
+     "fn f() -> u32 { match Some(open(1)) { _ => 0 } }", "does not name"),
+    ("a list that holds one, dropped",
+     "fn f() -> u32 { let xs = [open(1)]; len(xs) }", "without consuming"),
+    ("one copied out of a list",
+     "fn f(b: &Bag) -> u32 requires len(b.xs) > 0 { close(b.xs[0]) }",
+     "out of the middle"),
+    ("lent and given in one call",
+     "fn g(a: &Socket, b: Socket) -> u32 { close(b) + a.fd }\n"
+     "fn f(s: Socket) -> u32 { g(s, s) }", "the same place"),
+    ("raised with one inside",
+     "fn f(s: Socket) -> u32 fails { Bad { s: Socket } when true } "
+     "{ raise Bad { s: s } }", "raises Bad"),
+    ("an error caught while one is held",
+     "fn f(n: u32) -> u32 { let r = { let s = open(1); let m = may(n); "
+     "close(s) + m } else { No => 0 }; r }", "still holding"),
+    ("an error caught before the call that would have consumed it",
+     "fn f(n: u32) -> u32 { let r = both(open(1), may(n)) else "
+     "{ No => 0 }; r }", "still holding"),
+    ("a deadline caught while one is held",
+     "fn f(n: u32) -> u32 uses { clock.deadline } { within n "
+     "{ let s = open(1); let m = peek(s); close(s) + 0 * m } else { 0 } }",
+     "still holding"),
+]:
+    errs = Checker(parse(_Q + src, "<bw>"), "<bw>").check()
+    case(f"rejected: {label}", any(says in e for e in errs), f"{errs}")
+
+for label, src in [
+    ("a local consumed", "fn f() -> u32 { let s = open(1); close(s) }"),
+    ("one consumed where it is made", "fn f() -> u32 { close(open(1)) }"),
+    ("a field read, and then the whole consumed",
+     "fn f() -> u32 { let s = open(1); let n = s.fd; close(s) + 0 * n }"),
+    ("lent, and then consumed",
+     "fn f() -> u32 { let s = open(1); let n = peek(s); close(s) + 0 * n }"),
+    ("consumed, and the name used again for another",
+     "fn f() -> u32 { let s = open(1); close(s); s = open(2); close(s) }"),
+    ("consumed in the loop that makes it",
+     "fn f(n: u32) -> u32 uses { clock.deadline } { let i = 0; while i < n "
+     "invariant i <= n decreases n - i { let s = open(i); close(s); "
+     "i = i + 1 }; i }"),
+    ("a sum taken apart, each arm answering for its own",
+     "fn f(g: Got) -> u32 { match g { None => 0, Some(s) => close(s) } }"),
+    ("taken out of a record, and the rest of it read",
+     "fn f(k: Conn) -> u32 { let s = k.s; close(s) + 0 * k.id }"),
+    ("handed on inside a sum", "fn f() -> Got { Some(open(1)) }"),
+    ("an error caught, once it is somebody else's",
+     "fn g(s: Socket, n: u32) -> u32 fails { No when n > 3 } "
+     "{ let m = may(n); close(s) + 0 * m }\n"
+     "fn f(n: u32) -> u32 { let s = open(1); let r = g(s, n) else "
+     "{ No => 0 }; r }"),
+    ("a deadline caught, with nothing held where one can fall",
+     "fn f(n: u32) -> u32 uses { clock.deadline } { within n "
+     "{ let s = open(1); close(s) } else { 0 } }"),
+    ("an error on the way out of the function, which releases it",
+     "fn f(n: u32) -> u32 fails { No when n > 3 } { let s = open(1); "
+     "let m = may(n); close(s) + 0 * m }"),
+]:
+    errs = Checker(parse(_Q + src, "<bw>"), "<bw>").check()
+    case(f"accepted: {label}", errs == [], f"{errs}")
+
 for label, src in [
     ("consumed exactly once", _P + "fn f(s: Socket) -> u32 { close(s) }"),
     ("the discharge itself, which owes nobody anything further", _P),
@@ -1549,8 +1686,17 @@ fn sum_to(n: u32) -> u32
         "element_bounds": lambda: [[Record("Cell", {"v": 0})], 4294967295],
     }
     _dir = os.path.join(ROOT, "tests", "unsound")
+    # These are not the prover's to refuse: the checker does, before it.
+    LOST = {"lost_local": "without consuming", "spent_local": "was moved"}
     case("every false program is run",
-         {f[:-4] for f in os.listdir(_dir)} == set(UNSOUND))
+         {f[:-4] for f in os.listdir(_dir)} == set(UNSOUND) | set(LOST))
+    for _n, _says in LOST.items():
+        _d = parse(open(os.path.join(_dir, _n + ".hew"),
+                        encoding="utf-8").read(), _n)
+        _e = Checker(_d, _n).check()
+        case(f"{_n}: is refused", len(_e) == 1 and _says in _e[0], f"{_e}")
+        _r = call(Interp(_d, _n), "lies", [3])
+        case(f"{_n}: traps when run", _r[0] == "error", f"{_r}")
     for _n, _args in sorted(UNSOUND.items()):
         _d = parse(open(os.path.join(_dir, _n + ".hew"),
                         encoding="utf-8").read(), _n)
@@ -3134,6 +3280,108 @@ with tempfile.TemporaryDirectory() as _t:
              "if false { over(stop) } else", "read_event"),
             ("voice.hew", "if a1 - a2 < 268435456 && a1 + a2 > -268435456",
              "if a1 - a2 < 268435456", "low_pass")]:
+        _dir = os.path.join(_t, _fn)
+        shutil.copytree(DUKE, _dir)
+        _src = open(os.path.join(_dir, _file), encoding="utf-8").read()
+        with open(os.path.join(_dir, _file), "w", encoding="utf-8") as _f:
+            _f.write(_src.replace(_old, _new))
+        _kinds = {o.result.kind for o in hewvc.verify(
+            hewc.program(os.path.join(_dir, _file))[1], {_fn})}
+        case(f"duke: `{_fn}` without its check is refuted",
+             _src.count(_old) == 1 and "REFUTED" in _kinds, f"{_kinds}")
+
+# What `std/screen` and `std/sound` promise is all a program has to go on, so
+# what matters is that a program is held to it. None of this opens a window or
+# makes a noise.
+_shown = """use io { Byte }
+use screen { Screen, Word, Corner, screen, open, close, program, view, corners, clear, draw, show }
+fn main() -> u8
+    uses { screen.screen }
+{
+    let s = open(320, 200, false);
+    let xs = [Byte { b: 1 }, Byte { b: 2 }];
+    program(s, xs, 0, 1, 2);
+    program(s, xs, 0, 1, 2);
+    let z = Corner { a0: 0, a1: 0, a2: 0, a3: 0, b0: 0, b1: 0, b2: 0, b3: 0,
+                     c0: 0, c1: 0, c2: 0, c3: 0, d0: 0, d1: 0, d2: 0, d3: 0 };
+    corners(s, [z, z, z]);
+    clear(s);
+    draw(s, 0, 3, 0);
+    show(s);
+    close(s);
+    0
+}
+"""
+_heard = """use io { Byte }
+use sound { Speaker, sound, speaker, silence, ahead, queue }
+fn main() -> u8
+    uses { sound.sound }
+{
+    let p = speaker(44100);
+    let z = Byte { b: 0 };
+    if ahead(p) < 100 { queue(p, [z, z, z, z]) } else { true };
+    silence(p);
+    0
+}
+"""
+
+
+def _held(src, d):
+    """What the checker says, and what does not prove."""
+    p = os.path.join(d, "it.hew")
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(src)
+    decls, checker = hewc.program(p)
+    if checker.errors:
+        return checker.errors[0]
+    bad = [f"{o.kind} {o.note}" for o in hewvc.verify(checker)
+           if o.result.kind != "PROVED"]
+    return bad[0] if bad else "C" if "hew_s" in hewc.emit(decls, checker, p, "main") else ""
+
+
+with tempfile.TemporaryDirectory() as _t:
+    case("std: a program that draws is proved, and compiled", _held(_shown, _t) == "C",
+         _held(_shown, _t))
+    case("std: and one that plays", _held(_heard, _t) == "C", _held(_heard, _t))
+    for _label, _src, _old, _new, _says in [
+            ("drawing more corners than were given", _shown, "0, 3, 0)", "0, 6, 0)", "call"),
+            ("drawing part of a triangle", _shown, "0, 3, 0)", "0, 2, 0)", "call"),
+            ("drawing before both programs are there", _shown,
+             "    program(s, xs, 0, 1, 2);\n    let", "    let", "call"),
+            ("a shader outside what was read", _shown,
+             "program(s, xs, 0, 1, 2);\n    program(s, xs, 0, 1, 2)",
+             "program(s, xs, 0, 1, 2);\n    program(s, xs, 0, 1, 3)", "call"),
+            ("showing a picture after closing", _shown, "    show(s);\n    close(s);",
+             "    close(s);\n    show(s);", "was moved"),
+            ("a window left open", _shown, "    show(s);\n    close(s);", "    show(s);", "without consuming"),
+            ("half a frame", _heard, "[z, z, z, z]", "[z, z]", "call"),
+            ("a rate no speaker has", _heard, "44100", "4410", "call"),
+            ("a speaker left on", _heard, "    silence(p);\n", "", "without consuming")]:
+        _got = _held(_src.replace(_old, _new), _t)
+        case(f"std: refused, {_label}",
+             _src.count(_old) == 1 and _got not in ("C", "") and _says in _got, _got)
+
+# The game. All of it is proved before it is compiled, which takes some
+# minutes; here is that it still hangs together, and proofs of the parts that
+# read what a file says or keep something within bounds. Whether it is the
+# same game is `worldcheck.py`'s to say, which needs the original.
+with tempfile.TemporaryDirectory() as _t:
+    for _main in ("duke", "worldcheck"):
+        _gd, _gc = hewc.program(os.path.join(DUKE, _main + ".hew"))
+        case(f"duke: `{_main}` is well formed", not _gc.errors, f"{_gc.errors[:1]}")
+    for _file, _least in (("small", 100), ("seen", 150), ("ears", 450), ("mixer", 550),
+                          ("overlay", 150), ("things", 100)):
+        _x = os.path.join(DUKE, _file + ".hew")
+        _own = {d.name for d in hewast.parse(open(_x, encoding="utf-8").read(), _x)
+                if hasattr(d, "name")}
+        _obs = hewvc.verify(hewc.program(_x)[1], _own)
+        _bad = [(o.owner, o.kind) for o in _obs if o.result.kind != "PROVED"]
+        case(f"duke: `{_file}` is proved", not _bad and len(_obs) >= _least,
+             f"{len(_obs)} {_bad[:3]}")
+    for _file, _old, _new, _fn in [
+            ("ears.hew", "len(e.voices) > 15 || ", "", "starts"),
+            ("mixer.hew", "let n = if left < 32768 { left } else { 32768 };", "let n = left;", "chunk"),
+            ("mixer.hew", "sort == 1 && n >= 2", "sort == 1", "block")]:
         _dir = os.path.join(_t, _fn)
         shutil.copytree(DUKE, _dir)
         _src = open(os.path.join(_dir, _file), encoding="utf-8").read()

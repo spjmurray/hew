@@ -15,6 +15,9 @@ what showed it, since a fault nobody can reproduce is a rumour.
 | 21 | `interpreter/hewtype.py`, `hewvc.py` | **Unsound.** An `if` or a `match` was taken to be of its first arm's type, so a value nobody had checked passed for a refined one: `take(if c { two } else { any })` proved | a false program written to test another change | fixed, `tests/unsound/merged_type.hew` and nine more |
 | 22 | `interpreter/hewvc.py` | What a callee had been lent was put back, and the `where` of what held it owed, before what the callee promised was known, so a true program could be refused | `spawn.hew`, moving a floor | fixed, two tests |
 | 23 | `interpreter/hewrun.py` | An index out of range in a program nobody had proved ended the interpreter with Python's own error and not a trap | the false program above | fixed, by the same test |
+| 46 | `interpreter/hewborrow.py` | **Unsound.** Only parameters were followed, so a linear value made in a function, or handed back to it, could be lost or released twice; and reading a field of one counted as consuming it. The compiler trusts this check, so the C did the same | a test that a speaker left on is refused, which it was not | fixed: `tests/unsound/lost_local.hew`, `spent_local.hew` and thirty-eight more |
+| 47 | `interpreter/hewrun.py` | The interpreter, which should have trapped on those, never charged a caller for what a call handed back | the same | fixed, by the same tests |
+| 48 | `interpreter/hewtype.py` | What a `raise` carries was never typed: it could be missing, misnamed or of another type and the program still prove, and then stop where it was caught | the tests for 46, one of which raises with a linear value | fixed, eight tests |
 
 ## In `examples/synth/midi.hew`
 

@@ -83,7 +83,10 @@ A refinement is one-way. Forgetting it is free — a `Small` *is* a `u32`
 use. An `if` or a `match` is a `Small` only if every arm is.
 
 **Linear types** are consumed exactly once on every path, by the named
-function.
+function. Whoever holds one owes that: what a function is given, what it
+makes, and what it is handed back, alone or inside a record, a sum or a
+list. Reading a field of one, or lending it, consumes nothing; one made
+where nothing takes it is refused there.
 
 ```hew
 linear type Handle = { fd: u32 } discharged_by close
@@ -164,7 +167,9 @@ fn now() -> u32
     ensures result >= 1
 ```
 
-`std/` holds the ones that ship with hew. `use io { Byte, read, write }`
+`std/` holds the ones that ship with hew: `io` for bytes in and out,
+`screen` for a window drawn by the graphics card, `sound` for a
+loudspeaker. `use io { Byte, read, write }`
 gives bytes in and out; `std/io.hew` is their contract. A file beside
 your own of the same name is found first, and is not trusted.
 

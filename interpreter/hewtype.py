@@ -389,6 +389,7 @@ class TypeChecker:
     and the type checker does not get to invent a second answer."""
 
     def __init__(self, c):
+        self.found = {}                  # id of an expression -> its type
         self.c = c                      # the Checker: types, fns, effects
         self.errs: list[tuple] = []
         # The type a value is expected to have, when one is known — a
@@ -501,6 +502,14 @@ class TypeChecker:
 
     # ── expressions
     def infer(self, n, env, r):
+        """The type, and a note of it: ownership asks later what each
+           expression in a body was found to be."""
+        t = self.infer_(n, env, r)
+        if n is not None:
+            self.found[id(n)] = t
+        return t
+
+    def infer_(self, n, env, r):
         from hewast import (Lit, Name, Bin, Un, Call, FieldGet, Index,
                             RecordLit, Quant, Let, Try, Raise, Match, If,
                             Block, While, Assign, Return, Within)
@@ -605,6 +614,7 @@ class TypeChecker:
             return self.infer(n.inner, env, r)
 
         if isinstance(n, Raise):
+            self.infer_raise(n, env, r, ln)
             return None                     # a raise has no value
 
         if isinstance(n, Match):
@@ -681,7 +691,7 @@ class TypeChecker:
                     at = self.infer(body, e2, r)
                     if t is None:
                         t = at
-            env[s.name] = t
+            env[s.name] = self.found[id(s)] = t
             return t
         if isinstance(s, While):
             # a loop's locals are assigned, not bound: they already exist
@@ -779,6 +789,24 @@ class TypeChecker:
                          f"{missing}. Every field or none is not a choice a "
                          f"refinement can survive")
         return Named(n.ty)
+
+    def infer_raise(self, n, env, r, ln):
+        """What it carries is what the row says, each once, as a record's
+           fields are. That the row has it at all is checked with the row."""
+        fn = self.c.fns.get(r.owner)
+        fv = next((f for f in fn.fails if f.name == n.variant), None) \
+            if fn is not None else None
+        got = [(k, self.infer(v, env, r)) for k, v in n.payload]
+        if fv is None:
+            return
+        want = {f.name: resolve(f.ty, self.c.types, "", []) for f in fv.payload}
+        if sorted(k for k, _ in got) != sorted(want):
+            self.err(ln, f"{r.where()}: {n.variant} is raised with "
+                         f"{[k for k, _ in got]}, and carries "
+                         f"{sorted(want)}")
+            return
+        for k, t in got:
+            self.want(t, want[k], ln, r, f"{n.variant}.{k}")
 
     def infer_quant(self, n, env, r, ln):
         from hewast import Range
