@@ -1,0 +1,1681 @@
+// What becomes of a thing when it first appears, whether the map put it there
+// or something else in the level did: the original's `spawn`. Each sort of
+// thing has its own beginnings.
+
+use pics { ACCESSCARD, ACCESSSWITCH, ACCESSSWITCH2, ACTIVATOR, ACTIVATORLOCKED, AIRTANK, AMMO,
+            AMMOLOTS, ANTENNA, APLAYER, ARMJIB1, ATOMICHEALTH, BATTERYAMMO, BLIMP, BLOOD,
+            BLOODPOOL, BLOODSPLAT1, BLOODSPLAT2, BLOODSPLAT3, BLOODSPLAT4, BLOODYPOLE, BOLT1,
+            BOOTS, BOSS1, BOSS1STAYPUT, BOSS2, BOSS3, BOSS4, BOSS4STAYPUT, BOTTLE1, BOTTLE10,
+            BOTTLE19, BOTTLE4, BOTTLE5, BOTTLE7, BOTTLE8, BOUNCEMINE, BOX, BULLETHOLE, BURNING,
+            BURNING2, CACTUS, CACTUSBROKE, CAMERA1, CAMERALIGHT, CAMERAPOLE, CANWITHSOMETHING,
+            CANWITHSOMETHING2, CANWITHSOMETHING3, CANWITHSOMETHING4, CEILINGSTEAM,
+            CHAINGUNSPRITE, CHAIR1, CHAIR2, CHAIR3, COLA, COMMANDER, COMMANDERSTAYPUT, CONE,
+            COOLEXPLOSION1, CRACK1, CRACK4, CRANE, CRANEPOLE, CRYSTALAMMO, DEVISTATORAMMO,
+            DEVISTATORSPRITE, DOMELITE, DOORSHOCK, DRONE, DUCK, DUKECAR, DUKEGUN, DUKELEG,
+            DUKELYINGDEAD, DUKETAG, DUKETORSO, EGG, EXPLODINGBARREL, EXPLOSION2, EXPLOSION2BOT,
+            FANSPRITE, FECES, FEM1, FEM10, FEM2, FEM3, FEM4, FEM5, FEM6, FEM7, FEM8, FEM9,
+            FEMMAG1, FEMMAG2, FETUS, FETUSBROKE, FIREBARREL, FIREEXT, FIREVASE, FIRSTAID,
+            FIRSTGUNSPRITE, FLOORFLAME, FLOORSLIME, FOF, FOOTPRINTS, FOOTPRINTS2, FOOTPRINTS3,
+            FOOTPRINTS4, FORCESPHERE, FRAMEEFFECT1, FRAMEEFFECT1_13, FREEZEAMMO, FREEZESPRITE,
+            FUELPOD, GENERICPOLE, GRATE1, GREENSLIME, GROWAMMO, HANGLIGHT, HBOMBAMMO, HEADJIB1,
+            HEATSENSOR, HEAVYHBOMB, HELECOPT, HOLODUKE, HORSEONSIDE, HYDRENT, INDY, IVUNIT,
+            JETPACK, JIBS1, JIBS2, JIBS3, JIBS4, JIBS5, JIBS6, JURYGUY, LASERLINE, LEGJIB1,
+            LETTER, LIZMAN, LIZMANARM1, LIZMANFEEDING, LIZMANHEAD1, LIZMANJUMP, LIZMANLEG1,
+            LIZMANSPITTING, LIZMANSTAYPUT, LIZTROOP, LIZTROOPDUCKING, LIZTROOPJETPACK,
+            LIZTROOPJUSTSIT, LIZTROOPONTOILET, LIZTROOPRUNNING, LIZTROOPSHOOT, LIZTROOPSTAYPUT,
+            LOCATORS, LUKE, MAIL, MASKWALL1, MASKWALL10, MASKWALL11, MASKWALL12, MASKWALL13,
+            MASKWALL14, MASKWALL15, MASKWALL2, MASKWALL3, MASKWALL4, MASKWALL5, MASKWALL6,
+            MASKWALL7, MASKWALL8, MASKWALL9, MASTERSWITCH, MIKE, MONEY, MONK, MOVIECAMERA,
+            MUSICANDSFX, NAKED1, NATURALLIGHTNING, NEON1, NEON2, NEON3, NEON4, NEON5, NEON6,
+            NUKEBARREL, NUKEBARRELDENTED, NUKEBARRELLEAKED, NUKEBUTTON, OCEANSPRITE1,
+            OCEANSPRITE3, OCEANSPRITE4, OCEANSPRITE5, OCTABRAIN, OCTABRAINSTAYPUT, OOZ, OOZ2,
+            OOZFILTER, ORGANTIC, PANNEL1, PANNEL2, PAPER, PIGCOP, PIGCOPDIVE, PIGCOPSTAYPUT,
+            PIPE1, PIPE2, PIPE3, PIPE4, PIPE5, PIPE6, PLAYERONWATER, PLUG, PODFEM1, POT1, POT2,
+            POT3, PUKE, QUEBALL, RAT, REACTOR, REACTOR2, RECON, RESPAWN, RESPAWNMARKERRED,
+            ROTATEGUN, RPGAMMO, RPGSPRITE, RUBBERCAN, SATELITE, SCALE, SECTOREFFECTOR, SEENINE,
+            SHARK, SHELL, SHIELD, SHOTGUNAMMO, SHOTGUNSHELL, SHOTGUNSPRITE, SHRINKEREXPLOSION,
+            SHRINKERSPRITE, SIDEBOLT1, SIGN1, SIGN2, SIXPAK, SMALLSMOKE, SOLARPANNEL,
+            SPACEMARINE, SPEAKER, SPOTLITE, STALL, STATUE, STEAM, STEROIDS, STRIPEBALL,
+            SUSHIPLATE1, SUSHIPLATE2, SUSHIPLATE3, SUSHIPLATE4, SUSHIPLATE5, S_SUBWAY, TARGET,
+            TIRE, TOILET, TOILETWATER, TONGUE, TOUCHPLATE, TOUGHGAL, TRANSPORTERBEAM,
+            TRANSPORTERSTAR, TRASH, TREE1, TREE2, TRIPBOMB, TRIPBOMBSPRITE, TRIPODCAMERA,
+            VACUUM, VASE, VIEWSCREEN, VIEWSCREEN2, WAITTOBESEATED, WATERBUBBLE,
+            WATERBUBBLEMAKER, WATERDRIP, WATERDRIPSPLASH, WATERFOUNTAIN, WATERSPLASH2,
+            WEATHERWARN, WOODENHORSE }
+use map { Map, Sector, Wall, Sprite, NONE, sector_ok, wall_ok }
+use fixed { Deg, Across, sine, cosine, angle_of, clip, high, low, has }
+use space { heights, halve, sector_at }
+use things { Things, Status, first, after, remove, to_sector, to_status }
+use world { with, only, World, Book, Head, Mind, Made, Pos, I32, U32, Corner2, make, sized, gone, place, drop_litter,
+            badguy, a_switch, among, rule_cell, ruled, limit, signed, slot, sh, sc, uc, big, lg, far,
+            circle, rand, chance, makeitfall, sense, shift, next_height, floor_at, ceil_at, tagged, call, distance, mag }
+
+// `from` made it, or NONE if it was in the map.
+fn spawn(w: &mut World, b: Book, from: u32, pic: u32) -> u32
+    ensures result == NONE() || result <= 4095
+    uses    { clock.deadline }
+{
+    if from > 4095 { NONE() } else {
+        let s = w.o.ss[from];
+        let i = make(w, b, s.sector, s.x, s.y, s.z,
+                     Made { pic: pic, shade: 0, x_repeat: 0, y_repeat: 0, angle: 0, x_vel: 0,
+                            z_vel: 0, owner: from, status: Status(0) });
+        if i <= 4095 { dress(w, b, i, from) } else { false };
+        i
+    }
+}
+
+fn wake(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    if s.sector >= len(w.m.sectors) { false } else {
+        let h = Mind { sound: 0, pic: sh(Pos(s.pic)), angle: 0, extra: -1, owner: signed(i), moved: 0,
+                       turn: 0, keep: -1, looks: 0, sleep: 0, floor: w.m.sectors[s.sector].floor_z,
+                       ceil: w.m.sectors[s.sector].ceil_z, last_x: 0, last_y: 0, was_x: s.x,
+                       was_y: s.y, was_z: s.z, a: 0, b: 0, c: 0, d: 0, e: 0, f: 0 };
+        w.o.ss[i].owner = signed(i);
+        w.hs[i].h = h;
+        if on_a_wall(s) && fixture(w, b, i) { true } else {
+            if has(s.stat, 1) { w.o.ss[i].stat = with(s.stat, 256) };
+            if ruled(b, s.pic) {
+                w.o.ss[i].extra = sh(rule_cell(b, s.pic, 0));
+                w.hs[i].h.e = rule_cell(b, s.pic, 1);
+                w.hs[i].h.b = rule_cell(b, s.pic, 2);
+                if s.hitag == 0 { w.o.ss[i].hitag = sh(rule_cell(b, s.pic, 3)) }
+            };
+            dress(w, b, i, NONE())
+        }
+    }
+}
+
+fn on_a_wall(s: Sprite) -> bool
+    uses { }
+{
+    (has(s.stat, 16) || has(s.stat, 32)) && s.pic != SPEAKER() && s.pic != LETTER() && s.pic != DUCK()
+        && s.pic != TARGET() && s.pic != TRIPBOMB() && s.pic != VIEWSCREEN()
+        && s.pic != VIEWSCREEN2() && !among(s.pic, CRACK1(), CRACK4())
+}
+
+fn keyed(pic: u32) -> bool
+    uses { }
+{
+    pic == ACCESSSWITCH() || pic == ACCESSSWITCH2()
+}
+
+// Things fixed flat to a wall or a floor. True if there is no more to do.
+fn fixture(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    let s = w.o.ss[i];
+    if s.shade == 127 { true } else {
+        if a_switch(s.pic) && has(s.stat, 16) {
+            if !keyed(s.pic) && s.pal != 0 {
+                sized(w, i, 0, 0);
+                w.o.ss[i].stat = 0;
+                w.o.ss[i].lotag = 0;
+                w.o.ss[i].hitag = 0
+            } else {
+                w.o.ss[i].stat = with(s.stat, 257)
+            };
+            true
+        } else {
+            if s.hitag != 0 {
+                to_status(w.o, i, Status(12));
+                w.o.ss[i].stat = with(s.stat, 257);
+                w.o.ss[i].extra = sh(limit(b, 1));
+                true
+            } else { false }
+        }
+    }
+}
+
+fn to(w: &mut World, i: u32, n: Status) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    to_status(w.o, i, n)
+}
+
+fn dress(w: &mut World, b: Book, i: u32, j: u32) -> bool
+    requires i <= 4095, j == NONE() || j <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let p = s.pic;
+    if p == SECTOREFFECTOR() { effector(w, b, i) } else {
+    if a_monster(p) { monster(w, b, i, j) } else {
+    if a_gift(p) || p == ACCESSCARD() { gift(w, b, i, j) } else {
+    if a_prop(p) || p == OCEANSPRITE4() {
+        if p != OCEANSPRITE4() { solid(w, i, 32) } else { true };
+        to(w, i, Status(0))
+    } else {
+    if a_mask(p) { w.o.ss[i].stat = with(only(s.stat, 60), 1); to(w, i, Status(0)) } else {
+    if a_person(p) { person(w, i) } else {
+    if a_barrel(p) { barrel(w, b, i, j) } else {
+    if a_jib(p) { jib(w, i, j) } else {
+    if a_burst(p) { burst(w, i, j) } else {
+        high_ones(w, b, i, j)
+    } } } } } } } } }
+}
+
+fn tint(o: &mut Things, i: u32, pal: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    o.ss[i].pal = pal;
+    true
+}
+
+fn marked(o: &mut Things, i: u32, bits: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    o.ss[i].stat = with(o.ss[i].stat, bits);
+    true
+}
+
+// Things that bar the way, and can be hit.
+fn solid(w: &mut World, i: u32, wide: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    w.o.ss[i].clip = wide;
+    w.o.ss[i].stat = with(w.o.ss[i].stat, 257);
+    true
+}
+
+fn a_prop(p: u32) -> bool
+    uses { }
+{
+    p == HYDRENT() || p == PANNEL1() || p == PANNEL2() || p == SATELITE() || p == FUELPOD()
+        || p == SOLARPANNEL() || p == ANTENNA() || p == GRATE1() || p == CHAIR1() || p == CHAIR2()
+        || p == CHAIR3() || among(p, BOTTLE1(), BOTTLE4()) || among(p, BOTTLE5(), BOTTLE8())
+        || p == BOTTLE7() || among(p, BOTTLE10(), BOTTLE19()) || among(p, OCEANSPRITE1(), OCEANSPRITE3())
+        || p == OCEANSPRITE5() || p == MONK() || p == INDY() || p == LUKE() || p == JURYGUY()
+        || p == SCALE() || p == VACUUM() || p == FANSPRITE() || p == CACTUS() || p == CACTUSBROKE()
+        || p == HANGLIGHT() || p == FETUS() || p == FETUSBROKE() || p == CAMERALIGHT()
+        || p == MOVIECAMERA() || p == IVUNIT() || p == POT1() || p == POT2() || p == POT3()
+        || p == TRIPODCAMERA() || p == SUSHIPLATE1() || p == SUSHIPLATE2() || p == SUSHIPLATE3()
+        || p == SUSHIPLATE4() || p == SUSHIPLATE5() || p == WAITTOBESEATED() || p == VASE()
+        || p == PIPE1() || p == PIPE2() || p == PIPE3() || p == PIPE4() || p == PIPE5() || p == PIPE6()
+}
+
+fn a_mask(p: u32) -> bool
+    uses { }
+{
+    p == MASKWALL1() || p == MASKWALL2() || p == MASKWALL3() || p == MASKWALL4() || p == MASKWALL5()
+        || p == MASKWALL6() || p == MASKWALL7() || p == MASKWALL8() || p == MASKWALL9()
+        || p == MASKWALL10() || p == MASKWALL11() || p == MASKWALL12() || p == MASKWALL13()
+        || p == MASKWALL14() || p == MASKWALL15()
+}
+
+fn a_person(p: u32) -> bool
+    uses { }
+{
+    p == FEM1() || p == FEM2() || p == FEM3() || p == FEM4() || p == FEM5() || p == FEM6()
+        || p == FEM7() || p == FEM8() || p == FEM9() || p == FEM10() || p == PODFEM1() || p == NAKED1()
+        || p == STATUE() || p == TOUGHGAL() || p == BLOODYPOLE() || p == QUEBALL() || p == STRIPEBALL()
+}
+
+fn person(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    let s = w.o.ss[i];
+    if s.pic == QUEBALL() || s.pic == STRIPEBALL() {
+        w.o.ss[i].stat = 256;
+        w.o.ss[i].clip = 8;
+        true
+    } else {
+        if s.pic != BLOODYPOLE() {
+            w.o.ss[i].y_vel = s.hitag;
+            w.o.ss[i].hitag = -1;
+            if s.pic == PODFEM1() { w.o.ss[i].extra = sh(lg(s.extra) * 2) }
+        };
+        solid(w, i, 32)
+    };
+    to(w, i, Status(2))
+}
+
+fn a_barrel(p: u32) -> bool
+    uses { }
+{
+    a_can(p) || p == EXPLODINGBARREL() || p == HORSEONSIDE() || p == FIREBARREL() || p == NUKEBARREL()
+        || p == FIREVASE() || p == NUKEBARRELDENTED() || p == NUKEBARRELLEAKED() || p == WOODENHORSE()
+        || p == EGG()
+}
+
+fn a_can(p: u32) -> bool
+    uses { }
+{
+    p == CANWITHSOMETHING() || p == CANWITHSOMETHING2() || p == CANWITHSOMETHING3()
+        || p == CANWITHSOMETHING4() || p == RUBBERCAN()
+}
+
+fn barrel(w: &mut World, b: Book, i: u32, j: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let egg = w.o.ss[i].pic == EGG();
+    if a_can(w.o.ss[i].pic) { w.o.ss[i].extra = 0 };
+    if !egg {
+        if j != NONE() { sized(w, i, 32, 32) } else { true };
+        w.o.ss[i].clip = 72;
+        makeitfall(w, b, i);
+        w.o.ss[i].owner = if j != NONE() { signed(j) } else { signed(i) }
+    };
+    if egg && w.peace { gone(w, i) } else {
+        if egg { w.o.ss[i].clip = 24 };
+        w.o.ss[i].stat = with(257, only(rand(w), 4));
+        to(w, i, Status(2))
+    }
+}
+
+// Bits of whoever it was.
+fn a_jib(p: u32) -> bool
+    uses { }
+{
+    p == JIBS1() || p == JIBS2() || p == JIBS3() || p == JIBS4() || p == JIBS5() || p == JIBS6()
+        || p == HEADJIB1() || p == ARMJIB1() || p == LEGJIB1() || p == LIZMANHEAD1()
+        || p == LIZMANARM1() || p == LIZMANLEG1() || p == DUKETORSO() || p == DUKEGUN() || p == DUKELEG()
+        || p == BLOODPOOL() || p == PUKE() || p == FECES() || p == BLOOD()
+        || p == BLOODSPLAT1() || p == BLOODSPLAT2() || p == BLOODSPLAT3() || p == BLOODSPLAT4()
+        || p == FOOTPRINTS() || p == FOOTPRINTS2() || p == FOOTPRINTS3() || p == FOOTPRINTS4()
+}
+
+// Is the floor level for this far around? 0 if it is, or which corner is not:
+// the original minds the last of the four less.
+fn level(m: Map, s: Sprite, r: i64) -> u32
+    requires r >= 0, r <= 1024
+    uses     { clock.deadline }
+{
+    if s.sector >= len(m.sectors) { 1 } else {
+        let z = m.sectors[s.sector].floor_z;
+        let a = sector_at(m, s.sector, far(lg(s.x) + r), far(lg(s.y) + r));
+        if !floor_is(m, a, z) { 1 } else {
+            let b = sector_at(m, a, far(lg(s.x) - r), far(lg(s.y) - r));
+            if !floor_is(m, b, z) { 2 } else {
+                let c = sector_at(m, b, far(lg(s.x) + r), far(lg(s.y) - r));
+                if !floor_is(m, c, z) { 3 } else {
+                    let d = sector_at(m, c, far(lg(s.x) - r), far(lg(s.y) + r));
+                    if d == NONE() || floor_is(m, d, z) { 0 } else { 4 }
+                }
+            }
+        }
+    }
+}
+
+fn floor_is(m: Map, n: u32, z: i32) -> bool
+    uses { }
+{
+    if n < len(m.sectors) { m.sectors[n].floor_z == z } else { false }
+}
+
+fn tag_of(m: Map, n: u32) -> i32
+    uses { }
+{
+    if n < len(m.sectors) { m.sectors[n].lotag } else { 0 }
+}
+
+fn lower(w: &mut World, i: u32, dz: i64) -> bool
+    requires i <= 4095, dz >= -1048576, dz <= 1048576
+    uses     { }
+{
+    w.o.ss[i].z = big(lg(w.o.ss[i].z) + dz);
+    true
+}
+
+fn jib(w: &mut World, i: u32, j: u32) -> bool
+    requires i <= 4095, j == NONE() || j <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let p = s.pic;
+    if p == BLOODPOOL() || p == PUKE() { pool(w, i, j) } else {
+    if p == FOOTPRINTS() || p == FOOTPRINTS2() || p == FOOTPRINTS3() || p == FOOTPRINTS4() {
+        footprint(w, i, j)
+    } else {
+        if p == FECES() { if j != NONE() { sized(w, i, 1, 1) } else { true } } else { true };
+        if p == BLOOD() {
+            sized(w, i, 16, 16);
+            lower(w, i, -6656);
+            if j <= 4095 { if w.o.ss[j].pal == 6 { w.o.ss[i].pal = 6 } }
+        };
+        if p == BLOODSPLAT1() || p == BLOODSPLAT2() || p == BLOODSPLAT3() || p == BLOODSPLAT4() {
+            w.o.ss[i].stat = with(s.stat, 16);
+            let x = 7 + rand(w) % 8;
+            let y = 7 + rand(w) % 8;
+            sized(w, i, x, y);
+            lower(w, i, -4096);
+            if j <= 4095 { if w.o.ss[j].pal == 6 { w.o.ss[i].pal = 6 } };
+            drop_litter(w, i)
+        } else { true };
+        to(w, i, Status(5))
+    } }
+}
+
+fn pool(w: &mut World, i: u32, j: u32) -> bool
+    requires i <= 4095, j == NONE() || j <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    if level(w.m, s, 108) != 0 { gone(w, i) } else {
+        if tag_of(w.m, s.sector) == 1 { to(w, i, Status(5)) } else {
+            if j <= 4095 && s.pic != PUKE() {
+                let f = w.o.ss[j];
+                w.o.ss[i].pal = if f.pal == 1 { 1 } else {
+                    if f.pal != 6 && f.pic != NUKEBARREL() && f.pic != TIRE() {
+                        if f.pic == FECES() { 7 } else { 2 }
+                    } else { 0 }
+                };
+                if f.pic == TIRE() { w.o.ss[i].shade = 127 }
+            };
+            w.o.ss[i].stat = with(s.stat, 32);
+            if j != NONE() { sized(w, i, 1, 1) } else { true };
+            to(w, i, Status(5))
+        }
+    }
+}
+
+fn footprint(w: &mut World, i: u32, j: u32) -> bool
+    requires i <= 4095, j == NONE() || j <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let k = if j == NONE() { 0 } else { level(w.m, s, 84) };
+    if k != 0 {
+        if k == 4 { gone(w, i) } else { sized(w, i, 0, 0) }
+    } else {
+        if j <= 4095 {
+            w.o.ss[i].stat = 32 + w.prints % 2 * 4;
+            w.o.ss[i].angle = w.o.ss[j].angle
+        };
+        if s.sector < len(w.m.sectors) { w.o.ss[i].z = w.m.sectors[s.sector].floor_z };
+        let t = tag_of(w.m, s.sector);
+        if t != 1 && t != 2 { sized(w, i, 32, 32) } else { true };
+        drop_litter(w, i);
+        to(w, i, Status(5))
+    }
+}
+
+// Fire and smoke.
+fn a_burst(p: u32) -> bool
+    uses { }
+{
+    p == EXPLOSION2() || p == EXPLOSION2BOT() || p == BURNING() || p == BURNING2() || p == SMALLSMOKE()
+        || p == SHRINKEREXPLOSION() || p == COOLEXPLOSION1()
+}
+
+fn burst(w: &mut World, i: u32, j: u32) -> bool
+    requires i <= 4095, j == NONE() || j <= 4095
+    uses     { clock.deadline }
+{
+    let p = w.o.ss[i].pic;
+    if j <= 4095 {
+        w.o.ss[i].angle = w.o.ss[j].angle;
+        w.o.ss[i].shade = -64;
+        w.o.ss[i].stat = with(128, only(rand(w), 4))
+    };
+    if p == EXPLOSION2() || p == EXPLOSION2BOT() {
+        sized(w, i, 48, 48);
+        w.o.ss[i].shade = -127;
+        w.o.ss[i].stat = with(w.o.ss[i].stat, 128);
+        true
+    } else {
+        if p != COOLEXPLOSION1() {
+            let r = if p == SHRINKEREXPLOSION() { 32 } else { if p == SMALLSMOKE() { 24 } else { 4 } };
+            sized(w, i, r, r)
+        } else { true }
+    };
+    let s = w.o.ss[i];
+    if j != NONE() && s.sector < len(w.m.sectors) {
+        let z = heights(w.m, s.sector, far(s.x), far(s.y)).floor - 3072;
+        if s.z > z { w.o.ss[i].z = big(z) }
+    };
+    to(w, i, Status(5))
+}
+
+// ── things to pick up ─────────────────────────────────────────────────
+
+fn a_gift(p: u32) -> bool
+    uses { }
+{
+    p == ATOMICHEALTH() || p == STEROIDS() || p == HEATSENSOR() || p == SHIELD() || p == AIRTANK()
+        || p == TRIPBOMBSPRITE() || p == JETPACK() || p == HOLODUKE() || p == FIRSTGUNSPRITE()
+        || p == CHAINGUNSPRITE() || p == SHOTGUNSPRITE() || p == RPGSPRITE() || p == SHRINKERSPRITE()
+        || p == FREEZESPRITE() || p == DEVISTATORSPRITE() || p == SHOTGUNAMMO() || p == FREEZEAMMO()
+        || p == HBOMBAMMO() || p == CRYSTALAMMO() || p == GROWAMMO() || p == BATTERYAMMO()
+        || p == DEVISTATORAMMO() || p == RPGAMMO() || p == BOOTS() || p == AMMO() || p == AMMOLOTS()
+        || p == COLA() || p == FIRSTAID() || p == SIXPAK()
+}
+
+fn gift(w: &mut World, b: Book, i: u32, j: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let p = w.o.ss[i].pic;
+    if p != ACCESSCARD() {
+        if j != NONE() {
+            w.o.ss[i].lotag = 0;
+            lower(w, i, -8192);
+            w.o.ss[i].z_vel = -1024;
+            shift(w, b, i);
+            w.o.ss[i].stat = only(rand(w), 4)
+        } else {
+            w.o.ss[i].owner = signed(i);
+            w.o.ss[i].stat = 0
+        }
+    };
+    let s = w.o.ss[i];
+    if p != ACCESSCARD() && (s.pal != 0 || s.lotag > w.skill) { gone(w, i) } else {
+        if p != ACCESSCARD() { w.o.ss[i].pal = 0 };
+        if p == ATOMICHEALTH() { w.o.ss[i].stat = with(s.stat, 128) };
+        let r = if p == AMMO() { 16 } else { 32 };
+        sized(w, i, r, r);
+        w.o.ss[i].shade = -17;
+        if j != NONE() { to(w, i, Status(1)) } else {
+            to(w, i, Status(2));
+            makeitfall(w, b, i)
+        }
+    }
+}
+
+// ── the living ────────────────────────────────────────────────────────
+
+fn stays(p: u32) -> bool
+    uses { }
+{
+    p == OCTABRAINSTAYPUT() || p == LIZTROOPSTAYPUT() || p == PIGCOPSTAYPUT() || p == LIZMANSTAYPUT()
+        || p == BOSS1STAYPUT() || p == PIGCOPDIVE() || p == COMMANDERSTAYPUT() || p == BOSS4STAYPUT()
+}
+
+fn a_boss(p: u32) -> bool
+    uses { }
+{
+    p == BOSS1() || p == BOSS2() || p == BOSS3() || p == BOSS4() || p == BOSS1STAYPUT()
+        || p == BOSS4STAYPUT()
+}
+
+fn a_trooper(p: u32) -> bool
+    uses { }
+{
+    p == LIZTROOPONTOILET() || p == LIZTROOPSHOOT() || p == LIZTROOPJETPACK() || p == LIZTROOPDUCKING()
+        || p == LIZTROOPRUNNING() || p == LIZTROOPSTAYPUT() || p == LIZTROOPJUSTSIT() || p == LIZTROOP()
+}
+
+fn a_monster(p: u32) -> bool
+    uses { }
+{
+    stays(p) || a_boss(p) || a_trooper(p) || p == ROTATEGUN() || p == GREENSLIME() || p == DRONE()
+        || p == OCTABRAIN() || p == COMMANDER() || p == PIGCOP() || p == LIZMAN() || p == LIZMANSPITTING()
+        || p == LIZMANFEEDING() || p == LIZMANJUMP() || p == ORGANTIC() || p == RAT() || p == SHARK()
+}
+
+fn killable(w: &mut World) -> u32
+    uses { }
+{
+    w.kills = (w.kills + 1) % 65536;
+    w.kills
+}
+
+fn monster(w: &mut World, b: Book, i: u32, j: u32) -> bool
+    requires i <= 4095, j == NONE() || j <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let p = s.pic;
+    if stays(p) { w.hs[i].h.keep = sh(Pos(s.sector)) };
+    if p == GREENSLIME() { w.o.ss[i].extra = 1 };
+    if s.pal == 0 && a_trooper(p) { tint(w.o, i, 22) } else { true };
+    if a_boss(p) {
+        if j <= 4095 { if w.o.ss[j].pic == RESPAWN() { w.o.ss[i].pal = w.o.ss[j].pal } };
+        let small = w.o.ss[i].pal != 0;
+        w.o.ss[i].clip = if small { 80 } else { 164 };
+        sized(w, i, if small { 40 } else { 80 }, if small { 40 } else { 80 })
+    } else {
+        let r = if p == SHARK() { 60 } else { 40 };
+        w.o.ss[i].clip = if p == SHARK() { 40 } else { 80 };
+        sized(w, i, r, r)
+    };
+    if j != NONE() { w.o.ss[i].lotag = 0 };
+    if w.o.ss[i].lotag > w.skill || w.peace { gone(w, i) } else {
+        makeitfall(w, b, i);
+        if p == RAT() {
+            w.o.ss[i].angle = I32(Pos(rand(w) % 2048));
+            sized(w, i, 48, 48);
+            w.o.ss[i].stat = 0;
+            0
+        } else {
+            w.o.ss[i].stat = with(w.o.ss[i].stat, 257);
+            if p != SHARK() { killable(w) } else { 0 }
+        };
+        if p == ORGANTIC() { marked(w.o, i, 128) } else { true };
+        if j != NONE() {
+            w.hs[i].h.sleep = 0;
+            to(w, i, Status(1))
+        } else { to(w, i, Status(2)) }
+    };
+    if p == ROTATEGUN() { w.o.ss[i].z_vel = 0 };
+    true
+}
+
+// ── everything else ───────────────────────────────────────────────────
+
+// Fall back on the game's rules, if it has any for this.
+fn by_rule(w: &mut World, b: Book, i: u32, j: u32) -> bool
+    requires i <= 4095, j == NONE() || j <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    if !ruled(b, s.pic) { false } else {
+        if j == NONE() && s.lotag > w.skill { gone(w, i) } else {
+            if s.x_repeat == 0 || s.y_repeat == 0 { sized(w, i, 1, 1) } else { true };
+            w.o.ss[i].clip = 40;
+            w.o.ss[i].owner = signed(i);
+            to(w, i, Status(1));
+            w.hs[i].h.sleep = 0;
+            if j <= 4095 { w.o.ss[i].angle = w.o.ss[j].angle };
+            true
+        }
+    }
+}
+
+// Pictures nobody is meant to see.
+fn markers(w: &mut World, b: Book, i: u32, j: u32) -> bool
+    requires i <= 4095, j == NONE() || j <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let p = s.pic;
+    if p == LOCATORS() { w.o.ss[i].stat = with(s.stat, 32768); to(w, i, Status(7)) } else {
+    if p == ACTIVATOR() || p == ACTIVATORLOCKED() {
+        w.o.ss[i].stat = 32768;
+        if p == ACTIVATORLOCKED() && s.sector < len(w.m.sectors) {
+            let t = w.m.sectors[s.sector].lotag;
+            tagged(w.m, s.sector, tag_with(t, 16384))
+        };
+        to(w, i, Status(8))
+    } else {
+    if p == TOUCHPLATE() {
+        if s.sector < len(w.m.sectors) {
+            w.hs[i].h.c = w.m.sectors[s.sector].floor_z;
+            let t = w.m.sectors[s.sector].lotag;
+            if t != 1 && t != 2 { w.m.sectors[s.sector].floor_z = s.z }
+        };
+        w.o.ss[i].stat = with(s.stat, 32768);
+        to(w, i, Status(6))
+    } else {
+    if p == RESPAWN() || p == MUSICANDSFX() {
+        if p == RESPAWN() { w.o.ss[i].extra = 53 };
+        if s.pal == 1 { gone(w, i) } else {
+            w.o.ss[i].stat = 32768;
+            to(w, i, Status(11))
+        }
+    } else {
+    if p == MASTERSWITCH() {
+        w.o.ss[i].stat = with(s.stat, 32768);
+        w.o.ss[i].y_vel = 0;
+        to(w, i, Status(6))
+    } else {
+    if a_camera(p) || p == GENERICPOLE() { camera(w, b, i) } else {
+        by_rule(w, b, i, j)
+    } } } } } }
+}
+
+// A tag with a bit put in, as a short.
+fn tag_with(t: i32, bit: u32) -> i32
+    requires bit <= 32768
+    ensures  result >= -32768, result <= 32767
+    uses     { }
+{
+    let u = U32((lg(t) % 65536 + 65536) % 65536);
+    sh(Pos(with(u, bit)))
+}
+
+fn a_camera(p: u32) -> bool
+    uses { }
+{
+    among(p, CAMERA1(), CAMERA1() + 4) || p == CAMERAPOLE()
+}
+
+fn camera(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    let s = w.o.ss[i];
+    if a_camera(s.pic) {
+        w.o.ss[i].extra = 1;
+        w.o.ss[i].stat = if limit(b, 23) != 0 { 257 } else { 0 }
+    };
+    if s.pal != 0 { gone(w, i) } else {
+        if s.pic == CAMERAPOLE() || s.pic == GENERICPOLE() { true } else {
+            w.o.ss[i].pic = CAMERA1();
+            to(w, i, Status(1))
+        }
+    }
+}
+
+fn a_crack(p: u32) -> bool
+    uses { }
+{
+    among(p, CRACK1(), CRACK4())
+}
+
+fn cracked(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    if s.pic == FIREEXT() {
+        w.o.ss[i].stat = 257;
+        w.o.ss[i].extra = sh(lg(limit(b, 1)) * 4)
+    } else {
+        w.o.ss[i].stat = with(s.stat, if has(s.stat, 16) || has(s.stat, 32) { 1 } else { 17 });
+        w.o.ss[i].extra = 1
+    };
+    if s.pal != 0 { gone(w, i) } else {
+        w.o.ss[i].owner = signed(i);
+        to(w, i, Status(6));
+        w.o.ss[i].x_vel = 8;
+        shift(w, b, i)
+    }
+}
+
+fn a_light(p: u32) -> bool
+    uses { }
+{
+    p == NEON1() || p == NEON2() || p == NEON3() || p == NEON4() || p == NEON5() || p == NEON6()
+        || p == DOMELITE()
+}
+
+fn props_a(w: &mut World, b: Book, i: u32, j: u32) -> bool
+    requires i <= 4095, j == NONE() || j <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let p = s.pic;
+    if a_crack(p) { cracked(w, b, i) } else {
+    if p == VIEWSCREEN() || p == VIEWSCREEN2() {
+        w.o.ss[i].owner = signed(i);
+        w.o.ss[i].lotag = 1;
+        w.o.ss[i].extra = 1;
+        to(w, i, Status(6))
+    } else {
+    if p == TOILET() || p == STALL() {
+        w.o.ss[i].lotag = 1;
+        solid(w, i, 8);
+        w.o.ss[i].owner = signed(i);
+        true
+    } else {
+    if p == FEMMAG1() || p == FEMMAG2() {
+        w.o.ss[i].stat = only(s.stat, 65278);
+        to(w, i, Status(0))
+    } else {
+    if p == NUKEBUTTON() || a_light(p) {
+        if p != NUKEBUTTON() { w.o.ss[i].stat = with(s.stat, 257) };
+        to(w, i, Status(5))
+    } else {
+    if among(p, BOLT1(), BOLT1() + 3) || among(p, SIDEBOLT1(), SIDEBOLT1() + 3) {
+        w.hs[i].h.a = signed(s.x_repeat);
+        w.hs[i].h.b = signed(s.y_repeat);
+        w.o.ss[i].y_vel = 0;
+        to(w, i, Status(6))
+    } else {
+    if p == WATERBUBBLEMAKER() {
+        w.o.ss[i].hitag = 0;
+        w.o.ss[i].stat = with(s.stat, 32768);
+        to(w, i, Status(6))
+    } else {
+    if p == WATERDRIP() || p == WATERDRIPSPLASH() || p == TRASH() { drip(w, b, i, j) } else {
+    if p == WATERBUBBLE() {
+        if j <= 4095 {
+            if w.o.ss[j].pic == APLAYER() { lower(w, i, -4096) } else { true };
+            w.o.ss[i].angle = w.o.ss[j].angle
+        };
+        sized(w, i, 4, 4);
+        to(w, i, Status(5))
+    } else {
+    if p == DUKETAG() || p == SIGN1() || p == SIGN2() {
+        if s.pal != 0 { gone(w, i) } else { true }
+    } else {
+        markers(w, b, i, j)
+    } } } } } } } } } }
+}
+
+fn drip(w: &mut World, b: Book, i: u32, j: u32) -> bool
+    requires i <= 4095, j == NONE() || j <= 4095
+    uses     { clock.deadline }
+{
+    let p = w.o.ss[i].pic;
+    if p == WATERDRIP() {
+        if j <= 4095 {
+            let f = w.o.ss[j];
+            if f.status == 10 || f.status == 1 {
+                w.o.ss[i].shade = 32;
+                if f.pal != 1 { w.o.ss[i].pal = 2 };
+                lower(w, i, if f.pal != 1 { -4608 } else { -3328 });
+                let s = w.o.ss[i];
+                w.o.ss[i].angle = signed(angle_of(b.arcs, across(w.p.x - s.x), across(w.p.y - s.y)));
+                w.o.ss[i].x_vel = 48 - I32(Pos(rand(w) % 32));
+                shift(w, b, i)
+            } else { true }
+        } else {
+            lower(w, i, 1024);
+            w.hs[i].h.a = w.o.ss[i].z;
+            w.hs[i].h.b = I32(Pos(rand(w) % 128));
+            true
+        }
+    } else { true };
+    if p == TRASH() { w.o.ss[i].angle = I32(Pos(rand(w) % 2048)) };
+    sized(w, i, 24, 24);
+    to(w, i, Status(6))
+}
+
+fn across(v: i64) -> Across
+    uses { }
+{
+    Across(clip(v, 4194304))
+}
+
+fn props_b(w: &mut World, b: Book, i: u32, j: u32) -> bool
+    requires i <= 4095, j == NONE() || j <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let p = s.pic;
+    if p == FIREEXT() { cracked(w, b, i) } else {
+    if p == TOILETWATER() || p == DOORSHOCK() || p == FLOORFLAME() {
+        w.o.ss[i].shade = if p == TOILETWATER() { -16 } else { if p == DOORSHOCK() { -12 } else { -127 } };
+        if p == DOORSHOCK() { w.o.ss[i].stat = with(s.stat, 257) };
+        to(w, i, Status(6))
+    } else {
+    if p == PLUG() { w.o.ss[i].lotag = 9999; to(w, i, Status(6)) } else {
+    if p == WATERFOUNTAIN() || p == TREE1() || p == TREE2() || p == TIRE() || p == CONE() || p == BOX() {
+        if p == WATERFOUNTAIN() { w.o.ss[i].lotag = 1 };
+        w.o.ss[i].stat = 257;
+        w.o.ss[i].extra = 1;
+        to(w, i, Status(6))
+    } else {
+    if a_light(p) { w.o.ss[i].stat = with(s.stat, 257); to(w, i, Status(5)) } else {
+    if p == BOUNCEMINE() {
+        w.o.ss[i].owner = signed(i);
+        w.o.ss[i].stat = with(s.stat, 257);
+        sized(w, i, 24, 24);
+        w.o.ss[i].shade = -127;
+        w.o.ss[i].extra = sh(lg(limit(b, 1)) * 4);
+        to(w, i, Status(2))
+    } else {
+    if p == CRANE() { crane(w, i) } else {
+    if p == OOZFILTER() || p == SEENINE() { ooze_filter(w, b, i) } else {
+    if p == FOF() { gone(w, i) } else {
+        props_a(w, b, i, j)
+    } } } } } } } } }
+}
+
+fn ooze_filter(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    w.o.ss[i].shade = -16;
+    if w.o.ss[i].x_repeat <= 8 {
+        w.o.ss[i].stat = 32768;
+        sized(w, i, 0, 0)
+    } else {
+        w.o.ss[i].stat = 257;
+        true
+    };
+    w.o.ss[i].extra = sh(lg(limit(b, 1)) * 4);
+    w.o.ss[i].owner = signed(i);
+    to(w, i, Status(6))
+}
+
+fn crane(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    w.o.ss[i].stat = with(s.stat, 321);
+    w.o.ss[i].pic = CRANE() + 2;
+    let z = if s.sector < len(w.m.sectors) { big(lg(w.m.sectors[s.sector].ceil_z) + 12288) } else { s.z };
+    w.o.ss[i].z = z;
+    w.o.ss[i].owner = -1;
+    w.o.ss[i].extra = 8;
+    to(w, i, Status(6));
+    hooked(w, i, z)
+}
+
+fn hooked(w: &mut World, i: u32, z: i32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let k = w.used;
+    if k > 2045 { false } else {
+        w.hs[i].h.e = signed(k);
+        hang(w, i, k, z);
+        w.used = k + 3;
+        true
+    }
+}
+
+// Where it came from, and what it hangs by.
+fn hang(w: &mut World, i: u32, k: u32, z: i32) -> bool
+    requires i <= 4095, k <= 2045
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let n = pole(w.o, s.hitag);
+    keep(w.corners, k, s.x, s.y);
+    if n <= 4095 {
+        let q = w.o.ss[n];
+        keep(w.corners, k + 2, z, signed(n));
+        keep(w.corners, k + 1, q.x, q.y);
+        w.hs[i].h.b = signed(q.sector);
+        sized(w, n, 48, 128);
+        w.o.ss[n].shade = s.shade;
+        place(w, n, s.x, s.y, z)
+    } else {
+        keep(w.corners, k + 2, z, 0)
+    }
+}
+
+fn keep(cs: &mut list<Corner2>, k: u32, x: i32, y: i32) -> bool
+    requires k < len(cs)
+    ensures  len(cs) == old(len(cs))
+    uses     { }
+{
+    cs[k].x = x;
+    cs[k].y = y;
+    true
+}
+
+fn pole(o: Things, tag: i32) -> u32
+    ensures result == NONE() || result <= 4095
+    uses    { clock.deadline }
+{
+    let n = first(o.stats, 0);
+    let left: u32 = 4096;
+    let got = NONE();
+    while n != NONE() && left > 0
+        invariant n == NONE() || n <= 4095, got == NONE() || got <= 4095
+        decreases if n != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let hit = o.ss[n].pic == CRANEPOLE() && o.ss[n].hitag == tag;
+        if hit { got = n };
+        n = if hit { NONE() } else { after(o.stats, n) }
+    };
+    got
+}
+
+fn high_ones(w: &mut World, b: Book, i: u32, j: u32) -> bool
+    requires i <= 4095, j == NONE() || j <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let p = s.pic;
+    if p == APLAYER() { gone(w, i) } else {
+    if p == WATERSPLASH2() { splash(w, i, j) } else {
+    if p == TRANSPORTERSTAR() || p == TRANSPORTERBEAM() { beam(w, b, i, j) } else {
+    if p == FRAMEEFFECT1() || p == FRAMEEFFECT1_13() {
+        if j <= 4095 {
+            let f = w.o.ss[j];
+            sized(w, i, f.x_repeat, f.y_repeat);
+            w.hs[i].h.b = sh(Pos(f.pic))
+        } else { sized(w, i, 0, 0); 0 };
+        to(w, i, Status(5))
+    } else {
+    if p == LASERLINE() {
+        sized(w, i, 32, 6);
+        w.o.ss[i].stat = 16;
+        if j <= 4095 { w.o.ss[i].angle = sh(lg(w.hs[j].h.f) + 512) };
+        to(w, i, Status(5))
+    } else {
+    if p == FORCESPHERE() {
+        if j == NONE() { w.o.ss[i].stat = 32768; to(w, i, Status(2)) } else {
+            sized(w, i, 1, 1);
+            to(w, i, Status(5))
+        }
+    } else {
+    if p == TRIPBOMB() { tripbomb(w, b, i) } else {
+    if p == SPACEMARINE() {
+        w.o.ss[i].extra = 20;
+        w.o.ss[i].stat = with(s.stat, 257);
+        to(w, i, Status(2))
+    } else {
+    if p == RECON() || p == REACTOR() || p == REACTOR2() || p == HEAVYHBOMB() { heavy(w, b, i, j) } else {
+        higher(w, b, i, j)
+    } } } } } } } } }
+}
+
+fn tripbomb(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    if w.o.ss[i].lotag > w.skill { gone(w, i) } else {
+        sized(w, i, 4, 5);
+        w.o.ss[i].owner = signed(i);
+        w.o.ss[i].hitag = signed(i);
+        w.o.ss[i].x_vel = 16;
+        shift(w, b, i);
+        w.hs[i].h.a = 17;
+        w.hs[i].h.c = 0;
+        w.hs[i].h.f = w.o.ss[i].angle;
+        to(w, i, Status(2))
+    }
+}
+
+fn heavy(w: &mut World, b: Book, i: u32, j: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    let s = w.o.ss[i];
+    if s.pic == HEAVYHBOMB() {
+        w.o.ss[i].owner = if j != NONE() { signed(j) } else { signed(i) };
+        sized(w, i, 9, 9);
+        w.o.ss[i].y_vel = 4
+    };
+    if s.pic == RECON() && s.lotag > w.skill { gone(w, i) } else {
+        if s.pic == RECON() {
+            killable(w);
+            w.hs[i].h.f = 0
+        };
+        if s.pic == RECON() && w.peace { gone(w, i) } else {
+            if s.pic == RECON() { w.o.ss[i].extra = 130 };
+            if s.pic == REACTOR() || s.pic == REACTOR2() { w.o.ss[i].extra = sh(limit(b, 1)) };
+            w.o.ss[i].stat = with(s.stat, 257);
+            if s.pal != 0 { gone(w, i) } else {
+                w.o.ss[i].shade = -17;
+                to(w, i, Status(2))
+            }
+        }
+    }
+}
+
+fn splash(w: &mut World, i: u32, j: u32) -> bool
+    requires i <= 4095, j == NONE() || j <= 4095
+    uses     { clock.deadline }
+{
+    if j <= 4095 {
+        let f = w.o.ss[j];
+        place(w, i, f.x, f.y, f.z);
+        let r = 8 + rand(w) % 8;
+        sized(w, i, r, r)
+    } else {
+        let r = 16 + rand(w) % 16;
+        sized(w, i, r, r)
+    };
+    let s = w.o.ss[i];
+    w.o.ss[i].shade = -16;
+    w.o.ss[i].stat = with(s.stat, 128);
+    if j <= 4095 && s.sector < len(w.m.sectors) {
+        let t = tag_of(w.m, w.o.ss[j].sector);
+        let h = heights(w.m, s.sector, far(s.x), far(s.y));
+        if t == 2 {
+            w.o.ss[i].z = big(h.ceil + 4096);
+            w.o.ss[i].stat = with(s.stat, 136);
+            true
+        } else {
+            if t == 1 { w.o.ss[i].z = big(h.floor) };
+            true
+        }
+    } else { true };
+    if s.sector < len(w.m.sectors) {
+        let c = w.m.sectors[s.sector];
+        if c.floor_pic == FLOORSLIME() || c.ceil_pic == FLOORSLIME() { tint(w.o, i, 7) } else { true }
+    } else { true };
+    to(w, i, Status(5))
+}
+
+fn beam(w: &mut World, b: Book, i: u32, j: u32) -> bool
+    requires i <= 4095, j == NONE() || j <= 4095
+    uses     { clock.deadline }
+{
+    if j > 4095 { false } else {
+        let f = w.o.ss[j];
+        if w.o.ss[i].pic == TRANSPORTERBEAM() {
+            sized(w, i, 31, 1);
+            if f.sector < len(w.m.sectors) {
+                w.o.ss[i].z = big(lg(w.m.sectors[f.sector].floor_z) - 10240)
+            };
+            true
+        } else {
+            if f.status == 4 { sized(w, i, 8, 8) } else {
+                sized(w, i, 48, 64);
+                if f.status == 10 || badguy(f.pic) { lower(w, i, -8192) } else { true }
+            }
+        };
+        w.o.ss[i].shade = -127;
+        w.o.ss[i].stat = 130;
+        w.o.ss[i].angle = f.angle;
+        w.o.ss[i].x_vel = 128;
+        to(w, i, Status(5));
+        shift(w, b, i);
+        let s = w.o.ss[i];
+        place(w, i, s.x, s.y, s.z)
+    }
+}
+
+fn higher(w: &mut World, b: Book, i: u32, j: u32) -> bool
+    requires i <= 4095, j == NONE() || j <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let p = s.pic;
+    if p == OOZ() || p == OOZ2() { ooze(w, b, i, j) } else {
+    if p == TONGUE() {
+        if j <= 4095 { w.o.ss[i].angle = w.o.ss[j].angle };
+        lower(w, i, -9728);
+        w.o.ss[i].z_vel = 256 - I32(Pos(rand(w) % 512));
+        w.o.ss[i].x_vel = 64 - I32(Pos(rand(w) % 128));
+        to(w, i, Status(4))
+    } else {
+    if p == NATURALLIGHTNING() { w.o.ss[i].stat = with(only(s.stat, 65278), 32768); true } else {
+    if p == SPOTLITE() {
+        w.hs[i].h.a = s.x;
+        w.hs[i].h.b = s.y;
+        true
+    } else {
+    if p == BULLETHOLE() {
+        sized(w, i, 3, 3);
+        w.o.ss[i].stat = with(16, only(rand(w), 12));
+        drop_litter(w, i);
+        to(w, i, Status(5))
+    } else {
+    if p == MONEY() || p == MAIL() || p == PAPER() {
+        w.hs[i].h.a = I32(Pos(rand(w) % 2048));
+        w.o.ss[i].stat = only(rand(w), 12);
+        sized(w, i, 8, 8);
+        w.o.ss[i].angle = I32(Pos(rand(w) % 2048));
+        to(w, i, Status(5))
+    } else {
+    if p == SHELL() || p == SHOTGUNSHELL() { shell(w, b, i, j) } else {
+    if p == PLAYERONWATER() {
+        if j <= 4095 {
+            let f = w.o.ss[j];
+            sized(w, i, f.x_repeat, f.y_repeat);
+            w.o.ss[i].z_vel = 128;
+            if tag_of(w.m, s.sector) != 2 { w.o.ss[i].stat = with(s.stat, 32768) }
+        };
+        to(w, i, Status(13))
+    } else {
+    if p == STEAM() || p == CEILINGSTEAM() {
+        if j <= 4095 && p == STEAM() {
+            w.o.ss[i].angle = w.o.ss[j].angle;
+            w.o.ss[i].stat = 146;
+            sized(w, i, 1, 1);
+            w.o.ss[i].x_vel = -8;
+            shift(w, b, i)
+        } else { true };
+        to(w, i, Status(6))
+    } else {
+    if p == TARGET() || p == DUCK() || p == LETTER() {
+        w.o.ss[i].extra = 1;
+        w.o.ss[i].stat = with(s.stat, 257);
+        to(w, i, Status(1))
+    } else {
+        vehicles(w, b, i, j)
+    } } } } } } } } } }
+}
+
+// The floor under whoever made it.
+fn floor_of(w: World, j: u32, z: i32) -> i32
+    uses { }
+{
+    if j <= 4095 { w.hs[j].h.floor } else { z }
+}
+
+fn vehicles(w: &mut World, b: Book, i: u32, j: u32) -> bool
+    requires i <= 4095, j == NONE() || j <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let p = s.pic;
+    let lies = p == DUKELYINGDEAD();
+    if lies || p == DUKECAR() || p == HELECOPT() || p == BLIMP() {
+        if lies && j <= 4095 {
+            let f = w.o.ss[j];
+            if f.pic == APLAYER() {
+                sized(w, i, f.x_repeat, f.y_repeat);
+                w.o.ss[i].shade = f.shade;
+                w.o.ss[i].pal = 9
+            }
+        };
+        if p != BLIMP() {
+            w.o.ss[i].stat = 0;
+            w.o.ss[i].extra = 1;
+            w.o.ss[i].x_vel = 292;
+            w.o.ss[i].z_vel = 360
+        };
+        solid(w, i, 128);
+        to(w, i, Status(1))
+    } else {
+    if p == RESPAWNMARKERRED() {
+        let z = floor_of(w, j, s.z);
+        sized(w, i, 24, 24);
+        w.o.ss[i].z = z;
+        to(w, i, Status(1))
+    } else {
+    if p == MIKE() || p == WEATHERWARN() {
+        if p == MIKE() { w.o.ss[i].y_vel = s.hitag };
+        to(w, i, Status(1))
+    } else {
+        props_b(w, b, i, j)
+    } } }
+}
+
+fn ooze(w: &mut World, b: Book, i: u32, j: u32) -> bool
+    requires i <= 4095, j == NONE() || j <= 4095
+    uses     { clock.deadline }
+{
+    w.o.ss[i].shade = -12;
+    if j <= 4095 {
+        if w.o.ss[j].pic == NUKEBARREL() { w.o.ss[i].pal = 8 };
+        drop_litter(w, i)
+    } else { true };
+    to(w, i, Status(1));
+    sense(w, b, i);
+    let r = sh(halve(lg(w.hs[i].h.floor) - w.hs[i].h.ceil, 512));
+    w.o.ss[i].y_repeat = uc(r);
+    w.o.ss[i].x_repeat = uc(25 - halve(r, 2));
+    let k = only(rand(w), 4);
+    w.o.ss[i].stat = with(w.o.ss[i].stat, k);
+    true
+}
+
+fn shell(w: &mut World, b: Book, i: u32, j: u32) -> bool
+    requires i <= 4095, j == NONE() || j <= 4095
+    uses     { }
+{
+    if j > 4095 { false } else {
+        let f = w.o.ss[j];
+        let a = if f.pic == APLAYER() {
+            let r = rand(w) % 64;
+            let k = rand(w) % 2;
+            w.hs[i].h.a = signed(k);
+            let up: i64 = if w.o.ss[i].pic == SHOTGUNSHELL() { 1536 } else { 768 };
+            w.o.ss[i].z = big(up + w.p.sink + w.p.z - (w.p.tilt + w.p.horizon - 100) * 16);
+            w.o.ss[i].z_vel = 0 - I32(Pos(rand(w) % 256));
+            Pos(w.p.angle) + 2048 - r + 8
+        } else {
+            w.o.ss[i].z = big(lg(f.z) - 9728 + 768);
+            lg(w.o.ss[i].angle)
+        };
+        w.o.ss[i].x = big(lg(f.x) + halve(cosine(b.sines, circle(a)), 128));
+        w.o.ss[i].y = big(lg(f.y) + halve(sine(b.sines, circle(a)), 128));
+        w.o.ss[i].shade = -8;
+        w.o.ss[i].angle = sh(a - 512);
+        w.o.ss[i].x_vel = 20;
+        sized(w, i, 4, 4);
+        to(w, i, Status(5))
+    }
+}
+
+// ── sector effectors ──────────────────────────────────────────────────
+// Invisible things that make sectors do something. `lotag` says what.
+
+fn effector(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let n = s.sector;
+    if n >= len(w.m.sectors) { false } else {
+        w.o.ss[i].y_vel = w.m.sectors[n].extra;
+        w.o.ss[i].stat = with(s.stat, 32768);
+        sized(w, i, 0, 0);
+        if s.lotag == 7 || s.lotag == 23 {
+            w.o.ss[i].owner = signed(if s.lotag == 23 { i } else { twin(w.o, i, s.hitag) });
+            w.hs[i].h.e = if w.m.sectors[n].floor_z == s.z { 1 } else { 0 };
+            w.o.ss[i].stat = 0;
+            to(w, i, Status(9))
+        } else {
+            if a_mover(s.lotag) { mover(w, i, n) } else {
+                if s.lotag == 13 { lid(w, i, n) } else {
+                    if s.lotag == 3 || s.lotag == 4 || s.lotag == 8 || s.lotag == 9 || s.lotag == 12 {
+                        lamp(w, i, n)
+                    } else { fixed_one(w, i, n) }
+                }
+            };
+            to(w, i, Status(if among_i(s.lotag, 40, 45) && s.lotag != 42 { 15 } else { 3 }))
+        }
+    }
+}
+
+fn among_i(v: i32, a: i32, b: i32) -> bool
+    uses { }
+{
+    v >= a && v <= b
+}
+
+// The other end of a transporter. The original leaves the owner alone if
+// there is none, and it is its own then.
+fn twin(o: Things, i: u32, tag: i32) -> u32
+    requires i <= 4095
+    ensures  result <= 4095
+    uses     { clock.deadline }
+{
+    let j: u32 = 0;
+    let got = i;
+    while j < 4096
+        invariant j <= 4096, got <= 4095
+        decreases 4096 - j
+    {
+        let s = o.ss[j];
+        let hit = s.status < 1024 && s.pic == SECTOREFFECTOR() && (s.lotag == 7 || s.lotag == 23)
+                      && i != j && s.hitag == tag;
+        if hit { got = j };
+        j = if hit { 4096 } else { j + 1 }
+    };
+    got
+}
+
+fn fixed_one(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095, n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let c = w.m.sectors[n];
+    let t = s.lotag;
+    if t == 28 { w.hs[i].h.f = 65 };
+    if t == 1 { w.o.ss[i].owner = -1; w.hs[i].h.a = 1 };
+    if t == 19 { w.o.ss[i].owner = -1 };
+    if t == 24 { w.o.ss[i].y_vel = sh(lg(c.extra) * 2) };
+    if t == 18 {
+        if s.angle == 512 {
+            w.hs[i].h.b = c.ceil_z;
+            if s.pal != 0 { ceil_at(w.m, n, s.z) } else { true }
+        } else {
+            w.hs[i].h.b = c.floor_z;
+            if s.pal != 0 { floor_at(w.m, n, s.z) } else { true }
+        };
+        w.o.ss[i].hitag = sh(lg(s.hitag) * 4)
+    };
+    if t == 25 || t == 35 || t == 17 || t == 20 || t == 31 || t == 32 { fixed_two(w, i, n) } else { true }
+}
+
+fn piston(w: &mut World, i: u32, z: i32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    w.hs[i].h.d = z;
+    w.hs[i].h.e = 1;
+    true
+}
+
+fn fixed_two(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095, n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let c = w.m.sectors[n];
+    let t = s.lotag;
+    if t == 25 { piston(w, i, c.ceil_z); ceil_at(w.m, n, s.z) } else { true };
+    if t == 35 { ceil_at(w.m, n, s.z) } else { true };
+    if t == 17 {
+        let d = next_height(w.m, n, c.floor_z, false, false);
+        let u = next_height(w.m, n, c.ceil_z, true, true);
+        w.hs[i].h.c = c.floor_z;
+        w.hs[i].h.d = if d < len(w.m.sectors) { w.m.sectors[d].ceil_z } else { c.ceil_z };
+        w.hs[i].h.e = if u < len(w.m.sectors) { w.m.sectors[u].floor_z } else { c.floor_z }
+    };
+    if t == 20 { stretcher(w, i, n) } else { true };
+    if t == 31 || t == 32 {
+        if t == 31 {
+            w.hs[i].h.b = c.floor_z;
+            if s.angle != 1536 { floor_at(w.m, n, s.z) } else { true }
+        } else {
+            w.hs[i].h.b = c.ceil_z;
+            w.hs[i].h.c = s.hitag;
+            if s.angle != 1536 { ceil_at(w.m, n, s.z) } else { true }
+        };
+        brand(w.m, n)
+    } else { true }
+}
+
+// Walls that belong to something that moves are marked, unless they are
+// already spoken for.
+fn brand(m: &mut Map, n: u32) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { clock.deadline }
+{
+    let c = m.sectors[n];
+    let k: u32 = 0;
+    while k < c.walls
+        invariant k <= c.walls, sector_ok(c, len(m.walls)),
+                  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+        decreases c.walls - k
+    {
+        if m.walls[c.wall + k].hitag == 0 { m.walls[c.wall + k].hitag = 9999 };
+        k = k + 1
+    };
+    true
+}
+
+// A bridge that slides out: the two walls nearest it are the ones that move.
+fn stretcher(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095, n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let a = nearest(w.m, n, s, NONE());
+    let c = nearest(w.m, n, s, a);
+    w.hs[i].h.b = signed(a);
+    w.hs[i].h.c = signed(c);
+    true
+}
+
+fn nearest(m: Map, n: u32, s: Sprite, but: u32) -> u32
+    requires n < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let c = m.sectors[n];
+    let best: i64 = 2147483647;
+    let got = c.wall;
+    let k: u32 = 0;
+    while k < c.walls
+        invariant k <= c.walls, sector_ok(c, len(m.walls))
+        decreases c.walls - k
+    {
+        let p = m.walls[c.wall + k];
+        let d = distance(lg(s.x) - p.x, lg(s.y) - p.y);
+        if d < best && c.wall + k != but {
+            best = d;
+            got = c.wall + k
+        };
+        k = k + 1
+    };
+    got
+}
+
+// Ceilings and floors that open: 13.
+fn lid(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095, n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let c = w.m.sectors[n];
+    w.hs[i].h.a = c.ceil_z;
+    w.hs[i].h.b = c.floor_z;
+    let up = mag(lg(c.ceil_z) - s.z) < mag(lg(c.floor_z) - s.z);
+    w.o.ss[i].owner = if up { 1 } else { 0 };
+    if s.angle != 512 || up { ceil_at(w.m, n, s.z) } else { true };
+    if s.angle != 512 || !up { floor_at(w.m, n, s.z) } else { true };
+    if has(c.ceil_stat, 1) {
+        let keep = !up && s.angle == 512;
+        if !keep { w.hs[i].h.d = 1 };
+        unroof(w.m, n, keep);
+        if s.angle == 512 { roofed(w.m, n) } else { true }
+    } else { true }
+}
+
+// Not open to the sky any more, unless it is to `keep` it.
+fn unroof(m: &mut Map, n: u32, keep: bool) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    let c = m.sectors[n];
+    if !keep { m.sectors[n].ceil_stat = only(c.ceil_stat, 65534) };
+    m.sectors[n].ceil_shade = c.floor_shade;
+    true
+}
+
+// Take on the ceiling of the first neighbour that has one.
+fn roofed(m: &mut Map, n: u32) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { clock.deadline }
+{
+    let x = roof(m, n);
+    if x < len(m.sectors) {
+        let p = m.sectors[x].ceil_pic;
+        let s = m.sectors[x].ceil_shade;
+        m.sectors[n].ceil_pic = p;
+        m.sectors[n].ceil_shade = s;
+        true
+    } else { false }
+}
+
+fn roof(m: Map, n: u32) -> u32
+    requires n < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let c = m.sectors[n];
+    let got = NONE();
+    let k: u32 = 0;
+    while k < c.walls
+        invariant k <= c.walls, sector_ok(c, len(m.walls))
+        decreases c.walls - k
+    {
+        let x = m.walls[c.wall + k].next_sector;
+        if x < len(m.sectors) && got == NONE() {
+            if !has(m.sectors[x].ceil_stat, 1) { got = x }
+        };
+        k = k + 1
+    };
+    got
+}
+
+// Lights: 3, 4, 8, 9 and 12.
+fn lamp(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095, n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let c = w.m.sectors[n];
+    let t = s.lotag;
+    if t == 12 {
+        w.hs[i].h.b = c.floor_shade;
+        w.hs[i].h.c = c.ceil_shade
+    };
+    if t == 3 || t == 4 { w.o.ss[i].owner = sh(Pos(c.ceil_pal % 256) * 256 + c.floor_pal % 256) };
+    if t == 3 {
+        w.hs[i].h.d = c.floor_shade;
+        w.m.sectors[n].floor_shade = s.shade;
+        w.m.sectors[n].ceil_shade = s.shade;
+        shade_walls(w.m, n, s.shade)
+    } else { true };
+    if t == 4 {
+        w.hs[i].h.c = c.floor_shade;
+        w.hs[i].h.d = darkest(w.m, n)
+    };
+    if t == 9 && c.lotag != 0 && mag(lg(c.ceil_z) - s.z) > 1024 {
+        tagged(w.m, n, tag_with(c.lotag, 32768))
+    };
+    if t == 8 || t == 9 {
+        w.hs[i].h.a = c.floor_shade;
+        w.hs[i].h.b = c.ceil_shade;
+        w.hs[i].h.c = darkest(w.m, n);
+        w.hs[i].h.d = 1
+    };
+    true
+}
+
+fn darkest(m: Map, n: u32) -> i32
+    requires n < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let c = m.sectors[n];
+    let got: i32 = 0;
+    let k: u32 = 0;
+    while k < c.walls
+        invariant k <= c.walls, sector_ok(c, len(m.walls))
+        decreases c.walls - k
+    {
+        let s = m.walls[c.wall + k].shade;
+        if s > got { got = s };
+        k = k + 1
+    };
+    got
+}
+
+fn shade_walls(m: &mut Map, n: u32, v: i32) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { clock.deadline }
+{
+    let c = m.sectors[n];
+    let k: u32 = 0;
+    while k < c.walls
+        invariant k <= c.walls, sector_ok(c, len(m.walls)),
+                  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+        decreases c.walls - k
+    {
+        shade_wall(m, c.wall + k, v);
+        k = k + 1
+    };
+    true
+}
+
+fn shade_wall(m: &mut Map, k: u32, v: i32) -> bool
+    requires k < len(m.walls)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    let p = m.walls[k];
+    if p.hitag % 2 == 0 { m.walls[k].shade = v };
+    if has(p.stat, 2) && p.next_wall < len(m.walls) { m.walls[p.next_wall].shade = v };
+    true
+}
+
+// Sectors that move or turn: where their walls are from the pivot is kept.
+fn a_mover(t: i32) -> bool
+    uses { }
+{
+    t == 11 || t == 0 || t == 2 || t == 5 || t == 6 || t == 14 || t == 15 || t == 16 || t == 26
+        || t == 30
+}
+
+fn mover(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095, n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let t = s.lotag;
+    if t == 11 { w.hs[i].h.d = if s.angle > 1024 { 2 } else { -2 } };
+    if t == 0 && !pivoted(w, i, n) { remove(w.o, i) } else {
+        w.hs[i].h.b = signed(w.used);
+        let q = w.o.ss[i];
+        w.used = outline(w.corners, w.used, w.m, n, q.x, q.y);
+        if t == 30 || t == 6 || t == 14 || t == 5 { train(w, i, n) } else {
+            let c = w.m.sectors[n];
+            if t == 16 { w.hs[i].h.d = c.ceil_z };
+            if t == 26 {
+                w.hs[i].h.d = s.x;
+                w.hs[i].h.e = s.y;
+                w.o.ss[i].z_vel = if s.shade == c.floor_shade { -256 } else { 256 };
+                w.o.ss[i].shade = 0
+            };
+            if t == 2 {
+                w.hs[i].h.f = c.floor_slope;
+                w.m.sectors[n].floor_slope = 0
+            };
+            true
+        }
+    }
+}
+
+// Something that turns looks for what it turns about. False if there is
+// nothing.
+fn pivoted(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095, n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    if w.m.sectors[n].lotag == 30 {
+        w.o.ss[i].clip = if s.pal != 0 { 1 } else { 0 };
+        w.hs[i].h.d = w.m.sectors[n].floor_z;
+        w.m.sectors[n].hitag = signed(i)
+    };
+    let j = pivot(w.o, s.hitag);
+    if j > 4095 { false } else {
+        if s.angle == 512 {
+            let p = w.o.ss[j];
+            w.o.ss[i].x = p.x;
+            w.o.ss[i].y = p.y
+        };
+        w.o.ss[i].owner = signed(j);
+        true
+    }
+}
+
+fn pivot(o: Things, tag: i32) -> u32
+    ensures result == NONE() || result <= 4095
+    uses    { clock.deadline }
+{
+    let j: u32 = 0;
+    let got = NONE();
+    while j < 4096
+        invariant j <= 4096, got == NONE() || got <= 4095
+        decreases 4096 - j
+    {
+        let s = o.ss[j];
+        let hit = s.status < 1024 && s.pic == SECTOREFFECTOR() && s.lotag == 1 && s.hitag == tag;
+        if hit { got = j };
+        j = if hit { 4096 } else { j + 1 }
+    };
+    got
+}
+
+fn outline(cs: &mut list<Corner2>, from: u32, m: Map, n: u32, x: i32, y: i32) -> u32
+    requires n < len(m.sectors), from <= 2048, len(cs) == 2048
+    ensures  result <= 2048, len(cs) == 2048
+    uses     { clock.deadline }
+{
+    let c = m.sectors[n];
+    let k: u32 = 0;
+    while k < c.walls && from + k < 2048
+        invariant k <= c.walls, sector_ok(c, len(m.walls)), from + k <= 2048, len(cs) == 2048
+        decreases c.walls - k
+    {
+        let p = m.walls[c.wall + k];
+        cs[from + k].x = big(lg(p.x) - x);
+        cs[from + k].y = big(lg(p.y) - y);
+        k = k + 1
+    };
+    from + k
+}
+
+// Trains, and what they pull.
+fn train(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095, n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    w.o.ss[i].extra = if w.m.sectors[n].hitag == -1 { 0 } else { 1 };
+    w.m.sectors[n].hitag = signed(i);
+    let t = track(w.m, n);
+    w.o.ss[i].owner = -1;
+    w.hs[i].h.a = signed(t);
+    if s.lotag != 30 { w.hs[i].h.d = s.hitag };
+    if s.lotag == 6 || s.lotag == 14 {
+        let j = call(w, n, i);
+        w.hs[i].h.last_x = if j == -1 { I32(Pos(S_SUBWAY())) } else { j }
+    };
+    true
+}
+
+// What it runs in.
+fn track(m: Map, n: u32) -> u32
+    requires n < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let c = m.sectors[n];
+    let got = NONE();
+    let k: u32 = 0;
+    while k < c.walls
+        invariant k <= c.walls, sector_ok(c, len(m.walls))
+        decreases c.walls - k
+    {
+        let x = m.walls[c.wall + k].next_sector;
+        if x < len(m.sectors) && got == NONE() {
+            if m.sectors[x].hitag == 0 && m.sectors[x].lotag < 3 { got = x }
+        };
+        k = k + 1
+    };
+    got
+}

@@ -12,6 +12,9 @@ what showed it, since a fault nobody can reproduce is a rumour.
 | 7 | `interpreter/hewmod.py` | A sum type's constructors were never told apart between modules, though the loader said they were: with an `Other` in each of two, whichever was declared last was both | the player uses `grp` and `strip` together | fixed, three tests |
 | 8 | `interpreter/hewmod.py` | Likewise a constructor and a type: with `type Short = i32 where ...` in one module and `\| Short` in another, the first module's `Short(x)` meant the second's | the loader's `Opened` with `bytes.hew` | fixed, two tests |
 | 9 | `interpreter/hewmod.py` | What a constructor holds was never renamed, so `Loaded(Map)` named no type once two modules each had a `Map` | `map.hew` with `grp.hew`, once 8 was fixed | fixed, one test |
+| 21 | `interpreter/hewtype.py`, `hewvc.py` | **Unsound.** An `if` or a `match` was taken to be of its first arm's type, so a value nobody had checked passed for a refined one: `take(if c { two } else { any })` proved | a false program written to test another change | fixed, `tests/unsound/merged_type.hew` and nine more |
+| 22 | `interpreter/hewvc.py` | What a callee had been lent was put back, and the `where` of what held it owed, before what the callee promised was known, so a true program could be refused | `spawn.hew`, moving a floor | fixed, two tests |
+| 23 | `interpreter/hewrun.py` | An index out of range in a program nobody had proved ended the interpreter with Python's own error and not a trap | the false program above | fixed, by the same test |
 
 ## In `examples/synth/midi.hew`
 
@@ -44,3 +47,6 @@ source alone.
 | 18 | `GAMEDEF.C`, 854 and 913 | `actorscrptr[picture]` is written with whatever number the script gives | read |
 | 19 | `GAMEDEF.C`, 1223 and 1251 | A quotation or sound numbered too high is reported and then written all the same, past the end of its array | read |
 | 20 | `GAMEDEF.C`, words and labels | Copied into fixed buffers with no regard for how long they are | read |
+| 24 | `PREMAP.C`, 853 | `wall->cstat` where `wal->cstat` was meant: a wall with a fan on it is never made solid, and the first wall of the map is, once for each | shown: kept here, and all six levels start out the same |
+| 25 | `GAME.C`, `spawn`, effector 17 | A lift looks for the next floor up and the next ceiling down, and reads `sector[-1]` if there is none | read |
+| 26 | `GAME.C`, `spawn`, `CRANE` | Takes three places in a table of 2048 without asking whether they are there; the effectors beside it do ask | read |

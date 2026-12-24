@@ -18,6 +18,7 @@ use space { Grid, High, Far, heights, halve, sector_at }
 use things { Things, Links, Status, first, after, insert, remove, to_sector, to_status }
 use clip { Bulk, Hit, Vect, Moved, clipmove, getzrange }
 use con { Cell }
+use player { Player }
 
 // What does not change while it is played.
 type Book = { atlas: Atlas, sines: Sines, arcs: Arcs, code: list<Cell>, rules: list<Cell>,
@@ -42,17 +43,22 @@ type Moving = { wall: u32, tag: i32 }
 type Heard = { n: i32, by: u32 }
 type Slot = { n: u32 }
 
+// The map is filled out to its greatest size with sectors that are nowhere, so
+// a number for a sector is good for as long as the level lasts.
 type World = {
     m: Map, o: Things, hs: list<Head>,
+    p: Player, you: u32, prints: u32,                   // and how many bloody ones it has left
     seed: u32, skill: i32, peace: bool,
     cyclers: list<Cycler>, movers: list<Moving>,
     corners: list<Corner2>, used: u32,          // where the walls that turn were
     litter: list<Slot>, dropped: u32,           // the oldest goes when there is no room
-    kills: u32, secrets: u32,
+    kills: u32, dead: u32, secrets: u32,   // how many monsters, and how many gone
     noise: list<Heard>,                         // sounds made this tick
     exit_x: i32, exit_y: i32
 }
-where len(hs) == 4096, len(corners) == 2048, len(litter) == 64, dropped <= 63,
+where len(m.sectors) == 1024, len(m.walls) == 8192, len(hs) == 4096,
+      len(corners) == 2048, len(litter) == 64, dropped <= 63, you <= 4095,
+      prints <= 65535, kills <= 65535,
       used <= 2048, len(cyclers) <= 256, len(movers) <= 512, len(noise) <= 512
 
 // ── small numbers ─────────────────────────────────────────────────────
@@ -94,6 +100,19 @@ fn big(v: i64) -> i32
     I32(if r > 2147483647 { r - 4294967296 } else { if r < -2147483648 { r + 4294967296 } else { r } })
 }
 
+// Bits put in, and all but some taken out.
+fn with(a: u32, b: u32) -> u32
+    uses { }
+{
+    a | b
+}
+
+fn only(a: u32, b: u32) -> u32
+    uses { }
+{
+    a & b
+}
+
 // An index out of a number that may be none.
 fn slot(n: i64) -> u32
     ensures result == NONE() || result <= 4095
@@ -116,8 +135,7 @@ fn circle(a: i64) -> Deg
 }
 
 fn rand(w: &mut World) -> u32
-    ensures result <= 65535, len(w.m.sectors) == old(len(w.m.sectors)),
-            len(w.m.walls) == old(len(w.m.walls))
+    ensures result <= 65535
     uses    { }
 {
     let s = U64(w.seed) * 27584621 + 1;
@@ -129,14 +147,12 @@ type U64 = u64 where this <= 4294967295
 
 fn chance(w: &mut World, odds: u32) -> bool
     requires odds <= 255
-    ensures  len(w.m.sectors) == old(len(w.m.sectors)), len(w.m.walls) == old(len(w.m.walls))
     uses     { }
 {
     rand(w) / 256 >= 255 - odds
 }
 
 fn sound(w: &mut World, n: i64, by: u32) -> bool
-    ensures len(w.m.sectors) == old(len(w.m.sectors)), len(w.m.walls) == old(len(w.m.walls))
     uses    { }
 {
     if len(w.noise) < 512 {
@@ -253,8 +269,7 @@ fn cast(o: &mut Things, b: Book, i: u32, x: i64, y: i64, z: i64, n: Made) -> boo
 
 // Put something new in the level: the original's `EGS`. NONE when full.
 fn make(w: &mut World, b: Book, sector: u32, x: i64, y: i64, z: i64, n: Made) -> u32
-    ensures result == NONE() || result <= 4095,
-            len(w.m.sectors) == old(len(w.m.sectors)), len(w.m.walls) == old(len(w.m.walls))
+    ensures result == NONE() || result <= 4095
     uses    { }
 {
     let i = insert(w.o, sector, n.status);
@@ -299,7 +314,6 @@ fn lg(v: i32) -> i64
 
 fn sized(w: &mut World, i: u32, x: u32, y: u32) -> bool
     requires i <= 4095
-    ensures  len(w.m.sectors) == old(len(w.m.sectors)), len(w.m.walls) == old(len(w.m.walls))
     uses     { }
 {
     w.o.ss[i].x_repeat = x;
@@ -310,7 +324,6 @@ fn sized(w: &mut World, i: u32, x: u32, y: u32) -> bool
 // Nothing to see, and on the list of what does nothing.
 fn gone(w: &mut World, i: u32) -> bool
     requires i <= 4095
-    ensures  len(w.m.sectors) == old(len(w.m.sectors)), len(w.m.walls) == old(len(w.m.walls))
     uses     { }
 {
     sized(w, i, 0, 0);
@@ -332,7 +345,6 @@ fn grid(v: i64) -> Grid
 // Put it somewhere, and find what sector that is. False if none.
 fn place(w: &mut World, i: u32, x: i32, y: i32, z: i32) -> bool
     requires i <= 4095
-    ensures  len(w.m.sectors) == old(len(w.m.sectors)), len(w.m.walls) == old(len(w.m.walls))
     uses     { clock.deadline }
 {
     put_at(w.o, i, x, y, z);
@@ -345,7 +357,6 @@ fn place(w: &mut World, i: u32, x: i32, y: i32, z: i32) -> bool
 
 fn drop_litter(w: &mut World, i: u32) -> bool
     requires i <= 4095
-    ensures  len(w.m.sectors) == old(len(w.m.sectors)), len(w.m.walls) == old(len(w.m.walls))
     uses     { }
 {
     let k = w.dropped;
@@ -369,7 +380,7 @@ fn badguy(pic: u32) -> bool
         || pic >= GREENSLIME() && pic <= GREENSLIME() + 7 || pic == RAT() || pic == ROTATEGUN()
 }
 
-fn out_of(pic: u32, from: u32, to: u32) -> bool
+fn among(pic: u32, from: u32, to: u32) -> bool
     uses { }
 {
     pic >= from && pic <= to
@@ -379,7 +390,7 @@ fn a_switch(pic: u32) -> bool
     uses { }
 {
     pic == HANDPRINTSWITCH() || pic == HANDPRINTSWITCH() + 1 || pic == ALIENSWITCH()
-        || pic == ALIENSWITCH() + 1 || out_of(pic, MULTISWITCH(), MULTISWITCH() + 3)
+        || pic == ALIENSWITCH() + 1 || among(pic, MULTISWITCH(), MULTISWITCH() + 3)
         || pic == ACCESSSWITCH() || pic == ACCESSSWITCH2() || pic == PULLSWITCH()
         || pic == PULLSWITCH() + 1 || pic == HANDSWITCH() || pic == HANDSWITCH() + 1
         || pic == SLOTDOOR() || pic == SLOTDOOR() + 1 || pic == LIGHTSWITCH()
@@ -428,7 +439,6 @@ fn sector_ends(w: World, i: u32) -> Ends
 
 fn feel(w: &mut World, i: u32, e: Ends) -> bool
     requires i <= 4095
-    ensures  len(w.m.sectors) == old(len(w.m.sectors)), len(w.m.walls) == old(len(w.m.walls))
     uses     { }
 {
     w.hs[i].h.ceil = e.ceil;
@@ -439,7 +449,6 @@ fn feel(w: &mut World, i: u32, e: Ends) -> bool
 // The original's `getglobalz`.
 fn sense(w: &mut World, b: Book, i: u32) -> bool
     requires i <= 4095
-    ensures  len(w.m.sectors) == old(len(w.m.sectors)), len(w.m.walls) == old(len(w.m.walls))
     uses     { clock.deadline }
 {
     let s = w.o.ss[i];
@@ -460,7 +469,6 @@ fn sense(w: &mut World, b: Book, i: u32) -> bool
 // Something is under it. If that is alive, get off.
 fn stood_on(w: &mut World, b: Book, i: u32, n: u32) -> bool
     requires i <= 4095
-    ensures  len(w.m.sectors) == old(len(w.m.sectors)), len(w.m.walls) == old(len(w.m.walls))
     uses     { clock.deadline }
 {
     if n > 4095 { false } else {
@@ -490,7 +498,6 @@ fn stood_on(w: &mut World, b: Book, i: u32, n: u32) -> bool
 
 fn makeitfall(w: &mut World, b: Book, i: u32) -> bool
     requires i <= 4095
-    ensures  len(w.m.sectors) == old(len(w.m.sectors)), len(w.m.walls) == old(len(w.m.walls))
     uses     { clock.deadline }
 {
     let s = w.o.ss[i];
@@ -547,8 +554,7 @@ fn wide_of(s: Sprite, bad: bool) -> i64
 fn go(w: &mut World, b: Book, i: u32, dx: i64, dy: i64, dz: i64) -> i64
     requires i <= 4095, dx >= -65536, dx <= 65536, dy >= -65536, dy <= 65536,
              dz >= -65536, dz <= 65536
-    ensures  result >= 0, result <= 65535,
-             len(w.m.sectors) == old(len(w.m.sectors)), len(w.m.walls) == old(len(w.m.walls))
+    ensures  result >= 0, result <= 65535
     uses     { clock.deadline }
 {
     let s = w.o.ss[i];
@@ -602,8 +608,7 @@ fn barred(w: World, i: u32, sector: u32) -> bool
 
 fn turned_back(w: &mut World, i: u32, sector: u32) -> i64
     requires i <= 4095
-    ensures  result >= 0, result <= 65535,
-             len(w.m.sectors) == old(len(w.m.sectors)), len(w.m.walls) == old(len(w.m.walls))
+    ensures  result >= 0, result <= 65535
     uses     { clock.deadline }
 {
     let s = w.o.ss[i];
@@ -619,8 +624,7 @@ fn turned_back(w: &mut World, i: u32, sector: u32) -> i64
 
 fn settle(w: &mut World, i: u32, sector: u32, dz: i64, hit: i64) -> i64
     requires i <= 4095, dz >= -65536, dz <= 65536, hit >= 0, hit <= 65535
-    ensures  result >= 0, result <= 65535,
-             len(w.m.sectors) == old(len(w.m.sectors)), len(w.m.walls) == old(len(w.m.walls))
+    ensures  result >= 0, result <= 65535
     uses     { }
 {
     if sector < len(w.m.sectors) && sector != w.o.ss[i].sector { to_sector(w.o, i, sector) } else { true };
@@ -644,7 +648,6 @@ fn part(v: i32, s: Turn) -> i64
 // The original's `ssp`: go the way it is facing, as fast as it is going.
 fn shift(w: &mut World, b: Book, i: u32) -> bool
     requires i <= 4095
-    ensures  len(w.m.sectors) == old(len(w.m.sectors)), len(w.m.walls) == old(len(w.m.walls))
     uses     { clock.deadline }
 {
     let s = w.o.ss[i];
@@ -654,6 +657,34 @@ fn shift(w: &mut World, b: Book, i: u32) -> bool
 }
 
 // ── neighbours ────────────────────────────────────────────────────────
+
+// Move a sector's floor or its ceiling, or give it another tag.
+fn floor_at(m: &mut Map, n: u32, v: i32) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    m.sectors[n].floor_z = v;
+    true
+}
+
+fn ceil_at(m: &mut Map, n: u32, v: i32) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    m.sectors[n].ceil_z = v;
+    true
+}
+
+fn tagged(m: &mut Map, n: u32, v: i32) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    m.sectors[n].lotag = v;
+    true
+}
 
 // The next sector over whose floor (or ceiling) is the next one up (or down)
 // from `z`.
@@ -685,15 +716,13 @@ fn next_height(m: Map, s: u32, z: i32, floors: bool, down: bool) -> u32
 
 // The original's `callsound`: what a sector says when it starts or stops.
 fn call(w: &mut World, sector: u32, by: u32) -> i32
-    ensures len(w.m.sectors) == old(len(w.m.sectors)), len(w.m.walls) == old(len(w.m.walls))
     uses    { clock.deadline }
 {
     let i = first(w.o.sects, if sector <= 1024 { sector } else { 1024 });
     let left: u32 = 4096;
     let said: i32 = -1;
     while i != NONE() && left > 0
-        invariant i == NONE() || i <= 4095,
-                  len(w.m.sectors) == old(len(w.m.sectors)), len(w.m.walls) == old(len(w.m.walls))
+        invariant i == NONE() || i <= 4095
         decreases if i != NONE() { left } else { 0 }
     {
         left = left - 1;
@@ -711,7 +740,6 @@ fn call(w: &mut World, sector: u32, by: u32) -> i32
 
 fn called(w: &mut World, i: u32, by: u32) -> bool
     requires i <= 4095
-    ensures  len(w.m.sectors) == old(len(w.m.sectors)), len(w.m.walls) == old(len(w.m.walls))
     uses     { }
 {
     let s = w.o.ss[i];

@@ -1,0 +1,228 @@
+// A level played by itself, for `worldcheck.py` to lay beside the original's.
+//
+//     (cat DUKE3D.GRP; ticks; tail) | ./worldcheck
+//
+// The tail is the map's name, how hard, whether there are no monsters, which
+// tick to write the whole world out at (or -1 for a line a tick), and how
+// many ticks there are. A line is the player and a sum of everything else.
+
+use io { Byte, write }
+use bytes { inside, le32 }
+use map { Map, Level, Sector, Wall, NONE, map_open }
+use fixed { clip }
+use load { Kit, Opened, kit, slurp }
+use atlas { Found, named, four }
+use con { con_open }
+use world { World, Book, Mind, signed }
+use level { book, begin }
+
+type Eighth = u8 where this <= 255
+type Word = u32 where this <= 4294967295
+type Wide = i64 where this >= -9223372036854775808
+type Count = u32 where this <= 4294967295
+
+// Where numbers go: written out, or added into a sum.
+type Out = { xs: list<Byte>, sum: u32, whole: bool }
+
+fn byte(o: &mut Out, b: u32) -> bool
+    requires b <= 255
+    uses     { }
+{
+    if o.whole {
+        if len(o.xs) < 4000000000 { o.xs = append(o.xs, Byte { b: Eighth(b) }); true } else { false }
+    } else {
+        o.sum = stirred(o.sum, b);
+        true
+    }
+}
+
+type Long = u64 where this <= 4294967295
+
+fn stirred(sum: u32, b: u32) -> u32
+    requires b <= 255
+    uses     { }
+{
+    Count(Long(sum ^ b) * 16777619 % 4294967296)
+}
+
+fn put(o: &mut Out, v: i64) -> bool
+    uses { }
+{
+    let r = clip(v, 4294967295);
+    let u = Word(if r < 0 { r + 4294967296 } else { r });
+    byte(o, u % 256);
+    byte(o, u / 256 % 256);
+    byte(o, u / 65536 % 256);
+    byte(o, u / 16777216 % 256)
+}
+
+fn num(o: &mut Out, v: u32) -> bool
+    uses { }
+{
+    put(o, Wide(signed(v)))
+}
+
+fn int(o: &mut Out, v: i32) -> bool
+    uses { }
+{
+    put(o, Wide(v))
+}
+
+// A short with its top bit set is below nothing.
+fn short(o: &mut Out, v: u32) -> bool
+    uses { }
+{
+    let r = v % 65536;
+    put(o, if r > 32767 { Wide(r) - 65536 } else { Wide(r) })
+}
+
+fn sectors(o: &mut Out, w: World, n: u32) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < n && i < 1024
+        invariant i <= 1024
+        decreases 1024 - i
+    {
+        let s = w.m.sectors[i];
+        int(o, s.ceil_z); int(o, s.floor_z); short(o, s.ceil_stat); short(o, s.floor_stat);
+        num(o, s.ceil_pic); int(o, s.ceil_slope); int(o, s.ceil_shade); num(o, s.ceil_pal);
+        num(o, s.ceil_x); num(o, s.ceil_y);
+        num(o, s.floor_pic); int(o, s.floor_slope); int(o, s.floor_shade); num(o, s.floor_pal);
+        num(o, s.floor_x); num(o, s.floor_y);
+        put(o, (Wide(s.lotag % 65536) + 65536) % 65536); int(o, s.hitag); int(o, s.extra);
+        i = i + 1
+    };
+    true
+}
+
+fn walls(o: &mut Out, w: World, n: u32) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < n && i < 8192
+        invariant i <= 8192
+        decreases 8192 - i
+    {
+        let q = w.m.walls[i];
+        int(o, q.x); int(o, q.y); short(o, q.stat); num(o, q.pic); short(o, q.over_pic);
+        int(o, q.shade); num(o, q.pal); num(o, q.x_repeat); num(o, q.y_repeat);
+        num(o, q.x_pan); num(o, q.y_pan); int(o, q.lotag); int(o, q.hitag); int(o, q.extra);
+        i = i + 1
+    };
+    true
+}
+
+fn blank(o: &mut Out) -> bool
+    uses { clock.deadline }
+{
+    int(o, -1);
+    let k: u32 = 0;
+    while k < 31
+        invariant k <= 31
+        decreases 31 - k
+    {
+        int(o, 0);
+        k = k + 1
+    };
+    true
+}
+
+fn things(o: &mut Out, w: World) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < 4096
+        invariant i <= 4096
+        decreases 4096 - i
+    {
+        if w.o.ss[i].status >= 1024 { blank(o) } else { thing(o, w, i) };
+        i = i + 1
+    };
+    true
+}
+
+fn thing(o: &mut Out, w: World, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    let s = w.o.ss[i];
+    let h = w.hs[i].h;
+    int(o, s.status); int(o, s.x); int(o, s.y); int(o, s.z); short(o, s.stat); num(o, s.pic);
+    int(o, s.shade); num(o, s.pal); num(o, s.clip); num(o, s.x_repeat); num(o, s.y_repeat);
+    int(o, s.x_off); int(o, s.y_off); num(o, s.sector); int(o, s.angle); int(o, s.owner);
+    int(o, s.x_vel); int(o, s.y_vel); int(o, s.z_vel); int(o, s.lotag); int(o, s.hitag);
+    int(o, s.extra);
+    int(o, h.moved); int(o, h.turn); int(o, h.keep); int(o, h.sleep);
+    int(o, h.a); int(o, h.b); int(o, h.c); int(o, h.d); int(o, h.e); int(o, h.f)
+}
+
+fn summed(o: &mut Out, w: World, ss: u32, ws: u32) -> bool
+    uses { clock.deadline }
+{
+    let a = Out { xs: [Byte { b: 0 }], sum: 2166136261, whole: false };
+    let b = a;
+    let c = a;
+    sectors(a, w, ss);
+    walls(b, w, ws);
+    things(c, w);
+    num(o, a.sum % 2147483648); num(o, b.sum % 2147483648); num(o, c.sum % 2147483648)
+}
+
+fn line(o: &mut Out, w: World, ss: u32, ws: u32) -> bool
+    uses { clock.deadline }
+{
+    let p = w.p;
+    put(o, p.x); put(o, p.y); put(o, p.z); num(o, p.sector); num(o, p.angle); put(o, p.horizon);
+    put(o, p.tilt); put(o, p.vx); put(o, p.vy); put(o, p.vz); put(o, p.sink);
+    int(o, w.o.ss[w.you].extra);
+    int(o, if p.grounded { 1 } else { 0 });
+    int(o, 0); int(o, 0); int(o, 0); num(o, w.seed % 2147483648);
+    summed(o, w, ss, ws);
+    int(o, 0); int(o, 0); int(o, 0); num(o, w.dead)
+}
+
+fn whole(o: &mut Out, w: World, ss: u32, ws: u32) -> bool
+    uses { clock.deadline }
+{
+    num(o, ss); num(o, ws);
+    sectors(o, w, ss);
+    walls(o, w, ws);
+    things(o, w)
+}
+
+fn main() -> u8
+    uses { io.read, io.write, clock.deadline }
+{
+    let xs = slurp();
+    match kit(xs) {
+        Short => 1,
+        Ready(k) => if len(xs) < 24 || len(xs) > 1000000000 { 3 } else {
+            let tail = len(xs) - 24;
+            let f = named(xs, k.grp, four(xs, tail), four(xs, tail + 4));
+            if !f.ok { 3 } else {
+                match map_open(xs, f.at, f.size) {
+                    Refused(why, which) => 2,
+                    Loaded(m) => {
+                        let c = con_open(xs, k.grp);
+                        let w = begin(book(k, c), m, skill(le32(xs, tail + 8)),
+                                      le32(xs, tail + 12) != 0);
+                        let none: list<Byte> = [];
+                        let o = Out { xs: none, sum: 0, whole: true };
+                        if le32(xs, tail + 16) == 0 {
+                            whole(o, w, len(m.sectors), len(m.walls))
+                        } else { line(o, w, len(m.sectors), len(m.walls)) };
+                        write(o.xs, 0, len(o.xs));
+                        0
+                    },
+                }
+            }
+        },
+    }
+}
+
+fn skill(n: u32) -> i32
+    uses { }
+{
+    signed(n % 16)
+}
