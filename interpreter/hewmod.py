@@ -244,9 +244,11 @@ def load(path):
                             f"{orig!r}")
         for vn in clash - set(view):
             cons.setdefault(vn, f"{m}${vn}")
+        away = {n: " and ".join(ms) for n, ms in owners.items()
+                if m not in ms and n not in view and n not in makers}
         for d in mods[m]:
             if not isinstance(d, UseDecl):
-                out.append(rename(d, view, cons))
+                out.append(rename(d, view, cons, m, away))
     return out
 
 
@@ -290,12 +292,16 @@ def bound(node):
     return out
 
 
-def rename(node, view, cons=None, top=True):
+def rename(node, view, cons=None, module=None, away=None):
     """Rewrite one module's declarations into canonical names.
 
     Error-variant names are NOT renamed: a variant is identified by name
     within a row, so the row vocabulary is shared across modules by
     design. Types, functions and sum-type constructors are.
+
+    What another module declares and this one did not import is refused:
+    left as written it would be whichever declaration kept its bare name,
+    and that depends on what else is in the program.
 
     A `Name` that is a value and is bound in the declaration is that
     binding, whatever else has the name: no function is a value (law 14).
@@ -303,9 +309,9 @@ def rename(node, view, cons=None, top=True):
     import copy
     from hewast import (Name, Call, RecordLit, TypeRef, TypeDecl, FnDecl,
                         Match, FieldGet)
-    node = copy.deepcopy(node) if top else node
+    node = copy.deepcopy(node)
     local = bound(node)
-    cons = cons or {}
+    cons, away = cons or {}, away or {}
     value = {**view, **cons}
     # An arm names a constructor and a signature a type. Only an expression
     # could mean either.
@@ -316,7 +322,15 @@ def rename(node, view, cons=None, top=True):
             raise ModuleError(
                 f"{node.name}: {n.id!r} is both a constructor and a "
                 f"declaration it can see")
-        return value.get(n.id, n.id)
+        return value[n.id] if n.id in value else here(n.id, n)
+
+    def here(name, n):
+        if name in away:
+            raise ModuleError(
+                f"module {module}: {node.name} (line "
+                f"{getattr(n, 'line', None) or node.line}) says {name!r}, "
+                f"declared by {away[name]} and not imported")
+        return name
 
     def callee(n):
         while isinstance(n, FieldGet):
@@ -332,8 +346,7 @@ def rename(node, view, cons=None, top=True):
                 if base.startswith(p):
                     pre, base = p, base[len(p):]
                     break
-            if base in view:
-                n.name = pre + view[base]
+            n.name = pre + (view[base] if base in view else here(base, n))
             for a in n.args:
                 go(a)
             return
@@ -348,12 +361,10 @@ def rename(node, view, cons=None, top=True):
                 for a in n.args:
                     go(a)
                 return
-        if isinstance(n, RecordLit) and n.ty in view:
-            n.ty = view[n.ty]
+        if isinstance(n, RecordLit) and isinstance(n.ty, str):
+            n.ty = view[n.ty] if n.ty in view else here(n.ty, n)
         if isinstance(n, Match):
             n.arms = [(cons.get(vn, vn), b, body) for vn, b, body in n.arms]
-        if isinstance(n, (TypeDecl, FnDecl)) and not top:
-            pass
         for k, v in list(vars(n).items()):
             if k in ("name", "id", "ty", "module", "kind"):
                 if k == "ty" and isinstance(v, TypeRef):

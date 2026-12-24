@@ -46,7 +46,7 @@ use map { Map, Sector, Wall, Sprite, NONE, sector_ok, wall_ok }
 use fixed { Deg, Across, sine, cosine, angle_of, clip, high, low, has }
 use space { heights, halve, sector_at }
 use things { Things, Status, first, after, remove, to_sector, to_status }
-use world { faces, with, only, World, Book, Head, Mind, Made, Pos, I32, U32, Corner2, make, sized, gone, place, drop_litter,
+use world { heard, tag_bits, faces, with, only, World, Book, Head, Mind, Made, Pos, I32, U32, Corner2, make, sized, gone, place, drop_litter,
             badguy, a_switch, among, rule_cell, ruled, limit, signed, slot, sh, sc, uc, big, lg, far,
             circle, rand, chance, makeitfall, sense, shift, next_height, floor_at, ceil_at, tagged, call, distance, mag }
 

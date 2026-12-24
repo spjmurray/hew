@@ -2191,6 +2191,32 @@ case("...and a name that could be either is refused",
      "both a constructor" in _why, _why)
 shutil.rmtree(d2, ignore_errors=True)
 
+# A name somebody else declares is nobody's until it is imported. It used to
+# reach whichever declaration had kept its bare name: `deep` found c's `far`,
+# until the root had a `far` of its own and `deep` called that instead.
+VARS = {"c.hew": "fn far() -> u32 uses { } { 3 }\n",
+        "b.hew": "use c { far }\nfn deep() -> u32 uses { } { far() }\n"}
+APP = "use b { deep }\nfn far() -> u32 uses { } { 4 }\n" \
+      "fn go() -> u32 uses { } { deep() }\n"
+d2 = _mod({**VARS, "app.hew": APP})
+_v = hewmod.load(os.path.join(d2, "app.hew"))
+case("an import is the importer's, whatever the root declares",
+     Checker(_v, "app").check() == []
+     and call(Interp(_v, "app"), "go", []) == ("ok", 3))
+shutil.rmtree(d2, ignore_errors=True)
+for _what, _b in (("function", "use c { near }\nfn deep() -> u32 uses { } { far() }\n"),
+                  ("type", "use c { near }\nfn deep() -> u32 uses { } { let t: Tiny = near(); t }\n")):
+    d2 = _mod({"c.hew": VARS["c.hew"] + "type Tiny = u32 where this <= 9\n"
+                        "fn near() -> Tiny uses { } { Tiny(1) }\n",
+               "b.hew": _b, "app.hew": APP})
+    try:
+        hewmod.load(os.path.join(d2, "app.hew")); _why = "loaded"
+    except hewmod.ModuleError as e:
+        _why = str(e)
+    case(f"...and a {_what} not imported is refused",
+         "and not imported" in _why, _why)
+    shutil.rmtree(d2, ignore_errors=True)
+
 # What a constructor holds is renamed with everything else.
 VARS = {"a.hew": "type P = { n: u32 }\nfn pa() -> u32 uses { } { P { n: 1 }.n }\n",
         "b.hew": "type P = { n: u32, k: u32 }\ntype O = | One(P) | None\n"
