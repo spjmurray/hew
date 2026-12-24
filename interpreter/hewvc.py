@@ -1404,7 +1404,7 @@ class Already:
                 todo += t.children()
         return True
 
-    def plainly(self, facts, goal):
+    def plainly(self, facts, goal, written):
         """Proved from the facts that are not about every element, or None.
            A goal that is not either is mostly arithmetic, and is lost
            among those that are."""
@@ -1413,7 +1413,7 @@ class Already:
         plain = tuple(f for f in facts if not self.things(f)[1])
         if len(plain) == len(facts):
             return None
-        r = discharge(self.z3, plain, goal, self.written)
+        r = discharge(self.z3, plain, goal, written)
         return r if r.kind == "PROVED" else None
 
     def apart(self, f):
@@ -1426,14 +1426,16 @@ class Already:
            is a question at every place it is read. Settled first, once
            each way, each is often nothing. Where the goal itself does not
            ask, a little is spent on the whole first, since most need no
-           more. None if there is no such `if`."""
+           more. None if there is no such `if`. Nothing here is hashed:
+           what z3 simplifies to depends on what else the process has built,
+           so only the question as it was asked is the same everywhere."""
         z3 = self.z3
         on = self.choice((goal, *facts)) if depth else None
         if on is None:
             return None
-        said, cost = [], 0
+        cost = 0
         if self.choice((goal,)) is None:
-            r = discharge(z3, facts, goal, self.written, SMOKE_RLIMIT)
+            r = discharge(z3, facts, goal, False, SMOKE_RLIMIT)
             if r.kind != "UNKNOWN":
                 return r
             cost = r.cost
@@ -1444,15 +1446,13 @@ class Already:
             some = [x for f in some for x in self.apart(f)
                     if not z3.is_true(x)]
             some = self.about([*some, on if way else z3.Not(on)], want)
-            got = self.plainly(some, want) \
+            got = self.plainly(some, want, False) \
                 or self.by_cases(some, want, depth - 1) \
-                or discharge(z3, some, want, self.written)
+                or discharge(z3, some, want, False)
             if got.kind != "PROVED":
                 return None
-            said.append(got.digest)
             cost += got.cost
-        return Result("PROVED", "", hashlib.sha256(
-            "".join(said).encode()).hexdigest() if self.written else "", cost)
+        return Result("PROVED", "", "", cost)
 
     def things(self, f):
         """The records and lists a formula speaks of, and whether it says
@@ -1511,13 +1511,15 @@ class Already:
             r = discharge(self.z3, facts, goal, self.written, SMOKE_RLIMIT)
             if r.kind != "UNKNOWN":
                 return r
-        r = self.plainly(facts, goal)
+        r = self.plainly(facts, goal, self.written)
         if r is not None:
             return r
         near = self.about(facts, goal)
         r = self.by_cases(near, goal, 3)
         if r is not None and r.kind == "PROVED":
-            return r
+            return Result("PROVED", "", digest(solver(
+                self.z3, RLIMIT, (*near, self.z3.Not(goal))))
+                if self.written else "", r.cost)
         if len(near) < len(facts):
             r = discharge(self.z3, near, goal, self.written)
             if r.kind == "PROVED":
