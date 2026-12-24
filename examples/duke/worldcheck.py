@@ -25,7 +25,7 @@ THING = ("status x y z stat pic shade pal clip x_repeat y_repeat x_off y_off sec
 FIELD = {0: "x", 1: "y", 2: "z", 3: "sector", 4: "angle", 5: "horizon", 6: "tilt", 7: "vx", 8: "vy",
          9: "vz", 10: "sink", 11: "health", 12: "grounded", 13: "weapon", 14: "kick",
          15: "access", 16: "seed", 17: "sectors", 18: "walls",
-         19: "things", 20: "shots", 21: "shield", 23: "dead"}
+         19: "things", 20: "shots", 21: "shield", 22: "a flash", 23: "dead"}
 
 
 def ticks(level, n, wild=False):

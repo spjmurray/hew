@@ -971,7 +971,7 @@ fn pistol(w: &mut World, b: Book) -> bool
 {
     let you = w.you;
     let k = w.me.kick;
-    if k == 1 { shoot(w, b, you, SHOTSPARK1()); heard(w, S_PISTOL_FIRE(), you) } else {
+    if k == 1 { w.me.lamp = 8; shoot(w, b, you, SHOTSPARK1()); heard(w, S_PISTOL_FIRE(), you) } else {
         if k == 2 { spawn(w, b, you, SHELL()); true } else { true }
     };
     let n = sh(lg(k) + 1);
@@ -998,6 +998,7 @@ fn pellets(w: &mut World, b: Book) -> bool
         k = k - 1
     };
     spend(w, Kind(2));
+    w.me.lamp = 8;
     heard(w, S_SHOTGUN_FIRE(), you)
 }
 
@@ -1055,6 +1056,7 @@ fn chaingun(w: &mut World, b: Book, keys: u32) -> bool
             ejects(w, b, SHELL());
             heard(w, S_CHAINGUN_FIRE(), you);
             shoot(w, b, you, CHAINGUN());
+            w.me.lamp = 8;
             rearm(w);
             if !has(keys, 4) || w.arms[3].shots <= 0 { w.me.kick = 0 };
             true
@@ -1083,7 +1085,7 @@ fn launches(w: &mut World, b: Book) -> bool
     let you = w.you;
     let k = sh(lg(w.me.kick) + 1);
     w.me.kick = k;
-    if k == 4 { spend(w, Kind(4)); shoot(w, b, you, RPG()); rearm(w) } else {
+    if k == 4 { spend(w, Kind(4)); w.me.lamp = 8; shoot(w, b, you, RPG()); rearm(w) } else {
         if k == 20 { w.me.kick = 0 };
         true
     }
@@ -1155,6 +1157,7 @@ fn counts(w: &mut World) -> bool
     uses { }
 {
     if w.me.flash >= 0 { w.me.flash = w.me.flash - 1 };
+    if w.me.lamp > 0 { w.me.lamp = w.me.lamp - 1 };
     if w.me.said_for > 0 { w.me.said_for = w.me.said_for - 1; if w.me.said_for == 0 { w.me.said = 0 } };
     true
 }

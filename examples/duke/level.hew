@@ -138,7 +138,7 @@ fn fresh(armour: i32) -> Me
          shield: armour, steroids: 0, holo: 0, jet_fuel: 0, heat: 0, first_aid: 0, scuba_air: 0,
          boots: 0, icon: 0, jet: 0, scuba: false, heat_on: false, decoy: NONE(), air: 390, crack: 0,
          knuckles: 1, kicked: 0, kneed: 0, stamping: NONE(), pressed: 0, button: 0, last_health: 0,
-         relieved: 0, spat: 0, dead: 0, by: NONE(), camera: NONE(), flash: 0, red: 0, green: 0,
+         relieved: 0, spat: 0, dead: 0, by: NONE(), camera: NONE(), lamp: 0, flash: 0, red: 0, green: 0,
          blue: 0, said: 0, said_for: 0, leaving: 0, parting: 0, tips: 0, over: 0, stung: 0, drown: 0,
          crane: NONE(), pushing: 0, cued: false, aiming: false, about: 0, turned: false, laps: 0,
          browsing: 0, turning: 0, glance: 0, lean: 0, hang: 0, secret: 0, paced: 0, tone: 0 }

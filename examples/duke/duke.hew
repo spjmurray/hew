@@ -208,12 +208,25 @@ fn by_itself(n: u32) -> Held
 // ── a picture ─────────────────────────────────────────────────────────
 
 // Which colours, and how far towards which other everything is.
+// How much of the dark a shot takes away, in 512ths: all of it, and then a
+// quarter less of it each time. The original does that each time it draws, so
+// it is over sooner on a faster machine; here it is each tick.
+fn lit(ticks: i32) -> i64
+    ensures result >= 0, result <= 512
+    uses    { }
+{
+    if ticks >= 8 { 512 } else { if ticks == 7 { 384 } else { if ticks == 6 { 288 } else {
+    if ticks == 5 { 216 } else { if ticks == 4 { 162 } else { if ticks == 3 { 122 } else {
+    if ticks == 2 { 92 } else { if ticks == 1 { 69 } else { 0 } } } } } } } }
+}
+
 fn tinted(w: World, k: Kit, ws: list<Word>) -> list<Word>
     requires len(ws) == 16
     ensures  len(result) == 16
     uses     { }
 {
     let r: list<Word> = ws;
+    r[10].n = word(lg(ws[10].n) % 2048 + lit(w.me.lamp) * 2048).n;
     let n = w.p.sector;
     let slimy = w.me.heat_on || (if n < len(w.m.sectors) {
         w.m.sectors[n].ceil_pic >= FLOORSLIME() && w.m.sectors[n].ceil_pic - FLOORSLIME() <= 2

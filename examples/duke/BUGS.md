@@ -72,6 +72,7 @@ source alone.
 | 43 | `SOUNDS.C`, `pan3dsound`, 625 | One of several like sounds that has gone out of hearing stops the last of them to begin, not itself | shown the same way; kept here |
 | 44 | `SOUNDS.C`, `TestCallBack`, 672 | When one of several like sounds ends, the last to begin is forgotten, whichever it was, so what is left is heard from where another was | shown the same way; kept here |
 | 45 | `PLAYER.C`, 2482, and `SECTOR.C`, 2858 | Stopping the scream counts it out once in the mixer and once again by hand | read |
+| 49 | `GAME.C`, `displayrooms`, 2968 | The light of a shot fades by a quarter each time the picture is drawn, so how long it lasts depends on the machine | read; here it fades by the tick |
 
 JFDuke, which the comparisons run, has one of its own: `MV_16BitReverb` in
 `mix.c` was assembler, and its C takes the sign with the top byte, so an echo

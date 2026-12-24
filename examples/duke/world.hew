@@ -67,6 +67,7 @@ type Me = {
     jet: i32, scuba: bool, heat_on: bool, decoy: u32, air: i32, crack: i32, knuckles: i32,
     kicked: i32, kneed: i32, stamping: u32, pressed: i32, button: u32,
     last_health: i32, relieved: i32, spat: i32, dead: i32, by: u32, camera: u32,
+    lamp: i32,              // ticks a shot still lights the place for
     flash: i32, red: i32, green: i32, blue: i32, said: i32, said_for: i32, leaving: i32,
     parting: i32, tips: i32, over: i32,
     stung: i32, drown: i32, crane: u32, pushing: u32, cued: bool, aiming: bool, about: i32, turned: bool, laps: i32,

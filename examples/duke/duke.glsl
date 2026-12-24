@@ -5,7 +5,8 @@
 //
 // view: 0 cosine, 1 sine, 2 width, 3 height, 4 horizon, 5 rise (how many
 // 8192ths of a pixel a unit of z is, one unit away), 6 the shade tables,
-// 7 the colours, 8 the blend table, 9 how many shades, 10 angle,
+// 7 the colours, 8 the blend table, 9 how many shades, 10 angle, and 2048 times
+// how much of the dark is gone, in 512ths,
 // 11 the sky's horizon, 12 how far the colours shown go to 13, 14, 15.
 layout(location = 0) in ivec4 a;   // x, y, z from the eye; u
 layout(location = 1) in ivec4 b;   // v, and the tile: where, wide, stride
@@ -57,7 +58,7 @@ void main() {
     int col = int(gl_FragCoord.x), row = int(gl_FragCoord.y);
     int kind = look.w;
     if (col < span.x || col > span.y) discard;
-    int at, dark;
+    int at, dark, fog = look.z * (512 - (view[10] >> 11)) / 512;
     if ((kind & 1) != 0) {
         // eight tiles go round once; span.z is which, three bits each, and
         // span.w is how far the picture is panned down
@@ -68,13 +69,13 @@ void main() {
             + float(row - view[11] + 1) * 320.0 / float(view[2]);
         at = tile.x + (which * tile.y + along % tile.y) * tile.z
             + (int(floor(down)) & (tile.w - 1));
-        dark = look.x + (look.z >> 9);
+        dark = look.x + (fog >> 9);
     } else {
         ivec2 t = ivec2(floor(uv));
         t.x %= tile.y;
         if (t.x < 0) t.x += tile.y;
         at = tile.x + t.x * tile.z + (t.y & (tile.w - 1));
-        dark = look.x + int(far * float(look.z) / 1048576.0);
+        dark = look.x + int(far * float(fog) / 1048576.0);
     }
     int ink = peek(at);
     if ((kind & 2) != 0 && ink == 255) discard;
