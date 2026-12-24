@@ -7,14 +7,17 @@ monsters, and five numbers a tick, and writes a line for the state before the
 first tick and after each. WILD=1 plays everything the keys can do; DEMO=file plays one of
 the recordings the game came with, and HARD=1 with it does so at the hardest skill, where the dead
 get up again. DUMP=t makes either write the whole world after
-tick t. Prints, for each map, how many ticks were the same, and what was
+tick t. MONSTERS=BOSS1,BOSS3 puts those in the maps in place of the ones that
+are there: the shareware has the rules of most of the later ones. Prints, for each map, how many ticks were the same, and what was
 different first."""
 
 import os
 import random
+import re
 import struct
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LINE = 24
@@ -32,7 +35,7 @@ FIELD = {0: "x", 1: "y", 2: "z", 3: "sector", 4: "angle", 5: "horizon", 6: "tilt
 def ticks(level, n, wild=False):
     """A player who wanders, uses things, and sometimes shoots; or a wild one
        who does everything the keys can do."""
-    r = random.Random(level)
+    r = random.Random(level + 100 * int(os.environ.get("SEED", 0)))
     out, turn, left = [], 0, 0
     ahead = aside = held = look = 0
     for _ in range(n):
@@ -99,9 +102,13 @@ def recording(path):
     return level, skill, b"".join(struct.pack("<4iI", x, y, t, l, k) for t, l, x, y, k in rows)
 
 
+# From over the shoulder, and the map up: over the picture, or instead of it.
+HOW = (os.environ.get("OVER", "0") == "1") + 2 * int(os.environ.get("UP", 0))
+
+
 def ours(prog, grp, level, skill, peace, play, dump):
     n = len(play) // 20
-    tail = b"E1L%d.MAP" % (level + 1) + struct.pack("<4i", skill, peace, dump, n)
+    tail = b"E1L%d.MAP" % (level + 1) + struct.pack("<4i", skill, peace | (4 if os.environ.get("FULL") else 0), dump, n)
     p = subprocess.run([prog], input=grp + play + tail, capture_output=True, timeout=300)
     return p.returncode, p.stdout
 
@@ -115,10 +122,14 @@ def theirs(prog, path, level, skill, peace, play, dump):
     env.pop("PCM", None)
     if dump == -5:
         env["PCM"] = "1"
-    if dump == -4:
-        env["HUD"] = "1"
-    if dump == -3:
-        env["POSE"] = "1"
+    env.pop("EYES", None)
+    env.pop("MAP", None)
+    if dump == -8:
+        env["MAP"] = "1"
+    elif dump <= -6:
+        env["EYES"] = str(-6 - dump)
+    if dump in (-3, -4):
+        env["HUD" if dump == -4 else "POSE"] = str(1 + HOW)
     if dump == -2:
         env["SND"] = "1"
     if dump >= 0:
@@ -171,6 +182,22 @@ def huds(b):
     return out
 
 
+def charts(b):
+    b, out, i = ints(b), {}, 0
+    while i < len(b):
+        t, n, k = b[i:i + 3]
+        i += 3
+        out[t] = [b[i + 5 * j:i + 5 * j + 5] for j in range(n)], [b[i + 5 * n + 8 * j:i + 5 * n + 8 * j + 8] for j in range(k)]
+        i += 5 * n + 8 * k
+    return out
+
+
+def eyes(b):
+    b = ints(b)
+    # all but the sector: the original works that out again from the place
+    return {b[i]: b[i + 1:i + 6] + b[i + 7:i + 8] for i in range(0, len(b), 8)}
+
+
 def tapes(b, wide):
     """A line for the state before, then for each tick a line and its sound."""
     out, at = [(ints(b[:LINE * 4]), b"")], LINE * 4
@@ -204,6 +231,27 @@ def explain(a, b, show):
         print(f"      {what}.{f}: {len(v)}, as {v[0][0]}: {v[0][1]} not {v[0][2]}{more}")
 
 
+def peopled(grp, names, seed):
+    """The same game, with every monster in its maps turned into one of these."""
+    pics = {m[1]: int(m[2]) for m in re.finditer(r"fact (\w+)\(\) -> u32 \{ (\d+) \}",
+                                                  open(os.path.join(HERE, "pics.hew"), encoding="utf-8").read())}
+    bad = {n for k, n in pics.items() if re.match("LIZTROOP|LIZMAN|PIGCOP|BOSS1|RECON|OCTABRAIN|ROTATEGUN|EGG", k)}
+    r, out, n = random.Random(seed), bytearray(grp), struct.unpack_from("<I", grp, 12)[0]
+    at = 16 + 16 * n
+    for i in range(n):
+        name, size = struct.unpack_from("<12sI", grp, 16 + 16 * i)
+        if name.rstrip(b"\0").endswith(b".MAP"):
+            p = at + 20
+            p += 2 + 40 * struct.unpack_from("<H", grp, p)[0]
+            p += 2 + 32 * struct.unpack_from("<H", grp, p)[0]
+            for k in range(struct.unpack_from("<H", grp, p)[0]):
+                q = p + 2 + 44 * k + 14
+                if struct.unpack_from("<h", grp, q)[0] in bad:
+                    struct.pack_into("<h", out, q, pics[r.choice(names)])
+        at += size
+    return bytes(out)
+
+
 # In the original's order.
 WORDS = ("cornholio stuff scotty coords view time - cashman items rate skill beta hyper monsters - - todd "
          "showmap kroz allen clip weapons inventory keys debug").split()
@@ -223,6 +271,11 @@ def main():
     peace = int(sys.argv[6]) if len(sys.argv) > 6 else 1
     show = int(os.environ.get("SHOW", 12))
     levels = [int(x) for x in os.environ.get("LEVELS", "0,1,2,3,4,5").split(",")]
+    if os.environ.get("MONSTERS"):
+        zoo = tempfile.NamedTemporaryFile(suffix=".grp")
+        zoo.write(peopled(open(path, "rb").read(), os.environ["MONSTERS"].split(","), int(os.environ.get("SEED", 0))))
+        zoo.flush()
+        path = zoo.name
     grp = open(path, "rb").read() + open(os.path.join(HERE, "duke.glsl"), "rb").read()
     good = total = 0
     plays = [(x, skill, peace, ticks(x, n, bool(os.environ.get("WILD")))) for x in levels]
@@ -235,7 +288,7 @@ def main():
         plays = [(a, s, p, typed(q, WORDS.index(word), int(at))) for a, s, p, q in plays]
     for level, skill, peace, play in plays:
         if os.environ.get("HUDS"):
-            a = huds(ours(prog, grp, level, skill, peace, play, -4)[1])
+            a = huds(ours(prog, grp, level, skill, peace, play, -4 - 16 * HOW)[1])
             b = huds(theirs(ref, path, level, skill, peace, play, -4))
             wrong = [t for t in range(min(len(a), len(b))) if a[t] != b[t]]
             same = len(b) - len(wrong)
@@ -245,8 +298,29 @@ def main():
                 u, v = [m for m in a[t] if m not in b[t]], [m for m in b[t] if m not in a[t]]
                 print(f"      {t}: {u} not {v}")
             continue
+        if os.environ.get("MAP"):
+            a = charts(ours(prog, grp, level, skill, peace, play, -8)[1])
+            b = charts(theirs(ref, path, level, skill, peace, play, -8))
+            wrong = [t for t in b if a.get(t) != b[t]]
+            good, total = good + len(b) - len(wrong), total + len(b)
+            print(f"E1L{level + 1}: {len(b) - len(wrong)} of {len(b)} maps the same, {sum(len(x[0]) for x in b.values())} lines")
+            for t in wrong[:show]:
+                u, v = a.get(t, ([], [])), b[t]
+                print(f"      {t}: {len(u[0])} lines and {len(v[0])}, {u[1]} {v[1]}",
+                      [(x, y) for x, y in zip(u[0], v[0]) if x != y][:2])
+            continue
+        if os.environ.get("EYES"):
+            which = -6 - int(os.environ["EYES"])
+            a = eyes(ours(prog, grp, level, skill, peace, play, which)[1])
+            b = eyes(theirs(ref, path, level, skill, peace, play, which))
+            wrong = [t for t in b if a.get(t) != b[t]]
+            good, total = good + len(b) - len(wrong), total + len(b)
+            print(f"E1L{level + 1}: {len(b) - len(wrong)} of {len(b)} seen from the same place, {len(set(b.values()))} places")
+            for t in wrong[:show]:
+                print(f"      {t}: {a.get(t)} not {b[t]}")
+            continue
         if os.environ.get("POSES"):
-            a = poses(ours(prog, grp, level, skill, peace, play, -3)[1])
+            a = poses(ours(prog, grp, level, skill, peace, play, -3 - 16 * HOW)[1])
             b = poses(theirs(ref, path, level, skill, peace, play, -3))
             same = sum(a.get(k) == v for k, v in b.items())
             good, total = good + same, total + len(b)

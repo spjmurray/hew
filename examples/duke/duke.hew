@@ -15,7 +15,7 @@ use io { Byte, write }
 use bytes { inside, le32, Wide }
 use screen { Screen, Corner, Event, Word, screen, open, close, show, event, now }
 use map { Map, map_open, NONE }
-use load { Kit, Opened, Backdrop, slurp, sip, kit, dress, backdrop, told, Size, word }
+use load { Kit, Opened, Backdrop, slurp, sip, kit, dress, backdrop, told, Size, word, eye }
 use grp { Grp, grp_open, filed }
 use midi { Sf2, sf2_open }
 use sound { Speaker, speaker, silence }
@@ -39,12 +39,16 @@ use tick { tick }
 use words { Typing, typed, idle, is_going }
 use cheat { works }
 use pose { View }
-use hud { Mark, hud }
+use hud { Mark, How, hud, hands, titles }
+use glass { Glass, Made, glass, wiped, ticked, heeds, tapped, numbers }
+use chart { Chart, looked, zoomed, wandered, over, lines, pinned }
+use shoulder { Lean }
+use ink { strokes, dots, plan }
 use overlay { Room, overlay }
 use menu { Menu, Press, Did, Deed, menu, to, shut, step, pages }
 use tape { Tin, Tape, blank, wound, ticks, did }
 use front { Scene, Clock, dark, is_over, next, cut_short, bangs, scenery, in_play, on_the_wall, on_show, greeting }
-use window { Part, moved, eyes, cast_of }
+use window { Part, moved, eyes, watched, above, cast_of }
 
 // ── what the player is doing ──────────────────────────────────────────
 
@@ -55,6 +59,7 @@ type Held = {
     keys: u32, tapped: u32, pick: u32,
     turned: i64, looked: i64,          // the mouse, not yet used
     since: u32,                        // ticks a turning key has been down
+    nearer: bool, further: bool,       // for the map
     presses: list<Press>               // for the menus
 }
 where turned >= -65536, turned <= 65536, looked >= -65536, looked <= 65536, since <= 100, pick <= 15, len(presses) <= 8
@@ -64,7 +69,7 @@ fn nobody() -> Held
 {
     let none: list<Press> = [];
     Held { presses: none, ahead: false, back: false, left: false, right: false, anti: false, clock: false,
-           quit: false, keys: 0, tapped: 0, pick: 0, turned: 0, looked: 0, since: 0 }
+           quit: false, keys: 0, tapped: 0, pick: 0, turned: 0, looked: 0, since: 0, nearer: false, further: false }
 }
 
 // A key's place on the keyboard, and what it does.
@@ -127,6 +132,8 @@ fn pressed(h: Held, key: i32, on: bool) -> Held
     if key == 7 { r.right = on };
     if key == 80 { r.anti = on };
     if key == 79 { r.clock = on };
+    if key == 46 || key == 87 { r.nearer = on };
+    if key == 45 || key == 86 { r.further = on };
     if on && picks(key) != 0 { r.pick = picks(key) };
     r
 }
@@ -203,6 +210,13 @@ fn wish(h: Held) -> Wish
            aiming: true, told: false, east: 0, south: 0 }
 }
 
+// Everything but moving, which is the map's for now.
+fn standing(k: Wish) -> Wish
+    uses { }
+{
+    Wish { ahead: 0, aside: 0, turn: 0, look: 0, keys: k.keys, aiming: k.aiming, told: k.told, east: k.east, south: k.south }
+}
+
 fn used(h: Held) -> Held
     uses { }
 {
@@ -270,7 +284,7 @@ type Game = {
     was: Player, before: Map,          // as they were a tick ago
     sky: Backdrop, level: u32,
     back: u32,                         // the level to go on to after a secret one
-    held: Held, typing: Typing, ticks: u32, over: bool,
+    held: Held, typing: Typing, glass: Glass, ticks: u32, over: bool,
     begun: bool,                       // the level is new, and its song has not been struck up
     front: Front
 }
@@ -286,24 +300,65 @@ type Front = { s: Scene, at: i64, bangs: u32, menu: Menu, turn: u32, soon: i32, 
                shelf: list<Tin>, which: u32, tape: Tape, row: u32, dead: u32 }
     where at >= 0, at <= 4294967295, turn <= 16, len(shelf) == 3, which <= 2
 
-fn frame(s: &mut Screen, w: &mut World, b: Book, xs: list<Byte>, c: Con, k: Kit, g: Game, part: Part, over: list<Mark>) -> bool
+fn frame(s: &mut Screen, w: &mut World, b: Book, xs: list<Byte>, c: Con, k: Kit, g: Game, part: Part, top: list<Mark>) -> Lean
     requires s.programs == 2, s.width >= 16, s.height >= 16
     ensures  s.programs == 2, s.width == old(s.width), s.height == old(s.height)
     uses     { screen.screen, clock.deadline }
 {
     let m = moved(g.before, w.m, part);
-    let e = eyes(w, m, k, g.was, part, Size(s.width), Size(s.height));
     let clock = circle_free(w.ticks, part);
+    let c_ = g.glass.chart;
+    let sight = watched(w, b, m, k, g.glass.lean, clock, g.was, part, Size(s.width), Size(s.height));
+    let e = sight.e;
+    let how = How { back: g.glass.lean.on, up: c_.up };
     let cs: list<Corner> = [];
     let ps: list<Pass> = [];
+    let r = Room { w: Size(s.width), h: Size(s.height) };
     let vs = look(m, e);
-    let ss = cast_of(w, b, View { x: e.x, y: e.y, angle: e.angle, clock: clock, part: part }, vs);
-    world(cs, ps, m, e, k.atlas, k.remaps, clock, vs, g.sky.h);
-    props(cs, ps, m, ss, e, k.atlas, k.remaps, k.sines, clock, vs);
-    overlaid(cs, ps, k, Room { w: Size(s.width), h: Size(s.height) }, clock, hud(w, b, xs, c.quotes, clock / 4));
-    overlaid(cs, ps, k, Room { w: Size(s.width), h: Size(s.height) }, clock, over);
+    let ss = cast_of(w, b, View { x: e.x, y: e.y, angle: e.angle, clock: clock, part: part, back: how.back }, vs);
+    if how.up != 2 {
+        world(cs, ps, m, e, k.atlas, k.remaps, clock, vs, g.sky.h);
+        props(cs, ps, m, ss, e, k.atlas, k.remaps, k.sines, clock, vs)
+    } else { true };
+    overlaid(cs, ps, k, r, clock, hands(w, b, clock / 4, how));
+    if how.up != 0 { mapped(cs, ps, w, m, k, r, c_, part, clock) } else { true };
+    if how.up == 2 { overlaid(cs, ps, k, r, clock, below_it(xs, c, g.level)) } else { true };
+    overlaid(cs, ps, k, r, clock, hud(w, b, xs, c.quotes, how));
+    overlaid(cs, ps, k, r, clock, top);
+    let ds = numbers(g.glass, xs, k.font, w, Made { corners: Wide(len(cs)), passes: Wide(len(ps)),
+                                                   sectors: Wide(len(vs)), things: Wide(len(ss)) });
+    if len(ds) > 0 && len(ps) <= 200000 { dots(cs, ps, r, k.pal.shade_at, 31, ds) } else { true };
     paint_all(s, cs, ps, tinted(w, k, told(k, e, g.sky, 0)));
-    show(s)
+    show(s);
+    sight.l
+}
+
+// The map from above: over the picture, or with its floors and instead of it.
+fn mapped(cs: &mut list<Corner>, ps: &mut list<Pass>, w: World, m: Map, k: Kit, r: Room, c: Chart, part: Part, clock: u32) -> bool
+    requires whole(cs), passes_ok(ps, len(cs))
+    ensures  whole(cs), passes_ok(ps, len(cs))
+    uses     { clock.deadline }
+{
+    if len(ps) > 150000 { false } else {
+        let at = above(w, c, part);
+        let v = over(k.sines, at.x, at.y, at.angle, c.zoom);
+        if c.up == 2 {
+            plan(cs, ps, r, m, w.o, eye(k.sines, at.x, at.y, 0, 0, at.angle, 100, Size(r.w), Size(r.h)), v, k.atlas,
+                 k.remaps, k.sines, c, clock)
+        } else { true };
+        strokes(cs, ps, r, k.pal.shade_at, lines(m, w, k.atlas, k.sines, c, v));
+        let ms: list<Mark> = [];
+        if !c.loose { pinned(ms, w, c.zoom, clock) } else { true };
+        overlaid(cs, ps, k, r, clock, ms)
+    }
+}
+
+fn below_it(xs: list<Byte>, c: Con, level: u32) -> list<Mark>
+    uses { clock.deadline }
+{
+    let ms: list<Mark> = [];
+    if level >= 1 && level <= len(c.stages) { titles(ms, xs, c.volume, c.stages[level - 1].title) } else { true };
+    ms
 }
 
 fn overlaid(cs: &mut list<Corner>, ps: &mut list<Pass>, k: Kit, r: Room, clock: u32, ms: list<Mark>) -> bool
@@ -363,10 +418,11 @@ fn enter(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, to: u32, on: b
                 let e = w.ears;
                 // what was typed lasts until a recording is shown
                 let ps = w.powers;
-                w = begin(b, m, 48 + to, w.skill, w.peace, if on { kept(w) } else { afresh(b) });
+                w = begin(b, m, 48 + to, w.skill, w.peace, k.full, if on { kept(w) } else { afresh(b) });
                 if !on_show(g.front.s) { w.powers = ps };
                 w.ears = passed_on(e);
                 Game { was: w.p, before: w.m, sky: backdrop(m), level: to, back: g.back, held: g.held, typing: g.typing,
+                       glass: wiped(g.glass),
                        ticks: g.ticks, over: false, begun: true, front: g.front }
             },
         }
@@ -404,7 +460,12 @@ fn turn(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, alone: bool, cl
     r.held = used(g.held);
     r.ticks = if g.ticks < 4294967295 { g.ticks + 1 } else { 0 };
     let show = on_show(g.front.s);
-    tick(w, b, if show { did(g.front.tape, g.front.row) } else { wish(h) });
+    let c = r.glass.chart;
+    let hand = !show && c.loose && c.up != 0;
+    let k_ = wish(h);
+    if hand { r.glass.chart = wandered(c, k.sines, k_.ahead, k_.turn) };
+    tick(w, b, if show { did(g.front.tape, g.front.row) } else { if hand { standing(k_) } else { k_ } });
+    r.glass.chart = looked(r.glass.chart, w.m, w.p.sector);
     if show { shown(w, r, b, k, xs, clock) } else { if w.me.over == 0 { r } else {
         if w.me.over == 1 { onward(w, r, b, k, xs) } else { enter(w, r, b, k, xs, r.level, false) }
     } }
@@ -651,13 +712,43 @@ fn fronted(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, clock: Clock
     r = if g.front.soon != 0 { commence(w, g, b, k, xs) } else {
         if was_up {
             if has_menu(g.front.s) { answering(w, g, clock) } else { posing(w, g, b, k, xs, clock) }
-        } else { if escaped(g.held.presses) { looks_up(w, g) } else { types(w, g, b, k, xs) } }
+        } else { if escaped(g.held.presses) && (g.glass.chart.up == 0 || w.me.camera != NONE()) { looks_up(w, g) } else {
+            let h = minded(w, g, clock);
+            types(w, h, b, k, xs)
+        } }
     };
-    let quit = r.held.quit;
-    if was_up || !playing(r) { r.held = nobody() };
-    r.held.quit = quit;
+    hushed(r, was_up || !playing(r))
+}
+
+// What was pressed is done with, and what is held too if the player is not there
+// to hear of it. Being told to stop is not forgotten.
+fn hushed(g: Game, deaf: bool) -> Game
+    uses { }
+{
+    let r = g;
+    let h = if deaf { nobody() } else { g.held };
+    h.quit = g.held.quit;
     let none: list<Press> = [];
-    r.held.presses = none;
+    h.presses = none;
+    r.held = h;
+    r
+}
+
+// The keys that are for looking, not for doing.
+fn minded(w: &mut World, g: Game, clock: Clock) -> Game
+    uses { clock.deadline }
+{
+    let r = g;
+    let ps = g.held.presses;
+    let i: u32 = 0;
+    while i < len(ps) && !is_going(g.typing)
+        invariant i <= len(ps)
+        decreases len(ps) - i
+    {
+        r.glass = tapped(r.glass, w, ps[i].key, circle_free(w.ticks, Part(0)));
+        i = i + 1
+    };
+    r.glass.chart = zoomed(r.glass.chart, g.held.nearer, g.held.further, clock);
     r
 }
 
@@ -708,7 +799,13 @@ fn says(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, word: u32) -> G
                 hush_all(w);
                 enter(w, g, b, k, xs, g.level, false)
             } else { g }
-        } else { works(w, b, word); g }
+        } else {
+            let h = heeds(g.glass, w, word, circle_free(w.ticks, Part(0)));
+            if !h.yes { works(w, b, word) } else { true };
+            let r = g;
+            r.glass = h.g;
+            r
+        }
     }
 }
 
@@ -746,7 +843,7 @@ fn still(w: World, g: Game, now: u32) -> Game
     r
 }
 
-fn picture(s: &mut Screen, w: &mut World, b: Book, xs: list<Byte>, c: Con, k: Kit, g: Game, part: Part, clock: Clock, words: u32) -> bool
+fn picture(s: &mut Screen, w: &mut World, b: Book, xs: list<Byte>, c: Con, k: Kit, g: Game, part: Part, clock: Clock, words: u32) -> Lean
     requires s.programs == 2, s.width >= 16, s.height >= 16, k.shaders.e <= words, words <= 16777216
     ensures  s.programs == 2, s.width == old(s.width), s.height == old(s.height)
     uses     { screen.screen, clock.deadline }
@@ -754,7 +851,10 @@ fn picture(s: &mut Screen, w: &mut World, b: Book, xs: list<Byte>, c: Con, k: Ki
     let ms: list<Mark> = [];
     scenery(ms, g.front.s, since(g.front, clock), g.front.menu.up);
     if g.front.menu.up { pages(ms, g.front.menu, k.atlas, k.sines, xs, k.shaders.e, words, Tics(clock % 1048576)) } else { true };
-    if in_play(g.front.s) || on_show(g.front.s) { frame(s, w, b, xs, c, k, g, part, ms) } else { poster(s, w, k, g, since(g.front, clock), ms) }
+    if in_play(g.front.s) || on_show(g.front.s) { frame(s, w, b, xs, c, k, g, part, ms) } else {
+        poster(s, w, k, g, since(g.front, clock), ms);
+        g.glass.lean
+    }
 }
 
 type Tics = u32 where this <= 1048576
@@ -801,7 +901,8 @@ fn play(s: &mut Screen, p: &mut Speaker, a: &mut Amp, w: &mut World, first: Game
         g = if stopped(g) { still(w, g, thirtieths(gone)) } else { catch_up(w, g, b, k, xs, thirtieths(gone), frames != 0, tics) };
         if g.begun { struck_up(a, fs, d, c, if in_play(g.front.s) { g.level } else { 0 }); g.begun = false };
         fill(p, a, w, xs, fs);
-        picture(s, w, b, xs, c, k, g, Part(Wide(gone % 100 * 3 % 100) * 65536 / 100), tics, words);
+        g.glass = ticked(g.glass, if gone > 4294967295 { 4294967295 } else { gone });
+        g.glass.lean = picture(s, w, b, xs, c, k, g, Part(Wide(gone % 100 * 3 % 100) * 65536 / 100), tics, words);
         if frames != 0 && len(out) < 1000000 {
             let at = now(s);
             out = append(out, Stamp { at: at })
@@ -883,9 +984,10 @@ fn started(xs: list<Byte>, fs: list<Byte>, k: Kit, m: Map, letter: u8, skill: u3
     let c = con_open(xs, k.grp);
     let b = book(k, c);
     let level = if letter >= 49 && letter <= 54 { Number(letter - 48) } else { Number(1) };
-    let w = begin(b, m, 48 + level, if skill % 16 == 0 { 2 } else { signed(skill % 16) }, false, afresh(b));
+    let w = begin(b, m, 48 + level, if skill % 16 == 0 { 2 } else { signed(skill % 16) }, false, k.full, afresh(b));
     w.ears = ears(k.arcs, c.noises, voices(xs, k.grp, c.noises), true);
     let g = Game { was: w.p, before: w.m, sky: backdrop(m), level: level, back: 0, held: nobody(), typing: idle(),
+                   glass: glass(),
                    ticks: 0, over: false, begun: true,
                    front: Front { s: if skill % 16 == 0 { Realms } else { InPlay }, at: 0, bangs: 0, menu: menu(), turn: 0,
                                   soon: 0, after: 0, shelf: shelf, which: 0, tape: blank(), row: 0, dead: 0 } };

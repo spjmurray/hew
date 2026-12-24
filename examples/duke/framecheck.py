@@ -17,7 +17,8 @@ import sys
 
 import numpy as np
 
-FULL = bool(os.environ.get("SPRITES"))
+# PLAN is the map from above, out of NAME.pref, with `horiz` for how near.
+FULL = 2 if os.environ.get("PLAN") else int(bool(os.environ.get("SPRITES")))
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -44,7 +45,7 @@ def near(a, b):
 def main():
     exe, grp, where = sys.argv[1:4]
     w, h = map(int, sys.argv[4:6]) if len(sys.argv) > 4 else (640, 400)
-    ext = ".sref" if FULL else ".ref"
+    ext = (".ref", ".sref", ".pref")[FULL]
     data = open(grp, "rb").read() + open(os.path.join(HERE, "duke.glsl"), "rb").read()
     names = sorted(os.path.basename(p)[:-6] for p in glob.glob(where + "/*.poses"))
 

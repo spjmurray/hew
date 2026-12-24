@@ -17,8 +17,10 @@ python3 examples/duke/duke.py ./duke DUKE3D.GRP E1L1.MAP [SKILL]      # straight
 
 It wants SDL2 and OpenGL 4.5. `FONT` names the SoundFont the music is played
 on, and without one there is none. W, A, S and D walk, the mouse looks and
-shoots, E opens, space jumps, the number keys choose a weapon, escape brings up the menu;
-`does` in `duke.hew` has the rest. The recordings the game came with play behind
+shoots, E opens, space jumps, the number keys choose a weapon, escape brings up the menu.
+Tab puts the map over the picture, then in its place, then away; - and = are
+further and nearer, and F lets go of the player to look about. F7 looks over the
+player's shoulder. `does` in `duke.hew` has the rest. The recordings the game came with play behind
 the menus if they are beside the `GRP`. They were made with
 an earlier version than the source that was released, which goes astray in two of
 them, as this does on the same tick: the player dies, after 659 of 2164 ticks in
@@ -27,8 +29,13 @@ the first. There the source plays on over the body, and this goes on to the next
 The cheats are typed while playing: D, N, then `cornholio` or `kroz` (not to be
 hurt), `stuff` (everything), `weapons`, `inventory`, `items`, `keys`, `hyper`,
 `clip` (walls are no matter), `cashman` (E throws money), `scotty11` to
-`scotty16` (a level), `skill1` to `skill5`, `todd`, `allen`, `beta` or `time`.
-There are no more weapons than the shareware has. D steps to the right here as
+`scotty16` (a level), `skill1` to `skill5`, `monsters` (gone, then back, then
+left alone), `showmap`, `view` (over the shoulder), `coords`, `rate`, `debug`,
+`todd`, `allen`, `beta` or `time`. `debug` counts what is drawn, since what the
+original lists there, its cache, this has not got.
+`weapons` gives what the game being played has: the devastator, laser trip
+bombs, the freezer and the expander are there when the `GRP` is the full
+game's, which is told by its having a second episode. D steps to the right here as
 well, so N has to be the very next key, and the player stands still until the
 word is done with. At the hardest skill there are none.
 
@@ -39,11 +46,13 @@ word is done with. At the hardest skill there are none.
 | `bytes` `grp` `map` `art` `palette` `atlas` | what is in the archive; `report` prints all of it |
 | `con` | the game's rules, compiled from its own scripts |
 | `sight` `scene` `props` `pose` `window` | what can be seen, as triangles |
-| `hud` `overlay` | what is over the picture |
+| `hud` `overlay` `glass` | what is over the picture |
+| `chart` `ink` | the map: its lines, its floors, and small letters |
+| `shoulder` | the view from behind the player |
 | `space` `clip` `scan` `seen` `player` | where things are, moving, and lines of sight |
 | `world` `things` `level` `tick` | a level, and one thirtieth of a second of it |
 | `you` `keys` `gear` | the player |
-| `stand` `fly` `machine` `effects` `act` `spawn` `hurt` `harm` `fire` `stir` | everything else in it |
+| `stand` `slime` `fly` `machine` `effects` `act` `spawn` `hurt` `harm` `fire` `stir` | everything else in it |
 | `ears` `mixer` | which sounds are heard, and the noise they make |
 | `midi` `font` `voice` `song` `strip` `room` `echo` `dsp` `band` | the music |
 | `front` `menu`, `menu.txt` | the title, the menus, and what they say |
@@ -66,9 +75,13 @@ unit, by a script that says what it compares:
 | `movecheck.py` `walkcheck.py` | single moves, and walks |
 | `worldcheck.py` | whole levels a tick at a time: every sector, wall and thing |
 | `HUDS=1`, `POSES=1`, `SOUNDS=1`, `TAPE=1 worldcheck.py` | what is over the picture, how things look, what is asked to sound, and every sample that comes out |
+| `EYES=0`, `EYES=1`, `MAP=1 worldcheck.py` | where it is seen from, and from over the shoulder; every line of the map |
+| `OVER=1`, `UP=1`, `UP=2` with `HUDS=1` or `POSES=1` | the same as those, from over the shoulder or with the map up |
 | `CHEATS=clip@50,stuff@90 worldcheck.py` | the same, with words typed before those ticks |
+| `MONSTERS=BOSS1,BOSS3 worldcheck.py` | the same, with those in place of the monsters that are there |
+| `FULL=1`, `SEED=3 worldcheck.py` | the same, as if it were the full game; and another player |
 | `menucheck.py` | the title, and thousands of presses in the menus: every picture, page and sound |
-| `framecheck.py` | the picture, pixel by pixel |
+| `framecheck.py`, and with `PLAN=1` | the picture, and the floors of the map, pixel by pixel |
 | `synthcheck.py` `songcheck.py` `dspcheck.py` `stripcheck.py` | the music, against FluidSynth and floating point |
 
 `worldcheck.py` wants the original: its released source, built without a
@@ -82,10 +95,13 @@ says otherwise. That is also the count of what was found, there and in hew.
 
 - Options, saving and loading, which the menus show in grey; the screens
   between levels; other players.
-- Six of the cheats, which are known but do nothing: `coords`, `view`, `rate`,
-  `showmap`, `monsters` and `debug`.
-- What only the full game has: the freezer, laser trip bombs, the devastator,
-  and the later monsters.
+- The levels after the first episode, which are not in the menus. The full
+  game's weapons and monsters, the bosses among them, do what the original's
+  do tick by tick, but have only been played with the shareware's `GRP`,
+  which has their rules and not their pictures.
+- A few things that only stand about in the full game: reactors, force
+  spheres, ducks and targets, rubbish.
+- What the Atomic Edition changed.
 - The picture leaning when the player does, or dies. The tick has the angle
   (`lean`), but `sight` would have to draw wider than the window.
 - What a security camera sees, on the monitor's own screen. Using one works.

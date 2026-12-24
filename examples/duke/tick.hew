@@ -3,6 +3,7 @@
 use ears { swivel }
 use map { NONE }
 use things { first, after }
+use fixed { has }
 use player { Wish }
 use world { World, Book, Heard, rand, listener, rehum }
 use machine { drives }
@@ -62,6 +63,7 @@ fn tick(w: &mut World, b: Book, k: Wish) -> bool
     w.ticks = w.ticks % 1073741824 + 1;
     let r = rand(w);
     w.luck = r;
+    w.me.firing = has(k.keys, 4);
     all_of(w, b, List(13));
     keys(w, b, k);
     think(w, b, k);

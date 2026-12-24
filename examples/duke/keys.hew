@@ -135,10 +135,14 @@ fn chooses(w: &mut World, j: i64) -> bool
     uses     { clock.deadline }
 {
     let on = j == 11;
-    let c = if j == 10 || on { cycled(w, on) } else { j };
+    let c = if j == 10 || on { if w.me.weapon > 9 { -1 } else { cycled(w, on) } } else { j };
     // With nothing to change to the original takes out the foot, then takes
     // the step it was going by for the number of a weapon: 1 is the pistol.
-    let k = if c >= 0 { c } else { arm(w, Kind(0)); if on { 1 } else { -1 } };
+    // With the trigger in hand, or the expander, it takes that step at once.
+    let k = if c >= 0 { c } else {
+        if w.me.weapon <= 9 { arm(w, Kind(0)) } else { true };
+        if on { 1 } else { -1 }
+    };
     let trigger = if k == 5 && w.arms[5].shots == 0 { thrown(w) } else { false };
     if trigger { w.arms[5].got = true };
     if k < 0 || k > 11 { false } else { chosen(w, if trigger { Kind(10) } else { kind(k) }, trigger) }

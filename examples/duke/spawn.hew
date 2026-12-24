@@ -36,7 +36,9 @@ use pics { ACCESSCARD, ACCESSSWITCH, ACCESSSWITCH2, ACTIVATOR, ACTIVATORLOCKED, 
             SHARK, SHELL, SHIELD, SHOTGUNAMMO, SHOTGUNSHELL, SHOTGUNSPRITE, SHRINKEREXPLOSION,
             SHRINKERSPRITE, SIDEBOLT1, SIGN1, SIGN2, SIXPAK, SMALLSMOKE, SOLARPANNEL,
             SPACEMARINE, SPEAKER, SPOTLITE, STALL, STATUE, STEAM, STEROIDS, STRIPEBALL,
-            SUSHIPLATE1, SUSHIPLATE2, SUSHIPLATE3, SUSHIPLATE4, SUSHIPLATE5, S_BOS1_RECOG,
+            SUSHIPLATE1, SUSHIPLATE2, SUSHIPLATE3, SUSHIPLATE4, SUSHIPLATE5, S_BOS1_RECOG, S_BOS2_RECOG, S_BOS3_RECOG,
+            S_BOS4_RECOG, S_BOSS4_FIRSTSEE, S_CAPT_RECOG, S_COMM_RECOG, S_DRON_RECOG, S_RIPHEADNECK,
+            S_SLIM_RECOG, S_TURR_RECOG, S_WHIPYOURASS,
             S_OCTA_RECOG, S_PIG_RECOG, S_PRED_RECOG, S_RECO_RECOG, S_SUBWAY, TARGET, TIRE,
             TOILET, TOILETWATER, TONGUE, TOUCHPLATE, TOUGHGAL, TRANSPORTERBEAM, TRANSPORTERSTAR,
             TRASH, TREE1, TREE2, TRIPBOMB, TRIPBOMBSPRITE, TRIPODCAMERA, VACUUM, VASE,
@@ -523,6 +525,19 @@ fn killable(w: &mut World) -> u32
     w.kills
 }
 
+// The bosses are heard everywhere, or else it is what the player says to them.
+fn hails(w: &mut World, p: u32, small: bool) -> bool
+    uses { clock.deadline }
+{
+    if p == BOSS1() { heard(w, S_BOS1_RECOG(), NONE()) } else {
+    if p == BOSS2() { heard(w, if small { S_BOS2_RECOG() } else { S_WHIPYOURASS() }, NONE()) } else {
+    if p == BOSS3() { heard(w, if small { S_BOS3_RECOG() } else { S_RIPHEADNECK() }, NONE()) } else {
+    if p == BOSS4() || p == BOSS4STAYPUT() {
+        if small { heard(w, S_BOS4_RECOG(), NONE()) } else { true };
+        heard(w, S_BOSS4_FIRSTSEE(), NONE())
+    } else { false } } } }
+}
+
 // The original's `check_fta_sounds`: a monster that has just seen the player.
 fn cries(w: &mut World, i: u32) -> bool
     requires i <= 4095
@@ -536,7 +551,11 @@ fn cries(w: &mut World, i: u32) -> bool
         if p == PIGCOP() || p == PIGCOPDIVE() { heard(w, S_PIG_RECOG(), i) } else {
         if p == RECON() { heard(w, S_RECO_RECOG(), i) } else {
         if p == OCTABRAIN() || p == OCTABRAINSTAYPUT() { heard(w, S_OCTA_RECOG(), i) } else {
-        if p == BOSS1() { heard(w, S_BOS1_RECOG(), i) } else { false } } } } }
+        if p == LIZMAN() || p == LIZMANSPITTING() || p == LIZMANFEEDING() || p == LIZMANJUMP() { heard(w, S_CAPT_RECOG(), i) } else {
+        if p == DRONE() { heard(w, S_DRON_RECOG(), i) } else {
+        if p == COMMANDER() || p == COMMANDERSTAYPUT() { heard(w, S_COMM_RECOG(), i) } else {
+        if p == ORGANTIC() { heard(w, S_TURR_RECOG(), i) } else {
+        if p == GREENSLIME() { heard(w, S_SLIM_RECOG(), i) } else { hails(w, p, w.o.ss[i].pal == 1) } } } } } } } } }
     }
 }
 

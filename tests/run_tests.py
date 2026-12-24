@@ -2585,6 +2585,21 @@ shutil.rmtree(d, ignore_errors=True)
 
 # ───────────────────────────────────────────────────────────── summary
 
+# ── a choice on loaded data that feeds an index stays a branch
+_src = """type C = { v: u32 }
+fn pick(xs: list<C>, k: u32, x: u32) -> u32 requires k < len(xs)
+    ensures result <= k uses { } { if xs[k].v < x { k } else { 0 } }
+fn go(xs: list<C>, x: u32) -> u32 requires len(xs) >= 1 uses { }
+{ let k = pick(xs, 0, x); %s }"""
+import hewc as _hewc                                                 # noqa: E402
+for _use, _n in (("xs[k].v", 1), ("k", 0)):
+    _d = parse(_src % _use, "steer.hew")
+    _c = Checker(_d, "steer.hew")
+    _c.check()
+    _got = len(_hewc.Emitter(_d, _c, "steer.hew").steers)
+    case(f"a choice returned to a caller is steered: {_use}", _got == _n,
+         str(_got))
+
 # ── `return` is the last thing a function does, or is refused
 for _label, _want, _body in (
         ("mid-block", False, "if n == 0 { return 1 }; 2"),
@@ -3873,7 +3888,8 @@ with tempfile.TemporaryDirectory() as _t:
         case(f"duke: `{_main}` is well formed", not _gc.errors, f"{_gc.errors[:1]}")
     for _file, _least in (("small", 100), ("seen", 150), ("ears", 450), ("mixer", 550),
                           ("overlay", 150), ("things", 100), ("menu", 240), ("front", 50),
-                          ("tape", 250), ("words", 150)):
+                          ("tape", 250), ("words", 150), ("chart", 800), ("ink", 550), ("shoulder", 100),
+                          ("glass", 240), ("gear", 600), ("keys", 800), ("cheat", 550), ("hud", 1000), ("slime", 1700)):
         _x = os.path.join(DUKE, _file + ".hew")
         _own = {d.name for d in hewast.parse(open(_x, encoding="utf-8").read(), _x)
                 if hasattr(d, "name")}
@@ -3887,6 +3903,10 @@ with tempfile.TemporaryDirectory() as _t:
             ("mixer.hew", "sort == 1 && n >= 2", "sort == 1", "block"),
             ("menu.hew", "ours && e > i + 4", "ours", "text"),
             ("words.hew", " || was.n > 5000000000000", "", "typed"),
+            ("ink.hew", "&& len(ls) < 2048", "", "flats"),
+            ("slime.hew", "if k > 4095 { true } else {", "if false { true } else {", "eats"),
+            ("hud.hew", "let n = if q > 100 { 100 } else { q };", "let n = q;", "tripper"),
+            ("chart.hew", "to >= len(m.sectors) || k >=", "k >=", "opening"),
             ("menu.hew", "if m.at == 0 { n - 1 } else { m.at - 1 }", "m.at - 1", "pointed")]:
         _dir = os.path.join(_t, _fn)
         shutil.copytree(DUKE, _dir)

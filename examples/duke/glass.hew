@@ -1,0 +1,205 @@
+// How it is being looked at, which the world knows nothing of: over the
+// shoulder, from above, and with what numbers over the top.
+
+use io { Byte }
+use bytes { inside }
+use map { NONE }
+use fixed { Sines, clip }
+use small { lg, slot }
+use world { World, Book, say }
+use menu { Press }
+use chart { Chart, chart, unknown, told_all, put_away, turned_over, let_go }
+use shoulder { Lean, upright, leant }
+use ink { Dot, Letter, print }
+
+// `frames` is when each of the last thirty-two pictures was begun, in
+// milliseconds, `next` the oldest, and `rate` how many a second that is.
+type Glass = { chart: Chart, lean: Lean, coords: bool, rated: bool, inside_: bool,
+               frames: list<When>, next: u32, rate: i64 }
+    where len(frames) == 32, next <= 31
+
+type When = { ms: u32 }
+
+fn glass() -> Glass
+    uses { clock.deadline }
+{
+    let fs: list<When> = [];
+    while len(fs) < 32
+        invariant len(fs) <= 32
+        decreases 32 - len(fs)
+    {
+        fs = append(fs, When { ms: 0 })
+    };
+    Glass { chart: chart(), lean: upright(), coords: false, rated: false, inside_: false, frames: fs, next: 0, rate: 0 }
+}
+
+// Another level.
+fn wiped(g: Glass) -> Glass
+    uses { clock.deadline }
+{
+    let r = g;
+    r.chart = unknown(g.chart);
+    r.lean = upright();
+    r
+}
+
+fn ticked(g: Glass, now: u32) -> Glass
+    uses { }
+{
+    let r = g;
+    let k = g.next;
+    let was = g.frames[k].ms;
+    if now > was { r.rate = a_second(now - was) };
+    r.frames[k].ms = now;
+    r.next = (k + 1) % 32;
+    r
+}
+
+type Wide = i64 where this >= 0, this <= 4294967295
+
+// Thirty-two of them in so long.
+fn a_second(ms: u32) -> i64
+    requires ms >= 1
+    ensures  result >= 0, result <= 32000
+    uses     { }
+{
+    32000 / Wide(ms)
+}
+
+// The words that only change this. Whether it was one of them.
+type Heeded = { g: Glass, yes: bool }
+
+fn heeds(was: Glass, w: &mut World, word: u32, clock: u32) -> Heeded
+    uses { clock.deadline }
+{
+    let g = was;
+    if word == 3 { g.coords = !g.coords } else {
+    if word == 9 { g.rated = !g.rated } else {
+    if word == 24 { g.inside_ = !g.inside_ } else {
+    if word == 4 { g.lean = leant(g.lean, clock); say(w, 22) } else {
+    if word == 17 { g.chart = told_all(g.chart); say(w, if g.chart.all_ { 111 } else { 1 }) } else { true } } } } };
+    Heeded { g: g, yes: word == 3 || word == 9 || word == 24 || word == 4 || word == 17 }
+}
+
+// Tab turns the map over, F lets go of the player, F7 stands back or comes in
+// again, and escape puts the map away.
+fn tapped(was: Glass, w: &mut World, key: u32, clock: u32) -> Glass
+    uses { }
+{
+    let g = was;
+    if key == 43 { g.chart = turned_over(g.chart); true } else {
+    if key == 64 {
+        g.lean = leant(g.lean, clock);
+        say(w, if g.lean.on { 110 } else { 109 })
+    } else {
+    if key == 9 && g.chart.up != 0 {
+        let a = w.p.angle;
+        g.chart = let_go(g.chart, w.p.x, w.p.y, a);
+        say(w, if g.chart.loose { 84 } else { 83 })
+    } else {
+    if key == 41 && g.chart.up != 0 && w.me.camera == NONE() { g.chart = put_away(g.chart); true } else { true } } } };
+    g
+}
+
+// ── numbers ───────────────────────────────────────────────────────────
+
+fn numeral(v: i64) -> list<Letter>
+    requires v >= -4611686018427387904, v <= 4611686018427387904
+    ensures  len(result) <= 21
+    uses     { clock.deadline }
+{
+    let back: list<Letter> = [];
+    let n: i64 = if v < 0 { 0 - v } else { v };
+    let more = true;
+    while more && len(back) < 20
+        invariant n >= 0, len(back) <= 20
+        decreases if more { 20 - len(back) } else { 0 }
+    {
+        back = append(back, Letter { c: 48 + slot(n % 10) % 10 });
+        n = n / 10;
+        more = n > 0
+    };
+    let out: list<Letter> = [];
+    if v < 0 { out = append(out, Letter { c: 45 }) };
+    let i = len(back);
+    while i > 0
+        invariant i <= len(back), len(back) <= 20, len(out) <= 21 - i
+        decreases i
+    {
+        i = i - 1;
+        out = append(out, back[i])
+    };
+    out
+}
+
+// `X= 1234`, and so on down.
+fn row(ds: &mut list<Dot>, xs: list<Byte>, font: u32, x: i64, y: i64, name: list<Letter>, v: i64) -> bool
+    requires inside(font, 1024, len(xs)), x >= 0, x <= 300, y >= 0, y <= 200, len(name) <= 5,
+             v >= -4611686018427387904, v <= 4611686018427387904
+    uses     { clock.deadline }
+{
+    let cs = name;
+    cs = append(cs, Letter { c: 61 });
+    cs = append(cs, Letter { c: 32 });
+    let n = numeral(v);
+    let i: u32 = 0;
+    while i < len(n)
+        invariant i <= len(n), len(n) <= 21, len(cs) <= 7 + i
+        decreases len(n) - i
+    {
+        cs = append(cs, n[i]);
+        i = i + 1
+    };
+    print(ds, xs, font, x, y, cs)
+}
+
+fn l(c: u32) -> Letter
+    uses { }
+{
+    Letter { c: c }
+}
+
+fn coords(ds: &mut list<Dot>, xs: list<Byte>, font: u32, w: World) -> bool
+    requires inside(font, 1024, len(xs))
+    uses     { clock.deadline }
+{
+    let p = w.p;
+    let tag = if p.sector < len(w.m.sectors) { lg(w.m.sectors[p.sector].lotag) } else { 0 };
+    let on: i64 = if p.grounded { 1 } else { 0 };
+    let angle = Wide(p.angle);
+    let seed = Wide(w.seed);
+    row(ds, xs, font, 250, 0, [l(88)], p.x);
+    row(ds, xs, font, 250, 7, [l(89)], p.y);
+    row(ds, xs, font, 250, 14, [l(90)], p.z);
+    row(ds, xs, font, 250, 21, [l(65)], angle);
+    row(ds, xs, font, 250, 28, [l(90), l(86)], p.vz);
+    row(ds, xs, font, 250, 35, [l(79), l(71)], on);
+    row(ds, xs, font, 250, 43, [l(65), l(77)], if len(w.arms) > 11 { lg(w.arms[11].shots) } else { 0 });
+    row(ds, xs, font, 250, 50, [l(76), l(70), l(87)], lg(w.me.full));
+    row(ds, xs, font, 250, 57, [l(83), l(69), l(67), l(84), l(76)], tag);
+    row(ds, xs, font, 250, 64, [l(83), l(69), l(69), l(68)], seed);
+    row(ds, xs, font, 250, 71, [l(84), l(72), l(79), l(76), l(68)], lg(w.me.warped))
+}
+
+// What the picture is made of. The original's `debug` lists what is stuck in
+// its store of pictures, and there is no such store here.
+type Made = { corners: i64, passes: i64, sectors: i64, things: i64 }
+    where corners >= 0, corners <= 4294967295, passes >= 0, passes <= 4294967295,
+          sectors >= 0, sectors <= 4294967295, things >= 0, things <= 4294967295
+
+fn numbers(g: Glass, xs: list<Byte>, font: u32, w: World, m: Made) -> list<Dot>
+    uses { clock.deadline }
+{
+    let ds: list<Dot> = [];
+    if !inside(font, 1024, len(xs)) { ds } else {
+        if g.coords { coords(ds, xs, font, w) } else { true };
+        if g.rated { print(ds, xs, font, 0, 0, numeral(clip(g.rate, 32000))) } else { true };
+        if g.inside_ {
+            row(ds, xs, font, 0, 8, [l(67), l(79), l(82), l(78)], m.corners);
+            row(ds, xs, font, 0, 14, [l(80), l(65), l(83), l(83)], m.passes);
+            row(ds, xs, font, 0, 20, [l(83), l(69), l(67), l(84)], m.sectors);
+            row(ds, xs, font, 0, 26, [l(84), l(72), l(78), l(71)], m.things)
+        } else { true };
+        ds
+    }
+}

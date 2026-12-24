@@ -1,0 +1,436 @@
+// The map from above: where the player has been, and it all as lines. The
+// numbers are the original's own.
+
+use pics { APLAYERTOP, LASERLINE, MIRROR }
+use map { Map, Wall, Sprite, NONE, sector_ok }
+use things { Things, first, after }
+use atlas { Atlas }
+use fixed { Sines, Deg, clip, low, high, has, sine, cosine }
+use space { halve }
+use small { Pos, lg, mag, circle, signed }
+use world { World }
+use hud { Mark }
+
+type Zoom = i64 where this >= 48, this <= 2048
+type Known = { yes: bool }
+
+// `up` is 1 over the picture and 2 instead of it, `last` what it was before
+// it was put away. `loose` is when it is looked over by hand, from `x`, `y` and
+// `angle`; the three `from` are where that was a tick ago.
+type Chart = { up: u32, last: u32, zoom: Zoom, loose: bool, x: i64, y: i64, angle: Deg,
+               from_x: i64, from_y: i64, from_angle: Deg,
+               all_: bool, known: list<Known>, at: i64 }
+    where up <= 2, last <= 2, x >= -131072, x <= 131072, y >= -131072, y <= 131072,
+          from_x >= -131072, from_x <= 131072, from_y >= -131072, from_y <= 131072,
+          at >= 0, at <= 4294967295
+
+fn dark(yes: bool) -> list<Known>
+    ensures len(result) == 1024
+    uses    { clock.deadline }
+{
+    let out: list<Known> = [];
+    while len(out) < 1024
+        invariant len(out) <= 1024
+        decreases 1024 - len(out)
+    {
+        out = append(out, Known { yes: yes })
+    };
+    out
+}
+
+fn chart() -> Chart
+    uses { clock.deadline }
+{
+    Chart { up: 0, last: 0, zoom: Zoom(768), loose: false, x: 0, y: 0, angle: Deg(0), from_x: 0, from_y: 0, from_angle: Deg(0),
+            all_: false, known: dark(false), at: 0 }
+}
+
+// Another level: nothing is known of it.
+fn unknown(c: Chart) -> Chart
+    uses { clock.deadline }
+{
+    let r = c;
+    r.all_ = false;
+    r.known = dark(false);
+    r
+}
+
+fn told_all(c: Chart) -> Chart
+    uses { clock.deadline }
+{
+    let r = c;
+    r.all_ = !c.all_;
+    r.known = dark(!c.all_);
+    r
+}
+
+// ── keys ──────────────────────────────────────────────────────────────
+
+fn put_away(c: Chart) -> Chart
+    uses { }
+{
+    let r = c;
+    r.last = c.up;
+    r.up = 0;
+    r.loose = false;
+    r
+}
+
+fn turned_over(c: Chart) -> Chart
+    uses { }
+{
+    let r = c;
+    if c.last != c.up && c.last != 0 { r.up = c.last; r.last = 0 } else {
+        r.up = (c.up + 1) % 3;
+        r.last = r.up
+    };
+    r
+}
+
+fn let_go(c: Chart, x: i64, y: i64, angle: Deg) -> Chart
+    uses { }
+{
+    let r = c;
+    r.loose = !c.loose;
+    if !c.loose {
+        r.x = clip(x, 131072); r.y = clip(y, 131072); r.angle = angle;
+        r.from_x = r.x; r.from_y = r.y; r.from_angle = angle
+    };
+    r
+}
+
+// Nearer or further, for as long as a key is down.
+fn zoomed(c: Chart, nearer: bool, further: bool, now: i64) -> Chart
+    requires now >= 0, now <= 4294967295
+    uses     { }
+{
+    let r = c;
+    r.at = now;
+    let gone = low(high(now - c.at, 0), 120);
+    if c.up != 0 && nearer != further {
+        let by = clip(by_time(gone, high(c.zoom, 256)), 4096);
+        r.zoom = Zoom(low(high(if nearer { c.zoom + by } else { c.zoom - by }, 48), 2048))
+    };
+    r
+}
+
+fn by_time(gone: i64, zoom: i64) -> i64
+    requires gone >= 0, gone <= 120, zoom >= 0, zoom <= 2048
+    ensures  result >= 0, result <= 3840
+    uses     { }
+{
+    gone * zoom / 64
+}
+
+// The original does this each time it draws, so there a faster machine goes
+// faster; here it is each tick.
+fn wandered(c: Chart, t: Sines, pace: i64, turn: i64) -> Chart
+    requires pace >= -90, pace <= 90, turn >= -127, turn <= 127
+    uses     { }
+{
+    let r = c;
+    r.from_x = c.x; r.from_y = c.y; r.from_angle = c.angle;
+    let a = circle(Pos(c.angle) + halve(turn, 8));
+    r.angle = a;
+    r.x = clip(c.x + paced(pace, cosine(t, circle(0 - Pos(a)))), 131072);
+    r.y = clip(c.y + paced(pace, sine(t, circle(1024 - Pos(a)))), 131072);
+    r
+}
+
+fn paced(pace: i64, by: i64) -> i64
+    requires pace >= -90, pace <= 90, by >= -16384, by <= 16384
+    ensures  result >= -90, result <= 90
+    uses     { }
+{
+    clip(halve(pace * by, 16384), 90)
+}
+
+// ── what is known ─────────────────────────────────────────────────────
+
+// Where the player is, and what can be seen into from there.
+fn looked(was: Chart, m: Map, n: u32) -> Chart
+    uses { clock.deadline }
+{
+    let c = was;
+    if n >= len(m.sectors) { c } else {
+        let ks = c.known;
+        if n < len(ks) { ks[n].yes = true };
+        let s = m.sectors[n];
+        let i: u32 = 0;
+        while i < s.walls
+            invariant i <= s.walls, sector_ok(s, len(m.walls))
+            decreases s.walls - i
+        {
+            let to = through(m, m.walls[s.wall + i]);
+            if to < len(ks) { ks[to].yes = true };
+            i = i + 1
+        };
+        c.known = ks;
+        c
+    }
+}
+
+fn through(m: Map, a: Wall) -> u32
+    uses { }
+{
+    let to = a.next_sector;
+    if to >= len(m.sectors) || a.next_wall >= len(m.walls) { NONE() } else {
+        let s = m.sectors[to];
+        if barred(a.stat) || barred(m.walls[a.next_wall].stat) || s.lotag == 32767 || s.ceil_z >= s.floor_z { NONE() } else { to }
+    }
+}
+
+fn barred(stat: u32) -> bool
+    uses { }
+{
+    has(stat, 1) || has(stat, 16) || has(stat, 32) || has(stat, 64)
+}
+
+fn knows(c: Chart, n: u32) -> bool
+    uses { }
+{
+    if n < len(c.known) { c.known[n].yes } else { false }
+}
+
+// ── lines ─────────────────────────────────────────────────────────────
+
+// In 4096ths of a pixel of a screen 320 across, from the middle of it.
+type Stroke = { x1: i64, y1: i64, x2: i64, y2: i64, ink: u32 }
+    where x1 >= -268435456, x1 <= 268435456, y1 >= -268435456, y1 <= 268435456,
+          x2 >= -268435456, x2 <= 268435456, y2 >= -268435456, y2 <= 268435456, ink <= 255
+
+// The middle of the map, and how it is turned: sines, times the zoom.
+type Over = { x: i64, y: i64, vx: i64, vy: i64 }
+    where x >= -131072, x <= 131072, y >= -131072, y <= 131072,
+          vx >= -33554432, vx <= 33554432, vy >= -33554432, vy <= 33554432
+
+type Spot = { x: i64, y: i64 }
+    where x >= -268435456, x <= 268435456, y >= -268435456, y <= 268435456
+
+fn stretched(by: i64, zoom: Zoom) -> i64
+    requires by >= -16384, by <= 16384
+    ensures  result >= -33554432, result <= 33554432
+    uses     { }
+{
+    by * zoom
+}
+
+fn over(t: Sines, x: i64, y: i64, angle: Deg, zoom: Zoom) -> Over
+    uses { }
+{
+    Over { x: clip(x, 131072), y: clip(y, 131072), vx: stretched(sine(t, circle(0 - Pos(angle))), zoom),
+           vy: stretched(sine(t, circle(1536 - Pos(angle))), zoom) }
+}
+
+fn spread(a: i64, by: i64) -> i64
+    requires a >= -1048576, a <= 1048576, by >= -33554432, by <= 33554432
+    ensures  result >= -35184372088832, result <= 35184372088832
+    uses     { }
+{
+    a * by
+}
+
+fn spot(v: Over, x: i64, y: i64) -> Spot
+    requires x >= -1048576, x <= 1048576, y >= -1048576, y <= 1048576
+    uses     { }
+{
+    let ox = clip(x - v.x, 1048576);
+    let oy = clip(y - v.y, 1048576);
+    Spot { x: clip(halve(spread(ox, v.vx) - spread(oy, v.vy), 65536), 268435456),
+           y: clip(halve(spread(oy, v.vx) + spread(ox, v.vy), 65536), 268435456) }
+}
+
+fn stroke(ls: &mut list<Stroke>, a: Spot, b: Spot, ink: u32) -> bool
+    requires ink <= 255
+    uses     { }
+{
+    if len(ls) >= 65536 { false } else {
+        ls = append(ls, Stroke { x1: a.x, y1: a.y, x2: b.x, y2: b.y, ink: ink });
+        true
+    }
+}
+
+fn place(v: Over, a: Wall) -> Spot
+    uses { }
+{
+    spot(v, clip(a.x, 1048576), clip(a.y, 1048576))
+}
+
+// Ways into where nobody has been, or else what nobody can go through.
+fn edges(ls: &mut list<Stroke>, m: Map, a: Atlas, c: Chart, v: Over, n: u32, solid: bool) -> bool
+    requires n < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let s = m.sectors[n];
+    let i: u32 = 0;
+    while i < s.walls
+        invariant i <= s.walls, sector_ok(s, len(m.walls))
+        decreases s.walls - i
+    {
+        let w = m.walls[s.wall + i];
+        let e = m.walls[w.point2];
+        if (if solid { blank(a, w, s.wall + i) } else { opening(m, c, n, w) }) { stroke(ls, place(v, w), place(v, e), 24) } else { true };
+        i = i + 1
+    };
+    true
+}
+
+// A wall to stop at. A mirror's picture has no size to the original, so what is
+// behind one is not drawn; nor is what the map is filled out with, which goes
+// from a corner to itself.
+fn blank(a: Atlas, w: Wall, at: u32) -> bool
+    uses { }
+{
+    w.next_wall == NONE() && w.point2 != at && w.pic != MIRROR() && w.pic < 6144 && a[w.pic % 6144].w != 0 && a[w.pic % 6144].h != 0
+}
+
+fn opening(m: Map, c: Chart, n: u32, w: Wall) -> bool
+    requires n < len(m.sectors)
+    uses     { }
+{
+    let to = w.next_sector;
+    let k = w.next_wall;
+    if to >= len(m.sectors) || k >= len(m.walls) || knows(c, to) { false } else {
+        let s = m.sectors[n];
+        let t = m.sectors[to];
+        let o = m.walls[k].stat;
+        s.ceil_z != t.ceil_z || s.floor_z != t.floor_z || has(w.stat, 16) || has(w.stat, 32) || has(o, 16) || has(o, 32)
+    }
+}
+
+fn grown(a: i64, by: i64) -> i64
+    requires a >= -65536, a <= 65536, by >= -4194304, by <= 4194304
+    ensures  result >= -274877906944, result <= 274877906944
+    uses     { }
+{
+    a * by
+}
+
+// The four corners of what lies flat.
+type Four = { a: Spot, b: Spot, c: Spot, d: Spot }
+
+fn lying(v: Over, t: Sines, a: Atlas, s: Sprite) -> Four
+    uses { }
+{
+    let k = a[s.pic % 6144];
+    let xo = clip(k.x_off + lg(s.x_off), 255);
+    let yo = clip(k.y_off + lg(s.y_off), 255);
+    let g = circle(lg(s.angle));
+    let co = cosine(t, g);
+    let si = sine(t, g);
+    let rx = Pos(s.x_repeat % 256);
+    let ry = Pos(s.y_repeat % 256);
+    let dx = clip((k.w / 2 + (if has(s.stat, 4) { 0 - xo } else { xo })) * rx, 4194304);
+    let dy = clip((k.h / 2 + (if has(s.stat, 8) { 0 - yo } else { yo })) * ry, 4194304);
+    let wide = clip(k.w * rx, 4194304);
+    let tall = clip(k.h * ry, 4194304);
+    let x1 = clip(lg(s.x) + halve(grown(si, dx) + grown(co, dy), 65536), 1048576);
+    let y1 = clip(lg(s.y) + halve(grown(si, dy) - grown(co, dx), 65536), 1048576);
+    let x2 = clip(x1 - halve(grown(si, wide), 65536), 1048576);
+    let y2 = clip(y1 + halve(grown(co, wide), 65536), 1048576);
+    let h = 0 - halve(grown(co, tall), 65536);
+    let d = 0 - halve(grown(si, tall), 65536);
+    Four { a: spot(v, x1, y1), b: spot(v, x2, y2),
+           c: spot(v, clip(x2 + h, 1048576), clip(y2 + d, 1048576)),
+           d: spot(v, clip(x1 + h, 1048576), clip(y1 + d, 1048576)) }
+}
+
+// A beam, from the side.
+fn beam(ls: &mut list<Stroke>, v: Over, t: Sines, a: Atlas, s: Sprite, ink: u32) -> bool
+    requires ink <= 255
+    uses     { }
+{
+    let k = a[s.pic % 6144];
+    let xo = clip(k.x_off + lg(s.x_off), 255);
+    let g = circle(lg(s.angle));
+    let dx = clip(sine(t, g) * Pos(s.x_repeat % 256), 4194304);
+    let dy = clip(sine(t, circle(Pos(g) + 1536)) * Pos(s.x_repeat % 256), 4194304);
+    let n = clip(k.w / 2 + (if has(s.stat, 4) { 0 - xo } else { xo }), 65536);
+    let wide = clip(k.w, 65536);
+    let x1 = clip(lg(s.x) - halve(grown(n, dx), 65536), 1048576);
+    let y1 = clip(lg(s.y) - halve(grown(n, dy), 65536), 1048576);
+    stroke(ls, spot(v, x1, y1), spot(v, clip(x1 + halve(grown(wide, dx), 65536), 1048576),
+                                     clip(y1 + halve(grown(wide, dy), 65536), 1048576)), ink)
+}
+
+// What is in the way and lies flat, and beams.
+fn thing(ls: &mut list<Stroke>, v: Over, t: Sines, a: Atlas, s: Sprite) -> bool
+    uses { }
+{
+    let ink: u32 = if has(s.stat, 1) { 234 } else { 71 };
+    let solid = has(s.stat, 1) || has(s.stat, 256);
+    let kind = s.stat / 16 % 4;
+    if has(s.stat, 32768) || s.stat == 257 || s.x_repeat == 0 || !solid || s.pic >= 6144 { false } else {
+        if kind == 1 && s.pic == LASERLINE() { beam(ls, v, t, a, s, ink) } else {
+            if kind != 2 { false } else {
+                let f = lying(v, t, a, s);
+                stroke(ls, f.a, f.b, ink);
+                stroke(ls, f.b, f.c, ink);
+                stroke(ls, f.c, f.d, ink);
+                stroke(ls, f.d, f.a, ink)
+            }
+        }
+    }
+}
+
+fn stood(ls: &mut list<Stroke>, v: Over, t: Sines, a: Atlas, o: Things, n: u32, you: u32) -> bool
+    requires n <= 1023
+    uses     { clock.deadline }
+{
+    let i = first(o.sects, n);
+    let left: u32 = 4096;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        if i != you { thing(ls, v, t, a, o.ss[i]) } else { true };
+        i = after(o.sects, i)
+    };
+    true
+}
+
+type Which = u32 where this <= 2
+
+// All of one sort of line, from every place that is known.
+fn layer(ls: &mut list<Stroke>, m: Map, o: Things, a: Atlas, t: Sines, c: Chart, v: Over, you: u32, k: Which) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < len(m.sectors) && i < 1024
+        invariant i <= 1024
+        decreases 1024 - i
+    {
+        if knows(c, i) {
+            if k == 1 { stood(ls, v, t, a, o, i, you) } else { edges(ls, m, a, c, v, i, k == 2) }
+        } else { true };
+        i = i + 1
+    };
+    true
+}
+
+fn lines(m: Map, w: World, a: Atlas, t: Sines, c: Chart, v: Over) -> list<Stroke>
+    uses { clock.deadline }
+{
+    let ls: list<Stroke> = [];
+    layer(ls, m, w.o, a, t, c, v, w.you, Which(0));
+    layer(ls, m, w.o, a, t, c, v, w.you, Which(1));
+    layer(ls, m, w.o, a, t, c, v, w.you, Which(2));
+    ls
+}
+
+// The player, in the middle, bigger the further off the ground.
+fn pinned(ms: &mut list<Mark>, w: World, zoom: Zoom, clock: u32) -> bool
+    uses { }
+{
+    if w.you > 4095 || len(ms) >= 4096 { false } else {
+        let s = w.o.ss[w.you];
+        let going = lg(s.x_vel) > 16 && w.p.grounded;
+        let up = mag(lg(w.me.floor) - w.p.z) / 256;
+        let size = low(high(stretched(low(Pos(s.y_repeat % 256) + up, 16384), zoom), 22000), 131072);
+        ms = append(ms, Mark { x: 10485760, y: 6553600, size: size, turn: 0,
+                               pic: APLAYERTOP() + (if going { clock / 16 % 4 } else { 0 }),
+                               shade: lg(s.shade), pal: s.pal, stat: if has(s.stat, 2) { 1 } else { 0 } });
+        true
+    }
+}

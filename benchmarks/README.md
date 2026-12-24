@@ -101,11 +101,15 @@ What to look at first, and why it is believed:
   Do not read hew's lead over our C as hew being faster. It frees a node
   before its children, which suits glibc better than C's children first. The
   same C freeing parent, right, left, beat hew by about 4% at depth 20.
-- **heapsort**: the back-edge poll. Best of nine at 4,000,000, interleaved:
-  2.70 s as compiled, 1.05 s with `-DHEW_NO_SAFEPOINT`, and 0.94 s without
-  the call to `least` as well, which is what C takes carrying the same
-  evidence. Why a poll costs that much here is not established: it adds 29%
-  to the instructions, by cachegrind at 200,000.
+- **heapsort**: was the back-edge poll, by the look of it: 2.70 s with, 1.05 s
+  without. It was not the poll, which is predicted and free. With it there,
+  gcc made `if cells[k].v < x { k } else { 0 }` a conditional move, so each
+  level's load waited for the last instead of being guessed at. `hewc.py`
+  now keeps a branch where a choice on loaded data gives an index its value;
+  `-DHEW_NO_STEER` turns that off. Turning conversion off for everything
+  (`-fno-if-conversion`) slowed the SAT solver by half. On x86 only: a POWER
+  core can undo a branch over a single instruction by itself. What the
+  processor does is inferred from timings and the instructions, not counted.
 - **Memory**: a file is read whole into a list that doubles, so the peak is
   above the input's size.
 
@@ -240,13 +244,13 @@ repeated. Whole programs, best of nine; all four outputs agree:
 
 | | wall |
 |---|---|
-| C, `qsort` | 0.526 s |
-| C, heapsort on bare ints | 0.568 s |
-| C, heapsort carrying the same evidence | 0.827 s |
-| hew | 2.268 s |
+| C, `qsort` | 0.541 s |
+| C, heapsort on bare ints | 0.638 s |
+| C, heapsort carrying the same evidence | 1.035 s |
+| hew | 1.084 s |
 
-hew is 4.3 times `qsort` and 4.0 times the plain C heapsort. The third row
-is the like for like one, at 2.7 times; see "Where the time goes". The C
+hew is 2.0 times `qsort` and 1.7 times the plain C heapsort. The third row
+is the like for like one, within 5%; see "Where the time goes". The C
 sorts are one file, `gcc -O3 -march=native -o DIR/hs_c
 benchmarks/vacid/heapsort.c`.
 

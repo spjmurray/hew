@@ -7,11 +7,13 @@ use space { Far, High, sector_at, heights, halve }
 use atlas { Atlas }
 use sight { Eye, Visit }
 use load { Kit, Size, eye }
-use player { Player }
+use player { Player, Tick }
 use pose { View, pose }
 use stir { moved_to }
 use small { Pos, lg, big, slot, circle, far }
 use world { World, Book }
+use chart { Chart }
+use shoulder { Lean, Stood, easing, stands_back }
 
 // How far on it is, out of 65536.
 type Part = i64 where this >= 0, this <= 65536
@@ -21,7 +23,8 @@ fn on_the_way(a: i64, b: i64, part: Part) -> i64
     ensures  a <= b ==> result >= a && result <= b, a >= b ==> result <= a && result >= b
     uses     { }
 {
-    a + (b - a) * part / 65536
+    let n = (b - a) * part;
+    if n >= 0 { a + n / 65536 } else { b + (a - b) * (65536 - part) / 65536 }
 }
 
 // Floors, ceilings and walls. What has jumped, has jumped.
@@ -94,6 +97,13 @@ type Shot = { x: i64, y: i64, z: i64, sector: u32, angle: i64, level: i64, part:
           angle >= -4194304, angle <= 4194304, level >= -4294967296, level <= 4294967296,
           part >= 0, part <= 65536
 
+fn both(a: Tick, c: Tick) -> i64
+    ensures result == a + c
+    uses    { }
+{
+    a + c
+}
+
 fn own_eyes(w: World, was: Player, part: Part) -> Shot
     uses { }
 {
@@ -105,7 +115,7 @@ fn own_eyes(w: World, was: Player, part: Part) -> Shot
            z: clip(on_the_way(lg(m.old_z), p.z, part) + on_the_way(was.sink, p.sink, part), 67108864),
            sector: p.sector,
            angle: clip(on_the_way(0, turn, part) + lg(m.old_angle) + lg(m.glance), 4194304),
-           level: on_the_way(was.horizon, p.horizon, part) + on_the_way(was.tilt, p.tilt, part), part: part }
+           level: on_the_way(both(was.horizon, was.tilt), both(p.horizon, p.tilt), part), part: part }
 }
 
 // Through a camera nothing is in between.
@@ -146,18 +156,77 @@ fn between_them(m: Map, z: i64, sector: u32, x: i64, y: i64) -> i64
     }
 }
 
+// Nor in what the player's own head or feet would meet.
+fn held_in(w: World, z: i64) -> i64
+    requires z >= -134217728, z <= 134217728
+    ensures  result >= -4294967296, result <= 4294967296
+    uses     { }
+{
+    if w.me.camera != NONE() || w.me.bridged || w.you > 4095 { z } else {
+        let h = w.hs[w.you].h;
+        if z < lg(w.me.ceil) + 1024 { lg(h.ceil) + 1024 } else {
+            if z > lg(w.me.floor) - 1024 { lg(h.floor) - 1024 } else { z }
+        }
+    }
+}
+
 fn eyes(w: World, m: Map, k: Kit, was: Player, part: Part, wide: Size, tall: Size) -> Eye
     requires len(m.sectors) >= 1
     ensures  result.sector < len(m.sectors)
     uses     { clock.deadline }
 {
-    let s = shaken(w, if w.me.camera == NONE() { own_eyes(w, was, part) } else { through(w, own_eyes(w, was, part)) });
+    settled(w, m, k, if w.me.camera == NONE() { own_eyes(w, was, part) } else { through(w, own_eyes(w, was, part)) },
+            wide, tall)
+}
+
+// From over the shoulder, if that is how it is to be looked at.
+type Sight = { e: Eye, l: Lean }
+
+fn watched(w: &mut World, b: Book, m: Map, k: Kit, l: Lean, clock: u32, was: Player, part: Part, wide: Size, tall: Size) -> Sight
+    requires len(m.sectors) >= 1
+    ensures  result.e.sector < len(m.sectors)
+    uses     { clock.deadline }
+{
+    if !l.on || w.me.camera != NONE() { Sight { e: eyes(w, m, k, was, part, wide, tall), l: l } } else {
+        let s = own_eyes(w, was, part);
+        // the bob is not the camera's
+        let z = clip(on_the_way(lg(w.me.old_z), w.p.z, part), 67108864);
+        let level = low(high(clip(s.level, 1048576), -400), 400);
+        let r = stands_back(w, b, m, Stood { x: s.x, y: s.y, z: z, sector: s.sector, out: l.out, lost: false }, s.angle, level);
+        let at = Shot { x: r.x, y: r.y, z: r.z, sector: r.sector, angle: s.angle, level: s.level, part: s.part };
+        Sight { e: settled(w, m, k, at, wide, tall), l: if r.lost { l } else { easing(l, r.out, clock) } }
+    }
+}
+
+fn settled(w: World, m: Map, k: Kit, from: Shot, wide: Size, tall: Size) -> Eye
+    requires len(m.sectors) >= 1
+    ensures  result.sector < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let s = shaken(w, from);
     let n = sector_at(m, s.sector, far(s.x), far(s.y));
     let at = if n < len(m.sectors) { n } else { if s.sector < len(m.sectors) { s.sector } else { 0 } };
     let low_down = if w.you <= 4095 { w.o.ss[w.you].pal == 1 } else { false };
-    let z = between_them(m, s.z - (if low_down { 4608 } else { 0 }), at, s.x, s.y);
+    let z = between_them(m, held_in(w, s.z - (if low_down { 4608 } else { 0 })), s.sector, s.x, s.y);
     let level = low(high(clip(s.level, 1048576), -99), 299);
     eye(k.sines, s.x, s.y, z, at, circle(s.angle), level, wide, tall)
+}
+
+// What the map from above is centred on.
+type Middle = { x: i64, y: i64, angle: Deg }
+    where x >= -262144, x <= 262144, y >= -262144, y <= 262144
+
+fn above(w: World, c: Chart, part: Part) -> Middle
+    uses { }
+{
+    let ax = if c.loose { c.from_x } else { lg(w.me.old_x) };
+    let ay = if c.loose { c.from_y } else { lg(w.me.old_y) };
+    let from = if c.loose { Pos(c.from_angle) } else { lg(w.me.old_angle) };
+    let to = if c.loose { Pos(c.angle) } else { Pos(w.p.angle) };
+    let turn = Pos(circle(to + 1024 - from)) - 1024;
+    Middle { x: clip(on_the_way(ax, if c.loose { c.x } else { w.p.x }, part), 262144),
+             y: clip(on_the_way(ay, if c.loose { c.y } else { w.p.y }, part), 262144),
+             angle: circle(from + on_the_way(0, turn, part)) }
 }
 
 // ── what stands about ─────────────────────────────────────────────────

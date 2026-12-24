@@ -19,7 +19,7 @@ fn kind(n: i64) -> Kind
 fn most(b: Book, k: Kind) -> i32
     uses { }
 {
-    limit(b, 13 + k)
+    if k > 9 { 0 } else { limit(b, 13 + k) }
 }
 
 fn has_shots(w: World, k: Kind) -> bool
@@ -86,12 +86,15 @@ fn pocket(w: &mut World) -> bool
 }
 
 // The order they are tried in when one runs dry: the original's default. The
-// last two it lists are not in the shareware.
-fn choice(n: u32) -> Kind
+// shareware leaves out what it has not got, by number.
+fn choice(n: u32, full: bool) -> Kind
     uses { }
 {
     if n == 0 { Kind(2) } else { if n == 1 { Kind(3) } else { if n == 2 { Kind(4) } else {
-    if n == 3 { Kind(6) } else { if n == 4 { Kind(5) } else { if n == 5 { Kind(1) } else { Kind(0) } } } } } }
+    if n == 3 { if full { Kind(6) } else { Kind(5) } } else {
+    if n == 4 { if full { Kind(7) } else { Kind(5) } } else {
+    if n == 5 { Kind(5) } else { if n == 6 { Kind(9) } else { if n == 7 { Kind(1) } else {
+    if n == 8 && full { Kind(8) } else { Kind(0) } } } } } } } } }
 }
 
 // Change to something that fires, if this does not: `checkavailweapon`.
@@ -105,11 +108,11 @@ fn rearm(w: &mut World) -> bool
         if want >= 0 && has_shots(w, kind(want)) { arm(w, kind(want)) } else {
             if has_shots(w, now) { true } else {
                 let n: u32 = 0;
-                while n < 6 && !has_shots(w, choice(n))
-                    invariant n <= 6
-                    decreases 6 - n
+                while n < 9 && !has_shots(w, choice(n, w.full))
+                    invariant n <= 9
+                    decreases 9 - n
                 { n = n + 1 };
-                let k = choice(n);
+                let k = choice(n, w.full);
                 w.me.last_weapon = w.me.weapon;
                 w.me.club = 0;
                 w.me.weapon = I32(lg_of(k));
