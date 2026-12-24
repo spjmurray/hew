@@ -3,7 +3,7 @@
 // `movefallers`, `movedummyplayers`, `movefx`, `animatewalls`, `movecyclers`.
 
 use ears { volume, marked, room_for, its_stops }
-use pics { APLAYER, BOSS2, BULLETHOLE, BURNING, BURNING2, CANWITHSOMETHING, CANWITHSOMETHING2,
+use pics { FREEZEBLAST, APLAYER, BOSS2, BULLETHOLE, BURNING, BURNING2, CANWITHSOMETHING, CANWITHSOMETHING2,
             CANWITHSOMETHING3, CANWITHSOMETHING4, CEILINGSTEAM, COMMANDER, COOLEXPLOSION1,
             EXPLODINGBARREL, EXPLOSION2, EXPLOSION2BOT, FEMPIC2, FEMPIC3, FIRE, FIRE2,
             FIREBARREL, FIREEXT, FIRELASER, FIREVASE, GREENSLIME, HORSEONSIDE, KNEE, LASERLINE,
@@ -17,7 +17,7 @@ use pics { APLAYER, BOSS2, BULLETHOLE, BURNING, BURNING2, CANWITHSOMETHING, CANW
             TOILETWATER, TRANSPORTERBEAM, TRANSPORTERSTAR, TRIPBOMB, WATERBUBBLE, WATERSPLASH2,
             WOODENHORSE, W_FORCEFIELD }
 use map { Map, Sprite, NONE }
-use fixed { Turn, clip, low, high, has, sine, cosine }
+use fixed { Turn, Near, rough_root, clip, low, high, has, sine, cosine }
 use space { Grid, High, halve, sector_at }
 use things { Status, first, after, remove, to_sector, to_status }
 use player { Fast, Tick, tick, rise }
@@ -205,6 +205,7 @@ fn a_shot(p: u32) -> bool
     uses { }
 {
     p == SHRINKSPARK() || p == RPG() || p == FIRELASER() || p == SPIT() || p == COOLEXPLOSION1()
+        || p == FREEZEBLAST()
 }
 
 fn flies(w: &mut World, b: Book, i: u32) -> bool
@@ -215,11 +216,115 @@ fn flies(w: &mut World, b: Book, i: u32) -> bool
     if w.o.ss[i].sector >= len(w.m.sectors) { remove(w.o, i) } else {
         was_at(w, i);
         if p == RADIUSEXPLOSION() || p == KNEE() { remove(w.o, i) } else {
+            if p == FREEZEBLAST() && spent(w.o.ss[i]) { frosts(w, b, i) } else {
             if a_shot(p) { streaks(w, b, i) } else {
                 if p == SHOTSPARK1() { let x = from_player(w, i); act(w, b, i, x) } else { true }
-            }
+            } }
         }
     }
+}
+
+// A shot of the freezer's that has bounced enough, or stopped.
+fn spent(s: Sprite) -> bool
+    uses { }
+{
+    s.y_vel < 1 || s.extra < 2 || s.x_vel == 0 && s.z_vel == 0
+}
+
+fn frosts(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let j = spawn(w, b, i, TRANSPORTERSTAR());
+    if j <= 4095 { w.o.ss[j].pal = 1; sized(w, j, 32, 32) } else { true };
+    remove(w.o, i)
+}
+
+fn fainter(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    let s = w.o.ss[i];
+    w.o.ss[i].extra = sh(halve(s.extra, 2));
+    w.o.ss[i].y_vel = sh(lg(s.y_vel) - 1);
+    true
+}
+
+type Push = { x: i64, y: i64, z: i64 }
+    where x >= -1048576, x <= 1048576, y >= -1048576, y <= 1048576, z >= -1048576, z <= 1048576
+
+fn along(a: i64, by: i64) -> i64
+    requires a >= -1048576, a <= 1048576, by >= -65536, by <= 65536
+    ensures  result >= -68719476736, result <= 68719476736
+    uses     { }
+{
+    a * by
+}
+
+// Off a floor or a ceiling that faces that way.
+fn turned_back(v: Push, dx: i64, dy: i64) -> Push
+    requires dx >= -32768, dx <= 32768, dy >= -32768, dy <= 32768
+    uses     { }
+{
+    let k = lg(big(along(v.x, dx) + along(v.y, dy) + along(v.z, 4096)));
+    let l = along(dx, dx) + along(dy, dy) + 16777216;
+    if l <= 0 || mag(k) / 16384 >= l { v } else {
+        let n = clip(k * 131072 / l, 2147483647);
+        Push { x: clip(v.x - halve(share(dx, n), 65536), 1048576), y: clip(v.y - halve(share(dy, n), 65536), 1048576),
+               z: clip(v.z - halve(share(4096, n), 65536), 1048576) }
+    }
+}
+
+fn share(a: i64, by: i64) -> i64
+    requires a >= -32768, a <= 32768, by >= -2147483647, by <= 2147483647
+    ensures  result >= -70368744177664, result <= 70368744177664
+    uses     { }
+{
+    a * by
+}
+
+// The original's `bounce`.
+fn rebounds(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    if s.sector >= len(w.m.sectors) { false } else {
+        let n = w.m.sectors[s.sector];
+        let a = circle(s.angle);
+        let u = lg(sh(s.x_vel));
+        let v = Push { x: clip(halve(share(cosine(b.sines, a), u), 1024), 1048576),
+                       y: clip(halve(share(sine(b.sines, a), u), 1024), 1048576), z: lg(sh(s.z_vel)) };
+        let g = Pos(circle(facing(w.m, b, n.wall) + 1024));
+        let m = w.hs[i].h;
+        let h = lg(sh(if lg(s.z) < halve(lg(m.floor) + m.ceil, 2) { n.ceil_slope } else { n.floor_slope }));
+        let r = turned_back(v, clip(halve(share(sine(b.sines, circle(g)), h), 16384), 32768),
+                            clip(halve(share(sine(b.sines, circle(g + 1536)), h), 16384), 32768));
+        w.o.ss[i].z_vel = sh(r.z);
+        w.o.ss[i].x_vel = sh(rough_root(squares(r) / 256));
+        w.o.ss[i].angle = signed(way(b, r.x, r.y));
+        true
+    }
+}
+
+fn squares(r: Push) -> i64
+    ensures result >= 0
+    uses    { }
+{
+    r.x * r.x + r.y * r.y
+}
+
+fn skips(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    rebounds(w, b, i);
+    shift(w, b, i);
+    fainter(w, i);
+    let s = w.o.ss[i];
+    if s.x_repeat > 8 { w.o.ss[i].x_repeat = s.x_repeat - 2 };
+    if s.y_repeat > 8 { w.o.ss[i].y_repeat = s.y_repeat - 2 };
+    true
 }
 
 fn streaks(w: &mut World, b: Book, i: u32) -> bool
@@ -276,7 +381,7 @@ fn lands(w: &mut World, i: u32, h: i64) -> i64
     let s = w.o.ss[i];
     let m = w.hs[i].h;
     let wet = tag_at(w, i) == 1;
-    if h >= 49152 { h } else {
+    if h >= 49152 || s.pic == FREEZEBLAST() { h } else {
         if s.z < m.ceil { w.o.ss[i].z_vel = -1; 16384 + Pos(s.sector) } else {
             if s.z > lg(m.floor) + (if wet { 4096 } else { 0 }) {
                 if !wet { w.o.ss[i].z_vel = 1 };
@@ -311,17 +416,26 @@ fn ends(w: &mut World, b: Book, i: u32, h: i64, from: From) -> bool
     let you = if k <= 4095 { w.o.ss[k].pic == APLAYER() } else { false };
     if cool && k <= 4095 && !you { true } else {
         if cool { w.o.ss[i].x_vel = 0; w.o.ss[i].z_vel = 0 };
-        if k <= 4095 { bites(w, b, i, k); bursts(w, b, i, false, from) } else {
+        let cold = w.o.ss[i].pic == FREEZEBLAST();
+        if k <= 4095 {
+            if cold && iced(w.o.ss[k]) { frosts(w, b, i) } else { bites(w, b, i, k); bursts(w, b, i, false, from) }
+        } else {
             if at < len(w.m.walls) { splats(w, b, i, at, from) } else {
                 place(w, i, from.x, from.y, from.z);
                 if w.o.ss[i].z_vel < 0 && open_above(w, i) { remove(w.o, i) } else {
                     let n = w.o.ss[i].sector;
                     if w.o.ss[i].z_vel < 0 && n < len(w.m.sectors) { hit_ceiling(w, b, n) } else { true };
-                    bursts(w, b, i, true, from)
+                    if cold { skips(w, b, i) } else { bursts(w, b, i, true, from) }
                 }
             }
         }
     }
+}
+
+fn iced(s: Sprite) -> bool
+    uses { }
+{
+    s.pal == 1 && (badguy(s.pic) || s.pic == APLAYER())
 }
 
 fn slot_wall(v: i64) -> u32
@@ -376,7 +490,7 @@ fn splats(w: &mut World, b: Book, i: u32, at: u32, from: From) -> bool
 {
     let s = w.o.ss[i];
     let q = w.m.walls[at];
-    if s.pic != RPG() && s.pic != SPIT() && (q.over_pic == MIRROR() || q.pic == MIRROR()) {
+    if s.pic != RPG() && s.pic != SPIT() && s.pic != FREEZEBLAST() && (q.over_pic == MIRROR() || q.pic == MIRROR()) {
         let a = facing(w.m, b, at);
         w.o.ss[i].angle = signed(circle(a * 2 - s.angle));
         w.o.ss[i].owner = signed(i);
@@ -386,8 +500,19 @@ fn splats(w: &mut World, b: Book, i: u32, at: u32, from: From) -> bool
         place(w, i, from.x, from.y, from.z);
         let t = w.o.ss[i];
         hit_wall(w, b, i, at, t.x, t.y, t.z, t.pic);
-        bursts(w, b, i, false, from)
+        if s.pic == FREEZEBLAST() {
+            if glass_now(w, at) { true } else { fainter(w, i) };
+            let a = facing(w.m, b, at);
+            w.o.ss[i].angle = signed(circle(a * 2 - w.o.ss[i].angle));
+            true
+        } else { bursts(w, b, i, false, from) }
     }
+}
+
+fn glass_now(w: World, at: u32) -> bool
+    uses { }
+{
+    if at >= len(w.m.walls) { false } else { w.m.walls[at].over_pic == MIRROR() || w.m.walls[at].pic == MIRROR() }
 }
 
 fn blasts(w: &mut World, b: Book, i: u32, r: i32, x: i64, half: bool) -> bool

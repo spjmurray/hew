@@ -18,14 +18,15 @@ fn pockets(w: &mut World, b: Book) -> bool
     true
 }
 
-// All there are in this game: the pistol to the pipe bombs.
+// All there are in this game: from the pistol to the pipe bombs, or to the last.
 fn armoury(w: &mut World, b: Book) -> bool
     uses { clock.deadline }
 {
     let k: u32 = 1;
-    while k < 6
-        invariant k <= 6
-        decreases 6 - k
+    let end: u32 = if w.full { 12 } else { 6 };
+    while k < end
+        invariant k <= end, end <= 12
+        decreases end - k
     {
         w.arms[k].got = true;
         load(w, b, Kind(k), most(b, Kind(k)));

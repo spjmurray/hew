@@ -96,6 +96,7 @@ type Arm = { got: bool, shots: i32 }
 // The map is filled out to its greatest size with sectors that are nowhere, so
 // a number for a sector is good for as long as the level lasts.
 type World = {
+    full: bool,                                 // all of the game, not the shareware
     m: Map, o: Things, hs: list<Head>,
     p: Player, you: u32,
     seed: u32, skill: i32, peace: bool,

@@ -2,7 +2,7 @@
 // the game has to say, and the crosshair. All of it is a list of pictures to
 // put on a screen 320 by 200, in the order the original puts them.
 
-use pics { AIRTANK_ICON, AMMOBOX, ARROW, BOOT_ICON, CHAINGUN, CRACKKNUCKLES, CROSSHAIR,
+use pics { DEVISTATOR, FREEZE, AIRTANK_ICON, AMMOBOX, ARROW, BOOT_ICON, CHAINGUN, CRACKKNUCKLES, CROSSHAIR,
             DIGITALNUM, FIRSTAID_ICON, FIRSTGUN, HANDHOLDINGACCESS, HANDHOLDINGLASER,
             HANDREMOTE, HANDTHROW, HEALTHBOX, HEAT_ICON, HOLODUKE_ICON, INVENTORYBOX,
             JETPACK_ICON, KNEE, MINIFONT, RPGGUN, SCUBAMASK, SHOTGUN, SHRINKER, STARTALPHANUM,
@@ -211,19 +211,73 @@ fn trigger(ms: &mut list<Mark>, at: Hand, n: i32) -> bool
     held(ms, h, 150, 258, HANDREMOTE() + frame, 2)
 }
 
-fn shrinker(ms: &mut list<Mark>, b: Book, w: World, at: Hand, n: i32, frozen: bool) -> bool
+fn swings(n: i64) -> i64
+    ensures result >= 0, result <= 24
+    uses    { }
+{
+    if n == 1 || n == 5 { 4 } else { if n == 2 || n == 4 { 12 } else { if n == 3 { 24 } else { 0 } } }
+}
+
+// One in each hand, and it is one or the other that has just fired.
+fn devastator(ms: &mut list<Mark>, w: World, h: Hand, k: i32) -> bool
+    uses { }
+{
+    let n = clip(lg(k), 100);
+    let by = swings(n);
+    let hot = lit(h, -32, h.pal);
+    let f: u32 = if n >= 4 { 1 } else { 0 };
+    if n == 0 {
+        held(ms, h, 268, 238, DEVISTATOR(), 2);
+        held(ms, h, 30, 240, DEVISTATOR(), 6)
+    } else {
+    if w.me.hold_bomb != 0 {
+        held(ms, hot, 268 + by / 2, 238 + by, DEVISTATOR() + f, 2);
+        held(ms, h, 30, 240, DEVISTATOR(), 6)
+    } else {
+        held(ms, hot, 30 - by / 2, 240 + by, DEVISTATOR() + f, 6);
+        held(ms, h, 268, 238, DEVISTATOR(), 2)
+    } }
+}
+
+fn freezer(ms: &mut list<Mark>, at: Hand, k: i32, frozen: bool) -> bool
+    uses { }
+{
+    let n = slot(lg(k));
+    if n == 0 || n > 4095 { held(ms, at, 210, 261, FREEZE(), 2) } else {
+        let h = shifted(at, if frozen { 0 } else { shaken(at, 4, 0) }, -16);
+        h.arc = clip(at.arc, 1000) + (if frozen { 0 } else { shaken(at, 4, 1) });
+        let q = lit(h, -32, h.pal);
+        held(ms, q, 210, 261, FREEZE() + 2, 2);
+        held(ms, q, 210, 235, FREEZE() + 3 + n % 6 / 2, 2)
+    }
+}
+
+fn tripper(ms: &mut list<Mark>, at: Hand, k: i32) -> bool
+    uses { }
+{
+    let q = slot(lg(k));
+    let n = if q > 100 { 100 } else { q };
+    let h = shifted(at, 8, -10);
+    if n > 6 { h.arc = clip(at.arc, 1000) + Pos(n) * 8 };
+    if n < 4 { held(ms, h, 142, 234, HANDHOLDINGLASER() + 3, 2) } else { true };
+    held(ms, h, 130, 249, HANDHOLDINGLASER() + n / 4, 2);
+    held(ms, h, 152, 249, HANDHOLDINGLASER() + n / 4, 6)
+}
+
+// The shrinker, or the expander.
+fn shrinker(ms: &mut list<Mark>, b: Book, w: World, at: Hand, n: i32, frozen: bool, big_: bool) -> bool
     uses { }
 {
     let h = shifted(at, 28, 0);
     h.arc = clip(at.arc, 1000) + 18;
     if n == 0 {
         let glow = 16 - halve(sine(b.sines, circle(lg(w.me.club))), 1024);
-        held(ms, lit(h, glow, 0), 184, 240, SHRINKER() + 2, 2);
-        held(ms, h, 188, 240, SHRINKER(), 2)
+        held(ms, lit(h, glow, if big_ { 2 } else { 0 }), 184, 240, SHRINKER() + 2, 2);
+        held(ms, h, 188, 240, if big_ { SHRINKER() - 2 } else { SHRINKER() }, 2)
     } else {
         let q = if frozen { h } else { shifted(h, shaken(h, 4, 0), shaken(h, 4, 1)) };
-        held(ms, lit(q, -32, 0), 184, 240, SHRINKER() + 3 + slot(lg(n)) % 4, 2);
-        held(ms, q, 188, 240, SHRINKER() + 1, 2)
+        held(ms, lit(q, -32, if big_ { 2 } else { 0 }), 184, 240, SHRINKER() + 3 + slot(lg(n)) % 4, 2);
+        held(ms, q, 188, 240, if big_ { SHRINKER() - 1 } else { SHRINKER() + 1 }, 2)
     }
 }
 
@@ -336,8 +390,11 @@ fn fires(ms: &mut list<Mark>, w: World, b: Book, h: Hand, k: i32, frozen: bool) 
     if k == 3 { chaingun(ms, b, h, n, frozen) } else {
     if k == 4 { rocket(ms, b, h, n) } else {
     if k == 5 { grenade(ms, h, n) } else {
-    if k == 6 { shrinker(ms, b, w, h, n, frozen) } else {
-    if k == 10 { trigger(ms, h, n) } else { true } } } } } } } }
+    if k == 6 || k == 11 { shrinker(ms, b, w, h, n, frozen, k == 11) } else {
+    if k == 7 { devastator(ms, w, h, n) } else {
+    if k == 8 { tripper(ms, h, n) } else {
+    if k == 9 { freezer(ms, h, n, frozen) } else {
+    if k == 10 { trigger(ms, h, n) } else { true } } } } } } } } } } }
 }
 
 // ── numbers and words ─────────────────────────────────────────────────

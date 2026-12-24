@@ -32,7 +32,7 @@ FIELD = {0: "x", 1: "y", 2: "z", 3: "sector", 4: "angle", 5: "horizon", 6: "tilt
 def ticks(level, n, wild=False):
     """A player who wanders, uses things, and sometimes shoots; or a wild one
        who does everything the keys can do."""
-    r = random.Random(level)
+    r = random.Random(level + 100 * int(os.environ.get("SEED", 0)))
     out, turn, left = [], 0, 0
     ahead = aside = held = look = 0
     for _ in range(n):
@@ -105,7 +105,7 @@ HOW = (os.environ.get("OVER", "0") == "1") + 2 * int(os.environ.get("UP", 0))
 
 def ours(prog, grp, level, skill, peace, play, dump):
     n = len(play) // 20
-    tail = b"E1L%d.MAP" % (level + 1) + struct.pack("<4i", skill, peace, dump, n)
+    tail = b"E1L%d.MAP" % (level + 1) + struct.pack("<4i", skill, peace | (4 if os.environ.get("FULL") else 0), dump, n)
     p = subprocess.run([prog], input=grp + play + tail, capture_output=True, timeout=300)
     return p.returncode, p.stdout
 

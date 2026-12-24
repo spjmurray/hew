@@ -202,7 +202,7 @@ fn brought(b: Book, k: Kept) -> Me
 
 // A level is come into looking off to one side: the odd ones left, the even
 // ones right.
-fn begin(b: Book, at: Map, number: u32, skill: i32, peace: bool, k: Kept) -> World
+fn begin(b: Book, at: Map, number: u32, skill: i32, peace: bool, full: bool, k: Kept) -> World
     uses { clock.deadline }
 {
     let m = filled(at);
@@ -211,7 +211,7 @@ fn begin(b: Book, at: Map, number: u32, skill: i32, peace: bool, k: Kept) -> Wor
     let quiet: list<Heard> = [];
     let mute: list<Noise> = [];
     let absent: list<File> = [];
-    let w = World { m: m, o: things(m), hs: minds(), p: born(m), you: 0, seed: 17,
+    let w = World { full: full, m: m, o: things(m), hs: minds(), p: born(m), you: 0, seed: 17,
                     skill: skill, peace: peace, cyclers: none, movers: still, corners: corners(), used: 0,
                     litter: litter(), dropped: 0, kills: 0, dead: 0, secrets: 0, noise: quiet, ears: ears(b.arcs, mute, absent, false), exit_x: 0,
                     exit_y: 0, me: brought(b, k), arms: k.arms, powers: Powers { god: false, clip: false, cash: false, monsters: 0 }, drives: drives(), driving: 0,
@@ -234,7 +234,7 @@ fn begin(b: Book, at: Map, number: u32, skill: i32, peace: bool, k: Kept) -> Wor
     w.me.old_angle = signed(w.p.angle);
     w.me.last_health = w.o.ss[w.you].extra;
     w.me.tone = w.o.ss[w.you].pal;
-    if number == 49 { say(w, 40) } else { true };
+    if number == 49 && !full { say(w, 40) } else { true };
     w
 }
 

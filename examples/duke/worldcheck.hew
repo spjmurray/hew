@@ -221,7 +221,7 @@ fn main() -> u8
                     Loaded(m) => {
                         let c = con_open(xs, k.grp);
                         let w = begin(book(k, c), m, digit(xs, tail + 3), skill(le32(xs, tail + 8)),
-                                      le32(xs, tail + 12) % 2 == 1, afresh(book(k, c)));
+                                      le32(xs, tail + 12) % 2 == 1, le32(xs, tail + 12) / 4 % 2 == 1, afresh(book(k, c)));
                         let loud = le32(xs, tail + 16) == 4294967291;
                         w.ears = ears(k.arcs, c.noises, voices(xs, k.grp, c.noises), loud);
                         let none: list<Byte> = [];
@@ -278,7 +278,7 @@ fn goes_on(w: &mut World, b: Book, k: Kit, xs: list<Byte>, tail: u32, was: Exten
             Refused(why, which) => was,
             Loaded(m) => {
                 let e = w.ears;
-                w = begin(b, m, to, w.skill, w.peace, kept(w));
+                w = begin(b, m, to, w.skill, w.peace, w.full, kept(w));
                 w.ears = passed_on(e);
                 Extent { ss: len(m.sectors), ws: len(m.walls) }
             },

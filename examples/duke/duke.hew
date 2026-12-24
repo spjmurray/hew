@@ -418,7 +418,7 @@ fn enter(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, to: u32, on: b
                 let e = w.ears;
                 // what was typed lasts until a recording is shown
                 let ps = w.powers;
-                w = begin(b, m, 48 + to, w.skill, w.peace, if on { kept(w) } else { afresh(b) });
+                w = begin(b, m, 48 + to, w.skill, w.peace, k.full, if on { kept(w) } else { afresh(b) });
                 if !on_show(g.front.s) { w.powers = ps };
                 w.ears = passed_on(e);
                 Game { was: w.p, before: w.m, sky: backdrop(m), level: to, back: g.back, held: g.held, typing: g.typing,
@@ -984,7 +984,7 @@ fn started(xs: list<Byte>, fs: list<Byte>, k: Kit, m: Map, letter: u8, skill: u3
     let c = con_open(xs, k.grp);
     let b = book(k, c);
     let level = if letter >= 49 && letter <= 54 { Number(letter - 48) } else { Number(1) };
-    let w = begin(b, m, 48 + level, if skill % 16 == 0 { 2 } else { signed(skill % 16) }, false, afresh(b));
+    let w = begin(b, m, 48 + level, if skill % 16 == 0 { 2 } else { signed(skill % 16) }, false, k.full, afresh(b));
     w.ears = ears(k.arcs, c.noises, voices(xs, k.grp, c.noises), true);
     let g = Game { was: w.p, before: w.m, sky: backdrop(m), level: level, back: 0, held: nobody(), typing: idle(),
                    glass: glass(),

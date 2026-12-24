@@ -423,6 +423,8 @@ fact SHELL() -> u32 { 2533 }
 fact SHOTGUNSHELL() -> u32 { 2535 }
 fact CHAINGUN() -> u32 { 2536 }
 fact RPGGUN() -> u32 { 2544 }
+fact DEVISTATOR() -> u32 { 2510 }
+fact FREEZE() -> u32 { 2548 }
 fact SHRINKER() -> u32 { 2556 }
 fact HANDHOLDINGLASER() -> u32 { 2563 }
 fact TRIPBOMB() -> u32 { 2566 }
@@ -520,6 +522,10 @@ fact S_POOLBALLHIT() -> u32 { 8 }
 fact S_RPG_EXPLODE() -> u32 { 9 }
 fact S_PIPEBOMB_BOUNCE() -> u32 { 13 }
 fact S_PIPEBOMB_EXPLODE() -> u32 { 14 }
+fact S_EXPANDER_SHOOT() -> u32 { 388 }
+fact S_CAT_FIRE() -> u32 { 10 }
+fact S_SHRINKER_FIRE() -> u32 { 11 }
+fact S_LASERTRIP_ONWALL() -> u32 { 15 }
 fact S_LASERTRIP_ARMING() -> u32 { 16 }
 fact S_LASERTRIP_EXPLODE() -> u32 { 17 }
 fact S_VENT_BUST() -> u32 { 18 }

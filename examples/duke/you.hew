@@ -2,7 +2,8 @@
 // `player.hew` walks; this does all that comes between, in the order the
 // original does it, since every random number drawn is drawn from one list.
 
-use pics { ACTIVATOR, BIGFORCE, BLOODPOOL, CACTUS, CAMERA1, CHAINGUN, FEM1, FEM10, FEM2, FEM3,
+use pics { FREEZEBLAST, GROWSPARK, S_EXPANDER_SHOOT, HANDHOLDINGLASER, SHRINKER, S_CAT_FIRE, S_SHRINKER_FIRE, TRIPBOMB,
+            ACTIVATOR, BIGFORCE, BLOODPOOL, CACTUS, CAMERA1, CHAINGUN, FEM1, FEM10, FEM2, FEM3,
             FEM4, FEM5, FEM6, FEM7, FEM8, FEM9, FLOORPLASMA, FLOORSLIME, FOOTPRINTS,
             FOOTPRINTS2, FOOTPRINTS3, FOOTPRINTS4, HEAVYHBOMB, HURTRAIL, JIBS6, KNEE, MONEY,
             MASTERSWITCH, MIRROR, NAKED1, NUKEBUTTON, PLAYERONWATER, PLUG, PODFEM1, PURPLELAVA,
@@ -25,7 +26,7 @@ use world { faces, turns_to, grip, World, Book, Made, rand, chance, sound, heard
             sized, tag_bits, kind_of, shut, locked, limit, place, starry, make, shift, gone,
             makeitfall, tagged, once, hush, no_scream, no_jet, hush_all }
 use stir { way, turning, guts, flash, quickkill, apart3 }
-use scan { shot, ray, hits, faced, walled, neartag, how_far, Tag }
+use scan { Shot, shot, ray, hits, faced, walled, neartag, how_far, Tag }
 use spawn { spawn }
 use machine { operate, activate_sector, respawns }
 use harm { flutter, hit_wall, step }
@@ -534,7 +535,8 @@ fn walks(w: &mut World, b: Book, n: Low, g: Ground, k: Wish, f: Fall, z: i64) ->
     let p = w.p;
     p.sector = n;
     p.z = rise(z);
-    let feet = Feet { stop: m.pressed != 0 || m.hold > 2 || m.reaching > 0 || m.kneed > 0,
+    let feet = Feet { stop: m.pressed != 0 || m.hold > 2 || m.reaching > 0 || m.kneed > 0
+                            || m.weapon == 8 && m.kick > 1 && m.kick < 4,
                       quick: m.jet == 0 && m.steroids > 0 && m.steroids < 400,
                       kicking: m.weapon == 0 && m.kick > 10,
                       warm_x: conveyed(m.warm_x), warm_y: conveyed(m.warm_y),
@@ -917,8 +919,8 @@ fn spend(w: &mut World, k: Kind) -> bool
     true
 }
 
-fn starts(w: &mut World) -> bool
-    uses { }
+fn starts(w: &mut World, b: Book) -> bool
+    uses { clock.deadline }
 {
     let k = kind(w.me.weapon);
     w.me.crack = 777;
@@ -932,14 +934,96 @@ fn starts(w: &mut World) -> bool
         if k == 0 { if w.me.kicked == 0 { w.me.kick = 1 }; true } else {
             if k == 10 { w.me.hold_bomb = 0; w.me.kick = 1; true } else {
                 if k == 5 { w.me.hold_bomb = 0 };
+                if k >= 6 && w.full && w.arms[k].shots > 0 { starts_so(w, b, k) } else {
                 if k <= 5 && w.arms[k].shots > 0 && (k != 2 || w.me.club == 0) {
                     if k == 1 { spend(w, k) } else { true };
                     w.me.kick = 1
                 };
-                true
+                true }
             }
         }
     }
+}
+
+// Those the shareware has not got.
+fn starts_so(w: &mut World, b: Book, k: Kind) -> bool
+    uses { clock.deadline }
+{
+    let you = w.you;
+    if k == 8 { lays_to(w, b) } else {
+        w.me.kick = 1;
+        if k == 7 { w.me.hold_bomb = if w.me.hold_bomb == 0 { 1 } else { 0 } };
+        heard(w, if k == 6 { S_SHRINKER_FIRE() } else { if k == 11 { S_EXPANDER_SHOOT() } else { S_CAT_FIRE() } }, you)
+    }
+}
+
+fn near_by(w: World, x: i64, y: i64) -> bool
+    requires x >= -1073741824, x <= 1073741824, y >= -1073741824, y <= 1073741824
+    uses     { }
+{
+    let dx = clip(x - w.p.x, 32768);
+    let dy = clip(y - w.p.y, 32768);
+    dx * dx + dy * dy < 84100
+}
+
+fn a_tag(w: World, n: u32) -> i32
+    uses { }
+{
+    if n < len(w.m.sectors) { w.m.sectors[n].lotag } else { 32767 }
+}
+
+// A trip bomb already, just there.
+fn mined(w: World, h: Shot) -> bool
+    requires h.sector <= 1023
+    uses     { clock.deadline }
+{
+    let j = first(w.o.sects, h.sector);
+    let left: u32 = 4096;
+    let got = false;
+    while !got && j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let s = w.o.ss[j];
+        let dx = clip(lg(s.x) - h.x, 32768);
+        let dy = clip(lg(s.y) - h.y, 32768);
+        got = s.pic == TRIPBOMB() && mag(clip(lg(s.z) - h.z, 1073741824)) < 3072 && dx * dx + dy * dy < 84100;
+        j = after(w.o.sects, j)
+    };
+    got
+}
+
+// Whether a trip bomb would stay on that.
+fn takes_one(w: World, h: Shot) -> bool
+    uses { clock.deadline }
+{
+    if h.sector > 1023 || h.wall >= len(w.m.walls) || h.thing != NONE() { false } else {
+        let q = w.m.walls[h.wall];
+        let mine = a_tag(w, h.sector);
+        mine <= 2 && q.over_pic != BIGFORCE() && !has(q.stat, 16) && !mined(w, h)
+            && (q.next_wall == NONE() || a_tag(w, q.next_sector) <= 2) && near_by(w, h.x, h.y)
+    }
+}
+
+fn stock_still(w: &mut World) -> bool
+    uses { }
+{
+    w.p.z = rise(lg(w.me.old_z));
+    w.p.vz = Tick(0);
+    true
+}
+
+fn lays_to(w: &mut World, b: Book) -> bool
+    uses { clock.deadline }
+{
+    let p = w.p;
+    let down = (100 - p.horizon - p.tilt) * 32;
+    if takes_one(w, shot(w, b, ray(b, p.x, p.y, p.z, Pos(p.angle), down), p.sector)) {
+        stock_still(w);
+        w.me.kick = 1
+    };
+    true
 }
 
 fn throws(w: &mut World, b: Book, keys: u32) -> bool
@@ -1126,21 +1210,104 @@ fn launches(w: &mut World, b: Book) -> bool
     }
 }
 
+fn shrinks(w: &mut World, b: Book) -> bool
+    uses { clock.deadline }
+{
+    let you = w.you;
+    if w.me.kick > 10 {
+        w.me.kick = 0;
+        spend(w, Kind(6));
+        shoot(w, b, you, SHRINKER());
+        w.me.lamp = 8;
+        rearm(w)
+    } else { w.me.kick = sh(lg(w.me.kick) + 1); true }
+}
+
+// Two rockets a go, small ones.
+fn devastates(w: &mut World, b: Book) -> bool
+    uses { clock.deadline }
+{
+    let you = w.you;
+    let k = sh(lg(w.me.kick) + 1);
+    w.me.kick = k;
+    if k % 2 != 0 {
+        w.me.lamp = 8;
+        shoot(w, b, you, RPG());
+        spend(w, Kind(7));
+        rearm(w);
+        if w.arms[7].shots <= 0 { w.me.kick = 0 }
+    };
+    if w.me.kick > 5 { w.me.kick = 0 };
+    true
+}
+
+fn freezes(w: &mut World, b: Book, keys: u32) -> bool
+    uses { clock.deadline }
+{
+    let you = w.you;
+    let k = w.me.kick;
+    if k < 4 {
+        w.me.kick = sh(lg(k) + 1);
+        if k == 2 {
+            spend(w, Kind(9));
+            w.me.lamp = 8;
+            shoot(w, b, you, FREEZEBLAST());
+            rearm(w)
+        } else { true };
+        if w.o.ss[you].x_repeat < 32 { w.me.kick = 0 };
+        true
+    } else {
+        if has(keys, 4) && w.arms[9].shots > 0 { w.me.kick = 1; heard(w, S_CAT_FIRE(), you) } else { w.me.kick = 0; true }
+    }
+}
+
+fn lays(w: &mut World, b: Book) -> bool
+    uses { clock.deadline }
+{
+    let you = w.you;
+    let k = w.me.kick;
+    if k < 4 { stock_still(w); if k == 3 { shoot(w, b, you, HANDHOLDINGLASER()) } else { true } } else { true };
+    if k == 16 { w.me.kick = 0; rearm(w); w.me.raised = -9 } else { w.me.kick = sh(lg(k) + 1) };
+    true
+}
+
+fn swells(w: &mut World, b: Book) -> bool
+    uses { clock.deadline }
+{
+    let you = w.you;
+    if w.me.kick > 3 {
+        w.me.kick = 0;
+        spend(w, Kind(11));
+        shoot(w, b, you, GROWSPARK());
+        w.me.lamp = 8;
+        rearm(w)
+    } else { w.me.kick = sh(lg(w.me.kick) + 1); true }
+}
+
+fn fires_so(w: &mut World, b: Book, keys: u32) -> bool
+    uses { clock.deadline }
+{
+    let k = w.me.weapon;
+    if k == 6 { shrinks(w, b) } else { if k == 7 { devastates(w, b) } else {
+    if k == 8 { lays(w, b) } else { if k == 9 { freezes(w, b, keys) } else {
+    if k == 11 && w.full { swells(w, b) } else { true } } } } }
+}
+
 fn weapons(w: &mut World, b: Book, keys: u32) -> bool
     uses { clock.deadline }
 {
     if w.me.held && has(keys, 4) { true } else {
         w.me.held = false;
-        if w.me.weapon == 6 { w.me.club = sh(lg(w.me.club) + 64) };
+        if w.me.weapon == 6 || w.me.weapon == 11 { w.me.club = sh(lg(w.me.club) + 64) };
         if w.me.tips > 0 || w.me.reaching != 0 { true } else {
             if has(keys, 4) && w.me.kick == 0 && w.me.pressed == 0 && w.me.last_weapon == -1
-                && (w.me.raised == 0 || w.me.holstered) { starts(w) } else {
+                && (w.me.raised == 0 || w.me.holstered) { starts(w, b) } else {
                 if w.me.kick == 0 { true } else {
                     let k = w.me.weapon;
                     if k == 0 { kicks(w, b, keys) } else { if k == 1 { pistol(w, b) } else {
                     if k == 2 { shotgun(w, b) } else { if k == 3 { chaingun(w, b, keys) } else {
                     if k == 4 { launches(w, b) } else { if k == 5 { bombs(w, b, keys) } else {
-                    if k == 10 { presses(w) } else { true } } } } } } }
+                    if k == 10 { presses(w) } else { fires_so(w, b, keys) } } } } } } }
                 }
             }
         }
@@ -1726,6 +1893,9 @@ fn decoyed(w: &mut World, b: Book, i: u32) -> bool
 {
     if w.me.decoy == NONE() { remove(w.o, i) } else {
         let s = w.o.ss[i];
+        w.hs[i].h.was_x = s.x;
+        w.hs[i].h.was_y = s.y;
+        w.hs[i].h.was_z = s.z;
         let wide = s.x_repeat < 42;
         w.o.ss[i].stat = if wide { 2 } else { 0 };
         let grown = s.y_repeat >= 36;

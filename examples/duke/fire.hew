@@ -1,11 +1,10 @@
-// Shooting. The shareware has no freezer, laser trip bomb or devastator, and
-// only the first of the bosses, so neither does this.
+// Shooting.
 
 use pics { ACCESSSWITCH, ACCESSSWITCH2, APLAYER, BLOODSPLAT1, BLOODSPLAT2, BLOODSPLAT3,
-            BLOODSPLAT4, BOSS1, BOUNCEMINE, BULLETHOLE, CHAINGUN, COOLEXPLOSION1, DIPSWITCH,
-            DIPSWITCH2, DIPSWITCH3, FIRELASER, GREENSLIME, HANDSWITCH, KNEE, MORTER, ORGANTIC,
+            BLOODSPLAT4, BOSS1, BOSS2, BOSS3, BOUNCEMINE, BULLETHOLE, CHAINGUN, COOLEXPLOSION1, DIPSWITCH,
+            DIPSWITCH2, DIPSWITCH3, FIRELASER, FREEZEBLAST, GREENSLIME, GROWSPARK, HANDHOLDINGLASER, HANDSWITCH, KNEE, MORTER, ORGANTIC,
             RECON, ROTATEGUN, RPG, SHARK, SHOTGUN, SHOTSPARK1, SHRINKER, SHRINKSPARK,
-            SMALLSMOKE, SPIT, S_KICK_HIT, S_PISTOL_RICOCHET, S_RPG_SHOOT, WATERBUBBLE,
+            SMALLSMOKE, SPIT, S_KICK_HIT, S_PISTOL_RICOCHET, S_LASERTRIP_ONWALL, S_RPG_SHOOT, TRIPBOMB, WATERBUBBLE,
             WATERSPLASH2 }
 use map { Map, Sprite, NONE }
 use fixed { Turn, Deg, clip, low, high, has, sine, cosine }
@@ -95,8 +94,10 @@ fn lined_up(w: World, b: Book, i: u32, j: u32) -> i64
     let y = clip(lg(t.y) - s.y, 4294967296);
     let l = circle(lg(s.angle) - 48);
     let r = circle(lg(s.angle) + 48);
-    if mine && w.me.weapon == 6 && t.x_repeat < 30 && (badguy(t.pic) || t.pic == APLAYER() || t.pic == SHARK())
-        && !among(t.pic, GREENSLIME(), GREENSLIME() + 7) { 0 } else {
+    // nothing small for the shrinker, nor anything frozen for the freezer
+    let alive = badguy(t.pic) || t.pic == APLAYER() || t.pic == SHARK();
+    let small = w.me.weapon == 6 && t.x_repeat < 30 && !among(t.pic, GREENSLIME(), GREENSLIME() + 7);
+    if mine && alive && (small || w.me.weapon == 9 && t.pal == 1) { 0 } else {
         if cross_of(sine(b.sines, l), x) <= cross_of(cosine(b.sines, l), y)
             && cross_of(sine(b.sines, r), x) >= cross_of(cosine(b.sines, r), y) {
             let a = circle(s.angle);
@@ -561,23 +562,167 @@ fn nudge(b: Book, a: i64, by: i64) -> i64
     clip(halve(sine(b.sines, circle(a)), by), 65)
 }
 
-fn rocket(w: &mut World, b: Book, i: u32) -> bool
+// A rocket, or what the freezer throws.
+fn rocket(w: &mut World, b: Book, i: u32, what: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let cold = what == FREEZEBLAST();
+    let boss = lifted(w.o.ss[i].pic, what);
+    let g = gun(w, b, i);
+    g.z = lg(big(g.z + boss));
+    flashed(w.o, i);
+    let j = if g.mine { aim(w, b, i) } else { NONE() };
+    let v: i64 = if !g.mine && w.o.ss[i].pic == BOSS2() { 772 } else { 644 };
+    let l = if g.mine { my_rocket(w, b, i, g, j, cold) } else { their_rocket(w, b, i, g, v) };
+    let dx = clip(sine(b.sines, circle(l.a + 860)) / 448, 64);
+    let dy = clip(sine(b.sines, circle(l.a + 348)) / 448, 64);
+    let k = make(w, b, g.sector, g.x + dx, g.y + dy, g.z - 256,
+                 Made { pic: what, shade: 0, x_repeat: 14, y_repeat: 14, angle: l.a, x_vel: v, z_vel: l.vz,
+                        owner: i, status: Status(4) });
+    if k > 4095 { false } else {
+        harder(w, k, 8);
+        if cold { w.o.ss[k].y_vel = limit(b, 24); chilled(w.o, k) } else {
+            if g.mine {
+                w.o.ss[k].y_vel = signed(j);
+                if w.me.weapon == 7 { twinned(w, b, k, turn_in(l.a)) } else { true };
+                loosed(w.o, k, 4)
+            } else {
+                let p = w.o.ss[i].pic;
+                if p == BOSS2() || p == BOSS3() { w.o.ss[k].y_vel = -1; bossy(w, b, k, turn_in(l.a), p == BOSS3()); loosed(w.o, k, 4) }
+                else { launched(w.o, k, -1, false) }
+            }
+        }
+    }
+}
+
+// How much higher it starts than most.
+fn lifted(who: u32, what: u32) -> i64
+    ensures result >= -8192, result <= 6912
+    uses    { }
+{
+    let cold: i64 = if what == FREEZEBLAST() { 768 } else { 0 };
+    let tall_: i64 = if who == BOSS3() { -8192 } else { if who == BOSS2() { 6144 } else { 0 } };
+    cold + tall_
+}
+
+fn chilled(o: &mut Things, k: u32) -> bool
+    requires k <= 4095
+    uses     { }
+{
+    let s = o.ss[k];
+    o.ss[k].x_repeat = s.x_repeat / 2;
+    o.ss[k].y_repeat = s.y_repeat / 2;
+    o.ss[k].z_vel = sh(lg(s.z_vel) - 32);
+    loosed(o, k, 40)
+}
+
+// To one side of the way it is going, and off by a little.
+fn beside(w: &mut World, k: u32, dx: i64, dy: i64, by: i64) -> bool
+    requires k <= 4095, dx >= -16384, dx <= 16384, dy >= -16384, dy <= 16384, by >= -1024, by <= 1024
+    uses     { }
+{
+    let s = w.o.ss[k];
+    w.o.ss[k].x = big(lg(s.x) + dx);
+    w.o.ss[k].y = big(lg(s.y) + dy);
+    w.o.ss[k].angle = sh(lg(s.angle) + by);
+    true
+}
+
+// One of the devastator's: from one side, then from the other.
+fn twinned(w: &mut World, b: Book, k: u32, a: i64) -> bool
+    requires k <= 4095, a >= -32768, a <= 32767
+    uses     { }
+{
+    let other = w.me.hold_bomb != 0;
+    let turn = 16 - Pos(rand(w) % 32);
+    let up = 256 - Pos(rand(w) % 512);
+    lighter(w.o, k, up);
+    let by: i64 = if other { -644 } else { 256 };
+    let d = across(b, a, by);
+    beside(w, k, d.x, d.y, clip(turn, 1024))
+}
+
+type Aside = { x: i64, y: i64 } where x >= -16384, x <= 16384, y >= -16384, y <= 16384
+
+// A step to one side of a way faced, or for less than nothing to the other,
+// which the original rounds differently.
+fn across(b: Book, a: i64, by: i64) -> Aside
+    requires a >= -32768, a <= 32767, by >= -1024, by <= 1024, by != 0
+    uses     { }
+{
+    let x: i64 = sine(b.sines, circle(a));
+    let y: i64 = sine(b.sines, circle(a + 1536));
+    if by < 0 { Aside { x: clip(x / by, 16384), y: clip(y / by, 16384) } }
+    else { Aside { x: clip(halve(x, by), 16384), y: clip(halve(y, by), 16384) } }
+}
+
+fn lighter(o: &mut Things, k: u32, up: i64) -> bool
+    requires k <= 4095, up >= -1024, up <= 1024
+    uses     { }
+{
+    let s = o.ss[k];
+    o.ss[k].extra = sh(halve(s.extra, 4));
+    o.ss[k].z_vel = sh(lg(s.z_vel) + up);
+    o.ss[k].x_repeat = s.x_repeat / 2;
+    o.ss[k].y_repeat = s.y_repeat / 2;
+    true
+}
+
+fn bossy(w: &mut World, b: Book, k: u32, a: i64, third: bool) -> bool
+    requires k <= 4095, a >= -32768, a <= 32767
+    uses     { }
+{
+    if third {
+        let left = rand(w) % 2 == 1;
+        let d = across(b, a, 64);
+        if left { beside(w, k, 0 - d.x, 0 - d.y, -8) } else { beside(w, k, d.x, d.y, 4) };
+        sized(w, k, 42, 42)
+    } else {
+        let r = Pos(rand(w) % 256);
+        let d = across(b, a, -56);
+        beside(w, k, d.x, d.y, clip(120 - r, 1024));
+        sized(w, k, 24, 24)
+    }
+}
+
+// A trip bomb, on the wall in front.
+fn sticks(w: &mut World, b: Book, i: u32) -> bool
     requires i <= 4095
     uses     { clock.deadline }
 {
     let g = gun(w, b, i);
-    flashed(w.o, i);
-    let j = if g.mine { aim(w, b, i) } else { NONE() };
-    let l = if g.mine { my_rocket(w, b, i, g, j) } else { their_rocket(w, b, i, g) };
-    let dx = clip(sine(b.sines, circle(l.a + 860)) / 448, 64);
-    let dy = clip(sine(b.sines, circle(l.a + 348)) / 448, 64);
-    let k = make(w, b, g.sector, g.x + dx, g.y + dy, g.z - 256,
-                 Made { pic: RPG(), shade: 0, x_repeat: 14, y_repeat: 14, angle: l.a, x_vel: 644, z_vel: l.vz,
-                        owner: i, status: Status(4) });
-    if k > 4095 { false } else {
-        harder(w, k, 8);
-        launched(w.o, k, if g.mine { signed(j) } else { -1 }, g.mine)
+    let z = if g.mine { g.z - w.p.sink } else { g.z };
+    let vz = if g.mine { looking(w, 32) * 64 } else { 0 };
+    let h = shot(w, b, ray(b, g.x, g.y, z, g.a, vz), g.sector);
+    if h.thing != NONE() || h.wall >= len(w.m.walls) || h.sector >= len(w.m.sectors) { false } else {
+        let q = w.m.walls[h.wall];
+        let dx = clip(h.x - g.x, 32768);
+        let dy = clip(h.y - g.y, 32768);
+        let ok = w.m.sectors[h.sector].lotag <= 2
+            && (if q.next_wall != NONE() && q.next_sector < len(w.m.sectors) { w.m.sectors[q.next_sector].lotag <= 2 } else { true });
+        if !ok || dx * dx + dy * dy >= 84100 { false } else {
+            let k = make(w, b, h.sector, h.x, h.y, h.z, Made { pic: TRIPBOMB(), shade: -16, x_repeat: 4, y_repeat: 5,
+                         angle: turn_in(g.a), x_vel: 0, z_vel: 0, owner: i, status: Status(6) });
+            if k > 4095 { false } else { stuck(w, b, k, h.wall, g.mine) }
+        }
     }
+}
+
+fn stuck(w: &mut World, b: Book, k: u32, at: u32, mine: bool) -> bool
+    requires k <= 4095, at < len(w.m.walls)
+    uses     { clock.deadline }
+{
+    let a = facing(w.m, b, at) - 512;
+    w.o.ss[k].hitag = signed(k);
+    heard(w, S_LASERTRIP_ONWALL(), k);
+    w.o.ss[k].x_vel = -20;
+    shift(w, b, k);
+    w.o.ss[k].stat = 16;
+    w.o.ss[k].angle = sh(a);
+    w.hs[k].h.f = sh(a);
+    if mine { w.arms[8].shots = sh(lg(w.arms[8].shots) - 1) };
+    true
 }
 
 fn launched(o: &mut Things, k: u32, at: i32, mine: bool) -> bool
@@ -594,7 +739,7 @@ fn launched(o: &mut Things, k: u32, at: i32, mine: bool) -> bool
     loosed(o, k, 4)
 }
 
-fn my_rocket(w: &mut World, b: Book, i: u32, g: Gun, j: u32) -> Line
+fn my_rocket(w: &mut World, b: Book, i: u32, g: Gun, j: u32, quiet: bool) -> Line
     requires i <= 4095, j == NONE() || j <= 4095
     uses     { clock.deadline }
 {
@@ -602,16 +747,16 @@ fn my_rocket(w: &mut World, b: Book, i: u32, g: Gun, j: u32) -> Line
         let t = at_it(w, b, g, j, 2048, 644);
         if w.o.ss[j].pic == RECON() { Line { a: turn_in(g.a), vz: t.vz } } else { t }
     } else { Line { a: turn_in(g.a), vz: looking(w, 81) } };
-    heard(w, S_RPG_SHOOT(), i);
+    if quiet { true } else { heard(w, S_RPG_SHOOT(), i) };
     l
 }
 
-fn their_rocket(w: &mut World, b: Book, i: u32, g: Gun) -> Line
-    requires i <= 4095
+fn their_rocket(w: &mut World, b: Book, i: u32, g: Gun, v: i64) -> Line
+    requires i <= 4095, v >= 1, v <= 1024
     uses     { }
 {
     let s = w.o.ss[i];
-    let vz = slope(lg(w.me.old_z) - g.z, 644, apart(w, w.you, i));
+    let vz = slope(lg(w.me.old_z) - g.z, v, apart(w, w.you, i));
     let a = Pos(way(b, lg(w.me.old_x) - g.x, lg(w.me.old_y) - g.y));
     if badguy(s.pic) && s.hitag >= 0 && has(U32(Pos(s.hitag)), 64) {
         let r = rand(w) % 32;
@@ -652,6 +797,49 @@ fn shrink_ray(w: &mut World, b: Book, i: u32) -> bool
     if k <= 4095 { loosed(w.o, k, 32) } else { false }
 }
 
+fn growing(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let g = gun(w, b, i);
+    let j = if g.mine { aim(w, b, i) } else { NONE() };
+    let l = if j <= 4095 { at_it(w, b, g, j, 1280 - squat(w.o.ss[j].pic), 256) } else {
+        let turn = if g.mine { 16 - Pos(rand(w) % 32) } else { 0 };
+        let vz = if g.mine { looking(w, 32) } else { slope(lg(big(w.p.z)) - g.z + 1024, 256, apart(w, w.you, i)) };
+        let up = 128 - Pos(rand(w) % 256);
+        let more = if g.mine { 0 } else { 32 - Pos(rand(w) % 64) };
+        Line { a: turn_in(turn_in(g.a) + turn + more), vz: clip(vz + up, 2147483647) }
+    };
+    let z = g.z - (if g.mine { 512 } else { 1024 });
+    aside(w.o, i, true);
+    let h = shot(w, b, ray(b, g.x, g.y, lg(big(z)), l.a, l.vz * 64), g.sector);
+    aside(w.o, i, false);
+    let k = make(w, b, g.sector, h.x, h.y, h.z, Made { pic: GROWSPARK(), shade: -16, x_repeat: 28, y_repeat: 28,
+                 angle: l.a, x_vel: 0, z_vel: 0, owner: i, status: Status(1) });
+    if k > 4095 { false } else {
+        w.o.ss[k].pal = 2;
+        w.o.ss[k].stat = with(w.o.ss[k].stat, 130);
+        sized(w, k, 1, 1);
+        if h.thing <= 4095 { hit_thing(w, b, h.thing, k) } else { grown_at(w, b, k, h, l.vz) }
+    }
+}
+
+fn grown_at(w: &mut World, b: Book, k: u32, h: Shot, vz: i64) -> bool
+    requires k <= 4095
+    uses     { clock.deadline }
+{
+    let n = h.sector;
+    let at = h.wall;
+    if at < len(w.m.walls) {
+        let p = w.m.walls[at].pic;
+        if p == ACCESSSWITCH() || p == ACCESSSWITCH2() { true } else { hit_wall(w, b, k, at, h.x, h.y, h.z, GROWSPARK()) }
+    } else {
+        if n < len(w.m.sectors) && vz < 0 {
+            if has(w.m.sectors[n].ceil_stat, 1) { true } else { hit_ceiling(w, b, n) }
+        } else { true }
+    }
+}
+
 // ── all of them ───────────────────────────────────────────────────────
 
 // `i` shoots with one of these, by the picture it is known by.
@@ -661,11 +849,13 @@ fn shoot(w: &mut World, b: Book, i: u32, what: u32) -> bool
 {
     if what == SHOTSPARK1() || what == SHOTGUN() || what == CHAINGUN() { bullet(w, b, i, what) } else {
     if what == KNEE() { boot(w, b, i) } else {
-    if what == RPG() { rocket(w, b, i) } else {
+    if what == RPG() || what == FREEZEBLAST() { rocket(w, b, i, what) } else {
+    if what == HANDHOLDINGLASER() { sticks(w, b, i) } else {
+    if what == GROWSPARK() { growing(w, b, i) } else {
     if what == FIRELASER() || what == SPIT() || what == COOLEXPLOSION1() { bolt(w, b, i, what) } else {
     if what == MORTER() || what == BOUNCEMINE() { mortar(w, b, i, what) } else {
     if what == SHRINKER() { shrink_ray(w, b, i) } else {
     if what == BLOODSPLAT1() || what == BLOODSPLAT2() || what == BLOODSPLAT3() || what == BLOODSPLAT4() {
         splat(w, b, i, what)
-    } else { gun(w, b, i); false } } } } } } }
+    } else { gun(w, b, i); false } } } } } } } } }
 }

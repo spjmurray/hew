@@ -33,7 +33,9 @@ hurt), `stuff` (everything), `weapons`, `inventory`, `items`, `keys`, `hyper`,
 left alone), `showmap`, `view` (over the shoulder), `coords`, `rate`, `debug`,
 `todd`, `allen`, `beta` or `time`. `debug` counts what is drawn, since what the
 original lists there, its cache, this has not got.
-There are no more weapons than the shareware has. D steps to the right here as
+`weapons` gives what the game being played has: the devastator, laser trip
+bombs, the freezer and the expander are there when the `GRP` is the full
+game's, which is told by its having a second episode. D steps to the right here as
 well, so N has to be the very next key, and the player stands still until the
 word is done with. At the hardest skill there are none.
 
@@ -76,6 +78,7 @@ unit, by a script that says what it compares:
 | `EYES=0`, `EYES=1`, `MAP=1 worldcheck.py` | where it is seen from, and from over the shoulder; every line of the map |
 | `OVER=1`, `UP=1`, `UP=2` with `HUDS=1` or `POSES=1` | the same as those, from over the shoulder or with the map up |
 | `CHEATS=clip@50,stuff@90 worldcheck.py` | the same, with words typed before those ticks |
+| `FULL=1`, `SEED=3 worldcheck.py` | the same, as if it were the full game; and another player |
 | `menucheck.py` | the title, and thousands of presses in the menus: every picture, page and sound |
 | `framecheck.py`, and with `PLAN=1` | the picture, and the floors of the map, pixel by pixel |
 | `synthcheck.py` `songcheck.py` `dspcheck.py` `stripcheck.py` | the music, against FluidSynth and floating point |
@@ -91,8 +94,11 @@ says otherwise. That is also the count of what was found, there and in hew.
 
 - Options, saving and loading, which the menus show in grey; the screens
   between levels; other players.
-- What only the full game has: the freezer, laser trip bombs, the devastator,
-  and the later monsters.
+- What only the full game has, but for its weapons: the later monsters, and
+  the levels after the first episode. The weapons do what the original's do,
+  tick by tick, but have only been played with the shareware's `GRP`, which
+  has their rules and not their pictures.
+- What the Atomic Edition changed.
 - The picture leaning when the player does, or dies. The tick has the angle
   (`lean`), but `sight` would have to draw wider than the window.
 - What a security camera sees, on the monitor's own screen. Using one works.
