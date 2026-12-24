@@ -238,13 +238,13 @@ repeated. Whole programs, best of nine; all four outputs agree:
 
 | | wall |
 |---|---|
-| C, `qsort` | 0.526 s |
-| C, heapsort on bare ints | 0.568 s |
-| C, heapsort carrying the same evidence | 0.827 s |
-| hew | 2.268 s |
+| C, `qsort` | 0.541 s |
+| C, heapsort on bare ints | 0.638 s |
+| C, heapsort carrying the same evidence | 1.035 s |
+| hew | 1.084 s |
 
-hew is 4.3 times `qsort` and 4.0 times the plain C heapsort. The third row
-is the like for like one, at 2.7 times; see "Where the time goes". The C
+hew is 2.0 times `qsort` and 1.7 times the plain C heapsort. The third row
+is the like for like one, within 5%; see "Where the time goes". The C
 sorts are one file, `gcc -O3 -march=native -o DIR/hs_c
 benchmarks/vacid/heapsort.c`.
 
