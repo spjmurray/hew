@@ -14,8 +14,8 @@ use things { Things, Status, first, after, remove, things }
 use con { Con }
 use load { Kit }
 use player { Player, Tick, born }
-use world { World, Book, Head, Mind, Made, Heard, Cycler, Moving, Corner2, Slot, Pos, I32, U32,
-            with, only, make, signed, sh, lg, far, among, blank_mind, floor_at, ceil_at, tagged,
+use world { World, Book, Drive, Way, Me, Arm, Head, Mind, Made, Heard, Cycler, Moving, Corner2, Slot, Pos, I32, U32,
+            with, only, make, signed, sh, lg, big, far, among, blank_mind, floor_at, ceil_at, tagged,
             limit }
 use spawn { wake, tag_with }
 
@@ -95,6 +95,51 @@ fn litter() -> list<Slot>
     xs
 }
 
+fn drives() -> list<Drive>
+    ensures len(result) == 64
+    uses    { clock.deadline }
+{
+    let xs: list<Drive> = [];
+    while len(xs) < 64
+        invariant len(xs) <= 64
+        decreases 64 - len(xs)
+    {
+        let d = Drive { d: Way { sector: 0, kind: 0, at: 0, goal: 0, speed: 0 } };
+        xs = append(xs, d)
+    };
+    xs
+}
+
+// Feet, a pistol with four clips, and something to press.
+fn arms() -> list<Arm>
+    ensures len(result) == 12
+    uses    { clock.deadline }
+{
+    let xs: list<Arm> = [];
+    while len(xs) < 12
+        invariant len(xs) <= 12
+        decreases 12 - len(xs)
+    {
+        let n = len(xs);
+        xs = append(xs, Arm { got: n == 0 || n == 1 || n == 10, shots: if n == 1 { 48 } else { 0 } })
+    };
+    xs
+}
+
+fn fresh(armour: i32) -> Me
+    uses { }
+{
+    Me { old_x: 0, old_y: 0, old_z: 0, old_angle: 0, using: false, hold: 0, warped: 0, warm_x: 0, warm_y: 0,
+         wade: NONE(), prints: 0, print_pal: 0, print_shade: 0, weapon: 1, last_weapon: -1, raised: 6,
+         kick: 5, holstered: false, want: -1, held: false, hold_bomb: 0, bombs_out: false, club: 0,
+         empty: 0, full: 0, access: 0, reaching: 0, reach_wall: NONE(), reach_thing: NONE(),
+         shield: armour, steroids: 0, holo: 0, jet_fuel: 0, heat: 0, first_aid: 0, scuba_air: 0,
+         boots: 0, icon: 0, jet: 0, scuba: false, heat_on: false, decoy: NONE(), air: 390, crack: 0,
+         knuckles: 0, kicked: 0, kneed: 0, stamping: NONE(), pressed: 0, button: 0, last_health: 0,
+         relieved: 0, spat: 0, dead: 0, by: NONE(), camera: NONE(), flash: 0, red: 0, green: 0,
+         blue: 0, said: 0, said_for: 0, leaving: 0, parting: 0, tips: 0, over: 0 }
+}
+
 fn book(k: Kit, c: Con) -> Book
     uses { }
 {
@@ -112,7 +157,8 @@ fn begin(b: Book, at: Map, skill: i32, peace: bool) -> World
     let w = World { m: m, o: things(m), hs: minds(), p: born(m), you: 0, prints: 0, seed: 17,
                     skill: skill, peace: peace, cyclers: none, movers: still, corners: corners(), used: 0,
                     litter: litter(), dropped: 0, kills: 0, dead: 0, secrets: 0, noise: quiet, exit_x: 0,
-                    exit_y: 0 };
+                    exit_y: 0, me: fresh(limit(b, 3)), arms: arms(), drives: drives(), driving: 0,
+                    sky: NONE(), under: 0, luck: 0, quake: 0, ticks: 0 };
     sectors(w);
     placed(w);
     woken(w, b, false);
@@ -124,6 +170,9 @@ fn begin(b: Book, at: Map, skill: i32, peace: bool) -> World
     w.p.horizon = Tick(140);
     w.p.centring = 9;
     enter(w, b);
+    w.me.old_x = big(w.p.x); w.me.old_y = big(w.p.y); w.me.old_z = big(w.p.z);
+    w.me.old_angle = signed(w.p.angle);
+    w.me.last_health = w.o.ss[w.you].extra;
     w
 }
 
@@ -147,6 +196,7 @@ fn sector(w: &mut World, n: u32) -> bool
 {
     let c = w.m.sectors[n];
     w.m.sectors[n].extra = 256;
+    if has(c.ceil_stat, 1) && w.sky == NONE() { w.sky = n };
     if c.lotag == 20 || c.lotag == 22 {
         if c.floor_z > c.ceil_z { tagged(w.m, n, tag_with(c.lotag, 32768)) } else { true }
     } else {

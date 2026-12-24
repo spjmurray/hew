@@ -292,6 +292,7 @@ fact FLOORFLAME() -> u32 { 2333 }
 fact ROTATEGUN() -> u32 { 2360 }
 fact GREENSLIME() -> u32 { 2370 }
 fact WATERDRIPSPLASH() -> u32 { 2380 }
+fact SCRAP6() -> u32 { 2390 }
 fact ORGANTIC() -> u32 { 2420 }
 fact DUKECAR() -> u32 { 2491 }
 fact SHELL() -> u32 { 2533 }
@@ -299,6 +300,7 @@ fact SHOTGUNSHELL() -> u32 { 2535 }
 fact TRIPBOMB() -> u32 { 2566 }
 fact LASERLINE() -> u32 { 2567 }
 fact FORCESPHERE() -> u32 { 2590 }
+fact RPG() -> u32 { 2605 }
 fact BOSS1() -> u32 { 2630 }
 fact BOSS1STAYPUT() -> u32 { 2631 }
 fact BOSS2() -> u32 { 2710 }
@@ -331,4 +333,6 @@ fact DUKETAG() -> u32 { 4900 }
 fact SIGN1() -> u32 { 4909 }
 fact SIGN2() -> u32 { 4912 }
 fact JURYGUY() -> u32 { 4943 }
+fact S_SQUISHED() -> u32 { 69 }
 fact S_SUBWAY() -> u32 { 75 }
+fact S_EARTHQUAKE() -> u32 { 81 }

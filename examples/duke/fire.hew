@@ -1,0 +1,10 @@
+// Shooting.
+
+use world { World, Book }
+
+fn shoot(w: &mut World, b: Book, i: u32, what: i32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    false
+}

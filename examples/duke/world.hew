@@ -43,6 +43,34 @@ type Moving = { wall: u32, tag: i32 }
 type Heard = { n: i32, by: u32 }
 type Slot = { n: u32 }
 
+// Something being moved a little each tick until it gets there: a floor (0), a
+// ceiling (1), or a wall's end across (2) or along (3).
+type Way = { sector: u32, kind: u32, at: u32, goal: i32, speed: i32 }
+
+type Drive = { d: Way }
+
+// What the player carries and is up to, beyond walking about.
+type Me = {
+    old_x: i32, old_y: i32, old_z: i32, old_angle: i32,     // a tick ago
+    using: bool, hold: i32, warped: i32,        // `toggle_key_flag`, `transporter_hold`
+    warm_x: i32, warm_y: i32,                   // how a moving floor pushes
+    wade: u32,                                  // the splash about the feet
+    prints: i32, print_pal: u32, print_shade: i32,
+    weapon: i32, last_weapon: i32, raised: i32, kick: i32, holstered: bool, want: i32,
+    held: bool, hold_bomb: i32, bombs_out: bool, club: i32,
+    empty: i32, full: i32,
+    access: u32, reaching: i32, reach_wall: u32, reach_thing: u32,
+    shield: i32, steroids: i32, holo: i32, jet_fuel: i32, heat: i32, first_aid: i32,
+    scuba_air: i32, boots: i32, icon: i32,
+    jet: i32, scuba: bool, heat_on: bool, decoy: u32, air: i32, crack: i32, knuckles: i32,
+    kicked: i32, kneed: i32, stamping: u32, pressed: i32, button: u32,
+    last_health: i32, relieved: i32, spat: i32, dead: i32, by: u32, camera: u32,
+    flash: i32, red: i32, green: i32, blue: i32, said: i32, said_for: i32, leaving: i32,
+    parting: i32, tips: i32, over: i32
+}
+
+type Arm = { got: bool, shots: i32 }
+
 // The map is filled out to its greatest size with sectors that are nowhere, so
 // a number for a sector is good for as long as the level lasts.
 type World = {
@@ -54,9 +82,13 @@ type World = {
     litter: list<Slot>, dropped: u32,           // the oldest goes when there is no room
     kills: u32, dead: u32, secrets: u32,   // how many monsters, and how many gone
     noise: list<Heard>,                         // sounds made this tick
-    exit_x: i32, exit_y: i32
+    exit_x: i32, exit_y: i32,
+    me: Me, arms: list<Arm>,
+    drives: list<Drive>, driving: u32,
+    sky: u32, under: i64,                       // the first open sector; the floor below the player
+    luck: u32, quake: i32, ticks: u32           // one number for all this tick, and how many so far
 }
-where len(m.sectors) == 1024, len(m.walls) == 8192, len(hs) == 4096,
+where len(arms) == 12, under >= -2147483648, under <= 2147483647, len(drives) == 64, driving <= 63, len(m.sectors) == 1024, len(m.walls) == 8192, len(hs) == 4096,
       len(corners) == 2048, len(litter) == 64, dropped <= 63, you <= 4095,
       prints <= 65535, kills <= 65535,
       used <= 2048, len(cyclers) <= 256, len(movers) <= 512, len(noise) <= 512
@@ -145,6 +177,17 @@ fn rand(w: &mut World) -> u32
 
 type U64 = u64 where this <= 4294967295
 
+// Say one of the game's lines.
+fn say(w: &mut World, n: i32) -> bool
+    uses { }
+{
+    if w.me.said_for > 0 && (w.me.said == 115 || w.me.said == 116) { false } else {
+        w.me.said = n;
+        w.me.said_for = 100;
+        true
+    }
+}
+
 fn chance(w: &mut World, odds: u32) -> bool
     requires odds <= 255
     uses     { }
@@ -159,6 +202,13 @@ fn sound(w: &mut World, n: i64, by: u32) -> bool
         w.noise = append(w.noise, Heard { n: big(n), by: by });
         true
     } else { false }
+}
+
+// One of the game's own, by name.
+fn heard(w: &mut World, n: u32, by: u32) -> bool
+    uses { }
+{
+    sound(w, Pos(n), by)
 }
 
 fn mag(v: i64) -> i64
@@ -566,7 +616,17 @@ fn go(w: &mut World, b: Book, i: u32, dx: i64, dy: i64, dz: i64) -> i64
         let z = big(lg(s.z) + dz);
         if bad { place(w, i, x, y, z) } else { put_at(w.o, i, x, y, z) };
         0
-    } else {
+    } else { gone_on(w, b, i, dx, dy, dz) } }
+}
+
+fn gone_on(w: &mut World, b: Book, i: u32, dx: i64, dy: i64, dz: i64) -> i64
+    requires i <= 4095, dx >= -65536, dx <= 65536, dy >= -65536, dy <= 65536,
+             dz >= -65536, dz <= 65536, w.o.ss[i].sector < len(w.m.sectors)
+    ensures  result >= 0, result <= 65535
+    uses     { clock.deadline }
+{
+        let s = w.o.ss[i];
+        let bad = badguy(s.pic);
         let r = pushed(w, b, i, dx, dy, bad);
         if bad && barred(w, i, r.sector) { turned_back(w, i, r.sector) } else {
             let hit = numbered(r.hit);
@@ -574,7 +634,6 @@ fn go(w: &mut World, b: Book, i: u32, dx: i64, dy: i64, dz: i64) -> i64
             if bad && hit >= 32768 && w.hs[i].h.sound == 0 { w.o.ss[i].angle = sh(lg(s.angle) + 768) };
             settle(w, i, r.sector, dz, hit)
         }
-    } }
 }
 
 fn pushed(w: World, b: Book, i: u32, dx: i64, dy: i64, bad: bool) -> Moved
@@ -675,6 +734,41 @@ fn ceil_at(m: &mut Map, n: u32, v: i32) -> bool
 {
     m.sectors[n].ceil_z = v;
     true
+}
+
+// Tags are shorts, whose top bit a door keeps for whether it is open.
+fn tag_bits(t: i32) -> u32
+    ensures result <= 65535
+    uses    { }
+{
+    U32((lg(t) % 65536 + 65536) % 65536)
+}
+
+fn kind_of(t: i32) -> u32
+    ensures result <= 255
+    uses    { }
+{
+    tag_bits(t) % 256
+}
+
+fn shut(t: i32) -> bool
+    uses { }
+{
+    tag_bits(t) >= 32768
+}
+
+fn flipped(t: i32) -> i32
+    ensures result >= -32768, result <= 32767
+    uses    { }
+{
+    let u = tag_bits(t);
+    sh(if u >= 32768 { Pos(u) - 32768 } else { Pos(u) + 32768 })
+}
+
+fn locked(t: i32) -> bool
+    uses { }
+{
+    tag_bits(t) / 16384 % 2 == 1
 }
 
 fn tagged(m: &mut Map, n: u32, v: i32) -> bool

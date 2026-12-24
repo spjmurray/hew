@@ -1,0 +1,819 @@
+// Doors, lifts, bridges and lights: what a level does when something in it is
+// pressed. The shareware has no warping lifts (15, 17), split doors (26),
+// toothed doors (29) or cascades (28), so neither does this.
+
+use pics { ACTIVATOR, ACTIVATORLOCKED, BIGFORCE, MASTERSWITCH, RESPAWN, SECTOREFFECTOR,
+            TRANSPORTERSTAR, W_FORCEFIELD }
+use map { Map, Wall, NONE, sector_ok, wall_ok }
+use fixed { clip, low, high }
+use things { Things, first, after }
+use space { halve }
+use world { World, Book, Way, I32, U32, Pos, sh, big, lg, signed, slot, mag, among, badguy, say,
+            next_height, call, kind_of, shut, flipped, locked, tagged, floor_at, ceil_at, with,
+            only, tag_bits }
+use player { Tick, rise }
+use spawn { spawn }
+
+// ── things that move a little each tick ───────────────────────────────
+
+fn FLOOR() -> u32 ensures result == 0 uses { } { 0 }
+fn CEILING() -> u32 ensures result == 1 uses { } { 1 }
+fn ACROSS() -> u32 ensures result == 2 uses { } { 2 }
+fn ALONG() -> u32 ensures result == 3 uses { } { 3 }
+
+fn value(m: Map, kind: u32, at: u32) -> i32
+    uses { }
+{
+    if kind <= 1 {
+        if at < len(m.sectors) { if kind == 0 { m.sectors[at].floor_z } else { m.sectors[at].ceil_z } }
+        else { 0 }
+    } else {
+        if at < len(m.walls) { if kind == 2 { m.walls[at].x } else { m.walls[at].y } } else { 0 }
+    }
+}
+
+fn valued(m: &mut Map, kind: u32, at: u32, v: i32) -> bool
+    ensures len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses    { }
+{
+    if kind <= 1 {
+        if at < len(m.sectors) { if kind == 0 { floor_at(m, at, v) } else { ceil_at(m, at, v) } }
+        else { false }
+    } else {
+        if at < len(m.walls) {
+            let to = I32(clip(v, 131072));
+            if kind == 2 { m.walls[at].x = to; true } else { m.walls[at].y = to; true }
+        } else { false }
+    }
+}
+
+// Which of the things moving is moving this: the last, as the original looks.
+fn moving(w: World, kind: u32, at: u32) -> u32
+    ensures result == NONE() || result < w.driving
+    uses    { clock.deadline }
+{
+    let i = w.driving;
+    let got = NONE();
+    while i > 0 && got == NONE()
+        invariant i <= w.driving, w.driving <= 63, got == NONE() || got < w.driving
+        decreases i
+    {
+        i = i - 1;
+        if w.drives[i].d.kind == kind && w.drives[i].d.at == at { got = i }
+    };
+    got
+}
+
+fn drive(w: &mut World, sector: u32, kind: u32, at: u32, goal: i64, speed: i32) -> bool
+    uses { clock.deadline }
+{
+    if w.driving >= 63 { false } else {
+        let k = moving(w, kind, at);
+        let j = if k == NONE() { w.driving } else { k };
+        let v = value(w.m, kind, at);
+        w.drives[j].d = Way { sector: sector, kind: kind, at: at, goal: big(goal),
+                              speed: if big(goal) >= v { speed } else { big(0 - lg(speed)) } };
+        if k == NONE() { w.driving = w.driving + 1 };
+        true
+    }
+}
+
+fn drives(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    let i = w.driving;
+    while i > 0
+        invariant i <= 63
+        decreases i
+    {
+        i = i - 1;
+        let d = w.drives[i].d;
+        if value(w.m, d.kind, d.at) == d.goal { arrived(w, i) } else { driven(w, d) }
+    };
+    true
+}
+
+// The last takes the place of the one that has finished. The original then
+// asks about that one's sector, not the one that has stopped.
+fn arrived(w: &mut World, i: u32) -> bool
+    requires i <= 63
+    uses     { clock.deadline }
+{
+    let d = w.drives[i].d;
+    if w.driving > 0 { w.driving = w.driving - 1 };
+    let e = w.drives[w.driving].d;
+    w.drives[i].d = e;
+    let tag = if e.sector < len(w.m.sectors) { w.m.sectors[e.sector].lotag } else { 0 };
+    let lift = tag == 18 || tag == 19;
+    if lift && e.kind == CEILING() && e.at == e.sector { false } else {
+        if d.sector < len(w.m.sectors) {
+            if kind_of(w.m.sectors[d.sector].lotag) != 22 { call(w, d.sector, NONE()); true } else { false }
+        } else { false }
+    }
+}
+
+fn driven(w: &mut World, d: Way) -> bool
+    uses { clock.deadline }
+{
+    let a = lg(value(w.m, d.kind, d.at));
+    let v = lg(d.speed) * 4;
+    let to = if v > 0 { low(a + v, d.goal) } else { high(a + v, d.goal) };
+    if d.kind == FLOOR() && d.at < len(w.m.sectors) { lifted(w, d.at, v) } else { true };
+    valued(w.m, d.kind, d.at, big(to))
+}
+
+// A floor takes what is on it with it.
+fn lifted(w: &mut World, n: u32, v: i64) -> bool
+    requires n < len(w.m.sectors), v >= -8589934592, v <= 8589934592
+    uses     { clock.deadline }
+{
+    let floor = lg(w.m.sectors[n].floor_z);
+    if w.p.sector == n && floor - w.p.z < 16384 && w.o.ss[w.you].owner >= 0 {
+        w.p.z = rise(w.p.z + v);
+        w.p.vz = Tick(0)
+    };
+    let j = first(w.o.sects, n);
+    let left: u32 = 4096;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        if w.o.ss[j].status != 3 {
+            let z = w.o.ss[j].z;
+            w.hs[j].h.was_z = z;
+            w.hs[j].h.floor = big(floor + v);
+            w.o.ss[j].z = big(lg(z) + v)
+        };
+        j = after(w.o.sects, j)
+    };
+    true
+}
+
+// ── sectors that do something ─────────────────────────────────────────
+
+fn floor_of(m: Map, n: u32) -> i64
+    ensures result >= -2147483648, result <= 2147483647
+    uses    { }
+{
+    if n < len(m.sectors) { lg(m.sectors[n].floor_z) } else { 0 }
+}
+
+fn ceil_of(m: Map, n: u32) -> i64
+    ensures result >= -2147483648, result <= 2147483647
+    uses    { }
+{
+    if n < len(m.sectors) { lg(m.sectors[n].ceil_z) } else { 0 }
+}
+
+// The original's `operatesectors`: do whatever this one does.
+fn operate(w: &mut World, n: u32, by: u32) -> bool
+    uses { clock.deadline }
+{
+    if n >= len(w.m.sectors) { false } else {
+        let k = tag_bits(w.m.sectors[n].lotag) % 16384;
+        if k == 20 { door(w, n, by) } else {
+        if k == 22 { split(w, n, by) } else {
+        if k == 23 { swing(w, n) } else {
+        if k == 25 { slide(w, n) } else {
+        if k == 27 { bridge(w, n, by) } else {
+        if k == 30 || k == 31 { turned(w, n, by, k) } else {
+        if k == 9 { parted(w, n, by) } else {
+        if k >= 16 && k <= 19 { lift(w, n, by, k <= 17) } else {
+        if k == 21 { drop_door(w, n, by) } else { false } } } } } } } } }
+    }
+}
+
+fn turned(w: &mut World, n: u32, by: u32, k: u32) -> bool
+    requires n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let j = slot(w.m.sectors[n].hitag);
+    if j > 4095 { false } else {
+        if k == 31 {
+            if w.hs[j].h.e == 0 { w.hs[j].h.e = 1 };
+            call(w, n, by);
+            true
+        } else {
+            let t = w.hs[j].h.turn;
+            if t == 0 || t == 256 { call(w, n, by); true } else { true };
+            w.o.ss[j].extra = if w.o.ss[j].extra == 1 { 3 } else { 1 };
+            true
+        }
+    }
+}
+
+fn lift(w: &mut World, n: u32, by: u32, alone: bool) -> bool
+    requires n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let c = w.m.sectors[n];
+    if moving(w, FLOOR(), n) != NONE() { false } else {
+        // a floor alone looks down first, a whole lift up
+        let a = next_height(w.m, n, c.floor_z, true, alone);
+        let i = if a == NONE() { next_height(w.m, n, c.floor_z, true, !alone) } else { a };
+        if i == NONE() { false } else {
+            let to = floor_of(w.m, i);
+            drive(w, n, FLOOR(), n, to, c.extra);
+            if !alone { drive(w, n, CEILING(), n, to + c.ceil_z - c.floor_z, c.extra) } else { true };
+            call(w, n, by);
+            true
+        }
+    }
+}
+
+// A door that goes up into the ceiling.
+fn door(w: &mut World, n: u32, by: u32) -> bool
+    requires n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let c = w.m.sectors[n];
+    let up = if shut(c.lotag) { NONE() } else { next_height(w.m, n, c.ceil_z, false, false) };
+    // with nothing above to go to, it is taken to be open already
+    let open = shut(c.lotag) || up == NONE();
+    let to = if open { rest(w, n) } else { ceil_of(w.m, up) };
+    if !shut(c.lotag) && open { true } else { tagged(w.m, n, flipped(c.lotag)) };
+    drive(w, n, CEILING(), n, to, c.extra);
+    call(w, n, by);
+    true
+}
+
+// Where a door comes down to.
+fn rest(w: World, n: u32) -> i64
+    requires n < len(w.m.sectors)
+    ensures  result >= -2147483648, result <= 2147483647
+    uses     { clock.deadline }
+{
+    let i = first(w.o.sects, n);
+    let left: u32 = 4096;
+    let z = lg(w.m.sectors[n].floor_z);
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095, z >= -2147483648, z <= 2147483647
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        if w.o.ss[i].status == 3 && w.o.ss[i].lotag == 9 {
+            z = lg(w.o.ss[i].z);
+            i = NONE()
+        } else { i = after(w.o.sects, i) }
+    };
+    z
+}
+
+// A door that comes up out of the floor. Stopped half way, the original looks
+// for where it was going under the sector's number, not the movement's.
+fn drop_door(w: &mut World, n: u32, by: u32) -> bool
+    requires n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let c = w.m.sectors[n];
+    let i = moving(w, FLOOR(), n);
+    let up = floor_of(w.m, next_height(w.m, n, c.ceil_z, true, true));
+    if i != NONE() {
+        let closing = if n <= 63 { w.drives[n].d.goal == c.ceil_z } else { false };
+        w.drives[i].d.goal = if closing { big(up) } else { c.ceil_z };
+        true
+    } else {
+        tagged(w.m, n, flipped(c.lotag));
+        if drive(w, n, FLOOR(), n, if c.ceil_z == c.floor_z { up } else { lg(c.ceil_z) }, c.extra) {
+            call(w, n, by);
+            true
+        } else { false }
+    }
+}
+
+// Half up and half down.
+fn split(w: &mut World, n: u32, by: u32) -> bool
+    requires n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let c = w.m.sectors[n];
+    if shut(c.lotag) {
+        let q = halve(lg(c.ceil_z) + c.floor_z, 2);
+        drive(w, n, FLOOR(), n, q, c.extra);
+        drive(w, n, CEILING(), n, q, c.extra)
+    } else {
+        let f = floor_of(w.m, next_height(w.m, n, c.floor_z, true, true));
+        drive(w, n, FLOOR(), n, f, c.extra);
+        let t = ceil_of(w.m, next_height(w.m, n, c.ceil_z, false, false));
+        drive(w, n, CEILING(), n, t, c.extra)
+    };
+    tagged(w.m, n, flipped(c.lotag));
+    call(w, n, by);
+    true
+}
+
+fn swing_ready(w: World, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    w.o.ss[i].lotag == 11 && w.hs[i].h.e == 0 && w.o.ss[i].sector < len(w.m.sectors)
+}
+
+fn swing(w: &mut World, n: u32) -> bool
+    requires n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let j = hung(w, n);
+    if j > 4095 { false } else {
+        let tag = w.o.ss[j].hitag;
+        let was = shut(w.m.sectors[n].lotag);
+        let i = first(w.o.stats, 3);
+        let left: u32 = 4096;
+        let said = false;
+        while i != NONE() && left > 0
+            invariant i == NONE() || i <= 4095
+            decreases if i != NONE() { left } else { 0 }
+        {
+            left = left - 1;
+            if swing_ready(w, i) && w.o.ss[i].hitag == tag {
+                if swung(w, i, was) {
+                    if !said { call(w, n, i); said = true }
+                }
+            };
+            i = after(w.o.stats, i)
+        };
+        true
+    }
+}
+
+fn swung(w: &mut World, i: u32, was: bool) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    let n = w.o.ss[i].sector;
+    if n >= len(w.m.sectors) { false } else {
+        let t = w.m.sectors[n].lotag;
+        if shut(t) != was { false } else {
+            tagged(w.m, n, flipped(t));
+            w.hs[i].h.e = 1;
+            w.hs[i].h.d = big(0 - lg(w.hs[i].h.d));
+            true
+        }
+    }
+}
+
+// The hinge of a swinging door that is still.
+fn hung(w: World, n: u32) -> u32
+    ensures result == NONE() || result <= 4095
+    uses    { clock.deadline }
+{
+    let i = first(w.o.stats, 3);
+    let left: u32 = 4096;
+    let got = NONE();
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095, got == NONE() || got <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        if w.o.ss[i].lotag == 11 && w.o.ss[i].sector == n && w.hs[i].h.e == 0 {
+            got = i;
+            i = NONE()
+        } else { i = after(w.o.stats, i) }
+    };
+    got
+}
+
+// An effector of this sort in this sector.
+fn effector_in(w: World, n: u32, kind: i32) -> u32
+    ensures result == NONE() || result <= 4095
+    uses    { clock.deadline }
+{
+    let i = first(w.o.stats, 3);
+    let left: u32 = 4096;
+    let got = NONE();
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095, got == NONE() || got <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        if w.o.ss[i].lotag == kind && w.o.ss[i].sector == n {
+            got = i;
+            i = NONE()
+        } else { i = after(w.o.stats, i) }
+    };
+    got
+}
+
+fn slide(w: &mut World, n: u32) -> bool
+    requires n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let j = effector_in(w, n, 15);
+    if j > 4095 { false } else {
+        let tag = w.o.ss[j].hitag;
+        let i = first(w.o.stats, 3);
+        let left: u32 = 4096;
+        while i != NONE() && left > 0
+            invariant i == NONE() || i <= 4095
+            decreases if i != NONE() { left } else { 0 }
+        {
+            left = left - 1;
+            if w.o.ss[i].hitag == tag && w.o.ss[i].lotag == 15 { slid(w, i) } else { true };
+            i = after(w.o.stats, i)
+        };
+        true
+    }
+}
+
+fn slid(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let n = w.o.ss[i].sector;
+    if n >= len(w.m.sectors) { false } else {
+        let t = flipped(w.m.sectors[n].lotag);
+        tagged(w.m, n, t);
+        w.o.ss[i].angle = sh(lg(w.o.ss[i].angle) + 1024);
+        if w.hs[i].h.e != 0 { call(w, n, i); true } else { true };
+        call(w, n, i);
+        w.hs[i].h.e = if shut(t) { 1 } else { 2 };
+        true
+    }
+}
+
+fn bridge(w: &mut World, n: u32, by: u32) -> bool
+    requires n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let j = effector_in(w, n, 20);
+    if j > 4095 { false } else {
+        let t = flipped(w.m.sectors[n].lotag);
+        tagged(w.m, n, t);
+        w.hs[j].h.a = if shut(t) { 1 } else { 2 };
+        call(w, n, by);
+        true
+    }
+}
+
+// Doors that open along their length: 9. The two walls on a line with the
+// middle of the sector are where its halves meet.
+type Middle = { x: i64, y: i64, one_: u32, two: u32 }
+
+fn middle(m: Map, n: u32) -> Middle
+    requires n < len(m.sectors)
+    ensures  result.one_ == NONE() || result.one_ < len(m.walls),
+             result.two == NONE() || result.two < len(m.walls),
+             result.x >= -2147483648, result.x <= 2147483647,
+             result.y >= -2147483648, result.y <= 2147483647
+    uses     { clock.deadline }
+{
+    let c = m.sectors[n];
+    let x: i64 = 0;
+    let y: i64 = 0;
+    let i: u32 = 0;
+    while i < c.walls
+        invariant i <= c.walls, sector_ok(c, len(m.walls)),
+                  x >= Pos(i) * -2147483648, x <= Pos(i) * 2147483647,
+                  y >= Pos(i) * -2147483648, y <= Pos(i) * 2147483647
+        decreases c.walls - i
+    {
+        x = x + m.walls[c.wall + i].x;
+        y = y + m.walls[c.wall + i].y;
+        i = i + 1
+    };
+    let many = high(Pos(c.walls), 1);
+    x = lg(big(x / many));
+    y = lg(big(y / many));
+    let a = NONE();
+    let b = NONE();
+    i = 0;
+    while i < c.walls
+        invariant i <= c.walls, sector_ok(c, len(m.walls)), a == NONE() || a < len(m.walls),
+                  b == NONE() || b < len(m.walls)
+        decreases c.walls - i
+    {
+        let q = m.walls[c.wall + i];
+        if q.x == x || q.y == y { if a == NONE() { a = c.wall + i } else { b = c.wall + i } };
+        i = i + 1
+    };
+    Middle { x: x, y: y, one_: a, two: b }
+}
+
+fn parted(w: &mut World, n: u32, by: u32) -> bool
+    requires n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let k = middle(w.m, n);
+    if k.one_ < len(w.m.walls) { half_door(w, n, by, k, k.one_) } else { true };
+    if k.two < len(w.m.walls) { half_door(w, n, by, k, k.two) } else { true }
+}
+
+fn half_door(w: &mut World, n: u32, by: u32, k: Middle, f: u32) -> bool
+    requires n < len(w.m.sectors), f < len(w.m.walls),
+             k.x >= -2147483648, k.x <= 2147483647, k.y >= -2147483648, k.y <= 2147483647
+    uses     { clock.deadline }
+{
+    let c = w.m.sectors[n];
+    let speed = big(halve(c.extra, 16));
+    let i = if f == c.wall { c.wall + c.walls - 1 } else { if f > 0 { f - 1 } else { 0 } };
+    let p2 = w.m.walls[f].point2;
+    if i >= len(w.m.walls) || p2 >= len(w.m.walls) { false } else {
+        let q = w.m.walls[f];
+        let a = w.m.walls[i];
+        let b = w.m.walls[p2];
+        let dx = halve(lg(a.x) + b.x, 2) - q.x;
+        let dy = halve(lg(a.y) + b.y, 2) - q.y;
+        let p3 = b.point2;
+        if p3 >= len(w.m.walls) { false } else {
+            let e = w.m.walls[p3];
+            let open = q.x == k.x && q.y == k.y;
+            if dx != 0 {
+                let by_x = lg(e.x) - b.x;
+                drive(w, n, ACROSS(), f, if open { lg(q.x) + by_x } else { k.x }, speed);
+                drive(w, n, ACROSS(), i, if open { lg(a.x) + by_x } else { k.x + dx }, speed);
+                drive(w, n, ACROSS(), p2, if open { lg(b.x) + by_x } else { k.x + dx }, speed);
+                call(w, n, by);
+                true
+            } else {
+                if dy != 0 {
+                    let by_y = lg(e.y) - b.y;
+                    drive(w, n, ALONG(), f, if open { lg(q.y) + by_y } else { k.y }, speed);
+                    drive(w, n, ALONG(), i, if open { lg(a.y) + by_y } else { k.y + dy }, speed);
+                    drive(w, n, ALONG(), p2, if open { lg(b.y) + by_y } else { k.y + dy }, speed);
+                    call(w, n, by);
+                    true
+                } else { false }
+            }
+        }
+    }
+}
+
+// ── what sets them off ────────────────────────────────────────────────
+
+fn respawns(w: &mut World, b: Book, tag: i32) -> bool
+    uses { clock.deadline }
+{
+    let i = first(w.o.stats, 11);
+    let left: u32 = 4096;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let next = after(w.o.stats, i);
+        let s = w.o.ss[i];
+        if s.lotag == tag && s.pic == RESPAWN() && !(w.peace && s.hitag >= 0 && badguy(U32(tag_bits(s.hitag)))) {
+            let j = spawn(w, b, i, TRANSPORTERSTAR());
+            if j <= 4095 { w.o.ss[j].z = big(lg(w.o.ss[j].z) - 8192) };
+            w.o.ss[i].extra = 54
+        };
+        i = next
+    };
+    true
+}
+
+// Everything that answers to this tag: `operateactivators`.
+fn activate(w: &mut World, b: Book, tag: i32, aloud: bool) -> bool
+    uses { clock.deadline }
+{
+    cycled(w, tag);
+    let i = first(w.o.stats, 8);
+    let left: u32 = 4096;
+    let said: i32 = -1;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let s = w.o.ss[i];
+        if s.lotag == tag && s.sector < len(w.m.sectors) {
+            if s.pic == ACTIVATORLOCKED() { lock(w, s.sector, aloud) } else {
+                let c = w.m.sectors[s.sector];
+                let level_ = c.floor_z == c.ceil_z;
+                if s.hitag == 1 && !level_ || s.hitag == 2 && level_ { true } else {
+                    said = pulled(w, i, s.sector, said);
+                    true
+                }
+            }
+        } else { true };
+        i = after(w.o.stats, i)
+    };
+    respawns(w, b, tag)
+}
+
+fn lock(w: &mut World, n: u32, aloud: bool) -> bool
+    requires n < len(w.m.sectors)
+    uses     { }
+{
+    let t = w.m.sectors[n].lotag;
+    let u = Pos(tag_bits(t));
+    tagged(w.m, n, sh(if locked(t) { u - 16384 } else { u + 16384 }));
+    if aloud { say(w, if locked(t) { 8 } else { 4 }) } else { true }
+}
+
+fn pulled(w: &mut World, i: u32, n: u32, said: i32) -> i32
+    requires i <= 4095, n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    if w.m.sectors[n].lotag < 3 { stirred(w, n) } else { true };
+    let now = if said == -1 && kind_of(w.m.sectors[n].lotag) == 22 { call(w, n, i) } else { said };
+    operate(w, n, i);
+    now
+}
+
+fn stirred(w: &mut World, n: u32) -> bool
+    requires n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let j = first(w.o.sects, n);
+    let left: u32 = 4096;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let t = w.o.ss[j].lotag;
+        if w.o.ss[j].status == 3 && (t == 36 || t == 31 || t == 32 || t == 18) {
+            w.hs[j].h.a = big(1 - lg(w.hs[j].h.a));
+            call(w, n, j)
+        } else { 0 };
+        j = after(w.o.sects, j)
+    };
+    true
+}
+
+fn cycled(w: &mut World, tag: i32) -> bool
+    uses { clock.deadline }
+{
+    let i = len(w.cyclers);
+    while i > 0
+        invariant i <= len(w.cyclers)
+        decreases i
+    {
+        i = i - 1;
+        let c = w.cyclers[i];
+        if c.hitag == tag {
+            w.cyclers[i].on = !c.on;
+            if c.sector < len(w.m.sectors) { shaded(w.m, c.sector, c.was, true) } else { true }
+        } else { true }
+    };
+    true
+}
+
+// A sector and its walls all one shade; walls tagged 1 only if `every`.
+fn shaded(m: &mut Map, n: u32, v: i32, every: bool) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { clock.deadline }
+{
+    m.sectors[n].floor_shade = v;
+    m.sectors[n].ceil_shade = v;
+    walls_shaded(m, n, v, every)
+}
+
+fn walls_shaded(m: &mut Map, n: u32, v: i32, every: bool) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { clock.deadline }
+{
+    let c = m.sectors[n];
+    let k: u32 = 0;
+    while k < c.walls
+        invariant k <= c.walls, sector_ok(c, len(m.walls)),
+                  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+        decreases c.walls - k
+    {
+        let q = m.walls[c.wall + k];
+        if every { m.walls[c.wall + k].shade = v; true } else {
+            if q.hitag != 1 { wall_lit(m, c.wall + k, q, v) } else { true }
+        };
+        k = k + 1
+    };
+    true
+}
+
+// A wall in new light, and the bottom half of one that shares it.
+fn wall_lit(m: &mut Map, i: u32, q: Wall, v: i32) -> bool
+    requires i < len(m.walls)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    m.walls[i].shade = v;
+    if q.stat / 2 % 2 == 1 && q.next_wall < len(m.walls) { m.walls[q.next_wall].shade = v; true }
+    else { true }
+}
+
+// Whatever is pressed in this sector, by way of what is there to say so.
+fn activate_sector(w: &mut World, b: Book, n: u32, by: u32) -> bool
+    uses { clock.deadline }
+{
+    let i = first(w.o.sects, if n <= 1023 { n } else { 1024 });
+    let left: u32 = 4096;
+    let did = false;
+    while i != NONE() && left > 0 && n <= 1023
+        invariant i == NONE() || i <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let s = w.o.ss[i];
+        if s.pic == ACTIVATOR() { did = true; activate(w, b, s.lotag, false) } else { true };
+        i = after(w.o.sects, i)
+    };
+    if did { true } else { operate(w, n, by) }
+}
+
+fn masters(w: &mut World, tag: i32) -> bool
+    uses { clock.deadline }
+{
+    let i = first(w.o.stats, 6);
+    let left: u32 = 4096;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let s = w.o.ss[i];
+        if s.pic == MASTERSWITCH() && s.lotag == tag && s.y_vel == 0 { w.o.ss[i].y_vel = 1 };
+        i = after(w.o.stats, i)
+    };
+    true
+}
+
+// Force fields off, or on again.
+fn fields(w: &mut World, by: u32, tag: i32) -> bool
+    uses { clock.deadline }
+{
+    let k = len(w.movers);
+    let train = if by <= 4095 { w.o.ss[by].pic == SECTOREFFECTOR() && w.o.ss[by].lotag == 30 }
+                else { false };
+    while k > 0
+        invariant k <= len(w.movers)
+        decreases k
+    {
+        k = k - 1;
+        let i = w.movers[k].wall;
+        if i < len(w.m.walls) {
+            if (tag == w.m.walls[i].lotag || tag == -1) && field(w.m.walls[i].over_pic) {
+                w.movers[k].tag = 0;
+                switched(w.m, i, train)
+            } else { true }
+        } else { true }
+    };
+    true
+}
+
+fn field(pic: u32) -> bool
+    uses { }
+{
+    among(pic, W_FORCEFIELD(), W_FORCEFIELD() + 2) || pic == BIGFORCE()
+}
+
+fn switched(m: &mut Map, i: u32, train: bool) -> bool
+    requires i < len(m.walls)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    let was = m.walls[i].stat;
+    m.walls[i].stat = if was != 0 { 0 } else { 85 };
+    if was != 0 && train { m.walls[i].lotag = 0 };
+    true
+}
+
+// Whether what this tag works is still going.
+fn busy(w: World, tag: i32) -> bool
+    uses { clock.deadline }
+{
+    let i = first(w.o.stats, 8);
+    let left: u32 = 4096;
+    let yes = false;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        if w.o.ss[i].lotag == tag { yes = yes || stirring(w, w.o.ss[i].sector) };
+        i = after(w.o.stats, i)
+    };
+    yes
+}
+
+fn stirring(w: World, n: u32) -> bool
+    uses { clock.deadline }
+{
+    let yes = false;
+    let k = w.driving;
+    while k > 0
+        invariant k <= 63
+        decreases k
+    {
+        k = k - 1;
+        if w.drives[k].d.sector == n { yes = true }
+    };
+    let j = first(w.o.stats, 3);
+    let left: u32 = 4096;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let s = w.o.ss[j];
+        let h = w.hs[j].h;
+        if s.sector == n {
+            if (s.lotag == 11 || s.lotag == 30) && h.e != 0 { yes = true };
+            if (s.lotag == 20 || s.lotag == 31 || s.lotag == 32 || s.lotag == 18) && h.a != 0 { yes = true }
+        };
+        j = after(w.o.stats, j)
+    };
+    yes
+}

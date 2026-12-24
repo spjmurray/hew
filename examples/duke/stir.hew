@@ -1,0 +1,419 @@
+// What several parts of the game do to things: throw pieces about, take the
+// player along, crush, and see from here to there.
+
+use pics { COMMANDER, JIBS2, JIBS6, SCRAP6 }
+use map { Map, Wall, NONE, sector_ok }
+use fixed { Deg, Turn, Sines, Arcs, Across, angle_of, clip, low, high, sine, cosine, has }
+use things { Things, Status, first, after, remove, to_sector }
+use space { Grid, Far, High, Heights, halve, heights, sector_at }
+use player { Player, Tick, rise, tick }
+use world { World, Book, Made, I32, U32, Pos, sh, sc, uc, big, lg, rand, sound, say, mag, distance,
+            distance3, signed, slot, circle, make, place, far, grid, badguy, with, put_at }
+
+// The way one place is from another.
+fn way(b: Book, dx: i64, dy: i64) -> Deg
+    uses { }
+{
+    angle_of(b.arcs, Across(clip(dx, 4194304)), Across(clip(dy, 4194304)))
+}
+
+// How far to turn from one way to another, the short way round.
+fn turning(a: i64, to: i64) -> i64
+    ensures result >= -2048, result <= 2048
+    uses    { }
+{
+    let f = Pos(circle(a));
+    let t = Pos(circle(to));
+    if mag(f - t) < 1024 { t - f } else {
+        (if t > 1024 { t - 2048 } else { t }) - (if f > 1024 { f - 2048 } else { f })
+    }
+}
+
+fn apart(w: World, i: u32, j: u32) -> i64
+    requires i <= 4095, j <= 4095
+    ensures  result >= 1, result <= 17179869185
+    uses     { }
+{
+    distance(lg(w.o.ss[i].x) - w.o.ss[j].x, lg(w.o.ss[i].y) - w.o.ss[j].y) + 1
+}
+
+fn apart3(w: World, i: u32, j: u32) -> i64
+    requires i <= 4095, j <= 4095
+    ensures  result >= 0, result <= 17179869184
+    uses     { }
+{
+    distance3(lg(w.o.ss[i].x) - w.o.ss[j].x, lg(w.o.ss[i].y) - w.o.ss[j].y,
+              halve(lg(w.o.ss[i].z) - w.o.ss[j].z, 16))
+}
+
+// How far off the player was a tick ago: the original's `findplayer`.
+fn from_player(w: World, i: u32) -> i64
+    requires i <= 4095
+    ensures  result >= 0, result <= 21474836480
+    uses     { }
+{
+    let s = w.o.ss[i];
+    mag(lg(w.me.old_x) - s.x) + mag(lg(w.me.old_y) - s.y)
+        + halve(mag(lg(w.me.old_z) - s.z + 7168), 16)
+}
+
+fn floor_under(m: Map, n: u32, x: i32, y: i32) -> i64
+    ensures result >= -2147483648, result <= 2147483647
+    uses    { clock.deadline }
+{
+    if n < len(m.sectors) { lg(big(heights(m, n, far(x), far(y)).floor)) } else { 0 }
+}
+
+// Bits of somebody.
+fn guts(w: &mut World, b: Book, i: u32, pic: u32, n: u32) -> bool
+    requires i <= 4095, n <= 100
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let bad = badguy(s.pic);
+    let wide: u32 = if bad && s.x_repeat < 16 { 8 } else { 32 };
+    let z = low(lg(s.z) - 2048, floor_under(w.m, s.sector, s.x, s.y) - 2048)
+            - (if s.pic == COMMANDER() { 6144 } else { 0 });
+    let k: u32 = 0;
+    while k < n
+        invariant k <= n
+        decreases n - k
+    {
+        gut(w, b, i, pic, wide, z, bad && s.pal == 6);
+        k = k + 1
+    };
+    true
+}
+
+fn gut(w: &mut World, b: Book, i: u32, pic: u32, wide: u32, z: i64, blue: bool) -> bool
+    requires i <= 4095, z >= -8589934592, z <= 8589934592
+    uses     { }
+{
+    let s = w.o.ss[i];
+    let a = rand(w) % 2048;
+    let vz = Pos(rand(w) % 2048);
+    let v = Pos(rand(w) % 32);
+    let dz = Pos(rand(w) % 8192);
+    let dy = Pos(rand(w) % 256);
+    let dx = Pos(rand(w) % 256);
+    let j = make(w, b, s.sector, lg(s.x) + dx - 128, lg(s.y) + dy - 128, z - dz,
+                 Made { pic: pic, shade: -32, x_repeat: wide, y_repeat: wide, angle: Pos(a),
+                        x_vel: 48 + v, z_vel: -512 - vz, owner: w.you, status: Status(5) });
+    if j <= 4095 {
+        if pic == JIBS2() {
+            w.o.ss[j].x_repeat = wide / 4;
+            w.o.ss[j].y_repeat = wide / 4
+        };
+        if blue { w.o.ss[j].pal = 6 }
+    };
+    true
+}
+
+// The same, all thrown from one place.
+fn guts_flung(w: &mut World, b: Book, i: u32, pic: u32, n: u32) -> bool
+    requires i <= 4095, n <= 100
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let wide: u32 = if badguy(s.pic) && s.x_repeat < 16 { 8 } else { 32 };
+    let z = low(lg(s.z) - 2048, floor_under(w.m, s.sector, s.x, s.y) - 2048)
+            - (if s.pic == COMMANDER() { 6144 } else { 0 });
+    let k: u32 = 0;
+    while k < n
+        invariant k <= n
+        decreases n - k
+    {
+        let a = Pos(rand(w) % 2048);
+        let vz = Pos(rand(w) % 2048);
+        let v = Pos(rand(w) % 128);
+        make(w, b, s.sector, s.x, s.y, z,
+             Made { pic: pic, shade: -32, x_repeat: wide, y_repeat: wide, angle: a, x_vel: 256 + v,
+                    z_vel: -512 - vz, owner: w.you, status: Status(5) });
+        k = k + 1
+    };
+    true
+}
+
+// A piece of scrap: `RANDOMSCRAP`.
+fn scrap(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    let s = w.o.ss[i];
+    let vz = Pos(rand(w) % 2048);
+    let v = Pos(rand(w) % 64);
+    let a = Pos(rand(w) % 2048);
+    let p = rand(w) % 16;
+    let dz = Pos(rand(w) % 8192);
+    let dy = Pos(rand(w) % 256);
+    let dx = Pos(rand(w) % 256);
+    make(w, b, s.sector, lg(s.x) + dx - 128, lg(s.y) + dy - 128, lg(s.z) - 2048 - dz,
+         Made { pic: SCRAP6() + p, shade: -8, x_repeat: 48, y_repeat: 48, angle: a, x_vel: v + 64,
+                z_vel: -512 - vz, owner: i, status: Status(5) });
+    true
+}
+
+fn flash(w: &mut World, red: i32, green: i32, blue: i32, ticks: i32) -> bool
+    uses { }
+{
+    w.me.red = red;
+    w.me.green = green;
+    w.me.blue = blue;
+    w.me.flash = ticks;
+    true
+}
+
+// The end of the player.
+fn quickkill(w: &mut World, b: Book) -> bool
+    uses { clock.deadline }
+{
+    flash(w, 48, 48, 48, 48);
+    let i = w.you;
+    w.o.ss[i].extra = 0;
+    w.o.ss[i].stat = with(w.o.ss[i].stat, 32768);
+    guts(w, b, i, JIBS6(), 8)
+}
+
+// ── being carried ─────────────────────────────────────────────────────
+
+fn carried(w: &mut World, dx: i64, dy: i64) -> bool
+    requires dx >= -1048576, dx <= 1048576, dy >= -1048576, dy <= 1048576
+    uses     { }
+{
+    w.p.x = grid(w.p.x + dx);
+    w.p.y = grid(w.p.y + dy);
+    w.p.was_x = grid(w.p.was_x + dx);
+    w.p.was_y = grid(w.p.was_y + dy);
+    true
+}
+
+type Point = { x: i64, y: i64 }
+    where x >= -2147483648, x <= 2147483647, y >= -2147483648, y <= 2147483647
+
+fn turned(v: i64, s: Turn) -> i64
+    requires v >= -4294967296, v <= 4294967296
+    ensures  result >= -70368744177664, result <= 70368744177664
+    uses     { }
+{
+    v * s
+}
+
+fn rotated(t: Sines, px: i32, py: i32, x: i32, y: i32, a: i64) -> Point
+    uses { }
+{
+    let k = circle(a);
+    let s = sine(t, k);
+    let c = cosine(t, k);
+    let dx = lg(x) - px;
+    let dy = lg(y) - py;
+    Point { x: lg(big(halve(turned(dx, c) - turned(dy, s), 16384) + px)),
+            y: lg(big(halve(turned(dy, c) + turned(dx, s), 16384) + py)) }
+}
+
+// ── walls that move ───────────────────────────────────────────────────
+
+fn moved_to(m: &mut Map, i: u32, x: i64, y: i64) -> bool
+    requires i < len(m.walls)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    let to_x = I32(clip(x, 131072));
+    let to_y = I32(clip(y, 131072));
+    m.walls[i].x = to_x;
+    m.walls[i].y = to_y;
+    true
+}
+
+// The wall that ends where this one starts.
+fn before(m: Map, i: u32) -> u32
+    requires i < len(m.walls)
+    ensures  result < len(m.walls)
+    uses     { clock.deadline }
+{
+    if i > 0 && m.walls[if i > 0 { i - 1 } else { 0 }].point2 == i { i - 1 } else {
+        let at = i;
+        let left = len(m.walls);
+        while left > 0 && m.walls[at].point2 != i
+            invariant at < len(m.walls)
+            decreases left
+        {
+            at = m.walls[at].point2;
+            left = left - 1
+        };
+        if m.walls[at].point2 == i { at } else { i }
+    }
+}
+
+// Move a corner, and every wall that shares it: the original's `dragpoint`.
+fn drag(m: &mut Map, i: u32, x: i64, y: i64) -> bool
+    requires i < len(m.walls)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { clock.deadline }
+{
+    moved_to(m, i, x, y);
+    let at = i;
+    let left: u32 = 8192;
+    let open = false;
+    while left > 0
+        invariant at < len(m.walls), i < len(m.walls), len(m.sectors) == old(len(m.sectors)),
+                  len(m.walls) == old(len(m.walls))
+        decreases left
+    {
+        let n = m.walls[at].next_wall;
+        if n < len(m.walls) {
+            at = m.walls[n].point2;
+            moved_to(m, at, x, y);
+            left = if at == i { 0 } else { left - 1 }
+        } else {
+            open = true;
+            left = 0
+        }
+    };
+    if open { drag_back(m, i, x, y) } else { true }
+}
+
+// And the other way round, where the first way met the edge of the world.
+fn drag_back(m: &mut Map, i: u32, x: i64, y: i64) -> bool
+    requires i < len(m.walls)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { clock.deadline }
+{
+    let at = i;
+    let left: u32 = 8192;
+    while left > 0
+        invariant at < len(m.walls), len(m.sectors) == old(len(m.sectors)),
+                  len(m.walls) == old(len(m.walls))
+        decreases left
+    {
+        let n = m.walls[before(m, at)].next_wall;
+        if n < len(m.walls) {
+            at = n;
+            moved_to(m, at, x, y);
+            left = if at == i { 0 } else { left - 1 }
+        } else { left = 0 }
+    };
+    true
+}
+
+// ── seeing ────────────────────────────────────────────────────────────
+
+type Seen = { n: u32 }
+
+fn seen(ns: list<Seen>, n: u32) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    let yes = false;
+    while i < len(ns)
+        invariant i <= len(ns)
+        decreases len(ns) - i
+    {
+        if ns[i].n == n { yes = true };
+        i = i + 1
+    };
+    yes
+}
+
+type Eye = { x: Grid, y: Grid, z: i64, dx: i64, dy: i64, dz: i64 }
+    where z >= -2147483648, z <= 2147483647, dx >= -262144, dx <= 262144, dy >= -262144, dy <= 262144,
+          dz >= -4294967296, dz <= 4294967296
+
+fn by(a: i64, c: i64) -> i64
+    requires a >= -262144, a <= 262144, c >= -262144, c <= 262144
+    ensures  result >= -68719476736, result <= 68719476736
+    uses     { }
+{
+    a * c
+}
+
+// How far along the line a wall is, out of 2^24: -1 if it is not in the way.
+fn crossed(e: Eye, a: Wall, c: Wall) -> i64
+    ensures result >= -1, result < 16777216
+    uses    { }
+{
+    let ax = clip(clip(a.x, 131072) - e.x, 262144);
+    let ay = clip(clip(a.y, 131072) - e.y, 262144);
+    let wx = clip(clip(a.x, 131072) - clip(c.x, 131072), 262144);
+    let wy = clip(clip(a.y, 131072) - clip(c.y, 131072), 262144);
+    let bot = by(e.dy, wx) - by(e.dx, wy);
+    if bot <= 0 { -1 } else {
+        let u = by(e.dy, ax) - by(e.dx, ay);
+        let t = by(ay, wx) - by(ax, wy);
+        if u < 0 || u >= bot || t < 0 || t >= bot { -1 } else { clip(t * 16777216 / bot, 16777215) }
+    }
+}
+
+fn some(d: i64, t: i64) -> i64
+    requires d >= -4294967296, d <= 4294967296, t >= 0, t < 16777216
+    ensures  result >= -4294967296, result <= 4294967296
+    uses     { }
+{
+    clip(halve(d * t, 16777216), 4294967296)
+}
+
+fn gap(m: Map, n: u32, x: i64, y: i64, z: i64) -> bool
+    requires n < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let h = heights(m, n, Far(clip(x, 1048576)), Far(clip(y, 1048576)));
+    z > h.ceil && z < h.floor
+}
+
+// Can it be seen from there: nothing solid between, sector by sector.
+fn cansee(m: Map, x1: i32, y1: i32, z1: i64, s1: u32, x2: i32, y2: i32, z2: i64, s2: u32) -> bool
+    requires z1 >= -8589934592, z1 <= 8589934592, z2 >= -8589934592, z2 <= 8589934592
+    uses     { clock.deadline }
+{
+    if x1 == x2 && y1 == y2 { s1 == s2 } else {
+        if s1 >= len(m.sectors) { false } else {
+            let x = grid(x1);
+            let y = grid(y1);
+            let a = lg(big(z1));
+            let e = Eye { x: x, y: y, z: a, dx: clip(grid(x2) - x, 262144), dy: clip(grid(y2) - y, 262144),
+                          dz: clip(lg(big(z2)) - a, 4294967296) };
+            let ns = [Seen { n: s1 }];
+            let i: u32 = 0;
+            let clear = true;
+            while clear && i < len(ns) && i < 1024
+                invariant i <= 1024, len(ns) >= 1, len(ns) <= 1024 + 1
+                decreases if clear { 1024 - i } else { 0 }
+            {
+                let n = ns[i].n;
+                clear = if n < len(m.sectors) { looked(m, e, n, ns) } else { false };
+                i = i + 1
+            };
+            clear && seen(ns, s2)
+        }
+    }
+}
+
+// Past every wall of one sector, adding where it leads. False if one stops it.
+fn looked(m: Map, e: Eye, n: u32, ns: &mut list<Seen>) -> bool
+    requires n < len(m.sectors), len(ns) >= 1, len(ns) <= 1025
+    ensures  len(ns) >= 1, len(ns) <= 1025
+    uses     { clock.deadline }
+{
+    let c = m.sectors[n];
+    let k: u32 = 0;
+    let clear = true;
+    while clear && k < c.walls
+        invariant k <= c.walls, sector_ok(c, len(m.walls)), len(ns) >= 1, len(ns) <= 1025
+        decreases if clear { c.walls - k } else { 0 }
+    {
+        let q = m.walls[c.wall + k];
+        let t = crossed(e, q, m.walls[q.point2]);
+        if t >= 0 {
+            let to = q.next_sector;
+            if to >= len(m.sectors) || has(q.stat, 32) { clear = false; true } else {
+                let x = e.x + some(e.dx, t);
+                let y = e.y + some(e.dy, t);
+                let z = e.z + some(e.dz, t);
+                clear = gap(m, n, x, y, z) && gap(m, to, x, y, z);
+                if clear && len(ns) < 1025 && !seen(ns, to) { ns = append(ns, Seen { n: to }) };
+                true
+            }
+        } else { true };
+        k = k + 1
+    };
+    clear
+}
