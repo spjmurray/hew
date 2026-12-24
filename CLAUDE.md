@@ -123,6 +123,7 @@ python3 interpreter/hewprove.py FILE
 python3 interpreter/hewlock.py commit|check FILE
 python3 interpreter/hewc.py FILE FN OUT         # compile; only what is proved
 python3 tests/fuzzc.py [N] [SEED]               # compiled against interpreted
+python3 tests/fuzzcache.py [N] [SEED] [--break] # look for a proof wrongly kept
 ```
 
 ## Where things are
@@ -134,6 +135,7 @@ python3 tests/fuzzc.py [N] [SEED]               # compiled against interpreted
 | `interpreter/hewtype.py`, `hewborrow.py` | types; ownership |
 | `interpreter/hewvc.py`, `hewnum.py` | the prover; how it writes numbers for the solver |
 | `interpreter/hewprove.py` | its driver |
+| `interpreter/hewcache.py` | proofs kept, and what each depended on. Trusted |
 | `interpreter/hewc.py` | the C backend |
 | `interpreter/hewmod.py`, `hewlock.py` | the one loader, modules; the variance law |
 | `examples/` | the corpus. `fact.hew` and `recurse.hew` must be refused |

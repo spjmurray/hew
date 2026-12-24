@@ -100,6 +100,9 @@ python3 interpreter/hewc.py benchmarks/fannkuch/fannkuch.hew fannkuch /tmp/fk
 /tmp/fk 10 3628800                                   # compiled, native
 ```
 
+`check` and `hewc.py` keep what they prove in `~/.cache/hew` and prove only
+what has changed since. `hewprove.py` proves everything, every time.
+
 `examples/fact.hew` and `examples/recurse.hew` are rejection suites. They are
 *supposed* to fail to check; a run that accepts them is the bug.
 

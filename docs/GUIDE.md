@@ -703,7 +703,11 @@ hypothesis.
    `check` runs the prover too and prints `proved` or the obligations
    that are not; `hewprove` lists every obligation with its verdict and
    cost, and prints the tally. Use `check` as the gate and `hewprove`
-   to see why. **Read the tally first.** A
+   to see why. Both `check` and `hewc.py` keep what they prove, in
+   `~/.cache/hew`, and ask again only for what a change could affect: a
+   body for itself, a contract, fact or type for whatever used it. What
+   is kept is believed, so `hewprove` never looks at it: use that before
+   relying on a proof that matters. **Read the tally first.** A
    function you expected to generate ten obligations and that generated
    none is UNMODELLED — worse than a refutation, and far quieter.
 4. For each refutation, ask what you assumed and never wrote. The

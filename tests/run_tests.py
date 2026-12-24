@@ -18,6 +18,12 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "interpreter"))
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+
+# What is proved here is proved here: nobody's kept proofs, and none left.
+import atexit, shutil, tempfile                                      # noqa: E402
+os.environ["XDG_CACHE_HOME"] = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, os.environ["XDG_CACHE_HOME"], True)
 
 import hewrun                                                      # noqa: E402
 from hewast import parse                                           # noqa: E402
@@ -1688,6 +1694,115 @@ fn sum_to(n: u32) -> u32
           for g in (_x >= 3, 3 <= _x, _x >= 2, _x > 3, _x <= 3)]
          == ["PROVED"] * 3 + ["REFUTED"] * 2)
 
+    # A proof is kept until something it saw changes, and no longer.
+    import hewcache
+    _CACHED = '''type Low = u32 where this <= 10
+type Box = { n: Low }
+type Case = { b: Box, m: u32 }
+effect meter { read(k: u32) -> u32 requires k <= 5 }
+fact small(n: u32) -> bool { n <= 20 }
+fn low(n: u32) -> u32
+    requires n <= 100
+    ensures  result <= 10
+    uses     { }
+{ if n > 10 { 10 } else { n } }
+fn uses_low(n: u32) -> u32
+    requires n <= 100
+    ensures  small(result)
+    uses     { }
+{ low(n) + 10 }
+fn unbox(c: Case) -> u32
+    ensures result <= 10
+    uses    { }
+{ c.b.n }
+fn metered() -> u32
+    uses { meter.read }
+{ meter.read(5) }
+fn down(n: u32) -> u32
+    decreases n
+    uses      { clock.deadline }
+{ if n == 0 { other(n) } else { down(n - 1) } }
+fn other(n: u32) -> u32
+    decreases n
+    uses      { clock.deadline }
+{ if n == 0 { 0 } else { other(n - 1) } }
+'''
+
+    def _kept(src):
+        """(what is not proved, what was asked again), with proofs kept."""
+        c = Checker(parse(src, "<kept>"), "<kept>")
+        c.check()
+        assert not c.errors, c.errors[:2]
+        ps, again = hewcache.Proofs(c), []
+        ps.holds = lambda job, holds=ps.holds: holds(job) or bool(
+            again.append(job[1]))
+        bad = {(o.owner, o.kind) for o in hewvc.verify(
+            c, written=False, proofs=ps, workers=1)
+            if o.result.kind != "PROVED"}
+        cold = {(o.owner, o.kind) for o in hewvc.verify(c, workers=1)
+                if o.result.kind != "PROVED"}
+        assert bad == cold, (bad, cold)
+        return {o for o, _ in bad}, set(again)
+
+    with tempfile.TemporaryDirectory() as _t:
+        _env = os.environ.get("XDG_CACHE_HOME")
+        os.environ["XDG_CACHE_HOME"] = _t
+        try:
+            _first = _kept(_CACHED)
+            case("kept proofs: everything is asked once, and then nothing",
+                 _first == (set(), {"Low", "low", "uses_low", "small", "unbox",
+                                    "metered", "down", "other"})
+                 and _kept(_CACHED) == (set(), set()), f"{_first}")
+            for _why, _a, _b, _bad, _again in (
+                    ("nothing is asked for having moved",
+                     "type Low", "\n\n// moved\ntype Low", set(), set()),
+                    ("a body is its own affair", "{ if n > 10 { 10 }",
+                     "{ if n >= 10 { 10 }", set(), {"low"}),
+                    ("a promise is its callers' as well", "result <= 10\n    uses     { }\n{ if",
+                     "result <= 11\n    uses     { }\n{ if", {"uses_low"}, {"low", "uses_low"}),
+                    ("a fact is its body", "{ n <= 20 }", "{ n <= 19 }",
+                     {"uses_low"}, {"small", "uses_low"}),
+                    ("a type is what it is made of, all the way down",
+                     "this <= 10", "this <= 11", {"unbox"}, {"Low", "unbox"}),
+                    ("an operation is what it requires", "k <= 5", "k <= 4",
+                     {"metered"}, {"metered"}),
+                    ("a function is in a cycle that another one closes",
+                     "{ if n == 0 { 0 } else { other(n - 1) } }",
+                     "{ if n == 0 { 0 } else { down(n - 1) } }",
+                     {"down"}, {"down", "other"})):
+                assert _CACHED.count(_a) == 1, _a
+                _got = _kept(_CACHED.replace(_a, _b))
+                case(f"kept proofs: {_why}", _got == (_bad, _again), f"{_got}")
+            _twice = _CACHED.replace("n <= 20", "n <= 19")
+            case("kept proofs: what is not proved is not kept",
+                 _kept(_twice) == ({"uses_low"}, {"uses_low"}))
+            hewvc.RLIMIT += 1
+            _other = _kept(_CACHED)
+            hewvc.RLIMIT -= 1
+            case("kept proofs: another prover's are not this one's",
+                 _other[1] == _first[1], f"{_other}")
+        finally:
+            os.environ.pop("XDG_CACHE_HOME")
+            if _env is not None:
+                os.environ["XDG_CACHE_HOME"] = _env
+    def _will_not(f, *errors):
+        try:
+            f()
+        except errors:
+            return True
+        return False
+    _s = hewcache.Sight(_c)
+    case("the prover can look at nothing without its being noted",
+         _will_not(lambda: list(_s.types), TypeError)
+         and _will_not(lambda: _s.decls, AttributeError)
+         and not _s.log and ("fns", "nobody") in
+         (_s.fns.get("nobody"), _s.log)[1])
+    import fuzzcache
+    _w, _tried, _reused = fuzzcache.fuzz(16, "suite")
+    case("kept proofs leave unproved just what a fresh prover does",
+         not _w and _tried > 4 and _reused > 20,
+         f"{_w[:1]} {_tried} {_reused}")
+
     # The call graph is taken apart once, however many functions ask.
     _n, _keep = [], Checker.components
     Checker.components = lambda self, g: _n.append(1) or _keep(self, g)
@@ -2065,7 +2180,6 @@ fn put(b: &mut Box, i: u32, x: u32) -> u32
 
     # Law 6. A short run of the fuzzer; `tests/fuzz.py` runs a long one,
     # and `--break` shows it can see what it is looking for.
-    sys.path.insert(0, os.path.join(ROOT, "tests"))
     import fuzz                                                    # noqa: E402
     _holes, _tried = fuzz.fuzz(40, "suite")
     case("no falsehood proves, over random programs",

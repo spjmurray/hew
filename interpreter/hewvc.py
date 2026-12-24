@@ -44,6 +44,7 @@ from typing import Any, Optional
 import operator
 
 import hewtype as T
+from hewcache import Sight
 from hewnum import Bits, Integers, NeedsBits, limits
 from hewast import (Lit, Name, Bin, Un, Call, FieldGet, Index, RecordLit,
                     Quant, Let, Try, Raise, Match, If, Block, While, Assign,
@@ -235,10 +236,12 @@ class Engine:
         self.ctx = self.e.ctx
         self.u32 = self.e.sort(T.U32)
         self.z3 = self.e.z3
-        self.c = checker
-        self.tc = checker.tc
-        self.types = checker.types
-        self.sccs = checker.sccs()
+        # From here on the program is seen only through this, which notes
+        # what each proof depended on.
+        self.c = self.tc = self.e.c = self.e.tc = Sight(checker)
+        self.e.datatypes = self.c.sorts(self.e.datatypes)
+        self.types = self.c.types
+        self.sccs = self.c.sccs
         self.written = True         # whether to hash each query
         self.begin("", 0)
 
@@ -1396,22 +1399,38 @@ def satisfiable(z3, facts, rlimit=RLIMIT):
 # ── declarations ────────────────────────────────────────────────────────
 
 def verify(checker, only=None, numbers=(Integers, Bits), workers=None,
-           written=True):
+           written=True, proofs=None):
     """Every obligation in the program, with a verdict for each. No
        declaration's proof depends on another's, so a long program is
        shared among as many processes as there are processors; `workers`
        says how many instead. Each query is hashed unless it need not be
-       `written`, which only a report of the proof wants."""
+       `written`, which only a report of the proof wants. What `proofs` holds
+       is left out, and what is proved goes into it."""
     jobs = [("type", n) for n, d in sorted(checker.types.items())
             if not only and (d.where or d.linear)]
     jobs += [("fn", n) for n in sorted(checker.fns) if not only or n in only]
+    if proofs is not None:
+        jobs = [j for j in jobs if not proofs.holds(j)]
+    out = []
+    for job, (obs, saw) in zip(jobs, settled(
+            checker, jobs, numbers, workers, written)):
+        out += obs
+        if proofs is not None and all(o.result.kind == "PROVED" for o in obs):
+            proofs.keep(job, saw)
+    return out
+
+
+def settled(checker, jobs, numbers, workers, written):
+    """For each job in turn, what it owed and what it looked at."""
     workers = workers or min(os.cpu_count() or 1, len(jobs) // 4)
     if workers < 2 or "fork" not in multiprocessing.get_all_start_methods():
         render = Renderings(checker, numbers, written)
-        return [o for job in jobs for o in settle(checker, render, *job)]
+        for job in jobs:
+            yield settle(checker, render, *job), render.saw()
+        return
     with multiprocessing.get_context("fork").Pool(
             workers, starting, (checker, numbers, written)) as pool:
-        return [o for os_ in pool.imap(started, jobs) for o in os_]
+        yield from pool.imap(started, jobs)
 
 
 def settle(checker, render, what, name):
@@ -1432,7 +1451,7 @@ def starting(*what):
 
 
 def started(job):
-    return settle(*WORKER, *job)
+    return settle(*WORKER, *job), WORKER[1].saw()
 
 
 class Renderings:
@@ -1441,6 +1460,14 @@ class Renderings:
     def __init__(self, checker, numbers=(Integers, Bits), written=True):
         self.checker, self.numbers, self.made = checker, numbers, {}
         self.written = written
+
+    def saw(self):
+        """What has been looked at since this was last asked."""
+        out = set()
+        for g in self.made.values():
+            out |= g.c.log
+            g.c.log.clear()
+        return out
 
     def __call__(self, go):
         for k in self.numbers:
