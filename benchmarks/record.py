@@ -232,7 +232,7 @@ def family(files, field, runs, out):
         for cnf in files:
             said = {}
             for label, cmd in field:
-                hew = label == "hew"
+                hew = label.startswith("hew")
                 argv = cmd if hew else [cnf if x == "INPUT" else x for x in cmd]
                 wall, cpu, mb, status = once(argv, cnf if hew else None, out,
                                              LIMIT)
@@ -369,7 +369,11 @@ def main():
                 exe = os.path.join(tmp, "hew")
                 hewc.build(os.path.join(HERE, "satlib", "satlib.hew"),
                            "main", exe)
-                field = [("hew", [exe])]
+                own = os.path.join(tmp, "checked")
+                hewc.build(os.path.join(HERE, "satlib", "checked.hew"),
+                           "main", own)
+                field = [("hew", [exe]),
+                         ("hew, checking its own proofs", [own])]
                 for label, f, extra in RIVALS[name]:
                     p = os.path.join(a.rivals, f)
                     if a.rivals and os.path.exists(p):

@@ -1,0 +1,53 @@
+// The solver of satlib.hew, believed only when it can show its work: every
+// "s UNSATISFIABLE" has had its proof accepted by the checker of
+// ../lrat/lrat.hew, which is proved. Anything refused is "s UNKNOWN".
+//
+// After "s UNSATISFIABLE" comes the proof, in LRAT, for any other checker.
+
+use io { Byte, read, write }
+use satlib { parse, fresh, begin, load, solve, model, report,
+             say_sat, say_unsat, say_unknown }
+use lrat { Flag as Truth, slurp, cnf, check, fine }
+
+fn main() -> u8
+    uses { io.read, io.write, clock.deadline }
+{
+    let text = slurp();
+    // Read twice: the solver's reading is not trusted, and need not be.
+    let given = parse(text);
+    let f = cnf(text, 0, len(text));
+    let status: u32 = 2;
+    let s = fresh(given.nvars);
+    let p = begin(true, len(f.spans));
+    if given.ok && f.why == fine() {
+        status = if load(s, p, given.lits) {
+            solve(s, p, 1000000000000)
+        } else {
+            0
+        };
+        if status == 1 && !model(s, given.lits) { status = 3 };
+        if status == 0 {
+            let any_at_all: list<Truth> = [];
+            if p.full || len(p.text) >= 4294967295 {
+                status = 3
+            } else {
+                let v = check(f, p.text, 0, any_at_all);
+                if v.why != fine() { status = 3 }
+            }
+        }
+    };
+    if status == 1 {
+        say_sat();
+        report(s);
+        10
+    } else {
+        if status == 0 {
+            say_unsat();
+            write(p.text, 0, len(p.text));
+            20
+        } else {
+            say_unknown();
+            0
+        }
+    }
+}

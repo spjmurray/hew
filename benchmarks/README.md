@@ -32,7 +32,12 @@ design's constraints buy when applied to Go code. See DESIGN §13.
   `msakai/toysolver`. MiniSat is `minisat` from `--rivals DIR`, built
   from `agurfinkel/minisat` with `g++ -O3 -march=native -DNDEBUG`; instances
   from `--satlib DIR`. A row is the total for 100 instances, one stopped at
-  10 s counting as 10 s.
+  10 s counting as 10 s. `satlib.hew` can write an LRAT proof as it goes.
+  `checked.hew` is the same solver with that on: it says UNSATISFIABLE only
+  when `lrat/lrat.hew` has accepted the proof, UNKNOWN otherwise, and prints
+  the proof after the answer. It is a row of its own. The solver, its reading
+  of the file and its proof are then not trusted for UNSATISFIABLE; what
+  `lrat.hew` trusts still is.
 - `vacid/` — the sparse array and the binary heap of VACID-0 in hew, proved:
   see below. `sparse.hew` and `heap.hew` are the structures and the paper's
   harnesses; `replay.hew` and `heapsort.hew` drive them, and the suite

@@ -3499,6 +3499,63 @@ with tempfile.TemporaryDirectory() as _t:
     case("lrat: the CNF is read as Python reads it", not _differ,
          f"{_differ[:1]}")
 
+# The solver that checks its own proofs. It is not proved right, so what
+# matters is that a wrong one is not believed.
+SATLIBS = os.path.join(ROOT, "benchmarks", "satlib")
+CHECKED = os.path.join(SATLIBS, "checked.hew")
+with tempfile.TemporaryDirectory() as _t:
+    _exe, _chk = os.path.join(_t, "checked"), os.path.join(_t, "lrat")
+    hewc.build(CHECKED, "main", _exe)
+    compiled(_ld, _lc, LRAT, "main", _chk)
+
+    def _solved(exe, cnf):
+        g = subprocess.run([exe], text=True, input=cnf, capture_output=True)
+        said, _, rest = g.stdout.partition("\n")
+        return said, rest
+
+    _r, _bad, _both = random.Random(250), [], set()
+    _some = []
+    for _ in range(300):
+        _n = _r.randrange(1, 13)
+        _cs = [[x * _r.choice((1, -1)) for x in
+                _r.choices(range(1, _n + 1), k=_r.choice((1, 2, 3, 3, 3, 3)))]
+               for _ in range(_r.randrange(1, 5 * _n + 2))]
+        if not _r.randrange(40):
+            _cs.append([])
+        _some.append((_n, _cs, solvable(_n, _cs)))
+        _said, _rest = _solved(_exe, cnf_text(_n, _cs))
+        _both.add(_said)
+        if _said != ("s SATISFIABLE" if _some[-1][2] else "s UNSATISFIABLE") \
+                or not _some[-1][2] and lrat_says(
+                    _chk, cnf_text(_n, _cs), _rest) != "VERIFIED":
+            _bad.append((_cs, _said))
+    case("satlib: answers as trying every assignment does, with a proof",
+         not _bad and len(_both) == 2, f"{_bad[:1]}")
+
+    # Broken solvers, compiled as they are: none is claimed to be proved.
+    for _f in ("checked.hew", "lrat.hew"):
+        shutil.copy(os.path.join(SATLIBS, _f), _t)
+    _src = open(os.path.join(SATLIBS, "satlib.hew"), encoding="utf-8").read()
+    for _what, _old, _new in (
+            ("finds a solution and says there is none",
+             "status = if s.bad { 3 } else { 1 };", "status = 0;"),
+            ("learns the wrong literal", "out.ls[0].x = neg(l);",
+             "out.ls[0].x = l;"),
+            ("leaves out the reasons", "p.used[l / 2].on = p.on;", "")):
+        case(f"satlib: the text to break, so that it {_what}, occurs once",
+             _src.count(_old) == 1, str(_src.count(_old)))
+        with open(os.path.join(_t, "satlib.hew"), "w") as _f:
+            _f.write(_src.replace(_old, _new))
+        _x = os.path.join(_t, "wrong")
+        _p = os.path.join(_t, "checked.hew")
+        compiled(*hewc.program(_p), _p, "main", _x)
+        _said = [(_solved(_x, cnf_text(n, cs))[0], can)
+                 for n, cs, can in _some]
+        case(f"satlib: one that {_what} is found out",
+             ("s UNSATISFIABLE", True) not in _said
+             and any(x == "s UNKNOWN" for x, _ in _said),
+             f"{[(x, _said.count(x)) for x in set(_said)]}")
+
 # The Duke Nukem 3D asset readers. No game data is in this repository, so
 # the archive is made here, one of each thing; ref.py reads it with none of
 # the same code, and the two have to print the same.

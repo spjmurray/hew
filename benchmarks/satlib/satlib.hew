@@ -5,8 +5,10 @@
 // What is proved is that nothing here can go out of range, overflow or
 // loop forever. A satisfying assignment is checked against every clause as
 // read before it is printed. That an UNSATISFIABLE answer is right is NOT
-// proved. Where a deeper invariant would be needed, it is tested at run
-// time and sets `bad`, which the caller sees as UNKNOWN.
+// proved here, but `solve` can write an LRAT proof of it as it goes, and
+// checked.hew has that proof checked by one that is. Where a deeper
+// invariant would be needed, it is tested at run time and sets `bad`, which
+// the caller sees as UNKNOWN.
 //
 // A literal is 2v for v and 2v + 1 for not-v.
 
@@ -22,10 +24,10 @@ type Digit = u8 where this <= 9
 type Var   = u32 where this < 16384
 
 // `glue` is 0 for a clause of the problem, else the number of levels it
-// spanned when learnt.
-type Clause = { ls: list<Lit>, glue: u32 }  where len(ls) >= 2
+// spanned when learnt. `id` is its number in the proof.
+type Clause = { ls: list<Lit>, glue: u32, id: u32 }  where len(ls) >= 2
 type Row    = { at: list<Watch>, n: u32 }   where n <= len(at)
-type Learnt = { ls: list<Lit>, back: u32, glue: u32, ok: bool }
+type Learnt = { ls: list<Lit>, back: u32, glue: u32, id: u32, ok: bool }
     where len(ls) >= 1
 
 type S = {
@@ -63,6 +65,20 @@ type S = {
           nt <= 16384,
           nl <= 16384,
           qhead <= nt
+
+// An LRAT proof as it is written. Nothing here is trusted to be right: it is
+// checked, or it is not believed.
+type Proof = {
+    on:   bool,
+    text: list<Byte>,
+    next: u32,              // the number of the next clause
+    unit: list<Num>,        // per variable fixed for good, the clause that says so
+    done: u32,              // how much of the trail `unit` covers
+    used: list<Flag>,       // the variables whose reasons this conflict needs
+    full: bool,
+}
+    where len(unit) == 16384,
+          len(used) == 16384
 
 fact none() -> u32 { 4294967295 }
 
@@ -107,6 +123,181 @@ fn assign(s: &mut S, l: u32, why: u32) -> bool
         s.bad = true;
         false
     }
+}
+
+fn put(p: &mut Proof, b: u8) -> bool
+    uses { }
+{
+    if len(p.text) < 4294967294 {
+        p.text = append(p.text, Byte { b: b });
+        true
+    } else {
+        p.full = true;
+        false
+    }
+}
+
+// The number and a space.
+fn put_number(p: &mut Proof, n: u32) -> bool
+    uses { clock.deadline }
+{
+    let at: u32 = 1;
+    while n / at >= 10 && at <= 100000000
+        invariant at >= 1, at <= 1000000000
+        decreases 1000000000 - at
+    {
+        at = at * 10
+    };
+    while at > 0
+        invariant at <= 1000000000
+        decreases at
+    {
+        let d: u32 = n / at % 10;
+        put(p, 48 + Digit(d));
+        at = at / 10
+    };
+    put(p, 32)
+}
+
+fn put_lit(p: &mut Proof, l: u32) -> bool
+    requires l < 32768
+    uses     { clock.deadline }
+{
+    if l % 2 == 1 { put(p, 45) };
+    put_number(p, l / 2 + 1)
+}
+
+// "0", and a space or the end of the line.
+fn put_zero(p: &mut Proof, last: bool) -> bool
+    uses { }
+{
+    put(p, 48);
+    put(p, if last { 10 } else { 32 })
+}
+
+// Begin a step, and give the number of the clause it adds.
+fn put_step(p: &mut Proof) -> u32
+    uses { clock.deadline }
+{
+    let id = p.next;
+    if id == 4294967295 { p.full = true };
+    p.next = plus(id, 1);
+    put_number(p, id);
+    id
+}
+
+fn put_delete(p: &mut Proof, id: u32) -> bool
+    uses { clock.deadline }
+{
+    put_number(p, id);
+    put(p, 100);
+    put(p, 32);
+    put_number(p, id);
+    put_zero(p, true)
+}
+
+// The clause that fixes a variable.
+fn put_unit(p: &mut Proof, v: u32) -> bool
+    requires v < 16384
+    uses     { clock.deadline }
+{
+    let id = p.unit[v].v;
+    put_number(p, id)
+}
+
+// The clauses that fix the literals of clause `ci`, but for variable `but`,
+// and then the clause.
+fn put_fixed(s: S, p: &mut Proof, ci: u32, but: u32) -> bool
+    requires ci < len(s.cs)
+    uses     { clock.deadline }
+{
+    let n = len(s.cs[ci].ls);
+    let k = 0;
+    while k < n
+        invariant k <= n, ci < len(s.cs), n == len(s.cs[ci].ls)
+        decreases n - k
+    {
+        let v = s.cs[ci].ls[k].x / 2;
+        if v != but { put_unit(p, v) };
+        k = k + 1
+    };
+    put_number(p, s.cs[ci].id);
+    put_zero(p, true)
+}
+
+// Prove each literal newly fixed at level 0 as a clause of its own, so that
+// one hint is enough for it afterwards.
+fn fix(s: S, p: &mut Proof) -> bool
+    uses { clock.deadline }
+{
+    let i = p.done;
+    while i < s.nt
+        invariant true
+        decreases if i < s.nt { s.nt - i } else { 0 }
+    {
+        let l = s.trail[i].x;
+        let r = s.reason[l / 2].v;
+        // One with no reason was given or learnt as it is.
+        if r < len(s.cs) {
+            let id = put_step(p);
+            put_lit(p, l);
+            put_zero(p, false);
+            put_fixed(s, p, r, l / 2);
+            p.unit[l / 2].v = id
+        };
+        i = i + 1
+    };
+    p.done = i;
+    true
+}
+
+// The empty clause, from a clause false at level 0.
+fn refute(s: S, p: &mut Proof, hit: u32) -> bool
+    requires hit < len(s.cs)
+    uses     { clock.deadline }
+{
+    fix(s, p);
+    put_step(p);
+    put_zero(p, false);
+    put_fixed(s, p, hit, 16384)
+}
+
+// A learnt clause. The reasons used go in the order of the trail, so that
+// each has one literal left when it is reached, and then the conflict.
+fn put_learnt(s: S, p: &mut Proof, out: &mut Learnt, hit: u32) -> bool
+    requires hit < len(s.cs)
+    uses     { clock.deadline }
+{
+    out.id = put_step(p);
+    let n = len(out.ls);
+    let k = 0;
+    while k < n
+        invariant k <= n, n == len(out.ls)
+        decreases n - k
+    {
+        put_lit(p, out.ls[k].x);
+        k = k + 1
+    };
+    put_zero(p, false);
+    let i = 0;
+    while i < s.nt
+        invariant i <= s.nt
+        decreases s.nt - i
+    {
+        let v = s.trail[i].x / 2;
+        if p.used[v].on {
+            p.used[v].on = false;
+            if s.level[v].v == 0 {
+                put_unit(p, v)
+            } else {
+                let r = s.reason[v].v;
+                if r < len(s.cs) { put_number(p, s.cs[r].id) } else { false }
+            }
+        };
+        i = i + 1
+    };
+    put_number(p, s.cs[hit].id);
+    put_zero(p, true)
 }
 
 fn watch(s: &mut S, l: u32, ci: u32, blocker: u32) -> bool
@@ -305,7 +496,7 @@ fn bump(s: &mut S, v: u32) -> bool
 
 // Mark the literals of a clause, from `from` on. Those below this level go
 // to the learnt clause; the count of those at it is returned.
-fn mark(s: &mut S, ci: u32, from: u32, out: &mut Learnt) -> u32
+fn mark(s: &mut S, p: &mut Proof, ci: u32, from: u32, out: &mut Learnt) -> u32
     requires ci < len(s.cs)
     ensures  s.nl == old(s.nl),
              s.nt == old(s.nt),
@@ -325,6 +516,7 @@ fn mark(s: &mut S, ci: u32, from: u32, out: &mut Learnt) -> u32
     {
         let q = s.cs[ci].ls[k].x;
         let v = q / 2;
+        if p.on && s.level[v].v == 0 { p.used[v].on = true };
         if !s.seen[v].on && s.level[v].v != 0 {
             s.seen[v].on = true;
             bump(s, v);
@@ -348,12 +540,12 @@ fn mark(s: &mut S, ci: u32, from: u32, out: &mut Learnt) -> u32
 }
 
 // Walk the trail back to the first unique implication point.
-fn analyse(s: &mut S, conflict: u32) -> Learnt
+fn analyse(s: &mut S, p: &mut Proof, conflict: u32) -> Learnt
     ensures s.nl == old(s.nl),
             len(s.cs) == old(len(s.cs))
     uses    { clock.deadline }
 {
-    let out = Learnt { ls: [Lit { x: 0 }], back: 0, glue: 0, ok: false };
+    let out = Learnt { ls: [Lit { x: 0 }], back: 0, glue: 0, id: 0, ok: false };
     let ci = conflict;
     let from = 0;
     let open: u32 = 0;
@@ -368,7 +560,7 @@ fn analyse(s: &mut S, conflict: u32) -> Learnt
         let was = idx;
         // A literal with no reason ends the walk, so this always holds.
         if ci < len(s.cs) {
-            open = plus(open, mark(s, ci, from, out))
+            open = plus(open, mark(s, p, ci, from, out))
         } else {
             s.bad = true;
             open = open
@@ -381,22 +573,24 @@ fn analyse(s: &mut S, conflict: u32) -> Learnt
             idx = idx - 1
         };
         if idx > 0 {
-            let p = s.trail[idx - 1].x;
-            s.seen[p / 2].on = false;
+            let l = s.trail[idx - 1].x;
+            s.seen[l / 2].on = false;
             idx = idx - 1;
             if open <= 1 {
-                out.ls[0].x = neg(p);
+                out.ls[0].x = neg(l);
                 out.ok = true;
                 go = false
             } else {
                 open = open - 1;
-                ci = s.reason[p / 2].v;
+                ci = s.reason[l / 2].v;
+                p.used[l / 2].on = p.on;
                 from = 1;
                 go = true
             }
         }
     };
-    settle(s, out);
+    settle(s, p, out);
+    if p.on && conflict < len(s.cs) { put_learnt(s, p, out, conflict) };
     out
 }
 
@@ -427,9 +621,34 @@ fn implied(s: S, v: u32) -> bool
     }
 }
 
+// A literal is dropped for its reason, so the proof needs that, and whatever
+// fixed the literals of it that are false for good.
+fn use_reason(s: S, p: &mut Proof, v: u32) -> bool
+    requires v < 16384
+    uses     { clock.deadline }
+{
+    p.used[v].on = true;
+    let r = s.reason[v].v;
+    if r < len(s.cs) {
+        let n = len(s.cs[r].ls);
+        let k = 0;
+        while k < n
+            invariant k <= n, r < len(s.cs), n == len(s.cs[r].ls)
+            decreases n - k
+        {
+            let u = s.cs[r].ls[k].x / 2;
+            if s.level[u].v == 0 { p.used[u].on = true };
+            k = k + 1
+        };
+        true
+    } else {
+        false
+    }
+}
+
 // Drop the implied literals, find the level to backjump to and put a
 // literal of it second, count the glue, and unmark everything.
-fn settle(s: &mut S, out: &mut Learnt) -> bool
+fn settle(s: &mut S, p: &mut Proof, out: &mut Learnt) -> bool
     ensures s.nl == old(s.nl),
             len(s.cs) == old(len(s.cs))
     uses    { clock.deadline }
@@ -447,6 +666,9 @@ fn settle(s: &mut S, out: &mut Learnt) -> bool
     {
         if !implied(s, out.ls[k].x / 2) {
             kept = append(kept, out.ls[k])
+        } else {
+            if p.on { use_reason(s, p, out.ls[k].x / 2) };
+            kept = kept
         };
         k = k + 1
     };
@@ -584,14 +806,15 @@ fn add(s: &mut S, c: Clause) -> bool
     }
 }
 
-fn learn(s: &mut S, l: Learnt) -> bool
+fn learn(s: &mut S, p: &mut Proof, l: Learnt) -> bool
     uses { }
 {
     if len(l.ls) == 1 {
+        p.unit[l.ls[0].x / 2].v = l.id;
         assign(s, l.ls[0].x, none())
     } else {
         let ci = len(s.cs);
-        add(s, Clause { ls: l.ls, glue: l.glue });
+        add(s, Clause { ls: l.ls, glue: l.glue, id: l.id });
         s.learnts = plus(s.learnts, 1);
         assign(s, l.ls[0].x, ci)
     }
@@ -678,7 +901,7 @@ fn front(s: S, c: &mut Clause) -> bool
 // Forget the learnt clauses of high glue, and every clause true at level 0,
 // and watch what is left afresh. Only at level 0 with nothing to propagate,
 // where no reason is ever read again.
-fn reduce(s: &mut S) -> bool
+fn reduce(s: &mut S, p: &mut Proof) -> bool
     ensures s.nl == old(s.nl)
     uses    { clock.deadline }
 {
@@ -710,6 +933,9 @@ fn reduce(s: &mut S) -> bool
             } else {
                 s.bad = true
             }
+        } else {
+            if p.on { put_delete(p, c.id) };
+            s.bad = s.bad
         };
         i = i + 1
     };
@@ -748,7 +974,8 @@ fn luby(i: u32) -> u32
 
 // 0: unsatisfiable. 1: satisfiable. 2: gave up after `fuel` steps, since
 // that CDCL terminates is not proved. 3: an unproved assumption failed.
-fn solve(s: &mut S, fuel: u64) -> u32
+// If `p.on`, `p` is then a proof of 0.
+fn solve(s: &mut S, p: &mut Proof, fuel: u64) -> u32
     ensures result <= 3
     uses    { clock.deadline }
 {
@@ -766,20 +993,22 @@ fn solve(s: &mut S, fuel: u64) -> u32
     {
         left = left - 1;
         let hit = propagate(s);
-        if s.bad {
+        if p.on && s.nl == 0 { fix(s, p) };
+        if s.bad || p.full {
             status = 3;
             go = false
         } else {
             if hit != none() {
                 since = plus64(since, 1);
                 if s.nl == 0 {
+                    if p.on && hit < len(s.cs) { refute(s, p, hit) };
                     status = 0;
                     go = false
                 } else {
-                    let l = analyse(s, hit);
+                    let l = analyse(s, p, hit);
                     if l.ok {
                         backjump(s, l.back);
-                        learn(s, l);
+                        learn(s, p, l);
                         s.inc = plus64(s.inc, s.inc / 19);
                         go = true
                     } else {
@@ -797,7 +1026,7 @@ fn solve(s: &mut S, fuel: u64) -> u32
                     go = true
                 } else {
                     if s.nl == 0 && s.learnts >= most {
-                        reduce(s);
+                        reduce(s, p);
                         most = plus(most, 1000);
                         go = true
                     } else {
@@ -848,6 +1077,25 @@ fn fresh(nvars: u32) -> S
         seen: flag, phase: flag, act: act, inc: 1048576, trail: trail,
         nt: 0, lim: num, nl: 0, qhead: 0, stamp: num, tick: 0, learnts: 0,
         bad: false }
+}
+
+// For a problem of `clauses` clauses, which take the first numbers.
+fn begin(on: bool, clauses: u32) -> Proof
+    requires clauses < 4294967295
+    uses     { clock.deadline }
+{
+    let text: list<Byte> = [];
+    let unit: list<Num> = [];
+    let used: list<Flag> = [];
+    while len(unit) < 16384
+        invariant len(unit) <= 16384, len(used) == len(unit)
+        decreases 16384 - len(unit)
+    {
+        unit = append(unit, Num { v: 0 });
+        used = append(used, Flag { on: false })
+    };
+    Proof { on: on, text: text, next: clauses + 1, unit: unit, done: 0,
+            used: used, full: false }
 }
 
 // The clauses as read, each ended by `none()`.
@@ -965,9 +1213,47 @@ fn parse(text: list<Byte>) -> Cnf
     Cnf { lits: lits, nvars: nvars, ok: ok }
 }
 
+// The empty clause, by the clauses numbered: one false, after any that make
+// it so.
+fn put_empty(p: &mut Proof, first: u32, then: u32) -> bool
+    uses { clock.deadline }
+{
+    put_step(p);
+    put_zero(p, false);
+    if first != 0 { put_number(p, first) };
+    put_number(p, then);
+    put_zero(p, true)
+}
+
+// Give the solver one clause, the `id`-th of the problem. False if nothing
+// can satisfy it and the units before it.
+fn give(s: &mut S, p: &mut Proof, ls: list<Lit>, id: u32) -> bool
+    uses { clock.deadline }
+{
+    if len(ls) >= 2 {
+        add(s, Clause { ls: ls, glue: 0, id: id });
+        true
+    } else {
+        if len(ls) == 0 {
+            if p.on { put_empty(p, 0, id) };
+            false
+        } else {
+            let u = ls[0].x;
+            let now = lit_val(s, u);
+            let fixed = p.unit[u / 2].v;
+            if now == 0 && p.on { put_empty(p, fixed, id) };
+            if now == 2 {
+                p.unit[u / 2].v = id;
+                assign(s, u, none())
+            };
+            now != 0
+        }
+    }
+}
+
 // Give the solver every clause, without duplicate literals and leaving out
 // tautologies. False if the empty clause or two opposed units are there.
-fn load(s: &mut S, lits: list<Num>) -> bool
+fn load(s: &mut S, p: &mut Proof, lits: list<Num>) -> bool
     uses { clock.deadline }
 {
     let mark: list<Num> = [];    // per variable: 1 + its literal in this clause
@@ -983,13 +1269,15 @@ fn load(s: &mut S, lits: list<Num>) -> bool
     let taut = false;
     let ls: list<Lit> = [];
     let none_yet: list<Lit> = [];
+    let id: u32 = 0;            // clauses are numbered from 1, in order
     let n = len(lits);
     i = 0;
     while ok && i < n
         invariant i <= n,
                   n == len(lits),
                   len(mark) == 16384,
-                  len(ls) <= i
+                  len(ls) <= i,
+                  id <= i
         decreases n - i
     {
         let l = lits[i].v;
@@ -1003,6 +1291,7 @@ fn load(s: &mut S, lits: list<Num>) -> bool
                 if m != l + 1 { taut = true }
             }
         } else {
+            id = id + 1;
             let k = 0;
             let size = len(ls);
             while k < size
@@ -1012,20 +1301,7 @@ fn load(s: &mut S, lits: list<Num>) -> bool
                 mark[ls[k].x / 2].v = 0;
                 k = k + 1
             };
-            if !taut {
-                if size == 0 {
-                    ok = false
-                } else {
-                    if size == 1 {
-                        let u = ls[0].x;
-                        let now = lit_val(s, u);
-                        if now == 0 { ok = false };
-                        if now == 2 { assign(s, u, none()) }
-                    } else {
-                        add(s, Clause { ls: ls, glue: 0 })
-                    }
-                }
-            };
+            if !taut { ok = give(s, p, ls, id) };
             ls = none_yet;
             taut = false
         };
@@ -1136,9 +1412,10 @@ fn main() -> u8
     let cnf = parse(slurp());
     let status: u32 = 2;
     let s = fresh(cnf.nvars);
+    let p = begin(false, 0);
     if cnf.ok {
-        if load(s, cnf.lits) {
-            status = solve(s, 1000000000000);
+        if load(s, p, cnf.lits) {
+            status = solve(s, p, 1000000000000);
             if status == 1 && !model(s, cnf.lits) { status = 3 }
         } else {
             status = 0
