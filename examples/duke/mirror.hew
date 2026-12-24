@@ -1,0 +1,375 @@
+// What is in a mirror: the room again, stood behind the glass. It is found
+// as the original finds it, from an eye as far behind the mirror as the real
+// one is in front, and each corner is handed over as that eye has it, with
+// `duke.glsl` told to put left on the right. So it goes in the same picture
+// as everything else, as far off as it looks, and what is nearer hides it.
+
+use screen { Corner }
+use map { Map, Wall, Sector, Sprite, NONE }
+use pics { MIRROR }
+use fixed { Deg, Near, Sines, Arcs, Across, clip, int, low, high, has, area, sine, cosine, angle_of }
+use sight { Eye, Visit, Span, seen, from_eye, span, touching, look_from }
+use scene { Pass, Heavens, world, whole, passes_ok, triangle }
+use small { Pos }
+use props { props }
+use atlas { Atlas, Remaps }
+
+// A mirror in sight, `wall` of `sector`, and the columns it is seen in.
+type Pane = { wall: u32, sector: u32, lo: i64, hi: i64 }
+    where lo >= 0, lo <= 8192, hi >= 0, hi <= 8192
+
+type Panes = list<Pane> where len(this) <= 64
+
+fn is_mirror(m: Map, i: u32) -> bool
+    requires i < len(m.walls)
+    uses     { }
+{
+    let w = m.walls[i];
+    w.over_pic == MIRROR() && has(w.stat, 32) && w.next_sector != NONE()
+}
+
+// What of the window `v` wall `i` takes up.
+fn covers(m: Map, e: Eye, i: u32, v: Visit) -> Span
+    requires i < len(m.walls)
+    uses     { }
+{
+    let w = m.walls[i];
+    let n = m.walls[w.point2];
+    let x1 = from_eye(w.x, e.x);
+    let y1 = from_eye(w.y, e.y);
+    let x2 = from_eye(n.x, e.x);
+    let y2 = from_eye(n.y, e.y);
+    if touching(x1, y1, x2, y2) { Span { ok: false, lo: 0, hi: 0 } } else { span(e, x1, y1, x2, y2, v) }
+}
+
+// One more, or more of one there is already.
+fn added(ps: Panes, m: Map, i: u32, s: u32, w: Span) -> Panes
+    requires i < len(m.walls), s < len(m.sectors),
+             all j in 0 .. len(ps) :: ps[j].wall < len(m.walls) && ps[j].sector < len(m.sectors)
+    ensures  all j in 0 .. len(result) :: result[j].wall < len(m.walls) && result[j].sector < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let r: list<Pane> = ps;
+    let k: u32 = 0;
+    let old_one = false;
+    while !old_one && k < len(r)
+        invariant len(r) <= 64,
+                  all j in 0 .. len(r) :: r[j].wall < len(m.walls) && r[j].sector < len(m.sectors)
+        decreases if !old_one && k < len(r) { len(r) - k } else { 0 }
+    {
+        if r[k].wall == i {
+            r[k].lo = low(r[k].lo, w.lo);
+            r[k].hi = high(r[k].hi, w.hi);
+            old_one = true
+        };
+        k = k + 1
+    };
+    if !old_one && len(r) < 64 { r = append(r, Pane { wall: i, sector: s, lo: w.lo, hi: w.hi }) };
+    Panes(r)
+}
+
+// Every mirror in the sectors in sight. The original draws the nearest there
+// is, in sight or not, and in any other there is what was last on the screen.
+fn panes(m: Map, e: Eye, vs: list<Visit>) -> Panes
+    requires all i in 0 .. len(vs) :: vs[i].sector < len(m.sectors)
+    ensures  all i in 0 .. len(result) :: result[i].wall < len(m.walls) && result[i].sector < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let none: list<Pane> = [];
+    let out = Panes(none);
+    let k: u32 = 0;
+    while k < len(vs)
+        invariant len(out) <= 64, all i in 0 .. len(vs) :: vs[i].sector < len(m.sectors),
+                  all i in 0 .. len(out) :: out[i].wall < len(m.walls) && out[i].sector < len(m.sectors)
+        decreases len(vs) - k
+    {
+        out = found(m, e, vs[k], out);
+        k = k + 1
+    };
+    out
+}
+
+fn found(m: Map, e: Eye, v: Visit, ps: Panes) -> Panes
+    requires v.sector < len(m.sectors),
+             all i in 0 .. len(ps) :: ps[i].wall < len(m.walls) && ps[i].sector < len(m.sectors)
+    ensures  all i in 0 .. len(result) :: result[i].wall < len(m.walls) && result[i].sector < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let out = ps;
+    let s = m.sectors[v.sector];
+    let i: u32 = 0;
+    while i < s.walls
+        invariant i <= s.walls, len(out) <= 64, v.sector < len(m.sectors),
+                  all j in 0 .. len(out) :: out[j].wall < len(m.walls) && out[j].sector < len(m.sectors)
+        decreases s.walls - i
+    {
+        if s.wall + i < len(m.walls) {
+            if is_mirror(m, s.wall + i) {
+                let w = covers(m, e, s.wall + i, v);
+                if w.ok { out = added(out, m, s.wall + i, v.sector, w) }
+            }
+        };
+        i = i + 1
+    };
+    out
+}
+
+// ── the other eye ─────────────────────────────────────────────────────
+
+type Image = { ok: bool, e: Eye }
+
+// `a` times `i` over `j`, as near nothing as it comes.
+fn share(a: Near, i: i64, j: i64) -> i64
+    requires i >= -549755813888, i <= 549755813888, j >= 1
+    ensures  result >= -1048576, result <= 1048576
+    uses     { }
+{
+    clip(a * i / j, 1048576)
+}
+
+fn across_from(e: Eye, m: Map, p: Pane, t: Sines, r: Arcs) -> Image
+    requires p.wall < len(m.walls)
+    ensures  result.e.width == e.width, result.e.height == e.height
+    uses     { }
+{
+    let w = m.walls[p.wall];
+    let n = m.walls[w.point2];
+    let x: i64 = w.x;
+    let y: i64 = w.y;
+    let dx = from_eye(n.x, x);
+    let dy = from_eye(n.y, y);
+    let j = area(dx, dx) + area(dy, dy);
+    if j <= 0 { Image { ok: false, e: e } } else {
+        let i = (area(Near(e.x - x), dx) + area(Near(e.y - y), dy)) * 2;
+        let ex = 2 * x + share(dx, i, j) - e.x;
+        let ey = 2 * y + share(dy, i, j) - e.y;
+        if ex < -131072 || ex > 131072 || ey < -131072 || ey > 131072 { Image { ok: false, e: e } } else {
+            let along = Pos(angle_of(r, Across(dx), Across(dy)));
+            let was = Pos(e.angle);
+            let angle = Deg((along * 2 + 2048 - was) % 2048);
+            let o = e;
+            o.x = ex;
+            o.y = ey;
+            o.angle = angle;
+            o.cos = cosine(t, angle);
+            o.sin = sine(t, angle);
+            Image { ok: true, e: o }
+        }
+    }
+}
+
+// Column x of the picture is column `width - x` of what that eye sees, and
+// one more either side in case.
+fn turned_round(e: Eye, p: Pane) -> Visit
+    ensures result.sector == p.sector
+    uses    { }
+{
+    Visit { sector: p.sector, lo: low(high(e.width - p.hi - 1, 0), e.width - 1),
+            hi: high(low(e.width - p.lo + 1, e.width - 1), 0) }
+}
+
+fn sights(m: Map, e: Eye, p: Pane) -> list<Visit>
+    requires p.sector < len(m.sectors)
+    ensures  len(result) <= 4096,
+             all i in 0 .. len(result) :: result[i].sector < len(m.sectors)
+    uses     { clock.deadline }
+{
+    look_from(m, e, turned_round(e, p))
+}
+
+// ── behind the glass ──────────────────────────────────────────────────
+
+// The line the mirror is on, from the other eye, and the columns that sees it
+// in. What is on that eye's own side of it is not in the mirror, and would
+// come out in front.
+type Glass = { x: Near, y: Near, dx: Near, dy: Near, far: i64, lo: i64, hi: i64 }
+    where far >= -1, far <= 1, lo >= 0, lo <= 8192, hi >= 0, hi <= 8192
+
+type Off = i64 where this >= -274877906944, this <= 274877906944
+
+fn off(g: Glass, x: Near, y: Near) -> Off
+    uses { }
+{
+    let d = area(g.dx, Near(clip(y - g.y, 262144))) - area(g.dy, Near(clip(x - g.x, 262144)));
+    Off(if g.far < 0 { 0 - d } else { d })
+}
+
+fn glass(m: Map, e: Eye, p: Pane) -> Glass
+    requires p.wall < len(m.walls)
+    uses     { }
+{
+    let w = m.walls[p.wall];
+    let n = m.walls[w.point2];
+    let x = from_eye(w.x, e.x);
+    let y = from_eye(w.y, e.y);
+    let dx = Near(clip(from_eye(n.x, e.x) - x, 262144));
+    let dy = Near(clip(from_eye(n.y, e.y) - y, 262144));
+    let v = turned_round(e, p);
+    let g = Glass { x: x, y: y, dx: dx, dy: dy, far: 1, lo: v.lo, hi: v.hi };
+    if off(g, Near(0), Near(0)) > 0 { g.far = -1 };
+    g
+}
+
+// A corner, how far past the glass it is.
+type End = { c: Corner, off: Off }
+
+// Sixteenths of a unit to the right and ahead, a quarter less in the dark,
+// and which way that eye looks, for the sky.
+fn handed(e: Eye, g: Glass, c: Corner) -> End
+    uses { }
+{
+    let ax: i64 = c.a0;
+    let ay: i64 = c.a1;
+    let x = Near(clip(ax, 262144));
+    let y = Near(clip(ay, 262144));
+    let p = seen(e, x, y);
+    let r = c;
+    let fog: i64 = c.c3;
+    let kind: i64 = c.d2;
+    let look = Pos(e.angle);
+    let cols: i64 = c.d0;
+    let had = high(clip(cols, 536870912), 0);
+    r.a0 = int(p.across / 1024);
+    r.a1 = int(p.ahead / 1024);
+    r.c3 = int(clip(fog, 16384) * 3 / 4);
+    r.d0 = int(low(had / 65536, g.hi) * 65536 + high(had % 65536, g.lo));
+    r.d2 = int(clip(kind, 31) + 32 + look * 256);
+    End { c: r, off: off(g, x, y) }
+}
+
+type Whole20 = i64 where this >= 0, this <= 1048576
+
+fn mix(a: i32, b: i32, t: Whole20) -> i32
+    uses { }
+{
+    let p: i64 = clip(a, 2147483647);
+    let q: i64 = clip(b, 2147483647);
+    int(p + (q - p) * t / 1048576)
+}
+
+// Where the glass cuts the way from one to the other.
+fn cut(a: End, b: End) -> Corner
+    requires a.off >= 0, b.off < 0
+    uses     { }
+{
+    let t = Whole20(low(high(a.off * 1048576 / (a.off - b.off), 0), 1048576));
+    let r = a.c;
+    r.a0 = mix(a.c.a0, b.c.a0, t);
+    r.a1 = mix(a.c.a1, b.c.a1, t);
+    r.a2 = mix(a.c.a2, b.c.a2, t);
+    r.a3 = mix(a.c.a3, b.c.a3, t);
+    r.b0 = mix(a.c.b0, b.c.b0, t);
+    r
+}
+
+// The corner of three that is past it, and the two that are not.
+fn point(cs: &mut list<Corner>, a: End, b: End, c: End) -> bool
+    requires whole(cs), a.off >= 0, b.off < 0, c.off < 0
+    ensures  whole(cs), len(cs) >= old(len(cs))
+    uses     { }
+{
+    triangle(cs, a.c, cut(a, b), cut(a, c))
+}
+
+// The two that are, and the one that is not.
+fn stump(cs: &mut list<Corner>, a: End, b: End, c: End) -> bool
+    requires whole(cs), a.off >= 0, b.off >= 0, c.off < 0
+    ensures  whole(cs), len(cs) >= old(len(cs))
+    uses     { }
+{
+    let d = cut(b, c);
+    triangle(cs, a.c, b.c, d);
+    triangle(cs, a.c, d, cut(a, c))
+}
+
+fn trimmed(cs: &mut list<Corner>, a: End, b: End, c: End) -> bool
+    requires whole(cs)
+    ensures  whole(cs), len(cs) >= old(len(cs))
+    uses     { }
+{
+    if a.off >= 0 {
+        if b.off >= 0 {
+            if c.off >= 0 { triangle(cs, a.c, b.c, c.c) } else { stump(cs, a, b, c) }
+        } else { if c.off >= 0 { stump(cs, c, a, b) } else { point(cs, a, b, c) } }
+    } else {
+        if b.off >= 0 {
+            if c.off >= 0 { stump(cs, b, c, a) } else { point(cs, b, c, a) }
+        } else { if c.off >= 0 { point(cs, c, a, b) } else { false } }
+    }
+}
+
+fn stretch(cs: &mut list<Corner>, xs: list<Corner>, from: u32, to: u32, e: Eye, g: Glass) -> bool
+    requires whole(cs), from <= to, to <= len(xs), (to - from) % 3 == 0, len(xs) <= 3000000
+    ensures  whole(cs), len(cs) >= old(len(cs))
+    uses     { clock.deadline }
+{
+    let i = from;
+    let n = len(cs);
+    while i < to
+        invariant i <= to, to <= len(xs), (to - i) % 3 == 0, whole(cs), len(cs) >= n, len(xs) <= 3000000
+        decreases to - i
+    {
+        trimmed(cs, handed(e, g, xs[i]), handed(e, g, xs[i + 1]), handed(e, g, xs[i + 2]));
+        i = i + 3
+    };
+    true
+}
+
+// All of it. The marking and the filling of a floor are the same corners.
+fn stood(cs: &mut list<Corner>, ps: &mut list<Pass>, xs: list<Corner>, qs: list<Pass>, e: Eye, g: Glass) -> bool
+    requires whole(cs), whole(xs), passes_ok(ps, len(cs)), passes_ok(qs, len(xs))
+    ensures  whole(cs), passes_ok(ps, len(cs))
+    uses     { clock.deadline }
+{
+    let i: u32 = 0;
+    let last = Pass { from: 0, to: 0, how: 0 };
+    let same = Pass { from: 0, to: 0, how: 0 };
+    while i < len(qs)
+        invariant i <= len(qs), whole(cs), whole(xs), passes_ok(ps, len(cs)), passes_ok(qs, len(xs)), same.to <= len(cs)
+        decreases len(qs) - i
+    {
+        let q = qs[i];
+        if q.from != last.from || q.to != last.to || i == 0 {
+            let from = len(cs);
+            stretch(cs, xs, q.from, q.to, e, g);
+            same = Pass { from: from, to: len(cs), how: 0 };
+            last = q
+        };
+        if len(ps) < 40000 { ps = append(ps, Pass { from: same.from, to: same.to, how: q.how }) };
+        i = i + 1
+    };
+    true
+}
+
+// A mirror's worth, from the eye `e` behind it: `vs` is what that sees and
+// `ss` what stands about there.
+fn mirrored(cs: &mut list<Corner>, ps: &mut list<Pass>, m: Map, ss: list<Sprite>, e: Eye, p: Pane, a: Atlas, r: Remaps,
+            t: Sines, clock: u32, vs: list<Visit>, k: Heavens) -> bool
+    requires whole(cs), passes_ok(ps, len(cs)), p.wall < len(m.walls), len(vs) <= 4096,
+             all i in 0 .. len(vs) :: vs[i].sector < len(m.sectors)
+    ensures  whole(cs), passes_ok(ps, len(cs))
+    uses     { clock.deadline }
+{
+    let xs: list<Corner> = [];
+    let qs: list<Pass> = [];
+    world(xs, qs, m, e, a, r, clock, vs, k);
+    props(xs, qs, m, ss, e, a, r, t, clock, vs);
+    stood(cs, ps, xs, qs, e, glass(m, e, p))
+}
+
+// What is in the mirrors, and then what is not.
+fn followed(ps: &mut list<Pass>, qs: list<Pass>, n: u32) -> bool
+    requires passes_ok(ps, n), passes_ok(qs, n)
+    ensures  passes_ok(ps, n)
+    uses     { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < len(qs) && len(ps) < 4000000
+        invariant i <= len(qs), passes_ok(ps, n), passes_ok(qs, n)
+        decreases len(qs) - i
+    {
+        ps = append(ps, qs[i]);
+        i = i + 1
+    };
+    true
+}

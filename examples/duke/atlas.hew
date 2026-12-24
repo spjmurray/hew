@@ -1,5 +1,6 @@
 // Every tile in the archive, by number, as a texture mapper wants it.
 
+use pics { MIRROR }
 use io { Byte }
 use bytes { inside, le16, le32 }
 use ints { byte, Wide }
@@ -114,7 +115,8 @@ fn seated(xs: list<Seat>) -> Atlas
         invariant len(out) <= 6144, len(xs) == 6144
         decreases 6144 - len(out)
     {
-        out = append(out, xs[len(out)].s)
+        // a mirror's own picture is never to be seen
+        out = append(out, if len(out) == MIRROR() { blank() } else { xs[len(out)].s })
     };
     Atlas(out)
 }

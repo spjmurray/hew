@@ -22,9 +22,10 @@ use things { things }
 use overlay { Room }
 use chart { Zoom, chart, told_all, over }
 use ink { plan }
-use sight { Eye, look }
+use sight { Eye, Visit, look }
 use props { props }
-use scene { Pass, world, passes_ok, paint_all }
+use mirror { panes, across_from, sights, mirrored, followed }
+use scene { Pass, world, whole, passes_ok, paint_all }
 
 fn main() -> u8
     uses { io.read, io.write, screen.screen, clock.deadline }
@@ -110,12 +111,38 @@ fn frame(s: &mut Screen, k: Kit, m: Map, ss: list<Sprite>, e: Eye, b: Backdrop) 
     let cs: list<Corner> = [];
     let ps: list<Pass> = [];
     let vs = look(m, e);
-    world(cs, ps, m, e, k.atlas, k.remaps, 0, vs, b.h);
-    props(cs, ps, m, ss, e, k.atlas, k.remaps, k.sines, 0, vs);
+    glazed(cs, ps, k, m, ss, e, b, vs);
+    let qs: list<Pass> = [];
+    world(cs, qs, m, e, k.atlas, k.remaps, 0, vs, b.h);
+    props(cs, qs, m, ss, e, k.atlas, k.remaps, k.sines, 0, vs);
+    followed(ps, qs, len(cs));
     paint_all(s, cs, ps, told(k, e, b, 0));
     let out: list<Byte> = [];
     let wide = s.width;
     let tall = s.height;
     pixels(s, wide, tall, out);
     write(out, 0, len(out))
+}
+
+fn glazed(cs: &mut list<Corner>, ps: &mut list<Pass>, k: Kit, m: Map, ss: list<Sprite>, e: Eye, b: Backdrop, vs: list<Visit>) -> bool
+    requires whole(cs), passes_ok(ps, len(cs)),
+             all i in 0 .. len(vs) :: vs[i].sector < len(m.sectors)
+    ensures  whole(cs), passes_ok(ps, len(cs))
+    uses     { clock.deadline }
+{
+    let gs = panes(m, e, vs);
+    let i: u32 = 0;
+    while i < len(gs)
+        invariant i <= len(gs), whole(cs), passes_ok(ps, len(cs)),
+                  all j in 0 .. len(gs) :: gs[j].wall < len(m.walls) && gs[j].sector < len(m.sectors)
+        decreases len(gs) - i
+    {
+        let o = across_from(e, m, gs[i], k.sines, k.arcs);
+        if o.ok {
+            let seen = sights(m, o.e, gs[i]);
+            mirrored(cs, ps, m, ss, o.e, gs[i], k.atlas, k.remaps, k.sines, 0, seen, b.h)
+        } else { false };
+        i = i + 1
+    };
+    true
 }

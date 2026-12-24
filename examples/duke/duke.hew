@@ -28,8 +28,9 @@ use amp { Amp, amp, tune, fill }
 use atlas { named, four }
 use con { Con, con_open }
 use fixed { clip, low, high }
-use sight { Eye, look }
+use sight { Eye, Visit, look }
 use props { props }
+use mirror { panes, across_from, sights, mirrored, followed }
 use scene { Pass, whole, world, passes_ok, paint_all }
 use player { Player, Wish }
 use small { with, only, lg, circle, slot, signed, Pos, U32 }
@@ -324,11 +325,14 @@ fn frame(s: &mut Screen, w: &mut World, b: Book, xs: list<Byte>, c: Con, k: Kit,
     let ps: list<Pass> = [];
     let r = Room { w: Size(s.width), h: Size(s.height) };
     let vs = look(m, e);
+    if how.up != 2 { reflected(cs, ps, w, b, m, k, e, g.sky, vs, clock, part) } else { true };
+    let qs: list<Pass> = [];
     let ss = cast_of(w, b, View { x: e.x, y: e.y, angle: e.angle, clock: clock, part: part, back: how.back, mirror: false }, vs);
     if how.up != 2 {
-        world(cs, ps, m, e, k.atlas, k.remaps, clock, vs, g.sky.h);
-        props(cs, ps, m, ss, e, k.atlas, k.remaps, k.sines, clock, vs)
+        world(cs, qs, m, e, k.atlas, k.remaps, clock, vs, g.sky.h);
+        props(cs, qs, m, ss, e, k.atlas, k.remaps, k.sines, clock, vs)
     } else { true };
+    followed(ps, qs, len(cs));
     overlaid(cs, ps, k, r, clock, hands(w, b, clock / 4, how));
     if how.up != 0 { mapped(cs, ps, w, m, k, r, c_, part, clock) } else { true };
     if how.up == 2 { overlaid(cs, ps, k, r, clock, below_it(xs, c, g.episode, g.level)) } else { true };
@@ -340,6 +344,32 @@ fn frame(s: &mut Screen, w: &mut World, b: Book, xs: list<Byte>, c: Con, k: Kit,
     paint_all(s, cs, ps, tinted(w, k, told(k, e, g.sky, 0)));
     show(s);
     sight.l
+}
+
+// What is in every mirror in sight.
+fn reflected(cs: &mut list<Corner>, ps: &mut list<Pass>, w: &mut World, b: Book, m: Map, k: Kit, e: Eye, sky: Backdrop,
+             vs: list<Visit>, clock: u32, part: Part) -> bool
+    requires whole(cs), passes_ok(ps, len(cs)),
+             all i in 0 .. len(vs) :: vs[i].sector < len(m.sectors)
+    ensures  whole(cs), passes_ok(ps, len(cs))
+    uses     { clock.deadline }
+{
+    let gs = panes(m, e, vs);
+    let i: u32 = 0;
+    while i < len(gs)
+        invariant i <= len(gs), whole(cs), passes_ok(ps, len(cs)),
+                  all j in 0 .. len(gs) :: gs[j].wall < len(m.walls) && gs[j].sector < len(m.sectors)
+        decreases len(gs) - i
+    {
+        let o = across_from(e, m, gs[i], k.sines, k.arcs);
+        if o.ok {
+            let seen = sights(m, o.e, gs[i]);
+            let ss = cast_of(w, b, View { x: o.e.x, y: o.e.y, angle: o.e.angle, clock: clock, part: part, back: false, mirror: true }, seen);
+            mirrored(cs, ps, m, ss, o.e, gs[i], k.atlas, k.remaps, k.sines, clock, seen, sky.h)
+        } else { false };
+        i = i + 1
+    };
+    true
 }
 
 // The map from above: over the picture, or with its floors and instead of it.

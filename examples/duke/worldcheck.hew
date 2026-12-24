@@ -17,7 +17,7 @@ use atlas { Found, named, four }
 use con { Con, con_open }
 use small { sh, signed, slot }
 use world { faces, World, Book, Mind, rehum }
-use pose { View, pose }
+use pose { View, noted, pose }
 use player { Player }
 use window { Part, moved, watched }
 use shoulder { Lean, upright, leant }
@@ -437,13 +437,13 @@ fn marked(o: &mut Out, ms: list<Mark>) -> bool
 }
 
 // How everything looks, every sixteenth tick.
-fn poses(o: &mut Out, w: &mut World, b: Book, t: i32, how: How) -> bool
+fn poses(o: &mut Out, w: &mut World, b: Book, t: i32, how: How, mirror: bool) -> bool
     uses { clock.deadline }
 {
     let i: u32 = if t >= 0 && t % 16 == 0 { 0 } else { 4096 };
     let n = clip(Small(Wide(t)), 1000000);
     let v = View { x: clip(w.p.x, 262144), y: clip(w.p.y, 262144), angle: w.p.angle,
-                   clock: slot(clip(n, 1000000) * 4), part: thirds(n), back: how.back, mirror: false };
+                   clock: slot(clip(n, 1000000) * 4), part: thirds(n), back: how.back, mirror: mirror };
     while i < 4096
         invariant i <= 4096
         decreases 4096 - i
@@ -451,7 +451,7 @@ fn poses(o: &mut Out, w: &mut World, b: Book, t: i32, how: How) -> bool
         let s = w.o.ss[i];
         if s.status < 1024 && !has(s.stat, 32768) && s.x_repeat != 0 && s.y_repeat != 0 {
             let p = pose(w, b, v, i);
-            w.hs[i].h.looks = p.looks;
+            noted(w, i, p);
             int(o, t);
             num(o, i);
             if p.t.x_repeat == 0 || p.t.y_repeat == 0 { int(o, 0) } else {
@@ -480,7 +480,8 @@ fn posed(o: &mut Out, s: Sprite) -> bool
     num(o, s.x_repeat); num(o, s.y_repeat); int(o, s.angle); int(o, s.x_off); int(o, s.y_off)
 }
 
-// Below -16 the same again, with the map or from over the shoulder.
+// Below -16 the same again, with the map or from over the shoulder, or in a
+// mirror.
 fn shows(o: &mut Out, w: &mut World, b: Book, xs: list<Byte>, c: Con, lv: Place, at_: i32, t: i32, ss: u32, ws: u32) -> bool
     uses     { clock.deadline }
 {
@@ -488,7 +489,7 @@ fn shows(o: &mut Out, w: &mut World, b: Book, xs: list<Byte>, c: Con, lv: Place,
     let what: i32 = if at_ < 0 && at_ > -1000 { at_ % 16 } else { at_ };
     let how = How { back: n % 2 == 1, up: n / 2 % 3 };
     if what == -4 { huds(o, w, b, xs, c, lv, how) } else {
-    if what == -3 { poses(o, w, b, t, how) } else {
+    if what == -3 { poses(o, w, b, t, how, n == 6) } else {
     if what == -2 { said(o, w) } else {
     if what == -1 { line(o, w, ss, ws) } else {
     if what == t && t >= 0 { whole(o, w, ss, ws) } else { true } } } } }

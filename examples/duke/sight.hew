@@ -162,7 +162,17 @@ fn look(m: Map, e: Eye) -> list<Visit>
              all i in 0 .. len(result) :: result[i].sector < len(m.sectors)
     uses     { clock.deadline }
 {
-    let vs: list<Visit> = [Visit { sector: e.sector, lo: 0, hi: e.width - 1 }];
+    look_from(m, e, Visit { sector: e.sector, lo: 0, hi: e.width - 1 })
+}
+
+// The same, but of what is seen through one window onto one sector.
+fn look_from(m: Map, e: Eye, first: Visit) -> list<Visit>
+    requires first.sector < len(m.sectors)
+    ensures  len(result) <= 4096,
+             all i in 0 .. len(result) :: result[i].sector < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let vs: list<Visit> = [first];
     let at: u32 = 0;
     while at < len(vs)
         invariant at <= len(vs), len(vs) <= 4096, len(m.sectors) <= 1024,

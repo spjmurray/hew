@@ -603,7 +603,7 @@ fn world(xs: &mut list<Corner>, ps: &mut list<Pass>, m: Map, e: Eye, a: Atlas,
          r: Remaps, clock: u32, vs: list<Visit>, k: Heavens) -> bool
     requires whole(xs), len(ps) == 0, len(vs) <= 4096,
              all i in 0 .. len(vs) :: vs[i].sector < len(m.sectors)
-    ensures  whole(xs), passes_ok(ps, len(xs)), len(ps) <= 8193 * 2
+    ensures  whole(xs), passes_ok(ps, len(xs)), len(ps) <= 8193 * 2, len(xs) >= old(len(xs))
     uses     { clock.deadline }
 {
     let from = len(xs);
@@ -619,7 +619,7 @@ fn world(xs: &mut list<Corner>, ps: &mut list<Pass>, m: Map, e: Eye, a: Atlas,
     ps = append(ps, Pass { from: from, to: len(xs), how: 0 });
     i = 0;
     while i < len(vs)
-        invariant i <= len(vs), whole(xs), len(vs) <= 4096,
+        invariant i <= len(vs), whole(xs), len(vs) <= 4096, len(xs) >= from,
                   len(ps) <= 1 + 4 * i, passes_ok(ps, len(xs)),
                   all j in 0 .. len(vs) :: vs[j].sector < len(m.sectors)
         decreases len(vs) - i

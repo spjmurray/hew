@@ -454,7 +454,7 @@ fn props(xs: &mut list<Corner>, ps: &mut list<Pass>, m: Map, ss: list<Sprite>, e
          a: Atlas, r: Remaps, t: Sines, clock: u32, vs: list<Visit>) -> bool
     requires whole(xs), passes_ok(ps, len(xs)), len(ps) <= 50000,
              all i in 0 .. len(vs) :: vs[i].sector < len(m.sectors)
-    ensures  whole(xs), passes_ok(ps, len(xs))
+    ensures  whole(xs), passes_ok(ps, len(xs)), len(xs) >= old(len(xs))
     uses     { clock.deadline }
 {
     let gs: list<Glass> = [];

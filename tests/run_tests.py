@@ -4016,7 +4016,7 @@ with tempfile.TemporaryDirectory() as _t:
         case(f"duke: `{_main}` is well formed", not _gc.errors, f"{_gc.errors[:1]}")
     for _file, _least in (("small", 100), ("seen", 150), ("ears", 450), ("mixer", 550),
                           ("overlay", 150), ("things", 100), ("menu", 240), ("front", 65), ("tally", 115),
-                          ("film", 250), ("cinema", 120), ("fixtures", 1000), ("monitor", 190), ("sight", 200),
+                          ("film", 250), ("cinema", 120), ("fixtures", 1000), ("monitor", 190), ("mirror", 500), ("sight", 200),
                           ("tape", 250), ("words", 150), ("chart", 800), ("ink", 550), ("shoulder", 100),
                           ("glass", 240), ("gear", 600), ("keys", 800), ("cheat", 600), ("hud", 1000), ("slime", 1700),
                           ("con", 1000), ("load", 200)):
@@ -4039,6 +4039,8 @@ with tempfile.TemporaryDirectory() as _t:
             ("film.hew", "if d + n > 64000 { 64000 } else { d + n }", "d + n", "along"),
             ("fixtures.hew", "if room > 0 { r % room } else { 0 }", "r % room", "melts"),
             ("monitor.hew", "if at > s.bytes || len(ys) > s.bytes - at { false } else { patch(s, at, ys) }", "patch(s, at, ys)", "pictured"),
+            ("mirror.hew", "if !old_one && len(r) < 64", "if !old_one", "added"),
+            ("mirror.hew", "else { point(cs, a, b, c) } }", "else { stump(cs, a, b, c) } }", "trimmed"),
             ("con.hew", "k == 107 && n >= 0 && n <= 3", "k == 107 && n >= 0", "aside"),
             ("words.hew", " || was.n > 5000000000000", "", "typed"),
             ("ink.hew", "&& len(ls) < 2048", "", "flats"),
@@ -4065,6 +4067,23 @@ case("duke: rows are stood on end", [d.fields["b"] for d in _got] == [0, 3, 1, 4
 case("duke: a leaning picture covers the window",
      [_it.call("covers", [320, 200, _c, _s]) for _c, _s in ((16384, 0), (0, 16384), (11585, 11585))] == [324, 204, 370],
      f"{[_it.call('covers', [320, 200, _c, _s]) for _c, _s in ((16384, 0), (0, 16384), (11585, 11585))]}")
+
+# What is in a mirror is seen from as far behind it. Whether it is what the
+# original shows is `framecheck.py`'s to say.
+_p = os.path.join(DUKE, "mirror.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_rec = hewrun.Record
+_e = _rec("Eye", dict(x=0, y=0, z=0, sector=0, angle=0, cos=16384, sin=0, width=640, height=400, horizon=200,
+                      across=640, down=400, lean=0))
+_v = _it.call("turned_round", [_e, _rec("Pane", dict(wall=0, sector=3, lo=100, hi=200))])
+case("duke: a mirror's columns come the other way round",
+     [_v.fields[_k] for _k in ("sector", "lo", "hi")] == [3, 439, 541], f"{_v}")
+_corner = lambda x, y, u: _rec("Corner", dict(a0=x, a1=y, a2=0, a3=u, b0=0, b1=7, b2=0, b3=0, c0=0, c1=0, c2=0, c3=0,
+                                              d0=0, d1=0, d2=0, d3=0))
+_end = lambda x, y, u, d: _rec("End", {"c": _corner(x, y, u), "off": d})
+_c = _it.call("cut", [_end(0, 0, 0, 30), _end(400, -80, 2048, -10)])
+case("duke: what crosses the glass is cut where it does",
+     [_c.fields[_k] for _k in ("a0", "a1", "a3", "b1")] == [300, -60, 1536, 7], f"{_c}")
 
 # What the later edition changed. Whether it plays the same is `worldcheck.py`'s
 # to say. Its scripts have four more settings among the 26, and are known by it.

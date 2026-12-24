@@ -85,6 +85,7 @@ source alone.
 | 58 | `GAME.C`, `dobonus`, 9133 | The minutes are shown modulo 60: a level that took an hour and five minutes is said to have taken five | shown: `tallycheck.py`; kept here |
 | 60 | `ACTORS.C`, `REACTOR`, 4292 | A reactor going up deletes the first other thing in its sector, four times over, without asking what it is. The player is one | read; kept here |
 | 61 | `SECTOR.C`, `animatecamsprite`, 382 | A monitor gets a new picture, and is turned off when the player has gone, on every twelfth picture drawn, so how smooth it is depends on the machine | read; here it is every twelfth tick |
+| 62 | `GAME.C`, `displayrooms`, 2915 | Only one mirror is drawn, the nearest, in sight or not. Any other shows what was last on the screen there | read; every one in sight is drawn here |
 
 JFDuke, which the comparisons run, has some of its own. `MV_16BitReverb` in
 `mix.c` was assembler, and its C takes the sign with the top byte, so an echo

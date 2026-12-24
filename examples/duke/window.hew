@@ -8,7 +8,7 @@ use atlas { Atlas }
 use sight { Eye, Visit }
 use load { Kit, Size, eye }
 use player { Player, Tick }
-use pose { View, pose }
+use pose { View, noted, pose }
 use stir { moved_to }
 use small { Pos, lg, big, slot, circle, far }
 use world { World, Book }
@@ -270,7 +270,7 @@ fn cast_of(w: &mut World, b: Book, v: View, vs: list<Visit>) -> list<Sprite>
         if s.status < 1024 && s.sector < 1024 && !has(s.stat, 32768) && s.x_repeat != 0 && s.y_repeat != 0 {
             if on[s.sector].yes {
                 let p = pose(w, b, v, i);
-                w.hs[i].h.looks = p.looks;
+                noted(w, i, p);
                 if p.dark { out = append(out, p.shadow) };
                 out = append(out, p.t)
             }

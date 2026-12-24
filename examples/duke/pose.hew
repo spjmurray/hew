@@ -43,6 +43,17 @@ fn dim(t: Sprite, shade: i64) -> Sprite
     r
 }
 
+// Drawing leaves something behind: which picture it was, and how far off the
+// ground the player looked, which lasts while in water.
+fn noted(w: &mut World, i: u32, p: Seen) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    w.hs[i].h.looks = p.looks;
+    if w.o.ss[i].pic == APLAYER() && w.o.ss[i].owner >= 0 { w.o.ss[i].y_off = off_ground(w, i, w.o.ss[i]) };
+    true
+}
+
 fn hidden(t: Sprite) -> Sprite
     uses { }
 {
@@ -244,6 +255,7 @@ fn player_like(w: World, i: u32, v: View, t: Sprite) -> Look
         let r = turned(u, u.pic, k, 4, 8);
         r.pic = picture(Pos(r.pic) + (if wet { 390 } else { if high_ { 60 } else { 0 } }));
         r.pal = w.me.tone;
+        if v.back && w.me.camera == NONE() { r.stat = with(r.stat, 2) };
         Look { t: coloured(r, floor_pal(w, s)), more: false }
     } else {
         if w.me.camera == NONE() && !v.back && !v.mirror { Look { t: hidden(u), more: false } } else {
@@ -328,7 +340,13 @@ fn acting(w: World, b: Book, v: View, i: u32, t: Sprite) -> Sprite
     let h = w.hs[i].h;
     let away = s.pic == APLAYER() && w.me.camera != NONE();
     let e = if away { rule_cell(b, APLAYER(), 1) } else { h.e };
-    if !ruled(b, s.pic) || e == 0 { t } else {
+    if !ruled(b, s.pic) { t } else { if e == 0 {
+        // with nothing to do it is the other way round in a mirror, and so
+        // looks as it does out of one
+        let r = t;
+        if v.mirror { r.stat = with(r.stat, 4) };
+        r
+    } else {
         let n = through(b, e, 2);
         let on = lg(if away { 0 } else { h.d }) * clip(n, 65536);
         let base = picture(Pos(t.pic) + lg(through(b, e, 0)) + clip(on, 1048576));
@@ -343,7 +361,7 @@ fn acting(w: World, b: Book, v: View, i: u32, t: Sprite) -> Sprite
             } } } };
         r.pic = drawn(b, r.pic, n);
         r
-    }
+    } }
 }
 
 // The nearest one back that there is.
@@ -385,14 +403,14 @@ fn shell(t: Sprite, a: i32) -> Sprite
     r
 }
 
-fn framed(w: World, s: Sprite, t: Sprite) -> Sprite
+fn framed(w: World, v: View, s: Sprite, t: Sprite) -> Sprite
     uses { }
 {
     let k = slot(lg(s.owner));
     if k > 4095 { t } else {
         let o = w.o.ss[k];
         if o.status >= 1024 { t } else {
-        if o.pic == APLAYER() { hidden(t) } else {
+        if o.pic == APLAYER() && !v.mirror { hidden(t) } else {
         if has(o.stat, 32768) { t } else {
             let r = t;
             r.pic = picture(lg(w.hs[k].h.looks));
@@ -450,7 +468,7 @@ fn finished(w: World, i: u32, v: View, t: Sprite) -> Sprite
         r
     } else {
     if p == SHOTGUNSHELL() { shell(t, h.a) } else {
-    if p == FRAMEEFFECT1() || p == FRAMEEFFECT1_13() && !w.atomic { framed(w, s, t) } else {
+    if p == FRAMEEFFECT1() || p == FRAMEEFFECT1_13() && !w.atomic { framed(w, v, s, t) } else {
     if p == CAMERA1() || p == RAT() { turned(t, p, eighth(t.angle, v.angle), 4, 8) } else { t } } } } } } } } }
 }
 

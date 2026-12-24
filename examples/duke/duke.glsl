@@ -15,6 +15,8 @@ layout(location = 1) in ivec4 b;   // v, and the tile: where, wide, stride
 layout(location = 2) in ivec4 c;   // v wraps at, shade, remap, fog
 layout(location = 3) in ivec4 d;   // first column and last times 65536;
                                    // 256ths to the right; kind; nearer by
+// In a mirror (kind 32) x and y are 16ths of a unit right and ahead as the
+// eye behind it has them, and kind's 256ths are that eye's angle.
 layout(binding = 1) uniform usampler2D picture;   // for its size
 uniform int view[16];
 out vec2 uv;
@@ -38,6 +40,10 @@ void main() {
     vec2 turn = vec2(view[0], view[1]) / 16384.0;
     float w = dot(vec2(a.xy), turn);
     float across = float(a.y) * turn.x - float(a.x) * turn.y + float(d.y) / 256.0;
+    if ((d.z & 32) != 0) {
+        w = float(a.y) / 16.0;
+        across = -(float(a.x) / 16.0 + float(d.y) / 256.0);
+    }
     far = w;
     // the original samples column x at x, and row y at y + 1
     float col = 0.5 * size.x * (across + w) + 0.5 * (wide.x - size.x) * w + 0.5 * w;
@@ -64,7 +70,7 @@ flat in ivec4 span;
 layout(location = 0) out uint pixel;
 int peek(int at) { return int(texelFetch(bytes, ivec2(at & 4095, at >> 12), 0).r); }
 // kind: 1 sky, 2 see-through where 255, 4 blended, 8 flat, 16 blended the
-// other way round
+// other way round, 32 in a mirror
 void main() {
     ivec2 here = ivec2(gl_FragCoord.xy);
     int col = here.x, row = here.y, across = view[2] & 65535, wide = view[2] >> 16;
@@ -75,12 +81,14 @@ void main() {
         col = int(floor(p.x * cos(lean) + p.y * sin(lean) + 0.5 * float(wide)));
         row = int(floor(p.y * cos(lean) - p.x * sin(lean) + 0.5 * float(view[3] >> 16)));
     }
+    if ((kind & 32) != 0) col = min(wide - col, wide - 1);
     if (col < span.x || col > span.y) discard;
     int at, dark, fog = look.z * (512 - (view[10] >> 11)) / 512;
     if ((kind & 1) != 0) {
         // eight tiles go round once; span.z is which, three bits each, and
         // span.w is how far the picture is panned down
-        int turn = (int(floor(float((col - wide / 2) * 512) / float(across))) + view[10]) & 2047;
+        int turn = (int(floor(float((col - wide / 2) * 512) / float(across)))
+            + ((kind & 32) != 0 ? kind >> 8 : view[10])) & 2047;
         int along = turn * tile.y >> 8;
         int which = (span.z >> (3 * (along / tile.y))) & 7;
         float down = float(span.w) / 256.0

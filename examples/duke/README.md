@@ -51,6 +51,7 @@ word is done with. At the hardest skill there are none.
 | `ints` `grp` `map` `art` `palette` `atlas` | what is in the archive; `report` prints all of it |
 | `con` | the game's rules, compiled from its own scripts |
 | `sight` `scene` `props` `pose` `window` | what can be seen, as triangles |
+| `mirror` | what is in a mirror |
 | `hud` `overlay` `glass` | what is over the picture |
 | `chart` `ink` | the map: its lines, its floors, and small letters |
 | `fixtures` | what only the full game has standing about: reactors, force spheres, the range |
@@ -85,6 +86,7 @@ unit, by a script that says what it compares:
 | `worldcheck.py` | whole levels a tick at a time: every sector, wall and thing |
 | `HUDS=1`, `POSES=1`, `SOUNDS=1`, `TAPE=1 worldcheck.py` | what is over the picture, how things look, what is asked to sound, and every sample that comes out |
 | `EYES=0`, `EYES=1`, `MAP=1 worldcheck.py` | where it is seen from, and from over the shoulder; every line of the map |
+| `MIRROR=1` with `POSES=1` | how things look in one |
 | `OVER=1`, `UP=1`, `UP=2` with `HUDS=1` or `POSES=1` | the same as those, from over the shoulder or with the map up |
 | `CHEATS=clip@50,stuff@90 worldcheck.py` | the same, with words typed before those ticks |
 | `MONSTERS=BOSS1,BOSS3 worldcheck.py` | the same, with those, or `REACTOR`, `DUCK` and the like, in place of the monsters that are there |
@@ -106,7 +108,6 @@ says otherwise. That is also the count of what was found, there and in hew.
 ## What is not here
 
 - Options, saving and loading, which the menus show in grey; other players.
-- Mirrors, which show nothing.
 - Neither the full game nor the Atomic Edition has been tried with its own
   `GRP`. Their episodes, menus, weapons and monsters, the bosses among them, do
   what the original's do tick by tick, but with the shareware's, which has their

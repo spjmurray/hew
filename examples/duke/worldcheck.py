@@ -106,7 +106,7 @@ def recording(path):
 
 
 # From over the shoulder, and the map up: over the picture, or instead of it.
-HOW = (os.environ.get("OVER", "0") == "1") + 2 * int(os.environ.get("UP", 0))
+HOW = 6 if os.environ.get("MIRROR") else (os.environ.get("OVER", "0") == "1") + 2 * int(os.environ.get("UP", 0))
 
 
 def called(level):
