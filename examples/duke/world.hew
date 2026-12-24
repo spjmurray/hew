@@ -75,6 +75,7 @@ type Me = {
     turning: i32, glance: i32, lean: i32, hang: i32,
     secret: i32,            // the level a button leads to, if it is not the next
     paced: i32, tone: u32,  // `avel`, `look_ang`, `rotscrnang`, `weapon_sway`, `bobcounter`, `palookup`
+    firing: bool, rider: u32,                   // the trigger, this tick; `somethingonplayer`
     floor: i32, ceil: i32, bridged: bool        // straight below and above, and whether on a thing
 }
 

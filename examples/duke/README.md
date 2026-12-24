@@ -52,7 +52,7 @@ word is done with. At the hardest skill there are none.
 | `space` `clip` `scan` `seen` `player` | where things are, moving, and lines of sight |
 | `world` `things` `level` `tick` | a level, and one thirtieth of a second of it |
 | `you` `keys` `gear` | the player |
-| `stand` `fly` `machine` `effects` `act` `spawn` `hurt` `harm` `fire` `stir` | everything else in it |
+| `stand` `slime` `fly` `machine` `effects` `act` `spawn` `hurt` `harm` `fire` `stir` | everything else in it |
 | `ears` `mixer` | which sounds are heard, and the noise they make |
 | `midi` `font` `voice` `song` `strip` `room` `echo` `dsp` `band` | the music |
 | `front` `menu`, `menu.txt` | the title, the menus, and what they say |
@@ -78,6 +78,7 @@ unit, by a script that says what it compares:
 | `EYES=0`, `EYES=1`, `MAP=1 worldcheck.py` | where it is seen from, and from over the shoulder; every line of the map |
 | `OVER=1`, `UP=1`, `UP=2` with `HUDS=1` or `POSES=1` | the same as those, from over the shoulder or with the map up |
 | `CHEATS=clip@50,stuff@90 worldcheck.py` | the same, with words typed before those ticks |
+| `MONSTERS=BOSS1,BOSS3 worldcheck.py` | the same, with those in place of the monsters that are there |
 | `FULL=1`, `SEED=3 worldcheck.py` | the same, as if it were the full game; and another player |
 | `menucheck.py` | the title, and thousands of presses in the menus: every picture, page and sound |
 | `framecheck.py`, and with `PLAN=1` | the picture, and the floors of the map, pixel by pixel |
@@ -94,10 +95,12 @@ says otherwise. That is also the count of what was found, there and in hew.
 
 - Options, saving and loading, which the menus show in grey; the screens
   between levels; other players.
-- What only the full game has, but for its weapons: the later monsters, and
-  the levels after the first episode. The weapons do what the original's do,
-  tick by tick, but have only been played with the shareware's `GRP`, which
-  has their rules and not their pictures.
+- The levels after the first episode, which are not in the menus. The full
+  game's weapons and monsters, the bosses among them, do what the original's
+  do tick by tick, but have only been played with the shareware's `GRP`,
+  which has their rules and not their pictures.
+- A few things that only stand about in the full game: reactors, force
+  spheres, ducks and targets, rubbish.
 - What the Atomic Edition changed.
 - The picture leaning when the player does, or dies. The tick has the angle
   (`lean`), but `sight` would have to draw wider than the window.

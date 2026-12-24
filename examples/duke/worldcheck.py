@@ -7,14 +7,17 @@ monsters, and five numbers a tick, and writes a line for the state before the
 first tick and after each. WILD=1 plays everything the keys can do; DEMO=file plays one of
 the recordings the game came with, and HARD=1 with it does so at the hardest skill, where the dead
 get up again. DUMP=t makes either write the whole world after
-tick t. Prints, for each map, how many ticks were the same, and what was
+tick t. MONSTERS=BOSS1,BOSS3 puts those in the maps in place of the ones that
+are there: the shareware has the rules of most of the later ones. Prints, for each map, how many ticks were the same, and what was
 different first."""
 
 import os
 import random
+import re
 import struct
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LINE = 24
@@ -228,6 +231,27 @@ def explain(a, b, show):
         print(f"      {what}.{f}: {len(v)}, as {v[0][0]}: {v[0][1]} not {v[0][2]}{more}")
 
 
+def peopled(grp, names, seed):
+    """The same game, with every monster in its maps turned into one of these."""
+    pics = {m[1]: int(m[2]) for m in re.finditer(r"fact (\w+)\(\) -> u32 \{ (\d+) \}",
+                                                  open(os.path.join(HERE, "pics.hew"), encoding="utf-8").read())}
+    bad = {n for k, n in pics.items() if re.match("LIZTROOP|LIZMAN|PIGCOP|BOSS1|RECON|OCTABRAIN|ROTATEGUN|EGG", k)}
+    r, out, n = random.Random(seed), bytearray(grp), struct.unpack_from("<I", grp, 12)[0]
+    at = 16 + 16 * n
+    for i in range(n):
+        name, size = struct.unpack_from("<12sI", grp, 16 + 16 * i)
+        if name.rstrip(b"\0").endswith(b".MAP"):
+            p = at + 20
+            p += 2 + 40 * struct.unpack_from("<H", grp, p)[0]
+            p += 2 + 32 * struct.unpack_from("<H", grp, p)[0]
+            for k in range(struct.unpack_from("<H", grp, p)[0]):
+                q = p + 2 + 44 * k + 14
+                if struct.unpack_from("<h", grp, q)[0] in bad:
+                    struct.pack_into("<h", out, q, pics[r.choice(names)])
+        at += size
+    return bytes(out)
+
+
 # In the original's order.
 WORDS = ("cornholio stuff scotty coords view time - cashman items rate skill beta hyper monsters - - todd "
          "showmap kroz allen clip weapons inventory keys debug").split()
@@ -247,6 +271,11 @@ def main():
     peace = int(sys.argv[6]) if len(sys.argv) > 6 else 1
     show = int(os.environ.get("SHOW", 12))
     levels = [int(x) for x in os.environ.get("LEVELS", "0,1,2,3,4,5").split(",")]
+    if os.environ.get("MONSTERS"):
+        zoo = tempfile.NamedTemporaryFile(suffix=".grp")
+        zoo.write(peopled(open(path, "rb").read(), os.environ["MONSTERS"].split(","), int(os.environ.get("SEED", 0))))
+        zoo.flush()
+        path = zoo.name
     grp = open(path, "rb").read() + open(os.path.join(HERE, "duke.glsl"), "rb").read()
     good = total = 0
     plays = [(x, skill, peace, ticks(x, n, bool(os.environ.get("WILD")))) for x in levels]

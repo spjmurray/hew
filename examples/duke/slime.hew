@@ -1,0 +1,500 @@
+// The slimer: it crawls on floors, climbs to ceilings and drops from them,
+// eats other monsters, and gets on the player's face. No map of the
+// shareware has one. What its `a` says it is up to:
+//   0 crawling   1 going up   2 along the ceiling   3 coming down
+//  -1 shrinking  -2 eating   -3 dead   -4 on the player   -5 frozen
+
+use pics { BLOODPOOL, FREEZEBLAST, GLASSPIECES, GREENSLIME, LIZMAN, LIZTROOP, NEWBEAST, PIGCOP, SCRAP3,
+           S_GLASS_BREAKING, S_SLIM_ATTACK, S_SLIM_DYING, S_SLIM_ROAM, S_SOMETHINGFROZE, S_SQUISHED }
+use map { NONE }
+use fixed { clip, has, sine, cosine }
+use space { halve }
+use things { Status, first, after, remove, to_status }
+use small { U32, Pos, sh, uc, big, lg, mag, signed, slot, circle, with, only }
+use world { faces, World, Book, Made, rand, chance, heard, sense, sized, place, make, shift, makeitfall }
+use stir { way, turning, apart, from_player }
+use spawn { spawn }
+use act { hit_by }
+use hurt { look_away }
+
+// Several of these are given `n`, the sector it was in when the tick began:
+// something it is standing on can have shoved it into another since.
+fn slimes(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    w.hs[i].h.b = big(lg(w.hs[i].h.b) + 128);
+    let n = w.o.ss[i].sector;
+    let sky = if n < len(w.m.sectors) { has(w.m.sectors[n].floor_stat, 1) } else { true };
+    if sky { remove(w.o, i) } else {
+        let x = from_player(w, i);
+        if x > 20480 && dozes(w, i) { true } else {
+            if w.hs[i].h.a == -5 { thaws(w, b, i, x) } else {
+                w.o.ss[i].stat = if x < 1596 { 0 } else { 257 };
+                if w.hs[i].h.a == -4 { clings(w, b, i, n) } else {
+                    if w.o.ss[i].x_vel < 64 && x < 768 { leaps(w, i) } else { true };
+                    if hit_by(w, b, i) { dies(w, b, i, n) } else { creeps(w, b, i, n) }
+                }
+            }
+        }
+    }
+}
+
+// Too far off for too long.
+fn dozes(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    let t = lg(w.hs[i].h.sleep) + 1;
+    if t > 1536 {
+        w.hs[i].h.sleep = 0;
+        to_status(w.o, i, Status(2));
+        true
+    } else { w.hs[i].h.sleep = big(t); false }
+}
+
+fn thaws(w: &mut World, b: Book, i: u32, x: i64) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let t = big(lg(w.hs[i].h.d) + 1);
+    w.hs[i].h.d = t;
+    if t > 280 {
+        w.o.ss[i].pal = 0;
+        w.hs[i].h.a = 0;
+        true
+    } else {
+        makeitfall(w, b, i);
+        w.o.ss[i].stat = 257;
+        w.o.ss[i].pic = GREENSLIME() + 2;
+        w.o.ss[i].extra = 1;
+        w.o.ss[i].pal = 1;
+        if hit_by(w, b, i) {
+            if w.hs[i].h.pic == signed(FREEZEBLAST()) { true } else { shatters(w, b, i) }
+        } else {
+            if x < 1024 && w.me.kicked == 0 { kicked_at(w, b, i) } else { true }
+        }
+    }
+}
+
+fn kicked_at(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    let s = w.o.ss[i];
+    let d = turning(faces(w), Pos(way(b, lg(s.x) - w.p.x, lg(s.y) - w.p.y)));
+    if d > -128 && d < 128 { w.me.kicked = 14 };
+    true
+}
+
+fn shatters(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let left: u32 = 17;
+    while left > 0
+        invariant left <= 17
+        decreases left
+    {
+        left = left - 1;
+        let s = w.o.ss[i];
+        let vz = Pos(rand(w) % 1024);
+        let v = Pos(rand(w) % 64);
+        let a = Pos(rand(w) % 2048);
+        let k = make(w, b, s.sector, s.x, s.y, s.z,
+                     Made { pic: GLASSPIECES() + left % 3, shade: -32, x_repeat: 36, y_repeat: 36, angle: a,
+                            x_vel: 32 + v, z_vel: 1024 - vz, owner: i, status: Status(5) });
+        if k <= 4095 { w.o.ss[k].pal = 1 }
+    };
+    heard(w, S_GLASS_BREAKING(), i);
+    remove(w.o, i)
+}
+
+// Eight bits of it.
+fn splashed(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let left: u32 = 8;
+    while left > 0
+        invariant left <= 8
+        decreases left
+    {
+        left = left - 1;
+        let s = w.o.ss[i];
+        let vz = Pos(rand(w) % 4096);
+        let v = Pos(rand(w) % 64);
+        let a = Pos(rand(w) % 2048);
+        let p = rand(w) % 4;
+        let k = make(w, b, n, s.x, s.y, lg(s.z) - 2048,
+                     Made { pic: SCRAP3() + p, shade: -8, x_repeat: 48, y_repeat: 48, angle: a, x_vel: v + 64,
+                            z_vel: 0 - vz - halve(s.z_vel, 4), owner: i, status: Status(5) });
+        if k <= 4095 { w.o.ss[k].pal = 6 }
+    };
+    true
+}
+
+fn puddles(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    if rand(w) % 256 < 32 {
+        let k = spawn(w, b, i, BLOODPOOL());
+        if k <= 4095 { w.o.ss[k].pal = 0 };
+        true
+    } else { true }
+}
+
+// One more gone, and off the player if that is where it was.
+fn tallied(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    w.dead = w.dead % 65535 + 1;
+    if w.me.rider == i { w.me.rider = NONE() };
+    true
+}
+
+fn dies(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let cold = w.hs[i].h.pic == signed(FREEZEBLAST());
+    heard(w, S_SLIM_DYING(), i);
+    tallied(w, i);
+    if cold {
+        heard(w, S_SOMETHINGFROZE(), i);
+        w.hs[i].h.a = -5;
+        w.hs[i].h.d = 0;
+        true
+    } else {
+        puddles(w, b, i);
+        splashed(w, b, i, n);
+        w.hs[i].h.a = -3;
+        remove(w.o, i)
+    }
+}
+
+// ── on the player ─────────────────────────────────────────────────────
+
+fn leaps(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    if w.me.rider == NONE() {
+        let t = w.hs[i].h.a;
+        w.me.rider = i;
+        w.hs[i].h.c = if t == 3 || t == 2 { 3072 } else { -3328 };
+        w.hs[i].h.a = -4
+    };
+    true
+}
+
+// Whether what the player is doing would have it off.
+fn shot_off(w: World) -> bool
+    uses { }
+{
+    let k = w.me.weapon;
+    let loaded = if k >= 0 && k < 12 { w.arms[U32(k)].shots >= 0 } else { false };
+    w.me.kicked > 0 || w.me.firing && k != 10 && k != 5 && k != 8 && loaded
+}
+
+fn clings(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    if w.o.ss[w.you].extra < 1 { w.hs[i].h.a = 0; true } else {
+        let s = w.o.ss[i];
+        place(w, i, s.x, s.y, s.z);
+        w.o.ss[i].angle = sh(faces(w));
+        if shot_off(w) {
+            splashed(w, b, i, n);
+            heard(w, S_SLIM_DYING(), i);
+            heard(w, S_SQUISHED(), i);
+            puddles(w, b, i);
+            tallied(w, i);
+            w.hs[i].h.a = -3;
+            remove(w.o, i)
+        } else { rides(w, b, i) }
+    }
+}
+
+fn rides(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let c = lg(w.hs[i].h.c);
+    w.o.ss[i].z = big(w.p.z + w.p.sink - c + 2048 + (100 - clip(w.p.horizon, 1024)) * 16);
+    let d = if c > 512 { c - 128 } else { c };
+    w.hs[i].h.c = big(if d < 348 { d + 128 } else { d });
+    look_away(w);
+    bites(w, i);
+    let t = halve(sine(b.sines, circle(w.hs[i].h.b)), 8192);
+    sized(w, i, uc(20 + t), uc(15 + t));
+    let a = circle(faces(w));
+    let p = w.p;
+    w.o.ss[i].x = big(p.x + halve(cosine(b.sines, a), 128));
+    w.o.ss[i].y = big(p.y + halve(sine(b.sines, a), 128));
+    true
+}
+
+fn jaw(t: i32) -> u32
+    ensures result >= 5, result <= 7
+    uses    { }
+{
+    if t == 2 || t == 3 || t == 6 { 6 } else { if t == 4 || t == 5 { 7 } else { 5 } }
+}
+
+fn bites(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let t = w.hs[i].h.d;
+    if t > 0 {
+        w.o.ss[i].pic = GREENSLIME() + jaw(t);
+        w.hs[i].h.d = if t < 7 { t + 1 } else { 0 };
+        if t == 5 {
+            let you = w.you;
+            let r = Pos(rand(w) % 4);
+            w.o.ss[you].extra = sh(lg(w.o.ss[you].extra) - 5 - r);
+            heard(w, S_SLIM_ATTACK(), i)
+        } else { true }
+    } else {
+        w.o.ss[i].pic = GREENSLIME() + 5;
+        if chance(w, 32) { w.hs[i].h.d = 1 };
+        true
+    }
+}
+
+// ── about the place ───────────────────────────────────────────────────
+
+fn creeps(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let t = w.hs[i].h.a;
+    if t == -1 { shrivels(w, b, i) } else {
+        if t == -2 { eats(w, b, i) } else {
+            sense(w, b, i);
+            if chance(w, 32) && gulps(w, i, n) { true } else {
+                let on = if t == 0 || t == 2 { crawls(w, b, i, n, t) } else { true };
+                if on { climbs(w, b, i) } else { true }
+            }
+        }
+    }
+}
+
+fn shrivels(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    makeitfall(w, b, i);
+    w.o.ss[i].stat = only(w.o.ss[i].stat, 65527);
+    w.o.ss[i].pic = GREENSLIME() + 4;
+    let x = w.o.ss[i].x_repeat;
+    if x > 32 {
+        let r = rand(w) % 8;
+        w.o.ss[i].x_repeat = uc(lg(signed(x)) - Pos(r))
+    };
+    let y = w.o.ss[i].y_repeat;
+    if y > 16 {
+        let r = rand(w) % 8;
+        w.o.ss[i].y_repeat = uc(lg(signed(y)) - Pos(r));
+        true
+    } else {
+        sized(w, i, 40, 16);
+        w.hs[i].h.f = -1;
+        w.hs[i].h.a = 0;
+        true
+    }
+}
+
+fn eats(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    makeitfall(w, b, i);
+    let k = slot(lg(w.hs[i].h.f));
+    if k > 4095 { true } else {
+        w.o.ss[k].x_vel = 0;
+        let t = w.o.ss[k];
+        let a = circle(t.angle);
+        w.o.ss[i].z = t.z;
+        w.o.ss[i].x = big(lg(t.x) + halve(cosine(b.sines, a), 2048));
+        w.o.ss[i].y = big(lg(t.y) + halve(sine(b.sines, a), 2048));
+        w.o.ss[i].pic = GREENSLIME() + 2 + w.luck % 2;
+        swells(w, i, k)
+    }
+}
+
+fn swells(w: &mut World, i: u32, k: u32) -> bool
+    requires i <= 4095, k <= 4095
+    uses     { }
+{
+    let s = w.o.ss[i];
+    if s.y_repeat < 64 { w.o.ss[i].y_repeat = s.y_repeat + 2; true } else {
+        if s.x_repeat < 32 { w.o.ss[i].x_repeat = s.x_repeat + 4; true } else {
+            w.hs[i].h.a = -1;
+            if apart(w, i, k) < 768 { eaten(w, k) } else { true }
+        }
+    }
+}
+
+fn eaten(w: &mut World, k: u32) -> bool
+    requires k <= 4095
+    uses     { }
+{
+    w.o.ss[k].x_repeat = 0;
+    if w.o.ss[k].extra > 0 && w.kills > 0 { w.kills = w.kills - 1 };
+    true
+}
+
+fn tasty(p: u32) -> bool
+    uses { }
+{
+    p == LIZTROOP() || p == LIZMAN() || p == PIGCOP() || p == NEWBEAST()
+}
+
+// Anything near enough to get on top of?
+fn gulps(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let j = a_meal(w, i, n);
+    if j > 4095 { false } else {
+        w.hs[i].h.f = signed(j);
+        w.hs[i].h.a = -2;
+        w.hs[i].h.b = 0;
+        true
+    }
+}
+
+// The end of the list, or something that will do.
+fn found(w: World, i: u32, j: u32) -> bool
+    requires i <= 4095
+    ensures  !result ==> j <= 4095
+    uses     { }
+{
+    if j > 4095 { true } else {
+        tasty(w.o.ss[j].pic) && apart(w, i, j) < 768 && mag(lg(w.o.ss[i].z) - w.o.ss[j].z) < 8192
+    }
+}
+
+fn a_meal(w: World, i: u32, n: u32) -> u32
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let j = if n < len(w.m.sectors) { first(w.o.sects, n) } else { NONE() };
+    let left: u32 = 4096;
+    while left > 0 && !found(w, i, j)
+        invariant left <= 4096
+        decreases left
+    {
+        left = left - 1;
+        j = after(w.o.sects, j)
+    };
+    j
+}
+
+fn open_above(w: World, n: u32) -> bool
+    uses { }
+{
+    if n < len(w.m.sectors) { has(w.m.sectors[n].ceil_stat, 1) } else { true }
+}
+
+// Along the floor or the ceiling. False when that is all for this tick.
+fn crawls(w: &mut World, b: Book, i: u32, n: u32, t: i32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let open = open_above(w, n);
+    w.o.ss[i].pic = GREENSLIME();
+    if rand(w) % 512 == 0 { heard(w, S_SLIM_ROAM(), i) } else { true };
+    if t == 2 {
+        w.o.ss[i].z_vel = 0;
+        w.o.ss[i].stat = only(w.o.ss[i].stat, 65527);
+        let z = w.o.ss[i].z;
+        if open || lg(w.hs[i].h.ceil) + 6144 < z {
+            w.o.ss[i].z = big(lg(z) + 2048);
+            w.hs[i].h.a = 3;
+            false
+        } else { slithers(w, b, i, n) }
+    } else {
+        w.o.ss[i].stat = with(w.o.ss[i].stat, 8);
+        makeitfall(w, b, i);
+        slithers(w, b, i, n)
+    }
+}
+
+fn slithers(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    if w.ticks % 2 == 1 { shift(w, b, i) } else { true };
+    let v = w.o.ss[i].x_vel;
+    if v > 96 { w.o.ss[i].x_vel = sh(lg(v) - 2); false } else {
+        let t = circle(w.hs[i].h.b);
+        w.o.ss[i].x_vel = sh(64 - halve(cosine(b.sines, t), 512));
+        let s = w.o.ss[i];
+        let d = turning(lg(s.angle), Pos(way(b, w.p.x - s.x, w.p.y - s.y)));
+        w.o.ss[i].angle = sh(lg(s.angle) + halve(d, 8));
+        sized(w, i, uc(36 + halve(cosine(b.sines, t), 2048)), uc(16 + halve(sine(b.sines, t), 8192)));
+        if chance(w, 4) && !open_above(w, n) && mag(lg(w.hs[i].h.floor) - w.hs[i].h.ceil) < 49152 {
+            w.o.ss[i].z_vel = 0;
+            w.hs[i].h.a = big(lg(w.hs[i].h.a) + 1)
+        };
+        true
+    }
+}
+
+fn thins(w: &mut World, i: u32, tall: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    let s = w.o.ss[i];
+    if s.y_repeat < tall { w.o.ss[i].y_repeat = uc(lg(signed(s.y_repeat)) + 8) };
+    if s.x_repeat > 8 { w.o.ss[i].x_repeat = uc(lg(signed(s.x_repeat)) - 4) };
+    true
+}
+
+// From the one to the other.
+fn climbs(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let t = w.hs[i].h.a;
+    if t == 1 { goes_up(w, i) } else { if t == 3 { comes_down(w, b, i) } else { true } }
+}
+
+fn goes_up(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    w.o.ss[i].pic = GREENSLIME();
+    thins(w, i, 40);
+    let s = w.o.ss[i];
+    let v = sh(if s.z_vel > -3072 { lg(s.z_vel) - 348 } else { lg(s.z_vel) });
+    let z = lg(s.z) + v;
+    let top = lg(w.hs[i].h.ceil) + 4096;
+    w.o.ss[i].z_vel = v;
+    w.o.ss[i].z = big(if z < top { top } else { z });
+    if z < top { w.o.ss[i].x_vel = 0; w.hs[i].h.a = 2 };
+    true
+}
+
+fn comes_down(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    w.o.ss[i].pic = GREENSLIME() + 1;
+    makeitfall(w, b, i);
+    let s = w.o.ss[i];
+    let floor = lg(w.hs[i].h.floor);
+    if s.z > floor - 2048 {
+        sized(w, i, uc(lg(signed(s.x_repeat)) + 2), uc(lg(signed(s.y_repeat)) - 4));
+        w.o.ss[i].z = big(floor - 2048);
+        w.hs[i].h.a = 0;
+        w.o.ss[i].x_vel = 0;
+        true
+    } else { thins(w, i, 36) }
+}

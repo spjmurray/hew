@@ -1,6 +1,6 @@
 // Debris, monsters and everything else that stands about waiting: the
 // original's `moveexplosions`, `moveactors` and `movestandables`. Left out are
-// the things no map of the shareware has in it: slimers, reactors, force
+// the things no map of the shareware has in it: reactors, force
 // spheres, ducks and targets, rubbish, side bolts, ooze.
 
 use pics { APLAYER, ARMJIB1, BLOOD, BLOODPOOL, BLOODSPLAT1, BLOODSPLAT2, BLOODSPLAT3,
@@ -8,7 +8,7 @@ use pics { APLAYER, ARMJIB1, BLOOD, BLOODPOOL, BLOODSPLAT1, BLOODSPLAT2, BLOODSP
             CANWITHSOMETHING2, CANWITHSOMETHING3, CANWITHSOMETHING4, CEILINGSTEAM, CONE, CRACK1,
             CRACK4, CRANE, DUKECAR, DUKEGUN, DUKELEG, DUKETORSO, EXPLODINGBARREL, EXPLOSION2,
             EXPLOSION2BOT, FECES, FIREBARREL, FIREEXT, FIRELASER, FIREVASE, FLOORFLAME,
-            FORCERIPPLE, FRAMEEFFECT1, FRAMEEFFECT1_13, GLASSPIECES, HEADJIB1, HEAVYHBOMB,
+            FORCERIPPLE, FRAMEEFFECT1, FRAMEEFFECT1_13, GLASSPIECES, GREENSLIME, HEADJIB1, HEAVYHBOMB,
             HELECOPT, HORSEONSIDE, HURTRAIL, JIBS1, JIBS2, JIBS3, JIBS4, JIBS5, JIBS6,
             LASERLINE, LASERSITE, LEGJIB1, LIZMANARM1, LIZMANHEAD1, LIZMANLEG1, MAIL,
             MASTERSWITCH, MONEY, MORTER, NEON1, NEON2, NEON3, NEON4, NEON5, NEON6, NUKEBARREL,
@@ -43,6 +43,7 @@ use hurt { blast, Blast, hit_thing }
 use fire { shoot }
 use gear { Kind, load, arm, most }
 use act { act, hit_by, stride, near_door }
+use slime { slimes }
 use effects { locator }
 use fly { was_at, tag_at, blasts }
 
@@ -528,6 +529,9 @@ fn acts(w: &mut World, b: Book, i: u32) -> bool
         was_at(w, i);
         if p == HEAVYHBOMB() || p == BOUNCEMINE() || p == MORTER() { bomb(w, b, i, s.sector) } else {
         if p == RECON() { scout(w, b, i, s.sector) } else {
+        if among(p, GREENSLIME(), GREENSLIME() + 7) {
+            if put_away(w, i) { true } else { slimes(w, b, i) }
+        } else {
         if p == OOZ() || p == OOZ2() { oozes(w, b, i) } else {
         if p == CAMERA1() { camera(w, b, i) } else {
         if p == RAT() { rat(w, b, i); acts_so(w, b, i) } else {
@@ -536,7 +540,7 @@ fn acts(w: &mut World, b: Book, i: u32) -> bool
         if p == RESPAWNMARKERRED() || p == RESPAWNMARKERYELLOW() || p == RESPAWNMARKERGREEN() {
             marker(w, b, i);
             acts_so(w, b, i)
-        } else { acts_so(w, b, i) } } } } } } } }
+        } else { acts_so(w, b, i) } } } } } } } } }
     }
 }
 
@@ -1088,15 +1092,23 @@ fn goes_off(w: &mut World, b: Book, i: u32, mine: bool, x: i64) -> bool
         w.hs[i].h.e = t;
         if t == 2 { explodes(w, b, i) } else { true };
         if w.o.ss[i].y_repeat != 0 { w.o.ss[i].y_repeat = 0; true } else {
-            if t > 20 { remove(w.o, i) } else { true }
+            if t > 20 { remove(w.o, i) } else { ages(w, i) }
         }
     } else {
         let s = w.o.ss[i];
         let near = s.pic == HEAVYHBOMB() && x < 788 && w.hs[i].h.a > 7 && s.x_vel == 0;
         let took = if near { picked_up(w, b, i) } else { false };
-        if !took && w.hs[i].h.a < 8 { w.hs[i].h.a = big(lg(w.hs[i].h.a) + 1) };
-        true
+        if took { true } else { ages(w, i) }
     }
+}
+
+fn ages(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    let t = w.hs[i].h.a;
+    if t < 8 { w.hs[i].h.a = big(lg(t) + 1) };
+    true
 }
 
 fn explodes(w: &mut World, b: Book, i: u32) -> bool

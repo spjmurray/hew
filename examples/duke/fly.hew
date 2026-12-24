@@ -319,7 +319,11 @@ fn skips(w: &mut World, b: Book, i: u32) -> bool
     uses     { clock.deadline }
 {
     rebounds(w, b, i);
-    shift(w, b, i);
+    // on its new way, stopped by what stops shots
+    let t = w.o.ss[i];
+    let v = clip(lg(sh(t.x_vel)), 262144);
+    let a = circle(t.angle);
+    dart(w, b, i, stride(v, cosine(b.sines, a)), stride(v, sine(b.sines, a)), clip(lg(sh(t.z_vel)), 65536));
     fainter(w, i);
     let s = w.o.ss[i];
     if s.x_repeat > 8 { w.o.ss[i].x_repeat = s.x_repeat - 2 };
@@ -421,13 +425,15 @@ fn ends(w: &mut World, b: Book, i: u32, h: i64, from: From) -> bool
             if cold && iced(w.o.ss[k]) { frosts(w, b, i) } else { bites(w, b, i, k); bursts(w, b, i, false, from) }
         } else {
             if at < len(w.m.walls) { splats(w, b, i, at, from) } else {
+            // out through a crack, which is no kind of thing to hit
+            if h < 16384 { bursts(w, b, i, false, from) } else {
                 place(w, i, from.x, from.y, from.z);
                 if w.o.ss[i].z_vel < 0 && open_above(w, i) { remove(w.o, i) } else {
                     let n = w.o.ss[i].sector;
                     if w.o.ss[i].z_vel < 0 && n < len(w.m.sectors) { hit_ceiling(w, b, n) } else { true };
                     if cold { skips(w, b, i) } else { bursts(w, b, i, true, from) }
                 }
-            }
+            } }
         }
     }
 }

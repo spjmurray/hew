@@ -142,7 +142,7 @@ fn fresh(armour: i32) -> Me
          blue: 0, said: 0, said_for: 0, leaving: 0, parting: 0, tips: 0, over: 0, stung: 0, drown: 0,
          crane: NONE(), pushing: 0, cued: false, aiming: false, about: 0, turned: false, laps: 0,
          browsing: 0, turning: 0, glance: 0, lean: 0, hang: 0, secret: 0, paced: 0, tone: 0,
-         floor: 0, ceil: 0, bridged: false }
+         firing: false, rider: NONE(), floor: 0, ceil: 0, bridged: false }
 }
 
 fn book(k: Kit, c: Con) -> Book

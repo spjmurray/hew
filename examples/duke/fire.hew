@@ -519,7 +519,8 @@ fn bolt(w: &mut World, b: Book, i: u32, what: u32) -> bool
 {
     let g0 = gun(w, b, i);
     flashed(w.o, i);
-    let v: i64 = if what == SPIT() { 292 } else { if what == COOLEXPLOSION1() { 348 } else { 840 } };
+    let big_ = what == COOLEXPLOSION1() && w.o.ss[i].pic == BOSS2();
+    let v: i64 = if what == SPIT() { 292 } else { if big_ { 644 } else { if what == COOLEXPLOSION1() { 348 } else { 840 } } };
     let g = Gun { x: g0.x, y: g0.y, z: clip(g0.z - (if what == SPIT() { 0 } else { 512 }), 8589934592), a: g0.a,
                   sector: g0.sector, mine: g0.mine };
     let j = if g.mine { aim(w, b, i) } else { NONE() };
@@ -536,12 +537,28 @@ fn bolt(w: &mut World, b: Book, i: u32, what: u32) -> bool
                         owner: i, status: Status(4) });
     if k <= 4095 {
         harder(w, k, 8);
+        if big_ { strays(w, b, k) } else { true };
         loosed(w.o, k, 4);
         if what == COOLEXPLOSION1() { w.o.ss[k].shade = 0 }
     };
     // for a second one that there never is
     rand(w);
     rand(w);
+    true
+}
+
+// The second boss's: well clear of it to begin with, and then not quite the
+// way it was meant.
+fn strays(w: &mut World, b: Book, k: u32) -> bool
+    requires k <= 4095
+    uses     { clock.deadline }
+{
+    let v = w.o.ss[k].x_vel;
+    w.o.ss[k].x_vel = 1024;
+    shift(w, b, k);
+    w.o.ss[k].x_vel = v;
+    let r = Pos(rand(w) % 256);
+    w.o.ss[k].angle = sh(lg(w.o.ss[k].angle) + 128 - r);
     true
 }
 
