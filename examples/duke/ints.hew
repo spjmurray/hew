@@ -1,42 +1,15 @@
-// Little-endian numbers out of bytes nobody has vouched for.
+// Signed numbers, and the odd one, out of bytes nobody has vouched for.
 //
 // BUILD wrote its files by dumping C structs from a 386, so everything is
 // little-endian and unaligned, and signed fields are two's complement.
 
 use io { Byte }
+use bytes { inside, le16, le32 }
 
 type Short = i32 where this >= -32768, this <= 32767
 // u32 does not widen into a signed type; crossing is a construction.
 type Wide  = i64 where this >= 0, this <= 4294967295
 type Long  = i32 where this >= -2147483648, this <= 2147483647
-
-// Do `size` bytes from `at` lie inside `n`? Written as a subtraction the
-// first conjunct makes safe: `at + size <= n` is the comparison that wraps.
-fact inside(at: u32, size: u32, n: u32) -> bool
-{
-    at <= n && size <= n - at
-}
-
-fn le16(xs: list<Byte>, at: u32) -> u32
-    requires inside(at, 2, len(xs))
-    ensures  result <= 65535
-    uses     { }
-{
-    let a: u32 = xs[at].b;
-    let b: u32 = xs[at + 1].b;
-    b * 256 + a
-}
-
-fn le32(xs: list<Byte>, at: u32) -> u32
-    requires inside(at, 4, len(xs))
-    uses     { }
-{
-    let a: u32 = xs[at].b;
-    let b: u32 = xs[at + 1].b;
-    let c: u32 = xs[at + 2].b;
-    let d: u32 = xs[at + 3].b;
-    d * 16777216 + c * 65536 + b * 256 + a
-}
 
 fn short(xs: list<Byte>, at: u32) -> i32
     requires inside(at, 2, len(xs))

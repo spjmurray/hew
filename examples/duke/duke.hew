@@ -12,26 +12,27 @@
 
 use pics { FLOORSLIME, S_NITEVISION_ONOFF, S_PIPEBOMB_EXPLODE }
 use io { Byte, write }
-use bytes { inside, le32, Wide }
+use bytes { inside, le32, read_all, put_le32 }
+use ints { Wide }
 use screen { Screen, Corner, Event, Word, screen, open, close, show, event, now }
 use map { Map, map_open, NONE }
-use load { Kit, Opened, Backdrop, slurp, sip, kit, dress, backdrop, told, Size, word, eye }
+use load { Episode, Number, Place, called, stage, volumes, last, Kit, Opened, Backdrop, sip, kit, dress, backdrop, told, Size, word, eye }
 use grp { Grp, grp_open, filed }
 use midi { Sf2, sf2_open }
 use sound { Speaker, speaker, silence }
 use font { readable }
 use song { inside_all }
-use mixer { voices }
+use mixer { voices, voice_at }
 use ears { ears, passed_on }
 use amp { Amp, amp, tune, fill }
 use atlas { named, four }
-use con { Con, Name, con_open }
+use con { Con, con_open }
 use fixed { clip }
 use sight { Eye, look }
 use props { props }
 use scene { Pass, whole, world, passes_ok, paint_all }
 use player { Player, Wish }
-use small { with, only, lg, circle, slot, signed, Pos }
+use small { with, only, lg, circle, slot, signed, Pos, U32 }
 use you { health }
 use world { say, World, Book, sound, sounding, hush_all }
 use level { afresh, kept, book, begin }
@@ -280,15 +281,17 @@ fn tinted(w: World, k: Kit, ws: list<Word>) -> list<Word>
     r
 }
 
+type Back = u32 where this <= 11
+
 type Game = {
     was: Player, before: Map,          // as they were a tick ago
-    sky: Backdrop, level: u32,
-    back: u32,                         // the level to go on to after a secret one
+    sky: Backdrop,
+    episode: Episode, level: Number,   // the first of each is 0, and 1
+    back: Back,                        // the level to go on to after a secret one, or 0
     held: Held, typing: Typing, glass: Glass, ticks: u32, over: bool,
     begun: bool,                       // the level is new, and its song has not been struck up
     front: Front
 }
-where level >= 1, level <= 6, back <= 6
 
 // What is up instead of the game, or over it. `at` is when it came up, in
 // 120ths of a second; `bangs` how many have been heard; `turn` whose go it is
@@ -322,7 +325,7 @@ fn frame(s: &mut Screen, w: &mut World, b: Book, xs: list<Byte>, c: Con, k: Kit,
     } else { true };
     overlaid(cs, ps, k, r, clock, hands(w, b, clock / 4, how));
     if how.up != 0 { mapped(cs, ps, w, m, k, r, c_, part, clock) } else { true };
-    if how.up == 2 { overlaid(cs, ps, k, r, clock, below_it(xs, c, g.level)) } else { true };
+    if how.up == 2 { overlaid(cs, ps, k, r, clock, below_it(xs, c, g.episode, g.level)) } else { true };
     overlaid(cs, ps, k, r, clock, hud(w, b, xs, c.quotes, how));
     overlaid(cs, ps, k, r, clock, top);
     let ds = numbers(g.glass, xs, k.font, w, Made { corners: Wide(len(cs)), passes: Wide(len(ps)),
@@ -353,11 +356,11 @@ fn mapped(cs: &mut list<Corner>, ps: &mut list<Pass>, w: World, m: Map, k: Kit, 
     }
 }
 
-fn below_it(xs: list<Byte>, c: Con, level: u32) -> list<Mark>
+fn below_it(xs: list<Byte>, c: Con, episode: Episode, level: Number) -> list<Mark>
     uses { clock.deadline }
 {
     let ms: list<Mark> = [];
-    if level >= 1 && level <= len(c.stages) { titles(ms, xs, c.volume, c.stages[level - 1].title) } else { true };
+    titles(ms, xs, c.volumes[episode], episode, c.stages[stage(episode, level)].title);
     ms
 }
 
@@ -404,32 +407,29 @@ fn circle_free(ticks: u32, part: Part) -> u32
 
 // `on` to the next with what is being carried, or to begin again with
 // nothing.
-fn enter(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, to: u32, on: bool) -> Game
-    requires to >= 1, to <= 6, filed(k.grp, len(xs))
+fn enter(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, to: Number, on: bool) -> Game
+    requires filed(k.grp, len(xs))
     uses     { clock.deadline }
 {
     let r = g;
-    // the name's first four letters, with the level's number in them
-    let f = named(xs, k.grp, 1160858624 + 48 + to, 776814928);
-    if !f.ok || !inside(f.at, f.size, len(xs)) { r.over = true; r } else {
+    let f = voice_at(xs, k.grp, b.stages[stage(g.episode, to)].file);
+    if f.size == 0 || !inside(f.at, f.size, len(xs)) { r.over = true; r } else {
         match map_open(xs, f.at, f.size) {
             Refused(why, which) => { r.over = true; r },
             Loaded(m) => {
                 let e = w.ears;
                 // what was typed lasts until a recording is shown
                 let ps = w.powers;
-                w = begin(b, m, 48 + to, w.skill, w.peace, k.full, if on { kept(w) } else { afresh(b) });
+                w = begin(b, m, to, w.skill, w.peace, k.full, if on { kept(w) } else { afresh(b) });
                 if !on_show(g.front.s) { w.powers = ps };
                 w.ears = passed_on(e);
-                Game { was: w.p, before: w.m, sky: backdrop(m), level: to, back: g.back, held: g.held, typing: g.typing,
+                Game { was: w.p, before: w.m, sky: backdrop(m), episode: g.episode, level: to, back: g.back, held: g.held, typing: g.typing,
                        glass: wiped(g.glass),
                        ticks: g.ticks, over: false, begun: true, front: g.front }
             },
         }
     }
 }
-
-type Number = u32 where this >= 1, this <= 6
 
 // The level after this one: where a hidden button says, or back from there, or
 // the next. After the last comes the first.
@@ -438,14 +438,14 @@ fn onward(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>) -> Game
     uses     { clock.deadline }
 {
     let r = g;
-    let next: u32 = if g.level >= 6 { 1 } else { g.level + 1 };
+    let next = Number(if g.level >= last(g.episode) { 1 } else { g.level + 1 });
     let s = w.me.secret;
-    if s >= 1 && s <= 6 && g.back == 0 {
-        r.back = next;
-        enter(w, r, b, k, xs, Number(s), true)
+    if s >= 1 && s <= 11 && g.back == 0 {
+        r.back = Back(next);
+        enter(w, r, b, k, xs, Number(U32(lg(s))), true)
     } else {
-        r.back = 0;
-        enter(w, r, b, k, xs, if g.back >= 1 { g.back } else { next }, true)
+        r.back = Back(0);
+        enter(w, r, b, k, xs, Number(if g.back >= 1 { Number(g.back) } else { next }), true)
     }
 }
 
@@ -467,8 +467,23 @@ fn turn(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, alone: bool, cl
     tick(w, b, if show { did(g.front.tape, g.front.row) } else { if hand { standing(k_) } else { k_ } });
     r.glass.chart = looked(r.glass.chart, w.m, w.p.sector);
     if show { shown(w, r, b, k, xs, clock) } else { if w.me.over == 0 { r } else {
-        if w.me.over == 1 { onward(w, r, b, k, xs) } else { enter(w, r, b, k, xs, r.level, false) }
+        if w.me.over != 1 { enter(w, r, b, k, xs, r.level, false) } else {
+        if w.me.last { finished(w, r, b, k, xs) } else { onward(w, r, b, k, xs) } }
     } }
+}
+
+// There is no more of the episode: back to the menu, over whatever there is to
+// show behind it.
+fn finished(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>) -> Game
+    requires filed(k.grp, len(xs))
+    uses     { clock.deadline }
+{
+    let r = g;
+    hush_all(w);
+    r.begun = true;
+    r = on_with(w, r, b, k, xs);
+    r.front.menu = to(r.front.menu, 0);
+    r
 }
 
 // A recording is a tick further on. When it is over, or its player has been
@@ -509,13 +524,14 @@ fn on_with(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>) -> Game
     if !t.t.ok { r.front.s = Wall; r } else {
         let begun = g.begun;
         w.skill = t.t.skill;
-        r.back = 0;
+        r.back = Back(0);
         r.front.s = Showing;
         r.front.which = (t.n + 1) % 3;
         r.front.tape = t.t;
         r.front.row = 0;
         r.front.dead = 0;
-        r = enter(w, r, b, k, xs, t.t.level, false);
+        r.episode = Episode(t.t.episode);
+        r = enter(w, r, b, k, xs, Number(t.t.level), false);
         r.begun = begun;
         r
     }
@@ -672,12 +688,13 @@ fn commence(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>) -> Game
     let r = g;
     if sounding(w, Pos(g.front.after)) > 0 { r } else {
         w.skill = g.front.soon;
-        r.back = 0;
+        r.back = Back(0);
         r.front.soon = 0;
         r.front.s = InPlay;
         r.front.menu = shut(g.front.menu);
         hush_all(w);
-        enter(w, r, b, k, xs, 1, false)
+        r.episode = Episode(g.front.menu.episode);
+        enter(w, r, b, k, xs, Number(1), false)
     }
 }
 
@@ -766,7 +783,7 @@ fn types(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>) -> Game
         decreases len(ps) - i
     {
         let going = is_going(r.typing);
-        let d = typed(r.typing, ps[i].key, w.skill == 4);
+        let d = typed(r.typing, ps[i].key, w.skill == 4, k.full);
         r.typing = d.t;
         if going || is_going(d.t) { r.held = quiet(r.held) };
         if d.too_good { say(w, 22) } else { true };
@@ -791,7 +808,14 @@ fn says(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, word: u32) -> G
 {
     let t = g.typing;
     if word == 2 {
-        if t.tens == 1 && t.ones >= 1 && t.ones <= 6 { hush_all(w); enter(w, g, b, k, xs, t.ones, false) } else { g }
+        let e = if k.full { t.hundreds } else { t.tens };
+        let n = if k.full { t.tens * 10 + t.ones } else { t.ones };
+        if e >= 1 && e <= volumes(k.full) && n >= 1 && n <= last(Episode(e - 1)) {
+            let r = g;
+            r.episode = Episode(e - 1);
+            hush_all(w);
+            enter(w, r, b, k, xs, Number(n), false)
+        } else { g }
     } else {
         if word == 10 {
             if t.ones >= 1 && t.ones <= 5 {
@@ -844,13 +868,13 @@ fn still(w: World, g: Game, now: u32) -> Game
 }
 
 fn picture(s: &mut Screen, w: &mut World, b: Book, xs: list<Byte>, c: Con, k: Kit, g: Game, part: Part, clock: Clock, words: u32) -> Lean
-    requires s.programs == 2, s.width >= 16, s.height >= 16, k.shaders.e <= words, words <= 16777216
+    requires s.programs == 2, s.width >= 16, s.height >= 16, k.shaders.e <= words, words <= 67108864
     ensures  s.programs == 2, s.width == old(s.width), s.height == old(s.height)
     uses     { screen.screen, clock.deadline }
 {
     let ms: list<Mark> = [];
-    scenery(ms, g.front.s, since(g.front, clock), g.front.menu.up);
-    if g.front.menu.up { pages(ms, g.front.menu, k.atlas, k.sines, xs, k.shaders.e, words, Tics(clock % 1048576)) } else { true };
+    scenery(ms, g.front.s, since(g.front, clock), g.front.menu.up || k.full);
+    if g.front.menu.up { pages(ms, g.front.menu, k.atlas, k.sines, xs, c.volumes, k.shaders.e, words, Tics(clock % 1048576)) } else { true };
     if in_play(g.front.s) || on_show(g.front.s) { frame(s, w, b, xs, c, k, g, part, ms) } else {
         poster(s, w, k, g, since(g.front, clock), ms);
         g.glass.lean
@@ -864,13 +888,12 @@ type Stamp = { at: u32 }
 // The second archive, and the font after it.
 type Disc = { g: Grp, sf: Sf2 }
 
-fn struck_up(a: &mut Amp, fs: list<Byte>, d: Disc, c: Con, level: u32) -> bool
+fn struck_up(a: &mut Amp, fs: list<Byte>, d: Disc, c: Con, playing: bool, episode: Episode, level: Number) -> bool
     requires filed(d.g, len(fs))
     ensures  a.on ==> readable(fs, a.sf) && inside_all(a.first, len(fs)) && inside_all(a.now, len(fs))
     uses     { clock.deadline }
 {
-    let none = Name { a: 0, b: 0, c: 0, n: 0 };
-    tune(a, fs, d.g, d.sf, if level == 0 { c.theme } else { if level - 1 < len(c.songs) { c.songs[level - 1] } else { none } })
+    tune(a, fs, d.g, d.sf, if playing { c.songs[stage(episode, level)] } else { c.theme })
 }
 
 // The game. A frame is drawn whenever the display will take one, and the
@@ -878,7 +901,7 @@ fn struck_up(a: &mut Amp, fs: list<Byte>, d: Disc, c: Con, level: u32) -> bool
 fn play(s: &mut Screen, p: &mut Speaker, a: &mut Amp, w: &mut World, first: Game, b: Book, c: Con, k: Kit, xs: list<Byte>,
         d: Disc, fs: list<Byte>, frames: u32, words: u32) -> list<Stamp>
     requires s.programs == 2, s.width >= 16, s.height >= 16, filed(k.grp, len(xs)), filed(d.g, len(fs)), !a.on,
-             k.shaders.e <= words, words <= 16777216
+             k.shaders.e <= words, words <= 67108864
     ensures  s.programs == 2
     uses     { screen.screen, sound.sound, clock.deadline }
 {
@@ -899,7 +922,7 @@ fn play(s: &mut Screen, p: &mut Speaker, a: &mut Amp, w: &mut World, first: Game
         let tics = Clock(Pos(gone / 100) * 12 + Pos(gone % 100) * 12 / 100);
         g = fronted(w, g, b, k, xs, tics);
         g = if stopped(g) { still(w, g, thirtieths(gone)) } else { catch_up(w, g, b, k, xs, thirtieths(gone), frames != 0, tics) };
-        if g.begun { struck_up(a, fs, d, c, if in_play(g.front.s) { g.level } else { 0 }); g.begun = false };
+        if g.begun { struck_up(a, fs, d, c, in_play(g.front.s), g.episode, g.level); g.begun = false };
         fill(p, a, w, xs, fs);
         g.glass = ticked(g.glass, if gone > 4294967295 { 4294967295 } else { gone });
         g.glass.lean = picture(s, w, b, xs, c, k, g, Part(Wide(gone % 100 * 3 % 100) * 65536 / 100), tics, words);
@@ -927,16 +950,11 @@ fn stamped(ts: list<Stamp>) -> list<Byte>
         decreases len(ts) - i
     {
         let v = ts[i].at;
-        out = append(out, Byte { b: Eighth(v % 256) });
-        out = append(out, Byte { b: Eighth(v / 256 % 256) });
-        out = append(out, Byte { b: Eighth(v / 65536 % 256) });
-        out = append(out, Byte { b: Eighth(v / 16777216) });
+        put_le32(out, v);
         i = i + 1
     };
     out
 }
-
-type Eighth = u8 where this <= 255
 
 fn main() -> u8
     uses { io.read, io.write, screen.screen, sound.sound, clock.deadline }
@@ -951,7 +969,7 @@ fn main() -> u8
             if !f.ok { 3 } else {
                 match map_open(xs, f.at, f.size) {
                     Refused(why, which) => 2,
-                    Loaded(m) => started(xs, slurp(), k, m, xs[tail + 3].b, le32(xs, tail + 12), le32(xs, tail + 16)),
+                    Loaded(m) => started(xs, read_all().bytes, k, m, called(xs, tail), le32(xs, tail + 12), le32(xs, tail + 16)),
                 }
             }
         },
@@ -961,7 +979,7 @@ fn main() -> u8
 // Where the three recordings are, end to end before the tail, or nowhere if
 // they do not fit after `from`.
 fn tins(xs: list<Byte>, from: u32) -> list<Tin>
-    requires len(xs) >= 32, len(xs) <= 16777216, from <= len(xs)
+    requires len(xs) >= 32, len(xs) <= 67108864, from <= len(xs)
     ensures  len(result) == 3, result[0].at >= from, result[0].at <= len(xs)
     uses     { }
 {
@@ -974,8 +992,8 @@ fn tins(xs: list<Byte>, from: u32) -> list<Tin>
     } else { let none = Tin { at: from, size: 0 }; [none, none, none] }
 }
 
-fn started(xs: list<Byte>, fs: list<Byte>, k: Kit, m: Map, letter: u8, skill: u32, frames: u32) -> u8
-    requires len(xs) >= 32, len(xs) <= 16777216, k.shaders.ok, k.shaders.e <= len(xs),
+fn started(xs: list<Byte>, fs: list<Byte>, k: Kit, m: Map, at: Place, skill: u32, frames: u32) -> u8
+    requires len(xs) >= 32, len(xs) <= 67108864, k.shaders.ok, k.shaders.e <= len(xs),
              filed(k.grp, len(xs))
     uses     { io.write, screen.screen, sound.sound, clock.deadline }
 {
@@ -983,13 +1001,12 @@ fn started(xs: list<Byte>, fs: list<Byte>, k: Kit, m: Map, letter: u8, skill: u3
     let words = shelf[0].at;
     let c = con_open(xs, k.grp);
     let b = book(k, c);
-    let level = if letter >= 49 && letter <= 54 { Number(letter - 48) } else { Number(1) };
-    let w = begin(b, m, 48 + level, if skill % 16 == 0 { 2 } else { signed(skill % 16) }, false, k.full, afresh(b));
+    let w = begin(b, m, at.level, if skill % 16 == 0 { 2 } else { signed(skill % 16) }, false, k.full, afresh(b));
     w.ears = ears(k.arcs, c.noises, voices(xs, k.grp, c.noises), true);
-    let g = Game { was: w.p, before: w.m, sky: backdrop(m), level: level, back: 0, held: nobody(), typing: idle(),
+    let g = Game { was: w.p, before: w.m, sky: backdrop(m), episode: at.episode, level: at.level, back: Back(0), held: nobody(), typing: idle(),
                    glass: glass(),
                    ticks: 0, over: false, begun: true,
-                   front: Front { s: if skill % 16 == 0 { Realms } else { InPlay }, at: 0, bangs: 0, menu: menu(), turn: 0,
+                   front: Front { s: if skill % 16 == 0 { Realms } else { InPlay }, at: 0, bangs: 0, menu: menu(k.full), turn: 0,
                                   soon: 0, after: 0, shelf: shelf, which: 0, tape: blank(), row: 0, dead: 0 } };
     let gg = grp_open(fs);
     let d = Disc { g: gg, sf: sf2_open(fs, if gg.end <= len(fs) { gg.end } else { 0 }) };

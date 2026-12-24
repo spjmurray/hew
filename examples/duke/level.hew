@@ -14,7 +14,7 @@ use fixed { Deg, clip, has }
 use space { sector_at }
 use things { Things, Status, first, after, remove, things }
 use con { Con, Noise }
-use load { Kit }
+use load { Kit, Number }
 use player { Player, Tick, born }
 use small { Pos, I32, U32, with, only, signed, sh, lg, big, far }
 use world { say, World, Book, Drive, Way, Me, Arm, Head, Mind, Made, Heard, Cycler, Moving, Corner2,
@@ -139,7 +139,7 @@ fn fresh(armour: i32) -> Me
          boots: 0, icon: 0, jet: 0, scuba: false, heat_on: false, decoy: NONE(), air: 390, crack: 0,
          knuckles: 1, kicked: 0, kneed: 0, stamping: NONE(), pressed: 0, button: 0, last_health: 0,
          relieved: 0, spat: 0, dead: 0, by: NONE(), camera: NONE(), lamp: 0, flash: 0, red: 0, green: 0,
-         blue: 0, said: 0, said_for: 0, leaving: 0, parting: 0, tips: 0, over: 0, stung: 0, drown: 0,
+         blue: 0, said: 0, said_for: 0, leaving: 0, parting: 0, tips: 0, over: 0, last: false, stung: 0, drown: 0,
          crane: NONE(), pushing: 0, cued: false, aiming: false, about: 0, turned: false, laps: 0,
          browsing: 0, turning: 0, glance: 0, lean: 0, hang: 0, secret: 0, paced: 0, tone: 0,
          firing: false, rider: NONE(), floor: 0, ceil: 0, bridged: false }
@@ -149,7 +149,7 @@ fn book(k: Kit, c: Con) -> Book
     uses { }
 {
     Book { atlas: k.atlas, sines: k.sines, arcs: k.arcs, code: c.code, rules: c.actors,
-           limits: c.limits }
+           limits: c.limits, stages: c.stages }
 }
 
 // What is brought from the level before. It is less than one might think, and
@@ -202,7 +202,7 @@ fn brought(b: Book, k: Kept) -> Me
 
 // A level is come into looking off to one side: the odd ones left, the even
 // ones right.
-fn begin(b: Book, at: Map, number: u32, skill: i32, peace: bool, full: bool, k: Kept) -> World
+fn begin(b: Book, at: Map, number: Number, skill: i32, peace: bool, full: bool, k: Kept) -> World
     uses { clock.deadline }
 {
     let m = filled(at);
@@ -234,7 +234,7 @@ fn begin(b: Book, at: Map, number: u32, skill: i32, peace: bool, full: bool, k: 
     w.me.old_angle = signed(w.p.angle);
     w.me.last_health = w.o.ss[w.you].extra;
     w.me.tone = w.o.ss[w.you].pal;
-    if number == 49 && !full { say(w, 40) } else { true };
+    if number == 1 && !full { say(w, 40) } else { true };
     w
 }
 

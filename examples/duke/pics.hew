@@ -400,6 +400,7 @@ fact SCRAP4() -> u32 { 2412 }
 fact SCRAP5() -> u32 { 2416 }
 fact ORGANTIC() -> u32 { 2420 }
 fact BETAVERSION() -> u32 { 2440 }
+fact F1HELP() -> u32 { 2445 }
 fact GROWSPARK() -> u32 { 2448 }
 fact MENUBAR() -> u32 { 2457 }
 fact FIRSTAID_ICON() -> u32 { 2460 }
@@ -456,6 +457,7 @@ fact RESPAWNMARKERRED() -> u32 { 3190 }
 fact RESPAWNMARKERYELLOW() -> u32 { 3200 }
 fact RESPAWNMARKERGREEN() -> u32 { 3210 }
 fact ORDERING() -> u32 { 3270 }
+fact TEXTSTORY() -> u32 { 3280 }
 fact BORNTOBEWILDSCREEN() -> u32 { 3370 }
 fact BLIMP() -> u32 { 3400 }
 fact FEM9() -> u32 { 3450 }

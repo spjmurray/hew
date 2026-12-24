@@ -6,11 +6,10 @@
 // cells, where each picture's rules start, and five for each sound.
 
 use io { Byte, write }
+use bytes { read_all, put_le32 }
 use grp { grp_open }
-use load { slurp }
 use con { Con, Cell, con_open }
 
-type Eighth = u8 where this <= 255
 type Word = u32 where this <= 4294967295
 
 fn put(out: &mut list<Byte>, v: i64) -> bool
@@ -19,10 +18,7 @@ fn put(out: &mut list<Byte>, v: i64) -> bool
 {
     if len(out) > 4000000000 { false } else {
         let u = Word(if v < 0 { v + 4294967296 } else { v });
-        out = append(out, Byte { b: Eighth(u % 256) });
-        out = append(out, Byte { b: Eighth(u / 256 % 256) });
-        out = append(out, Byte { b: Eighth(u / 65536 % 256) });
-        out = append(out, Byte { b: Eighth(u / 16777216 % 256) });
+        put_le32(out, u);
         true
     }
 }
@@ -47,7 +43,7 @@ fn cells(out: &mut list<Byte>, xs: list<Cell>, n: u32) -> bool
 fn main() -> u8
     uses { io.read, io.write, clock.deadline }
 {
-    let xs = slurp();
+    let xs = read_all().bytes;
     let g = grp_open(xs);
     let c = con_open(xs, g);
     let out: list<Byte> = [];

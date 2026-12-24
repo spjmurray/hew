@@ -3,24 +3,11 @@
 //     a byte saying which, then stereo Q24 frames as pairs of 32-bit
 //     little-endian numbers; the same comes out. Seven is the bus.
 
-use io { Byte, read, write }
-use bytes { long }
+use io { Byte, write }
+use bytes { read_all }
+use ints { long }
 use dsp { Frame, Q24, Tables, clamp, tables }
 use strip { Role, Strip, Desk, desk, strip, voiced, glued }
-
-fn slurp() -> list<Byte>
-    uses { io.read, clock.deadline }
-{
-    let buf: list<Byte> = [];
-    let go = true;
-    while go && len(buf) <= 4294967295 - 1048576
-        invariant true
-        decreases if go { 4294967295 - len(buf) } else { 0 }
-    {
-        go = read(buf, 1048576) > 0
-    };
-    buf
-}
 
 type Word  = i64 where this >= 0, this <= 4294967295
 type Octet = i64 where this >= 0, this <= 255
@@ -74,7 +61,7 @@ fn each(t: Tables, k: Desk, xs: list<Byte>, which: u8) -> list<Byte>
 fn main() -> u8
     uses { io.read, io.write, clock.deadline }
 {
-    let xs = slurp();
+    let xs = read_all().bytes;
     let t = tables();
     if len(xs) < 1 { 1 } else {
         let out = each(t, desk(), xs, xs[0].b);

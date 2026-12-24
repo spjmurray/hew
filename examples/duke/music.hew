@@ -5,28 +5,14 @@
 // The archive says where the font begins, and the last twelve bytes are the
 // name of the song. It goes round until whoever is listening goes away.
 
-use io { Byte, read, write }
-use bytes { inside }
+use io { Byte, write }
+use bytes { inside, read_all }
 use grp { Entry, Grp, grp_open }
 use midi { Sf2, fits, sf2_open }
 use dsp { Q24 }
 use font { readable }
 use song { Player, Opened, open_song, inside_all }
 use band { rig, strike, trim }
-
-fn slurp() -> list<Byte>
-    uses { io.read, clock.deadline }
-{
-    let buf: list<Byte> = [];
-    let go = true;
-    while go && len(buf) <= 4294967295 - 1048576
-        invariant true
-        decreases if go { 4294967295 - len(buf) } else { 0 }
-    {
-        go = read(buf, 1048576) > 0
-    };
-    buf
-}
 
 // ── which song ────────────────────────────────────────────────────────
 
@@ -119,7 +105,7 @@ fn perform(xs: list<Byte>, sf: Sf2, first: Player, up: Q24) -> bool
 fn main() -> u8
     uses { io.read, io.write, clock.deadline }
 {
-    let xs = slurp();
+    let xs = read_all().bytes;
     let g = grp_open(xs);
     if !g.ok || len(xs) < 12 || g.end > len(xs) { 1 } else {
         let name = len(xs) - 12;

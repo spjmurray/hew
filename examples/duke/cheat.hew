@@ -1,7 +1,8 @@
 // What the words in `words` do.
 
-use small { sh }
-use world { World, Book, limit, say }
+use small { sh, lg }
+use machine { operate, fields }
+use world { World, Book, limit, say, tagged }
 use gear { Kind, load, most }
 
 fn pockets(w: &mut World, b: Book) -> bool
@@ -67,6 +68,35 @@ fn unkillable(w: &mut World, b: Book) -> bool
     say(w, if on { 17 } else { 18 })
 }
 
+// Every door is unlocked, and everything with something to do does it.
+fn unlocked(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    let you = w.you;
+    let n = len(w.m.sectors);
+    while n > 0
+        invariant true
+        decreases n
+    {
+        n = n - 1;
+        if n < len(w.m.sectors) { freed(w, n, you) } else { true }
+    };
+    fields(w, you, -1);
+    say(w, 100)
+}
+
+fn freed(w: &mut World, n: u32, by: u32) -> bool
+    requires n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let j = lg(w.m.sectors[n].lotag);
+    let u = (j + 65536) % 65536;
+    if j == -1 || j == 32767 || u % 32768 <= 2 { false } else {
+        if u != 16384 && u / 16384 % 2 == 1 { tagged(w.m, n, sh(u - 16384)) } else { true };
+        operate(w, n, by)
+    }
+}
+
 // Those that only change the world as it is. Where to, how hard, and what is
 // only for looking at are for whoever is asking.
 fn works(w: &mut World, b: Book, word: u32) -> bool
@@ -82,6 +112,7 @@ fn works(w: &mut World, b: Book, word: u32) -> bool
         say(w, 5)
     } else {
     if word == 5 { say(w, 21) } else {
+    if word == 6 { unlocked(w) } else {
     if word == 7 { w.powers.cash = !w.powers.cash; true } else {
     if word == 8 { pockets(w, b); w.me.access = 7; say(w, 5) } else {
     if word == 11 { say(w, 105) } else {
@@ -92,5 +123,5 @@ fn works(w: &mut World, b: Book, word: u32) -> bool
     if word == 20 { let on = !w.powers.clip; w.powers.clip = on; say(w, if on { 113 } else { 112 }) } else {
     if word == 21 { armoury(w, b); say(w, 119) } else {
     if word == 22 { pockets(w, b); say(w, 120) } else {
-    if word == 23 { w.me.access = 7; say(w, 121) } else { false } } } } } } } } } } } } } }
+    if word == 23 { w.me.access = 7; say(w, 121) } else { false } } } } } } } } } } } } } } }
 }

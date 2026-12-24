@@ -1,7 +1,8 @@
 // Every tile in the archive, by number, as a texture mapper wants it.
 
 use io { Byte }
-use bytes { inside, le16, le32, byte, Wide }
+use bytes { inside, le16, le32 }
+use ints { byte, Wide }
 use grp { Grp, Kind, kind }
 use art { Tile, art_open }
 use fixed { Sines, sines }
@@ -13,7 +14,7 @@ use fixed { Sines, sines }
 // original does. The maps know, and do not ask for it.
 type Skin = { at: i64, w: i64, h: i64, wide: i64, tall: i64, over: i64,
               x_off: i64, y_off: i64, anim: u32 }
-    where at >= 0, at <= 16777216, w >= 0, w <= 32768, h >= 0, h <= 32768,
+    where at >= 0, at <= 67108864, w >= 0, w <= 32768, h >= 0, h <= 32768,
           wide >= 1, wide <= 32768, tall >= 1, tall <= 32768,
           over >= 1, over <= 32768,
           x_off >= -128, x_off <= 127, y_off >= -128, y_off <= 127
@@ -55,7 +56,7 @@ fn signed8(b: u32) -> i64
 }
 
 fn skin(t: Tile) -> Skin
-    requires t.at <= 16777216
+    requires t.at <= 67108864
     uses     { clock.deadline }
 {
     let w: i64 = Wide(t.w);
@@ -76,7 +77,7 @@ fn blank() -> Skin
 type Seat = { s: Skin }
 
 fn atlas(xs: list<Byte>, g: Grp) -> Atlas
-    requires len(xs) <= 16777216,
+    requires len(xs) <= 67108864,
              all i in 0 .. len(g.files) ::
                  inside(g.files[i].at, g.files[i].size, len(xs)),
              all i in 0 .. len(g.files) ::
@@ -119,14 +120,14 @@ fn seated(xs: list<Seat>) -> Atlas
 }
 
 fn fill(out: &mut list<Seat>, xs: list<Byte>, at: u32, size: u32) -> bool
-    requires len(out) == 6144, len(xs) <= 16777216, inside(at, size, len(xs))
+    requires len(out) == 6144, len(xs) <= 67108864, inside(at, size, len(xs))
     ensures  len(out) == 6144
     uses     { clock.deadline }
 {
     let a = art_open(xs, at, size);
     let i: u32 = 0;
     while i < len(a.tiles)
-        invariant len(out) == 6144, len(xs) <= 16777216,
+        invariant len(out) == 6144, len(xs) <= 67108864,
                   all j in 0 .. len(a.tiles) ::
                       inside(a.tiles[j].at, a.tiles[j].size, len(xs))
         decreases len(a.tiles) - i
@@ -216,11 +217,11 @@ fn named(xs: list<Byte>, g: Grp, a: u64, b: u64) -> Found
 
 // LOOKUP.DAT: a count, then that many of a palette's number and which
 // colour stands for each of the 256. 0 is no remap.
-type Remap = { at: i64 } where at >= 0, at <= 16777216
+type Remap = { at: i64 } where at >= 0, at <= 67108864
 type Remaps = list<Remap> where len(this) == 256
 
 fn remaps(xs: list<Byte>, at: u32, size: u32) -> Remaps
-    requires inside(at, size, len(xs)), len(xs) <= 16777216
+    requires inside(at, size, len(xs)), len(xs) <= 67108864
     uses     { clock.deadline }
 {
     let out: list<Remap> = [];
@@ -235,7 +236,7 @@ fn remaps(xs: list<Byte>, at: u32, size: u32) -> Remaps
         let i: u32 = 0;
         while i < n
             invariant n <= 255, len(out) == 256, size > 0,
-                      inside(at, size, len(xs)), len(xs) <= 16777216
+                      inside(at, size, len(xs)), len(xs) <= 67108864
             decreases n - i
         {
             if i * 257 + 258 <= size {

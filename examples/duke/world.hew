@@ -19,13 +19,13 @@ use atlas { Atlas }
 use space { Grid, High, Far, heights, halve, sector_at }
 use things { Things, Links, Status, first, after, insert, remove, to_sector, to_status }
 use clip { Bulk, Hit, Vect, Moved, clipmove, getzrange }
-use con { Cell }
+use con { Cell, Stage }
 use player { Player }
 
 // What does not change while it is played.
 type Book = { atlas: Atlas, sines: Sines, arcs: Arcs, code: list<Cell>, rules: list<Cell>,
-              limits: list<Cell> }
-    where len(rules) == 6144
+              limits: list<Cell>, stages: list<Stage> }
+    where len(rules) == 6144, len(stages) == 44
 
 // What a thing has on its mind: the original's `hittype`. `a` to `f` are its
 // `temp_data`, which mean whatever its sort of thing wants them to.
@@ -70,6 +70,7 @@ type Me = {
     lamp: i32,              // ticks a shot still lights the place for
     flash: i32, red: i32, green: i32, blue: i32, said: i32, said_for: i32, leaving: i32,
     parting: i32, tips: i32, over: i32,
+    last: bool,             // the episode ends with this level
     stung: i32, drown: i32, crane: u32, pushing: u32, cued: bool, aiming: bool, about: i32, turned: bool, laps: i32,
     browsing: i32,          // `hurt_delay`, `extra_extra8`, `on_crane`, keys already seen
     turning: i32, glance: i32, lean: i32, hang: i32,

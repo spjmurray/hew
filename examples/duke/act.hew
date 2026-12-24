@@ -564,7 +564,7 @@ fn deed2(w: &mut World, b: Book, i: u32, k: i32, at: u32) -> u32
     } else {
     if k == 93 { glazed(w, b, i, few(v)); 0 } else {
     if k == 22 { 1 } else {
-    if k == 69 { w.me.leaving = sh(v); w.me.parting = -1; w.me.over = 3; 0 } else {
+    if k == 69 { w.me.leaving = sh(v); w.me.parting = -1; w.me.last = true; 0 } else {
     if k == 25 { healed(w, b, i, v); 0 } else {
     if k == 32 {
         w.hs[i].h.a = 0;

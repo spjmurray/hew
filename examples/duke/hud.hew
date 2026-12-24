@@ -487,6 +487,14 @@ fn letter(xs: list<Byte>, i: u32) -> u32
     if i < len(xs) { U32(Pos(xs[i].b)) } else { 0 }
 }
 
+// The same, and a capital if it is a letter.
+fn capital(xs: list<Byte>, i: u32) -> u32
+    uses { }
+{
+    let c = letter(xs, i);
+    if c >= 97 && c <= 122 { c - 32 } else { c }
+}
+
 fn stride(a: Atlas, c: u32) -> i64
     ensures result >= 0, result <= 65536
     uses    { }
@@ -676,15 +684,29 @@ fn hands(w: World, b: Book, jig: u32, how: How) -> list<Mark>
     ms }
 }
 
-// Where this is, under the map: the names of the episode and the level. The
-// first has one even if the rules give it none.
-fn titles(ms: &mut list<Mark>, xs: list<Byte>, episode: Quote, level: Quote) -> bool
+// What the first three episodes are called if the rules do not say.
+fn volume(n: u32) -> list<Digit>
+    uses { }
+{
+    if n == 0 {
+        [Digit { d: 76 }, Digit { d: 46 }, Digit { d: 65 }, Digit { d: 46 }, Digit { d: 32 }, Digit { d: 77 }, Digit { d: 69 },
+         Digit { d: 76 }, Digit { d: 84 }, Digit { d: 68 }, Digit { d: 79 }, Digit { d: 87 }, Digit { d: 78 }]
+    } else { if n == 1 {
+        [Digit { d: 76 }, Digit { d: 85 }, Digit { d: 78 }, Digit { d: 65 }, Digit { d: 82 }, Digit { d: 32 }, Digit { d: 65 },
+         Digit { d: 80 }, Digit { d: 79 }, Digit { d: 67 }, Digit { d: 65 }, Digit { d: 76 }, Digit { d: 89 }, Digit { d: 80 },
+         Digit { d: 83 }, Digit { d: 69 }]
+    } else {
+        [Digit { d: 83 }, Digit { d: 72 }, Digit { d: 82 }, Digit { d: 65 }, Digit { d: 80 }, Digit { d: 78 }, Digit { d: 69 },
+         Digit { d: 76 }, Digit { d: 32 }, Digit { d: 67 }, Digit { d: 73 }, Digit { d: 84 }, Digit { d: 89 }]
+    } }
+}
+
+// Where this is, under the map: the names of the episode, which is the `n`th,
+// and of the level.
+fn titles(ms: &mut list<Mark>, xs: list<Byte>, episode: Quote, n: u32, level: Quote) -> bool
     uses { clock.deadline }
 {
-    entitled(ms, if episode.n > 0 { spelt(xs, episode) } else {
-        [Digit { d: 76 }, Digit { d: 46 }, Digit { d: 65 }, Digit { d: 46 }, Digit { d: 32 },
-         Digit { d: 77 }, Digit { d: 69 }, Digit { d: 76 }, Digit { d: 84 }, Digit { d: 68 }, Digit { d: 79 }, Digit { d: 87 }, Digit { d: 78 }]
-    }, 153);
+    entitled(ms, if episode.n > 0 { spelt(xs, episode) } else { volume(n) }, 153);
     entitled(ms, spelt(xs, level), 159)
 }
 
@@ -697,7 +719,7 @@ fn spelt(xs: list<Byte>, q: Quote) -> list<Digit>
         invariant i <= 64, len(out) <= i
         decreases 64 - i
     {
-        out = append(out, Digit { d: if q.at <= 4000000000 { letter(xs, q.at + i) } else { 32 } });
+        out = append(out, Digit { d: if q.at <= 4000000000 { capital(xs, q.at + i) } else { 32 } });
         i = i + 1
     };
     out

@@ -16,26 +16,13 @@
 //
 // Exit status: 0, 1 if this is not a GRP, 2 if a file in it was refused.
 
-use io { Byte, read, write }
-use bytes { inside, checksum, Sum }
+use io { Byte, write }
+use bytes { inside, read_all }
+use ints { checksum, Sum }
 use grp { Entry, Grp, Kind, grp_open, kind }
 use art { art_open, tile_sum }
 use palette { palette_open }
 use map { Map, Sector, Wall, Sprite, Level, Fault, NONE, map_open }
-
-fn slurp() -> list<Byte>
-    uses { io.read, clock.deadline }
-{
-    let buf: list<Byte> = [];
-    let go = true;
-    while go && len(buf) <= 4294967295 - 1048576
-        invariant true
-        decreases if go { 4294967295 - len(buf) } else { 0 }
-    {
-        go = read(buf, 1048576) > 0
-    };
-    buf
-}
 
 // ── text ──────────────────────────────────────────────────────────────
 
@@ -304,7 +291,7 @@ fn show_file(xs: list<Byte>, i: u32, e: Entry) -> bool
 fn main() -> u8
     uses { io.read, io.write, clock.deadline }
 {
-    let xs = slurp();
+    let xs = read_all().bytes;
     let g = grp_open(xs);
     if !g.ok { 1 } else {
         let status: u8 = 0;

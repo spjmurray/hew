@@ -15,8 +15,8 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-GREY = {0: (83, 99), 50: (83, 99, 115)}
-LINES = {0: 6, 50: 7, 100: 3, 110: 4}
+GREY = {0: (83, 99), 50: (83, 99, 115), 100: (120,)}
+LINES = (0, 50, 100, 110)
 
 
 def rows(b, n):
@@ -25,11 +25,11 @@ def rows(b, n):
     for _ in range(n):
         deed, heard = v[at], v[at + 2:at + 2 + v[at + 1]]
         at += 2 + v[at + 1]
-        up, page, line, k = v[at:at + 4]
-        at += 4
+        up, page, line, episode, k = v[at:at + 5]
+        at += 5
         marks = [v[at + 8 * i:at + 8 * i + 8] for i in range(k)]
         at += 8 * k
-        out.append((deed, heard, up, page, line, marks))
+        out.append((deed, heard, up, page, line, marks, episode))
     return out, v[at:]
 
 
@@ -65,10 +65,10 @@ def main():
         same, pages, deeds = 0, set(), set()
         for i, (a, b) in enumerate(zip(mine, got)):
             page = b[3] if b[2] and not b[0] else (50 if going else 0)
-            x = a[:4] + ((a[4],) if a[3] in LINES and a[2] else ()) + (sorted(a[5]),)
-            y = b[:4] + ((b[4],) if b[3] in LINES and b[2] else ()) + (like_ours(page, b[5]),)
+            x = a[:4] + ((a[4],) if a[3] in LINES and a[2] else ()) + (a[6], sorted(a[5]))
+            y = b[:4] + ((b[4],) if b[3] in LINES and b[2] else ()) + (b[6], like_ours(page, b[5]))
             if b[0]:                              # the page left behind is nobody's business
-                x, y = (x[0], x[1], x[-1]), (y[0], y[1], y[-1])
+                x, y = (x[0], x[1], x[-2], x[-1]), (y[0], y[1], y[-2], y[-1])
             if x == y:
                 same += 1
                 pages.add(page)

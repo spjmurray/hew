@@ -102,13 +102,13 @@ fn least(a: i64, b: i64) -> i64
     if a < b { a } else { b }
 }
 
-fn shareware(ms: &mut list<Mark>, menu: bool) -> bool
+fn shareware(ms: &mut list<Mark>, quiet: bool) -> bool
     uses { }
 {
-    if menu { true } else { add(ms, 270, 9, BETAVERSION(), 0, 0, 26) }
+    if quiet { true } else { add(ms, 270, 9, BETAVERSION(), 0, 0, 26) }
 }
 
-fn scenery(ms: &mut list<Mark>, s: Scene, clock: Clock, menu: bool) -> bool
+fn scenery(ms: &mut list<Mark>, s: Scene, clock: Clock, quiet: bool) -> bool
     uses { clock.deadline }
 {
     match s {
@@ -128,9 +128,9 @@ fn scenery(ms: &mut list<Mark>, s: Scene, clock: Clock, menu: bool) -> bool
                 add(ms, i % 3 * 128, i / 3 * 128, BIGHOLE(), 8, 0, 90);
                 i = i + 1
             };
-            shareware(ms, menu)
+            shareware(ms, quiet)
         },
-        Showing => shareware(ms, menu),
+        Showing => shareware(ms, quiet),
         InPlay => true,
     }
 }

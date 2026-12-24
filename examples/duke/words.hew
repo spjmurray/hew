@@ -6,20 +6,22 @@ use small { Pos }
 // A word is a number in base 37, a letter from 1 and a digit from 27, so that
 // what has been typed is a word's beginning if dividing by 37 comes to it.
 // `loose` is how many digits it takes after that.
-type Word = { n: i64, long: u32, loose: u32 } where n >= 0, n <= 200000000000000, long <= 9, loose <= 2
+type Word = { n: i64, long: u32, loose: u32 } where n >= 0, n <= 200000000000000, long <= 9, loose <= 3
 
-// In the original's order, which is what they are known by from here on.
-fn words() -> list<Word>
+// In the original's order, which is what they are known by from here on. The
+// whole game has a word the shareware has not, and two digits for a level.
+fn words(full: bool) -> list<Word>
     ensures len(result) == 26
     uses    { }
 {
+    let nothing = Word { n: 0, long: 0, loose: 0 };
     [Word { n: 12008586179377, long: 9, loose: 0 },               //  0 cornholio
      Word { n: 36651096, long: 5, loose: 0 },                     //  1 stuff
-     Word { n: 1323945606, long: 6, loose: 2 },     //  2 scotty, episode, level
+     Word { n: 1323945606, long: 6, loose: if full { 3 } else { 2 } },   //  2 scotty, episode, level
      Word { n: 236928890, long: 6, loose: 0 },                    //  3 coords
      Word { n: 1126895, long: 4, loose: 0 },                      //  4 view
      Word { n: 1025867, long: 4, loose: 0 },                      //  5 time
-     Word { n: 0, long: 0, loose: 0 },                            //    unlock, in the full game
+     if full { Word { n: 1483089844, long: 6, loose: 0 } } else { nothing },   //  6 unlock
      Word { n: 7802555315, long: 7, loose: 0 },                   //  7 cashman
      Word { n: 17887854, long: 5, loose: 0 },                     //  8 items
      Word { n: 913868, long: 4, loose: 0 },                       //  9 rate
@@ -27,7 +29,7 @@ fn words() -> list<Word>
      Word { n: 108892, long: 4, loose: 0 },                       // 11 beta
      Word { n: 16281720, long: 5, loose: 0 },                     // 12 hyper
      Word { n: 1273607743911, long: 8, loose: 0 },                // 13 monsters
-     Word { n: 0, long: 0, loose: 0 }, Word { n: 0, long: 0, loose: 0 },
+     nothing, nothing,
      Word { n: 1033747, long: 4, loose: 0 },                      // 16 todd
      Word { n: 49332848711, long: 7, loose: 0 },                  // 17 showmap
      Word { n: 582406, long: 4, loose: 0 },                       // 18 kroz
@@ -37,15 +39,15 @@ fn words() -> list<Word>
      Word { n: 32998181338474, long: 9, loose: 0 },               // 22 inventory
      Word { n: 564972, long: 4, loose: 0 },                       // 23 keys
      Word { n: 7753431, long: 5, loose: 0 },                      // 24 debug
-     Word { n: 0, long: 0, loose: 0 }]
+     nothing]
 }
 
 type Big = i64 where this >= 0, this <= 200000000000000
 
-// How far along it is. `n` is what is typed so far, `last` its last two
+// How far along it is. `n` is what is typed so far, `ones` and before its last three
 // characters: digits, or 10 for a letter.
-type Typing = { phase: Phase, n: i64, long: u32, tens: u32, ones: u32 }
-    where n >= 0, n <= 200000000000000, long <= 9, tens <= 10, ones <= 10
+type Typing = { phase: Phase, n: i64, long: u32, hundreds: u32, tens: u32, ones: u32 }
+    where n >= 0, n <= 200000000000000, long <= 9, hundreds <= 10, tens <= 10, ones <= 10
 
 type Phase = | Idle | HalfWay | Going
 
@@ -54,7 +56,7 @@ type Said = { t: Typing, word: u32, too_good: bool }      // 26 is no word yet
 fn idle() -> Typing
     uses { }
 {
-    Typing { phase: Idle, n: 0, long: 0, tens: 10, ones: 10 }
+    Typing { phase: Idle, n: 0, long: 0, hundreds: 10, tens: 10, ones: 10 }
 }
 
 fn is_going(t: Typing) -> bool
@@ -96,12 +98,13 @@ fn begins(w: Word, t: Typing) -> bool
     if w.long == 0 || t.long > w.long + w.loose { false } else {
         if t.long <= w.long { cut(Big(w.n), w.long - t.long) == t.n } else {
             cut(Big(t.n), t.long - w.long) == w.n && t.ones <= 9 && (t.long < w.long + 2 || t.tens <= 9)
+                && (t.long < w.long + 3 || t.hundreds <= 9)
         }
     }
 }
 
 // Another key goes down. At the hardest there is no cheating.
-fn typed(was: Typing, key: u32, hardest: bool) -> Said
+fn typed(was: Typing, key: u32, hardest: bool, full: bool) -> Said
     ensures result.word <= 26
     uses    { clock.deadline }
 {
@@ -109,10 +112,11 @@ fn typed(was: Typing, key: u32, hardest: bool) -> Said
     let none = Said { t: was, word: 26, too_good: false };
     match was.phase {
         Going => if c == 0 || was.long >= 9 || was.n > 5000000000000 { Said { t: idle(), word: 26, too_good: false } } else {
-            let t = Typing { phase: Going, n: was.n * 37 + Pos(c), long: was.long + 1, tens: was.ones,
+            let t = Typing { phase: Going, n: was.n * 37 + Pos(c), long: was.long + 1,
+                             hundreds: was.tens, tens: was.ones,
                              ones: if c >= 27 { c - 27 } else { 10 } };
-            let k = which(t);
-            let ws = words();
+            let ws = words(full);
+            let k = which(ws, t);
             if k == 26 { Said { t: idle(), word: 26, too_good: false } } else {
                 let whole = t.long == ws[k].long + ws[k].loose;
                 let u = t;
@@ -134,11 +138,11 @@ fn typed(was: Typing, key: u32, hardest: bool) -> Said
     }
 }
 
-fn which(t: Typing) -> u32
+fn which(ws: list<Word>, t: Typing) -> u32
+    requires len(ws) == 26
     ensures result <= 26
     uses    { clock.deadline }
 {
-    let ws = words();
     let k: u32 = 0;
     while k < 26 && !begins(ws[k], t)
         invariant k <= 26, len(ws) == 26

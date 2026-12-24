@@ -3937,6 +3937,13 @@ with tempfile.TemporaryDirectory() as _t:
             ("a shader outside what was read", _shown,
              "program(s, xs, 0, 1, 2);\n    program(s, xs, 0, 1, 2)",
              "program(s, xs, 0, 1, 2);\n    program(s, xs, 0, 1, 3)", "call"),
+            ("more memory than a card need have", _shown.replace("    program(s, xs, 0, 1, 2);\n    let",
+             "    lent(s, xs);\n    program(s, xs, 0, 1, 2);\n    let").replace("clear, draw", "clear, memory, draw")
+             + """fn lent(s: &mut Screen, xs: list<Byte>) -> bool
+    ensures s.programs == old(s.programs), s.corners == old(s.corners)
+    uses { screen.screen }
+{ if len(xs) >= 1 && len(xs) <= 67108864 { memory(s, xs) } else { true } }
+""", "len(xs) <= 67108864", "len(xs) <= 67108865", "call"),
             ("showing a picture after closing", _shown, "    show(s);\n    close(s);",
              "    close(s);\n    show(s);", "was moved"),
             ("a window left open", _shown, "    show(s);\n    close(s);", "    show(s);", "without consuming"),
@@ -3958,7 +3965,8 @@ with tempfile.TemporaryDirectory() as _t:
     for _file, _least in (("small", 100), ("seen", 150), ("ears", 450), ("mixer", 550),
                           ("overlay", 150), ("things", 100), ("menu", 240), ("front", 50),
                           ("tape", 250), ("words", 150), ("chart", 800), ("ink", 550), ("shoulder", 100),
-                          ("glass", 240), ("gear", 600), ("keys", 800), ("cheat", 550), ("hud", 1000), ("slime", 1700)):
+                          ("glass", 240), ("gear", 600), ("keys", 800), ("cheat", 600), ("hud", 1000), ("slime", 1700),
+                          ("con", 1000), ("load", 200)):
         _x = os.path.join(DUKE, _file + ".hew")
         _own = {d.name for d in hewast.parse(open(_x, encoding="utf-8").read(), _x)
                 if hasattr(d, "name")}
@@ -3971,6 +3979,8 @@ with tempfile.TemporaryDirectory() as _t:
             ("mixer.hew", "let n = if left < 32768 { left } else { 32768 };", "let n = left;", "chunk"),
             ("mixer.hew", "sort == 1 && n >= 2", "sort == 1", "block"),
             ("menu.hew", "ours && e > i + 4", "ours", "text"),
+            ("menu.hew", "if a <= 2 && (a == 0 || m.full)", "if a == 0 || m.full", "chosen"),
+            ("con.hew", "k == 107 && n >= 0 && n <= 3", "k == 107 && n >= 0", "aside"),
             ("words.hew", " || was.n > 5000000000000", "", "typed"),
             ("ink.hew", "&& len(ls) < 2048", "", "flats"),
             ("slime.hew", "if k > 4095 { true } else {", "if false { true } else {", "eats"),
@@ -4024,10 +4034,10 @@ with tempfile.TemporaryDirectory() as _t:
             _last = _x
         for _k in range(0, len(_d), 16380):
             _said += _packed(_d[_k:_k + 16380])
-    _tape = struct.pack("<I4B16x", 3000, 0, 2, 3, 1) + _said
+    _tape = struct.pack("<I4B16x", 3000, 1, 10, 3, 1) + _said
     _out = subprocess.run([_exe], input=_tape, capture_output=True)
     case("duke: a recording is unpacked as it was packed",
-         _out.returncode == 0 and _out.stdout == struct.pack("<2I", 3, 3) + b"".join(
+         _out.returncode == 0 and _out.stdout == struct.pack("<3I", 1, 11, 3) + b"".join(
              struct.pack("<4iI", x, y, t, l, k) for t, l, x, y, k in _want), f"{_out.returncode} {len(_out.stdout)}")
     _codes = set()
     for _k in range(60):
@@ -4042,9 +4052,11 @@ with tempfile.TemporaryDirectory() as _t:
 # letter at a time, laid beside each word in turn.
 _WORDS = ("cornholio stuff scotty## coords view time . cashman items rate skill# beta hyper monsters . . todd "
           "showmap kroz allen clip weapons inventory keys debug").split()
+# The whole game has one more, and two digits for a level.
+_MORE = [{"scotty##": "scotty###"}.get(w, w) if k != 6 else "unlock" for k, w in enumerate(_WORDS)]
 
 
-def _typing(keys, hardest):
+def _typing(keys, hardest, words):
     state, buf, out = "", "", bytearray()
     for c in keys:
         said = 26
@@ -4057,11 +4069,11 @@ def _typing(keys, hardest):
                 state = ""
         else:
             buf += c
-            fits = [k for k, w in enumerate(_WORDS) if len(w) >= len(buf) and all(
+            fits = [k for k, w in enumerate(words) if len(w) >= len(buf) and all(
                 a == b or b == "#" and a.isdigit() for a, b in zip(buf, w))]
             if c == " " or not fits:
                 state = ""
-            elif len(_WORDS[fits[0]]) == len(buf):
+            elif len(words[fits[0]]) == len(buf):
                 state, said = "", fits[0]
         out.append(said)
     return bytes(out)
@@ -4077,18 +4089,20 @@ with tempfile.TemporaryDirectory() as _t:
     _r = random.Random(5)
     _keys = []
     for _i in range(4000):
-        _w = "".join(_r.choice("0123456789") if c == "#" else c for c in _r.choice(_WORDS).replace(".", ""))
+        _w = "".join(_r.choice("0123456789") if c == "#" else c for c in _r.choice(_WORDS + _MORE).replace(".", ""))
         if _i % 3 == 0 and _w:
             _k = _r.randrange(len(_w))
             _w = _w[:_k] + _r.choice(["", _r.choice("abcdeinostw019 ")]) + _w[_k + _r.randrange(2):]
         _keys.append(_r.choice(("dn", "dn", "dn", "dn", "ddn", "d n", "n")) + _w)
     _keys = "".join(_keys)
-    for _hard in (0, 1):
-        _want = _typing(_keys, _hard)
+    for _hard, _which, _says in ((0, _WORDS, "duke: a word is known when it is typed"),
+                                 (1, _WORDS, "duke: and none is at the hardest"),
+                                 (2, _MORE, "duke: and so are those of the whole game")):
+        _want = _typing(_keys, _hard % 2, _which)
         _out = subprocess.run([_exe], input=bytes([_hard]) + bytes(map(_key, _keys)), capture_output=True)
-        case("duke: a word is known when it is typed" if not _hard else "duke: and none is at the hardest",
+        case(_says,
              _out.returncode == 0 and _out.stdout == _want
-             and set(_want) == ({26, 27} if _hard else {26} | {k for k, w in enumerate(_WORDS) if w != "."}),
+             and set(_want) == ({26, 27} if _hard % 2 else {26} | {k for k, w in enumerate(_which) if w != "."}),
              f"{_out.returncode} {next((i for i, (a, b) in enumerate(zip(_out.stdout, _want)) if a != b), None)}")
 
 _tally, _bad = fuzzc.fuzz(30, "suite")

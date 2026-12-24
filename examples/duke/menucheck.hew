@@ -7,15 +7,15 @@
 // a game is going on and how many presses there are.
 
 use io { Byte, write }
-use bytes { le32 }
-use load { Kit, Opened, kit, slurp }
+use bytes { le32, read_all, put_le32 }
+use load { Kit, Opened, kit }
+use con { con_open }
 use hud { Mark }
 use small { Pos, lg, signed }
 use menu { Menu, Press, Did, Deed, menu, to, step, pages }
 use front { Scene, Clock, scenery, bangs }
 
-type Eighth = u8 where this <= 255
-type Whole = i64 where this >= 0, this <= 4294967295
+type Whole = u32 where this <= 4294967295
 
 fn put(out: &mut list<Byte>, v: i64) -> bool
     uses { }
@@ -23,10 +23,7 @@ fn put(out: &mut list<Byte>, v: i64) -> bool
     let r = v % 4294967296;
     let n = Whole(if r < 0 { r + 4294967296 } else { r });
     if len(out) > 4000000000 { false } else {
-        out = append(out, Byte { b: Eighth(n % 256) });
-        out = append(out, Byte { b: Eighth(n / 256 % 256) });
-        out = append(out, Byte { b: Eighth(n / 65536 % 256) });
-        out = append(out, Byte { b: Eighth(n / 16777216) });
+        put_le32(out, n);
         true
     }
 }
@@ -55,14 +52,15 @@ fn numbered(d: Deed) -> i64
 }
 
 fn worked(out: &mut list<Byte>, k: Kit, xs: list<Byte>, words: u32, at: u32, n: u32, going: bool) -> bool
-    requires words <= at, len(xs) <= 16777216, at <= len(xs), n <= 100000, n * 16 <= len(xs) - at
+    requires words <= at, len(xs) <= 67108864, at <= len(xs), n <= 100000, n * 16 <= len(xs) - at
     uses     { clock.deadline }
 {
     let home: u32 = if going { 50 } else { 0 };
-    let m = to(menu(), home);
+    let m = to(menu(k.full), home);
+    let c = con_open(xs, k.grp);
     let i: u32 = 0;
     while i < n
-        invariant words <= at, len(xs) <= 16777216, at <= len(xs), n <= 100000, n * 16 <= len(xs) - at, i <= n
+        invariant words <= at, len(xs) <= 67108864, at <= len(xs), n <= 100000, n * 16 <= len(xs) - at, i <= n
         decreases n - i
     {
         let q = at + i * 16;
@@ -76,9 +74,10 @@ fn worked(out: &mut list<Byte>, k: Kit, xs: list<Byte>, words: u32, at: u32, n: 
         put(out, if d.m.up { 1 } else { 0 });
         put(out, Pos(d.m.page));
         put(out, Pos(d.m.at));
+        put(out, if d.m.page == 110 { Pos(d.m.episode) } else { 0 });
         m = if over { to(d.m, home) } else { d.m };
         let ms: list<Mark> = [];
-        pages(ms, m, k.atlas, k.sines, xs, words, at, i * 7);
+        pages(ms, m, k.atlas, k.sines, xs, c.volumes, words, at, i * 7);
         shown(out, ms);
         i = i + 1
     };
@@ -106,7 +105,7 @@ fn titled(out: &mut list<Byte>) -> bool
 fn main() -> u8
     uses { io.read, io.write, clock.deadline }
 {
-    let xs = slurp();
+    let xs = read_all().bytes;
     match kit(xs) {
         Short => 1,
         Ready(k) => if len(xs) < 8 { 2 } else {

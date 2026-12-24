@@ -58,7 +58,7 @@ fn program(s: &mut Screen, xs: list<Byte>, vertex: u32, fragment: u32, end: u32)
 // Bytes the shaders can read: a texture of unsigned bytes, 4096 wide, on
 // unit 0. The picture itself is on unit 1.
 fn memory(s: &mut Screen, xs: list<Byte>) -> bool
-    requires len(xs) >= 1, len(xs) <= 16777216
+    requires len(xs) >= 1, len(xs) <= 67108864
     ensures  s.programs == old(s.programs), s.corners == old(s.corners),
              s.width == old(s.width), s.height == old(s.height)
     uses     { screen.screen }

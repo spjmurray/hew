@@ -60,10 +60,6 @@ static void hew_screen_open(uint32_t w, uint32_t h, bool shown) {
         GL_RENDERBUFFER, hew_gl.depth);
     if (glCheckNamedFramebufferStatus(hew_gl.frame, GL_FRAMEBUFFER)
             != GL_FRAMEBUFFER_COMPLETE) hew_die("GL refused the picture");
-    glCreateTextures(GL_TEXTURE_2D, 1, &hew_gl.memory);
-    glTextureStorage2D(hew_gl.memory, 1, GL_R8UI, 4096, 4096);
-    glTextureParameteri(hew_gl.memory, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTextureParameteri(hew_gl.memory, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
     glCreateBuffers(1, &hew_gl.buffer);
     glCreateVertexArrays(1, &hew_gl.array);
     glVertexArrayVertexBuffer(hew_gl.array, 0, hew_gl.buffer, 0, 64);
@@ -75,7 +71,6 @@ static void hew_screen_open(uint32_t w, uint32_t h, bool shown) {
     glBindVertexArray(hew_gl.array);
     // nearer is greater, which spends a float's precision where it is needed
     glClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
-    glBindTextureUnit(0, hew_gl.memory);
     glBindTextureUnit(1, hew_gl.picture);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
@@ -115,6 +110,13 @@ static void hew_screen_program(const char *xs, uint32_t vertex,
 
 static void hew_screen_memory(const void *xs, uint32_t n) {
     int rows = (int)(n / 4096), rest = (int)(n % 4096);
+    // 16384 rows is the least GL 4.5 allows, and the most `n` comes to
+    glDeleteTextures(1, &hew_gl.memory);
+    glCreateTextures(GL_TEXTURE_2D, 1, &hew_gl.memory);
+    glTextureStorage2D(hew_gl.memory, 1, GL_R8UI, 4096, rows + (rest > 0));
+    glTextureParameteri(hew_gl.memory, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTextureParameteri(hew_gl.memory, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glBindTextureUnit(0, hew_gl.memory);
     if (rows) glTextureSubImage2D(hew_gl.memory, 0, 0, 0, 4096, rows,
         GL_RED_INTEGER, GL_UNSIGNED_BYTE, xs);
     if (rest) glTextureSubImage2D(hew_gl.memory, 0, 0, rows, rest, 1,

@@ -51,11 +51,11 @@ fn dab(q: Pixel, dx: i64, dy: i64, u: i64, v: i64, p: Paint) -> Corner
 fn solid(r: Room, shades: u32, ink: u32) -> Paint
     uses { }
 {
-    Paint { at: if shades <= 16776960 { Wide24(shades) + ink % 256 } else { 0 }, wide: 1, stride: 0, over: 1, shade: 0,
+    Paint { at: if shades <= 67108608 { Wide26(shades) + ink % 256 } else { 0 }, wide: 1, stride: 0, over: 1, shade: 0,
             remap: 0, fog: 0, kind: 8, nearer: 0, lo: 0, hi: r.w - 1 }
 }
 
-type Wide24 = i64 where this >= 0, this <= 16776960
+type Wide26 = i64 where this >= 0, this <= 67108608
 
 // ── lines ─────────────────────────────────────────────────────────────
 

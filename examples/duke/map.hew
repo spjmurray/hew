@@ -8,7 +8,8 @@
 // have one.
 
 use io { Byte }
-use bytes { inside, le16, le32, short, long, char, byte }
+use bytes { inside, le16, le32 }
+use ints { short, long, char, byte }
 
 fact NONE() -> u32 { 4294967295 }
 

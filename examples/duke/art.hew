@@ -2,7 +2,8 @@
 // three parallel arrays, then the pixels, a column at a time.
 
 use io { Byte }
-use bytes { inside, le32, short, Sum, mix }
+use bytes { inside, le32 }
+use ints { short, Sum, mix }
 
 type Dim = u32 where this <= 32767
 

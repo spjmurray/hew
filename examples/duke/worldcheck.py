@@ -9,7 +9,7 @@ the recordings the game came with, and HARD=1 with it does so at the hardest ski
 get up again. DUMP=t makes either write the whole world after
 tick t. MONSTERS=BOSS1,BOSS3 puts those in the maps in place of the ones that
 are there: the shareware has the rules of most of the later ones. Prints, for each map, how many ticks were the same, and what was
-different first."""
+different first. LEVELS=0,3,11 plays only those, where 11 is E2L1."""
 
 import os
 import random
@@ -99,16 +99,21 @@ def recording(path):
                 rows.append(last)
                 block -= 1
     rows = [struct.unpack("<bbhhI", r) for r in rows]
-    return level, skill, b"".join(struct.pack("<4iI", x, y, t, l, k) for t, l, x, y, k in rows)
+    return d[4] * 11 + level, skill, b"".join(struct.pack("<4iI", x, y, t, l, k) for t, l, x, y, k in rows)
 
 
 # From over the shoulder, and the map up: over the picture, or instead of it.
 HOW = (os.environ.get("OVER", "0") == "1") + 2 * int(os.environ.get("UP", 0))
 
 
+def called(level):
+    """Eleven to an episode, so that 11 is E2L1."""
+    return f"E{level // 11 + 1}L{level % 11 + 1}.MAP"
+
+
 def ours(prog, grp, level, skill, peace, play, dump):
     n = len(play) // 20
-    tail = b"E1L%d.MAP" % (level + 1) + struct.pack("<4i", skill, peace | (4 if os.environ.get("FULL") else 0), dump, n)
+    tail = called(level).encode().ljust(12, b"\0") + struct.pack("<4i", skill, peace | (4 if os.environ.get("FULL") else 0), dump, n)
     p = subprocess.run([prog], input=grp + play + tail, capture_output=True, timeout=300)
     return p.returncode, p.stdout
 
@@ -253,7 +258,7 @@ def peopled(grp, names, seed):
 
 
 # In the original's order.
-WORDS = ("cornholio stuff scotty coords view time - cashman items rate skill beta hyper monsters - - todd "
+WORDS = ("cornholio stuff scotty coords view time unlock cashman items rate skill beta hyper monsters - - todd "
          "showmap kroz allen clip weapons inventory keys debug").split()
 
 
@@ -293,7 +298,7 @@ def main():
             wrong = [t for t in range(min(len(a), len(b))) if a[t] != b[t]]
             same = len(b) - len(wrong)
             good, total = good + same, total + len(b)
-            print(f"E1L{level + 1}: {same} of {len(b)} screens the same, {sum(map(len, b))} pictures")
+            print(f"{called(level)[:-4]}: {same} of {len(b)} screens the same, {sum(map(len, b))} pictures")
             for t in wrong[:show]:
                 u, v = [m for m in a[t] if m not in b[t]], [m for m in b[t] if m not in a[t]]
                 print(f"      {t}: {u} not {v}")
@@ -303,7 +308,7 @@ def main():
             b = charts(theirs(ref, path, level, skill, peace, play, -8))
             wrong = [t for t in b if a.get(t) != b[t]]
             good, total = good + len(b) - len(wrong), total + len(b)
-            print(f"E1L{level + 1}: {len(b) - len(wrong)} of {len(b)} maps the same, {sum(len(x[0]) for x in b.values())} lines")
+            print(f"{called(level)[:-4]}: {len(b) - len(wrong)} of {len(b)} maps the same, {sum(len(x[0]) for x in b.values())} lines")
             for t in wrong[:show]:
                 u, v = a.get(t, ([], [])), b[t]
                 print(f"      {t}: {len(u[0])} lines and {len(v[0])}, {u[1]} {v[1]}",
@@ -315,7 +320,7 @@ def main():
             b = eyes(theirs(ref, path, level, skill, peace, play, which))
             wrong = [t for t in b if a.get(t) != b[t]]
             good, total = good + len(b) - len(wrong), total + len(b)
-            print(f"E1L{level + 1}: {len(b) - len(wrong)} of {len(b)} seen from the same place, {len(set(b.values()))} places")
+            print(f"{called(level)[:-4]}: {len(b) - len(wrong)} of {len(b)} seen from the same place, {len(set(b.values()))} places")
             for t in wrong[:show]:
                 print(f"      {t}: {a.get(t)} not {b[t]}")
             continue
@@ -324,7 +329,7 @@ def main():
             b = poses(theirs(ref, path, level, skill, peace, play, -3))
             same = sum(a.get(k) == v for k, v in b.items())
             good, total = good + same, total + len(b)
-            print(f"E1L{level + 1}: {same} of {len(b)} looks the same")
+            print(f"{called(level)[:-4]}: {same} of {len(b)} looks the same")
             why = {}
             for k, v in b.items():
                 u = a.get(k, ())
@@ -340,7 +345,7 @@ def main():
             wrong = [t for t in range(1, min(len(a), len(b))) if a[t] != b[t]]
             same = len(b) - 1 - len(wrong)
             good, total = good + same, total + len(b) - 1
-            print(f"E1L{level + 1}: {sum(map(len, b[1:]))} sounds, {same} of {len(b) - 1} ticks the same")
+            print(f"{called(level)[:-4]}: {sum(map(len, b[1:]))} sounds, {same} of {len(b) - 1} ticks the same")
             for t in wrong[:show]:
                 print(f"      {t}: {a[t]} not {b[t]}")
             continue
@@ -353,7 +358,7 @@ def main():
             same = sum(x == y for t in range(m) for x, y in zip(a[t][1], b[t][1]))
             loud = sum(1 for t in range(m) if any(b[t][1]))
             good, total = good + same, total + sum(len(t[1]) for t in b)
-            print(f"E1L{level + 1}: {same} of {sum(len(t[1]) for t in b)} samples the same, {len(heard)} of {len(b)} "
+            print(f"{called(level)[:-4]}: {same} of {sum(len(t[1]) for t in b)} samples the same, {len(heard)} of {len(b)} "
                   f"ticks not, {loud} with sound in them" + ("" if state is None else f"; the world differs at {state}"))
             for t in heard[:show]:
                 k = next((k for k in range(min(len(a[t][1]), len(b[t][1]))) if a[t][1][k] != b[t][1][k]), -1)
@@ -367,11 +372,11 @@ def main():
                       if any(x[t * LINE + k] != y[t * LINE + k] for k in FIELD)), rows)
         good, total = good + first, total + len(y) // LINE
         if first == len(y) // LINE:
-            print(f"E1L{level + 1}: all {first} the same")
+            print(f"{called(level)[:-4]}: all {first} the same")
             continue
         why = [f"{FIELD[k]} {x[first * LINE + k]} not {y[first * LINE + k]}" for k in FIELD
                if first < rows and x[first * LINE + k] != y[first * LINE + k]]
-        print(f"E1L{level + 1}: {first} of {len(y) // LINE} the same, code {a[0]}, then "
+        print(f"{called(level)[:-4]}: {first} of {len(y) // LINE} the same, code {a[0]}, then "
               + ", ".join(why[:6]))
         if show and first < rows:
             explain(ours(prog, grp, level, skill, peace, play, first)[1],

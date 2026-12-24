@@ -3,7 +3,8 @@
 // what it may read is settled by whoever starts it.
 
 use io { Byte, read }
-use bytes { inside, byte, Wide }
+use bytes { inside }
+use ints { byte, Wide }
 use grp { Grp, grp_open }
 use palette { Palette, palette_open }
 use fixed { Sines, Arcs, sines, arcs, Deg, Near, clip, Turn, sine, cosine }
@@ -12,20 +13,6 @@ use screen { Screen, Word, program, memory, screen }
 use map { Map }
 use scene { Heavens }
 use sight { Eye }
-
-fn slurp() -> list<Byte>
-    uses { io.read, clock.deadline }
-{
-    let buf: list<Byte> = [];
-    let go = true;
-    while go && len(buf) <= 4294967295 - 1048576
-        invariant true
-        decreases if go { 4294967295 - len(buf) } else { 0 }
-    {
-        go = read(buf, 1048576) > 0
-    };
-    buf
-}
 
 // Only so much of it.
 fn sip(most: u32) -> list<Byte>
@@ -92,7 +79,7 @@ type Opened = | Ready(Kit) | Short
 
 fn kit(xs: list<Byte>) -> Opened
     ensures match result {
-                Ready(k) => len(xs) <= 16777216 && len(xs) >= 1
+                Ready(k) => len(xs) <= 67108864 && len(xs) >= 1
                     && k.shaders.ok && k.shaders.e <= len(xs) && k.pal.ok
                     && k.pal.shades <= 256
                     && inside(k.pal.colours, 768, len(xs))
@@ -107,7 +94,7 @@ fn kit(xs: list<Byte>) -> Opened
     uses    { clock.deadline }
 {
     let g = grp_open(xs);
-    if !g.ok || g.end > len(xs) || len(xs) > 16777216 || len(xs) < 1 { Short } else {
+    if !g.ok || g.end > len(xs) || len(xs) > 67108864 || len(xs) < 1 { Short } else {
         let p = named(xs, g, 1346456645, 1414808878);    // PALETTE.
         let l = named(xs, g, 1280266059, 1431318084);    // LOOKUP.D
         let t = named(xs, g, 1413562956, 1163079236);    // TABLES.D
@@ -130,9 +117,50 @@ fn kit(xs: list<Byte>) -> Opened
     }
 }
 
+// ── episodes ──────────────────────────────────────────────────────────
+
+type Episode = u32 where this <= 3
+type Number = u32 where this >= 1, this <= 11
+
+// Which of the rules' list of levels.
+fact stage(episode: Episode, level: Number) -> u32
+{
+    episode * 11 + level - 1
+}
+
+// How many episodes there are.
+fn volumes(full: bool) -> u32
+    ensures result <= 3
+    uses    { }
+{
+    if full { 3 } else { 1 }
+}
+
+// How many levels there are. An episode after the first has more.
+fn last(episode: Episode) -> Number
+    uses { }
+{
+    if episode == 0 { Number(6) } else { Number(11) }
+}
+
+type Place = { episode: Episode, level: Number }
+
+// Which a map is by its name: E2L1.MAP, or E2L10.MAP.
+fn called(xs: list<Byte>, at: u32) -> Place
+    requires inside(at, 8, len(xs))
+    uses     { }
+{
+    let e: u32 = xs[at + 1].b;
+    let n: u32 = xs[at + 3].b;
+    let o: u32 = xs[at + 4].b;
+    let two = n == 49 && (o == 48 || o == 49);
+    Place { episode: Episode(if e >= 49 && e <= 52 { e - 49 } else { 0 }),
+            level: Number(if two { o - 38 } else { if n >= 49 && n <= 57 { n - 48 } else { 1 } }) }
+}
+
 // Give the screen its programs and everything they read.
 fn dress(s: &mut Screen, xs: list<Byte>, k: Kit) -> bool
-    requires s.programs == 0, len(xs) >= 1, len(xs) <= 16777216,
+    requires s.programs == 0, len(xs) >= 1, len(xs) <= 67108864,
              k.shaders.ok, k.shaders.e <= len(xs)
     ensures  s.programs == 2, s.corners == old(s.corners),
              s.width == old(s.width), s.height == old(s.height)
@@ -207,10 +235,10 @@ fn backdrop(m: Map) -> Backdrop
 fn word(v: i64) -> Word
     uses { }
 {
-    Word { n: Number(clip(v, 2147483647)) }
+    Word { n: Uniform(clip(v, 2147483647)) }
 }
 
-type Number = i32 where this >= -2147483648, this <= 2147483647
+type Uniform = i32 where this >= -2147483648, this <= 2147483647
 
 fn told(k: Kit, e: Eye, b: Backdrop, tint: i64) -> list<Word>
     ensures len(result) == 16

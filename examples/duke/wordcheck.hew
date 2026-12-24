@@ -1,5 +1,5 @@
 // Keys in, by their place on the board, after a byte that is 1 for the hardest
-// skill. For each, a byte out: the word it finished, 26 for none, or 27 for
+// skill, and 2 more for the whole game. For each, a byte out: the word it finished, 26 for none, or 27 for
 // being told off.
 
 use io { Byte, read, write }
@@ -17,7 +17,7 @@ fn main() -> u8
         invariant i >= 1, len(out) < i
         decreases len(xs) - i
     {
-        let s = typed(t, Wide(xs[i].b), xs[0].b == 1);
+        let s = typed(t, Wide(xs[i].b), xs[0].b % 2 == 1, xs[0].b >= 2);
         t = s.t;
         let n: u8 = if s.too_good { 27 } else { Told(s.word) };
         out = append(out, Byte { b: n });

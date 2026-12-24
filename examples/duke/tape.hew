@@ -4,7 +4,8 @@
 // and up.
 
 use io { Byte }
-use bytes { inside, le16, le32, byte, char, short }
+use bytes { inside, le16, le32 }
+use ints { byte, char, short }
 use fixed { clip }
 use small { Pos, U32 }
 use player { Wish }
@@ -12,8 +13,9 @@ use player { Wish }
 // Where one is.
 type Tin = { at: u32, size: u32 }
 
-type Tape = { ok: bool, level: u32, skill: i32, rows: list<Byte> }
-    where level >= 1, level <= 6, skill >= 1, skill <= 4
+// `episode` counts from 0, and `level` from 1.
+type Tape = { ok: bool, episode: u32, level: u32, skill: i32, rows: list<Byte> }
+    where episode <= 3, level >= 1, level <= 11, skill >= 1, skill <= 4
 
 type Code = { n: u32 }
 type Book = list<Code> where len(this) == 65536
@@ -29,7 +31,7 @@ fn blank() -> Tape
     uses    { }
 {
     let none: list<Byte> = [];
-    Tape { ok: false, level: 1, skill: 1, rows: none }
+    Tape { ok: false, episode: 0, level: 1, skill: 1, rows: none }
 }
 
 fn pages() -> Book
@@ -164,12 +166,13 @@ fn wound(xs: list<Byte>, t: Tin) -> Tape
     let end = t.at + t.size;
     if t.size < 28 { blank() } else {
         let ticks = le32(xs, t.at);
+        let episode = byte(xs, t.at + 4);
         let level = byte(xs, t.at + 5);
         let skill = byte(xs, t.at + 6);
-        if ticks < 1 || ticks > 50000 || level > 5 || skill < 1 || skill > 4 || byte(xs, t.at + 4) != 0 { blank() } else {
+        if ticks < 1 || ticks > 50000 || episode > 3 || level > 10 || skill < 1 || skill > 4 { blank() } else {
             let rows: list<Byte> = [];
             rolled(rows, xs, t.at + 24, end, ticks * 10);
-            Tape { ok: len(rows) == ticks * 10, level: level + 1, skill: Hard(Pos(skill)), rows: rows }
+            Tape { ok: len(rows) == ticks * 10, episode: episode, level: level + 1, skill: Hard(Pos(skill)), rows: rows }
         }
     }
 }

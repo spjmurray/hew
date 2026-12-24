@@ -21,8 +21,8 @@ fact whole(xs: list<Corner>) -> bool { len(xs) % 3 == 0 && len(xs) <= 3000000 }
 type Paint = { at: i64, wide: i64, stride: i64, over: i64, shade: i64, remap: i64,
                fog: i64, kind: i64, nearer: i64, lo: i64, hi: i64 }
     where wide >= 1, wide <= 32768, over >= 1, over <= 32768,
-          at >= 0, at <= 16777216, stride >= 0, stride <= 32768,
-          shade >= -1024, shade <= 1024, remap >= 0, remap <= 16777216,
+          at >= 0, at <= 67108864, stride >= 0, stride <= 32768,
+          shade >= -1024, shade <= 1024, remap >= 0, remap <= 67108864,
           fog >= 0, fog <= 16384, kind >= 0, kind <= 31,
           nearer >= 0, nearer <= 4096, lo >= 0, lo <= 4096, hi >= 0, hi <= 4096
 
@@ -80,7 +80,7 @@ fn fog(s: Sector) -> i64
 type Byte8 = i64 where this >= 0, this <= 255
 
 fn remap(r: Remaps, pal: u32) -> i64
-    ensures result >= 0, result <= 16777216
+    ensures result >= 0, result <= 67108864
     uses    { }
 {
     r[pal % 256].at
@@ -228,7 +228,7 @@ fn tiles_in(v: i64, n: i64) -> i64
 }
 
 fn paint(k: Skin, shade: i32, pal: i64, dark: i64, v: Visit) -> Paint
-    requires pal >= 0, pal <= 16777216, dark >= 0, dark <= 16384
+    requires pal >= 0, pal <= 67108864, dark >= 0, dark <= 16384
     uses     { }
 {
     let s: i64 = shade;

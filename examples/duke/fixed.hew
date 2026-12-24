@@ -2,7 +2,8 @@
 // its type, so that a product of two is a constant bound and proves.
 
 use io { Byte }
-use bytes { inside, short }
+use bytes { inside }
+use ints { short }
 
 type Turn = i64 where this >= -16384, this <= 16384        // a sine
 type Near = i64 where this >= -262144, this <= 262144      // a place, from another

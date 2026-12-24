@@ -10,10 +10,11 @@
 // tail.
 
 use io { Byte, write }
-use bytes { inside, le32, long }
+use bytes { inside, le32, read_all }
+use ints { long }
 use screen { Screen, Corner, screen, open, close, pixels }
 use map { Map, Sprite, Level, map_open }
-use load { Kit, Opened, Backdrop, slurp, kit, dress, eye, backdrop, told, Size }
+use load { Kit, Opened, Backdrop, kit, dress, eye, backdrop, told, Size }
 use atlas { Found, named, four }
 use fixed { Deg, low, high }
 use things { things }
@@ -27,7 +28,7 @@ use scene { Pass, world, passes_ok, paint_all }
 fn main() -> u8
     uses { io.read, io.write, screen.screen, clock.deadline }
 {
-    let xs = slurp();
+    let xs = read_all().bytes;
     match kit(xs) {
         Short => 1,
         Ready(k) => if len(xs) < 28 { 3 } else {
@@ -49,7 +50,7 @@ fn main() -> u8
 fn every(xs: list<Byte>, k: Kit, m: Map, at: u32, n: u32, w: u32, h: u32,
          full: u32) -> u8
     requires n <= 4096, inside(at, n * 24, len(xs)),
-             len(xs) >= 1, len(xs) <= 16777216,
+             len(xs) >= 1, len(xs) <= 67108864,
              k.shaders.ok, k.shaders.e <= len(xs)
     uses     { io.write, screen.screen, clock.deadline }
 {

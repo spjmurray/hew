@@ -1,7 +1,8 @@
 # Duke Nukem 3D, in hew
 
-The shareware episode, all six levels: read, drawn, heard and played by
-programs that are proved before they are compiled. It never touches a float
+The shareware episode, all six levels, and the full game's two more if you
+have them: read, drawn, heard and played by programs that are proved before
+they are compiled. It never touches a float
 until the graphics card does, and it cannot be made to read outside a file by
 any file.
 
@@ -29,7 +30,8 @@ the first. There the source plays on over the body, and this goes on to the next
 The cheats are typed while playing: D, N, then `cornholio` or `kroz` (not to be
 hurt), `stuff` (everything), `weapons`, `inventory`, `items`, `keys`, `hyper`,
 `clip` (walls are no matter), `cashman` (E throws money), `scotty11` to
-`scotty16` (a level), `skill1` to `skill5`, `monsters` (gone, then back, then
+`scotty16` (a level, or `scotty101` to `scotty311` in the full game), `unlock`
+(every door, there too), `skill1` to `skill5`, `monsters` (gone, then back, then
 left alone), `showmap`, `view` (over the shoulder), `coords`, `rate`, `debug`,
 `todd`, `allen`, `beta` or `time`. `debug` counts what is drawn, since what the
 original lists there, its cache, this has not got.
@@ -43,7 +45,7 @@ word is done with. At the hardest skill there are none.
 
 | | |
 |---|---|
-| `bytes` `grp` `map` `art` `palette` `atlas` | what is in the archive; `report` prints all of it |
+| `ints` `grp` `map` `art` `palette` `atlas` | what is in the archive; `report` prints all of it |
 | `con` | the game's rules, compiled from its own scripts |
 | `sight` `scene` `props` `pose` `window` | what can be seen, as triangles |
 | `hud` `overlay` `glass` | what is over the picture |
@@ -95,10 +97,11 @@ says otherwise. That is also the count of what was found, there and in hew.
 
 - Options, saving and loading, which the menus show in grey; the screens
   between levels; other players.
-- The levels after the first episode, which are not in the menus. The full
-  game's weapons and monsters, the bosses among them, do what the original's
-  do tick by tick, but have only been played with the shareware's `GRP`,
-  which has their rules and not their pictures.
+- The full game has not been tried with its own `GRP`. Its episodes, menus,
+  weapons and monsters, the bosses among them, do what the original's do tick
+  by tick, but with the shareware's, which has their rules and not their maps
+  or pictures; its first six levels stood in for the rest. Nor is what an
+  episode ends with here: it goes back to the menu.
 - A few things that only stand about in the full game: reactors, force
   spheres, ducks and targets, rubbish.
 - What the Atomic Edition changed.

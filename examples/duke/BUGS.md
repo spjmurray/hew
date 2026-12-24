@@ -79,6 +79,7 @@ source alone.
 | 53 | `GAME.C`, `displayrest`, 2317 | With the map let go of, it moves by a share of the player's push each time the picture is drawn, so how fast it goes depends on the machine | read; here it moves by the tick |
 | 54 | `GAME.C`, `EGS`, 3214 | What a thing stands on is copied from its maker, and the hologram's is -1. Until it is full grown, whether it is drawn falling is up to whatever is in that memory | shown: `WILD=1 POSES=1 CHEATS=cornholio@4,stuff@8 worldcheck.py`, three looks in 456,313 over six players; here it is the floor |
 | 55 | `ACTORS.C`, `movesprite`, 542 | Something that slips through a crack into no sector answers that it hit 16384 less 1, which is neither a wall, a ceiling nor a thing. A freezer's shot that would have bounced goes out instead | shown: `FULL=1 worldcheck.py` and a debugger; kept here |
+| 56 | `SECTOR.C`, `checksectors`, 2913 | Walking out by a floor marked as the way out goes to the first level after any past the sixth, as though every episode had six. A switch that does the same thing knows that the others have eleven | read; put right here |
 
 JFDuke, which the comparisons run, has some of its own. `MV_16BitReverb` in
 `mix.c` was assembler, and its C takes the sign with the top byte, so an echo

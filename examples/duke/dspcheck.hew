@@ -3,27 +3,14 @@
 //     a byte saying which, then stereo Q24 frames as pairs of 32-bit
 //     little-endian numbers; the same comes out.
 
-use io { Byte, read, write }
-use bytes { inside, long }
+use io { Byte, write }
+use bytes { inside, read_all }
+use ints { long }
 use dsp { Frame, Q24, Tables, Biquad, Stereo, Detector, Comp, Level, Rate, Drive, clamp, tables,
           stereo, filter2, detector, compress, gained, attack_gain,
           saturate2, place, widen }
 use echo { Echo, Limiter, silence, echo, repeat, limiter, limit }
 use room { Dry, room, impulse, energy, square_root, reverberate }
-
-fn slurp() -> list<Byte>
-    uses { io.read, clock.deadline }
-{
-    let buf: list<Byte> = [];
-    let go = true;
-    while go && len(buf) <= 4294967295 - 1048576
-        invariant true
-        decreases if go { 4294967295 - len(buf) } else { 0 }
-    {
-        go = read(buf, 1048576) > 0
-    };
-    buf
-}
 
 type Word  = i64 where this >= 0, this <= 4294967295
 type Octet = i64 where this >= 0, this <= 255
@@ -174,7 +161,7 @@ fn each(t: Tables, xs: list<Byte>, which: u8) -> list<Byte>
 fn main() -> u8
     uses { io.read, io.write, clock.deadline }
 {
-    let xs = slurp();
+    let xs = read_all().bytes;
     let t = tables();
     if len(xs) < 1 { 1 } else {
         let out = if xs[0].b == 9 { convolved(t, xs) } else { each(t, xs, xs[0].b) };

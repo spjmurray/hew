@@ -3,7 +3,8 @@
 // sizes the archive claims, which is where a hostile one points outside.
 
 use io { Byte }
-use bytes { inside, le32, tag4 }
+use bytes { inside, le32 }
+use ints { tag4 }
 
 type Entry = { name: u32, at: u32, size: u32 }
 

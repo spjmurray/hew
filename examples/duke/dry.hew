@@ -2,7 +2,8 @@
 // FluidSynth. In: a song and a font, framed by examples/synth/pack.py. Out:
 // stereo Q24, as 32-bit little-endian numbers.
 
-use io { Byte, read, write }
+use io { Byte, write }
+use bytes { read_all }
 use midi { frame, sf2_open }
 use dsp { Tables, Frame, Q24, tables, sum2 }
 use font { readable }
@@ -10,20 +11,6 @@ use echo { silence }
 use voice { Voice, Slice }
 use song { Player, Channels, Voices, Seat, Opened, open_song, channels,
            events, sing, hush, inside_all }
-
-fn slurp() -> list<Byte>
-    uses { io.read, clock.deadline }
-{
-    let buf: list<Byte> = [];
-    let go = true;
-    while go && len(buf) <= 4294967295 - 1048576
-        invariant true
-        decreases if go { 4294967295 - len(buf) } else { 0 }
-    {
-        go = read(buf, 1048576) > 0
-    };
-    buf
-}
 
 type Word  = i64 where this >= 0, this <= 4294967295
 type Octet = i64 where this >= 0, this <= 255
@@ -86,7 +73,7 @@ fn anyone(vs: Voices) -> bool
 fn main() -> u8
     uses { io.read, io.write, clock.deadline }
 {
-    let xs = slurp();
+    let xs = read_all().bytes;
     let f = frame(xs);
     if !f.ok { 1 } else {
         let sf = sf2_open(xs, f.sf2_at);

@@ -2,12 +2,11 @@
 // `worldcheck.py` to lay beside its own reading. It is given one and no more.
 
 use io { Byte, write }
-use load { slurp }
+use bytes { read_all, put_le32 }
 use small { Pos, lg }
 use tape { Tin, Tape, wound, ticks, did }
 
-type Eighth = u8 where this <= 255
-type Whole = i64 where this >= 0, this <= 4294967295
+type Whole = u32 where this <= 4294967295
 
 fn put(out: &mut list<Byte>, v: i64) -> bool
     uses { }
@@ -15,10 +14,7 @@ fn put(out: &mut list<Byte>, v: i64) -> bool
     let r = v % 4294967296;
     let n = Whole(if r < 0 { r + 4294967296 } else { r });
     if len(out) > 4000000000 { false } else {
-        out = append(out, Byte { b: Eighth(n % 256) });
-        out = append(out, Byte { b: Eighth(n / 256 % 256) });
-        out = append(out, Byte { b: Eighth(n / 65536 % 256) });
-        out = append(out, Byte { b: Eighth(n / 16777216) });
+        put_le32(out, n);
         true
     }
 }
@@ -26,10 +22,11 @@ fn put(out: &mut list<Byte>, v: i64) -> bool
 fn main() -> u8
     uses { io.read, io.write, clock.deadline }
 {
-    let xs = slurp();
+    let xs = read_all().bytes;
     if len(xs) > 1000000000 { 1 } else {
         let t = wound(xs, Tin { at: 0, size: len(xs) });
         let out: list<Byte> = [];
+        put(out, Pos(t.episode));
         put(out, Pos(t.level));
         put(out, lg(t.skill));
         let i: u32 = 0;

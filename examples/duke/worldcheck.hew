@@ -7,10 +7,11 @@
 // many ticks there are. A line is the player and a sum of everything else.
 
 use io { Byte, write }
-use bytes { inside, le32, long }
+use bytes { inside, le32, read_all }
+use ints { long }
 use map { Map, Level, Sector, Wall, Sprite, NONE, map_open }
 use fixed { clip, has }
-use load { Kit, Opened, Size, kit, slurp }
+use load { Number, Place, called, stage, last, Kit, Opened, Size, kit }
 use grp { filed }
 use atlas { Found, named, four }
 use con { Con, con_open }
@@ -27,7 +28,7 @@ use player { Wish }
 use tick { tick }
 use cheat { works }
 use ears { ears, passed_on }
-use mixer { Mix, Tables, mix, mixed, tables, voices }
+use mixer { voice_at, Mix, Tables, mix, mixed, tables, voices }
 
 type Eighth = u8 where this <= 255
 type Word = u32 where this <= 4294967295
@@ -209,20 +210,20 @@ fn whole(o: &mut Out, w: World, ss: u32, ws: u32) -> bool
 fn main() -> u8
     uses { io.read, io.write, clock.deadline }
 {
-    let xs = slurp();
+    let xs = read_all().bytes;
     match kit(xs) {
         Short => 1,
-        Ready(k) => if len(xs) < 24 || len(xs) > 1000000000 { 3 } else {
-            let tail = len(xs) - 24;
+        Ready(k) => if len(xs) < 28 || len(xs) > 1000000000 { 3 } else {
+            let tail = len(xs) - 28;
             let f = named(xs, k.grp, four(xs, tail), four(xs, tail + 4));
             if !f.ok { 3 } else {
                 match map_open(xs, f.at, f.size) {
                     Refused(why, which) => 2,
                     Loaded(m) => {
                         let c = con_open(xs, k.grp);
-                        let w = begin(book(k, c), m, digit(xs, tail + 3), skill(le32(xs, tail + 8)),
-                                      le32(xs, tail + 12) % 2 == 1, le32(xs, tail + 12) / 4 % 2 == 1, afresh(book(k, c)));
-                        let loud = le32(xs, tail + 16) == 4294967291;
+                        let w = begin(book(k, c), m, called(xs, tail).level, skill(le32(xs, tail + 12)),
+                                      le32(xs, tail + 16) % 2 == 1, le32(xs, tail + 16) / 4 % 2 == 1, afresh(book(k, c)));
+                        let loud = le32(xs, tail + 20) == 4294967291;
                         w.ears = ears(k.arcs, c.noises, voices(xs, k.grp, c.noises), loud);
                         let none: list<Byte> = [];
                         let o = Out { xs: none, sum: 0, whole: true };
@@ -234,12 +235,6 @@ fn main() -> u8
             }
         },
     }
-}
-
-fn digit(xs: list<Byte>, at: u32) -> u32
-    uses { }
-{
-    if at < len(xs) { slot(Wide(xs[at].b)) } else { 0 }
 }
 
 fn skill(n: u32) -> i32
@@ -266,20 +261,20 @@ fn wish(xs: list<Byte>, at: u32, told: bool) -> Wish
 type Extent = { ss: u32, ws: u32 }
 
 fn goes_on(w: &mut World, b: Book, k: Kit, xs: list<Byte>, tail: u32, was: Extent) -> Extent
-    requires inside(tail, 24, len(xs)), filed(k.grp, len(xs))
+    requires inside(tail, 28, len(xs)), filed(k.grp, len(xs))
     uses     { clock.deadline }
 {
-    let n = digit(xs, tail + 3);
-    let to: u32 = if n < 49 || n > 53 { 49 } else { n + 1 };
-    // the name's first four letters, with that number in it
-    let f = named(xs, k.grp, 1160858624 + to % 256, 776814928);
-    if !f.ok || !inside(f.at, f.size, len(xs)) { was } else {
+    let p = called(xs, tail);
+    let e = p.episode;
+    let to = Number(if p.level >= last(e) { 1 } else { p.level + 1 });
+    let f = voice_at(xs, k.grp, b.stages[stage(e, to)].file);
+    if f.size == 0 || !inside(f.at, f.size, len(xs)) { was } else {
         match map_open(xs, f.at, f.size) {
             Refused(why, which) => was,
             Loaded(m) => {
-                let e = w.ears;
+                let was = w.ears;
                 w = begin(b, m, to, w.skill, w.peace, w.full, kept(w));
-                w.ears = passed_on(e);
+                w.ears = passed_on(was);
                 Extent { ss: len(m.sectors), ws: len(m.walls) }
             },
         }
@@ -313,12 +308,12 @@ fn taped(o: &mut Out, r: &mut Tape, w: &mut World, xs: list<Byte>) -> bool
 }
 
 fn play(o: &mut Out, w: &mut World, b: Book, kit: Kit, xs: list<Byte>, qc: Con, tail: u32, ss: u32, ws: u32) -> bool
-    requires tail <= 1000000000, inside(tail, 24, len(xs)), filed(kit.grp, len(xs))
+    requires tail <= 1000000000, inside(tail, 28, len(xs)), filed(kit.grp, len(xs))
     uses     { clock.deadline }
 {
-    let at_ = long(xs, tail + 16);
-    let n = le32(xs, tail + 20);
-    let told = le32(xs, tail + 12) / 2 % 2 == 1;
+    let at_ = long(xs, tail + 20);
+    let n = le32(xs, tail + 24);
+    let told = le32(xs, tail + 16) / 2 % 2 == 1;
     let from = if n <= tail / 20 { tail - n * 20 } else { 0 };
     let k: u32 = 0;
     let t: i32 = 0;
@@ -327,15 +322,14 @@ fn play(o: &mut Out, w: &mut World, b: Book, kit: Kit, xs: list<Byte>, qc: Con, 
     let r = Tape { b: mix(), t: tables(220), frames: 0 };
     let l = if at_ == -7 { leant(upright(), 0) } else { upright() };
     let c = chart();
-    let d = digit(xs, tail + 3);
-    let lv = if d >= 49 && d <= 54 { d - 49 } else { 0 };
+    let lv = called(xs, tail);
     shows(o, w, b, xs, qc, lv, at_, t, ss, ws);
     while !over && k < n && k < 1000000
         invariant k <= 1000000
         decreases 1000000 - k
     {
         if from + k * 20 + 20 <= len(xs) {
-            if le32(xs, tail + 12) >= 8 && k == le32(xs, tail + 12) / 8 { e = goes_on(w, b, kit, xs, tail, e) };
+            if le32(xs, tail + 16) >= 8 && k == le32(xs, tail + 16) / 8 { e = goes_on(w, b, kit, xs, tail, e) };
             // over the look, a word to type first, and one more
             let typed = le32(xs, from + k * 20 + 12) / 65536;
             if typed > 0 && typed <= 26 { works(w, b, typed - 1) } else { true };
@@ -412,14 +406,13 @@ fn said(o: &mut Out, w: World) -> bool
 }
 
 // What is put over the picture.
-fn huds(o: &mut Out, w: World, b: Book, xs: list<Byte>, c: Con, lv: u32, how: How) -> bool
-    requires lv <= 5
+fn huds(o: &mut Out, w: World, b: Book, xs: list<Byte>, c: Con, lv: Place, how: How) -> bool
     uses { clock.deadline }
 {
     let ns = hands(w, b, 0, how);
     if how.up != 0 { pinned(ns, w, Zoom(768), 0) } else { true };
     if how.up == 2 {
-        titles(ns, xs, c.volume, c.stages[lv].title)
+        titles(ns, xs, c.volumes[lv.episode], lv.episode, c.stages[stage(lv.episode, lv.level)].title)
     } else { true };
     let ms = hud(w, b, xs, c.quotes, how);
     num(o, len(ns) % 65536 + len(ms) % 65536);
@@ -488,8 +481,7 @@ fn posed(o: &mut Out, s: Sprite) -> bool
 }
 
 // Below -16 the same again, with the map or from over the shoulder.
-fn shows(o: &mut Out, w: &mut World, b: Book, xs: list<Byte>, c: Con, lv: u32, at_: i32, t: i32, ss: u32, ws: u32) -> bool
-    requires lv <= 5
+fn shows(o: &mut Out, w: &mut World, b: Book, xs: list<Byte>, c: Con, lv: Place, at_: i32, t: i32, ss: u32, ws: u32) -> bool
     uses     { clock.deadline }
 {
     let n: u32 = if at_ < 0 && at_ > -1000 { slot((0 - Wide(at_)) / 16) } else { 0 };
