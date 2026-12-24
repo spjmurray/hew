@@ -4035,7 +4035,7 @@ with tempfile.TemporaryDirectory() as _t:
             ("menu.hew", "p.sign < 127 && n < 19", "p.sign < 127", "named"),
             ("mixer.hew", "let n = if left < 32768 { left } else { 32768 };", "let n = left;", "chunk"),
             ("mixer.hew", "sort == 1 && n >= 2", "sort == 1", "block"),
-            ("menu.hew", "ours && e > i + 4", "ours", "text"),
+            ("menu.hew", "ours && e > i + 4", "ours", "about_one"),
             ("menu.hew", "if a < own && (a == 0 || m.full)", "if a == 0 || m.full", "chosen"),
             ("world.hew", "if room == 0 { w.o.ss[i].x_repeat = 0; w.o.ss[i].y_repeat = 0; true } else {", "if false { true } else {", "drop_litter"),
             ("tally.hew", "n / 1560 % 60", "n / 1560", "timed"),
@@ -4156,7 +4156,7 @@ _it = Interp(hewc.program(_p)[0], _p)
 _got = [[_it.call("goes_to", [100, _k, _full, _new]) for _k in (30, 31, 32, 33, 34, 24)]
         for _full, _new in ((True, False), (True, True))]
 case("duke: the later edition has a fourth episode to choose",
-     _got == [[0, 1, 2, 9, 9, 3], [0, 1, 2, 3, 9, 4]], f"{_got}")
+     _got == [[0, 1, 2, 10, 10, 3], [0, 1, 2, 3, 10, 4]], f"{_got}")
 _p = os.path.join(DUKE, "front.hew")
 _it = Interp(hewc.program(_p)[0], _p)
 _fade = _it.call("FADE", [])
