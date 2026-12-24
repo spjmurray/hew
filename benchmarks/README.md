@@ -37,6 +37,7 @@ design's constraints buy when applied to Go code. See DESIGN §13.
   see below. `sparse.hew` and `heap.hew` are the structures and the paper's
   harnesses; `replay.hew` and `heapsort.hew` drive them, and the suite
   compares those with Python.
+- `lrat/` — an LRAT proof checker in hew, proved: see below.
 
 ## The record
 
@@ -248,3 +249,91 @@ To reproduce:
 
     time python3 interpreter/hewprove.py benchmarks/vacid/heap.hew
     python3 benchmarks/record.py --rivals DIR --runs 9 heapsort
+
+### LRAT: a proved proof checker
+
+`lrat/lrat.hew` reads a DIMACS CNF and an LRAT proof that nothing satisfies
+it, and says VERIFIED or NOT VERIFIED and why. The format is as in Cruz-Filipe,
+Heule, Hunt, Kaufmann and Schneider-Kamp, *Efficient Certified RAT
+Verification*, CADE 2017 (<https://arxiv.org/abs/1612.02353>).
+
+Proved, in the contract of `check`:
+
+    ensures result.why == fine() ==> !satisfies(a, f)
+
+where `f` is the clauses read and `a` is an assignment. hew cannot say "for
+every assignment". A contract does hold for every argument, though, and no
+code reads `a`, so the answer is the same whichever is given: when it is
+VERIFIED, none satisfies `f`. Also proved: indices in range, no overflow, and
+termination, whatever the input.
+
+**Trusted**, beyond the prover, the compiler and `std/io.hew`:
+
+- **That `cnf` read what the file says.** The theorem is about the clauses hew
+  read, not the file. It refuses a header that disagrees with the clauses. The
+  suite compares it with a reader in Python, which is a test and not a proof.
+  Reading the *proof* is not trusted: every step of whatever was read is
+  checked.
+- **That no code reads `a`.** hew cannot state it. The suite settles it from
+  the syntax tree, and catches three programs that break it.
+- **That `main` prints what `check` returned**, and that `satisfies` says what
+  it should. They are short, to be read.
+
+Refused, or different:
+
+- **RAT steps are refused by name.** One keeps a formula satisfiable without
+  following from it, so the assignment that satisfies the clauses may have to
+  change. The new one would have to be held by code, which would then read
+  `a`. A solver that adds variables needs them; CaDiCaL's default here does
+  not.
+- Clause numbers have to rise, which the paper expects in practice. Up to
+  268,435,455 clauses and 67,108,864 variables, a CNF under 1 GB, and under
+  4 GB in all.
+- It stops at the empty clause, and does not read what follows.
+- Input is one stream: the CNF's size in bytes, a newline, the CNF, the proof.
+
+      python3 interpreter/hewc.py benchmarks/lrat/lrat.hew main OUT
+      { stat -c %s F.cnf; cat F.cnf F.lrat; } | OUT
+
+The rivals are `lrat-check` from `marijnheule/drat-trim`, which is C and not
+verified, and `cake_lpr` from `tanyongkiam/cake_lpr`, which is verified down to
+machine code, its parser included. **That is a stronger theorem than hew's**,
+and it takes RAT and PR steps as well. Both are built with their own `make`.
+Proofs are from CaDiCaL:
+
+    cadical -q --lrat --no-binary NAME.cnf DIR/NAME.lrat
+
+Timed on 100 proofs of SATLIB's uuf250, 3.0 GB in all: 17,778,519 clauses
+added, none by RAT. Totals, best of three, at 9fb1b81. All three verify all
+100:
+
+| | wall | peak |
+|---|---|---|
+| hew | 27.8 s | 124 MB |
+| `lrat-check`, `-O3 -march=native` | 61.0 s | |
+| `cake_lpr` | 196.4 s | 2,006 MB, a heap it was given |
+
+- **`cake_lpr` is not its authors' fastest.** `cake_lsr`, in the same
+  repository, is newer, and reads only binary proofs, so it is not in the race.
+  On binary proofs of the first three problems it takes 0.62 s to 0.84 s, and
+  hew 0.30 s to 0.47 s on the text: about twice as long, not seven times.
+- Why hew is faster than `lrat-check` is not established. `lrat-check` reads
+  with `fscanf`, which is the first thing to look at.
+- `lrat-check` also reads two files where hew reads one.
+
+`lrat/corrupt.py` damages proofs and tries solvable problems, seed 1:
+
+- Ten proofs damaged eight ways each (a wrong hint, one dropped, one negated, a
+  dropped step, a clause deleted while still needed, a literal flipped or
+  dropped, a proof cut short): all three refuse all 80.
+- 400 solvable problems, under proofs that cannot be right: hew accepts none
+  and `cake_lpr` none. **`lrat-check` accepts 100**, every one it was given with
+  the line `1066 0 0`, which is the empty clause with no hints.
+
+To reproduce, with `lrat-check` and `cake_lpr` in RIVALS:
+
+    python3 interpreter/hewprove.py benchmarks/lrat/lrat.hew
+    python3 benchmarks/lrat/corrupt.py --rivals RIVALS --satlib DIR \
+        --proofs DIR --cadical PATH
+    python3 benchmarks/record.py --rivals RIVALS --satlib DIR \
+        --proofs DIR --runs 3 lrat-uuf250

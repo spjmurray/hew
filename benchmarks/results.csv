@@ -40,3 +40,6 @@ batch,commit,machine,benchmark,size,implementation,wall_s,cpu_s,peak_mb,runs,not
 2026-12-23T20:34Z,206b7ab,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",heapsort,4000000,"C, qsort",0.5261,0.5256,,9,
 2026-12-23T20:34Z,206b7ab,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",heapsort,4000000,"C, heapsort",0.5679,0.5674,,9,
 2026-12-23T20:34Z,206b7ab,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",heapsort,4000000,"C, heapsort, our transliteration",0.8266,0.8261,,9,
+2026-12-24T13:20Z,9fb1b81,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",lrat-uuf250,100,hew,27.8338,27.6481,124,3,
+2026-12-24T13:20Z,9fb1b81,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",lrat-uuf250,100,lrat-check,60.9614,60.6812,,3,
+2026-12-24T13:20Z,9fb1b81,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",lrat-uuf250,100,cake_lpr,196.3713,195.6366,2006,3,
