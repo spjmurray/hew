@@ -2,14 +2,14 @@
 // skill, and 2 more for the whole game. For each, a byte out: the word it finished, 26 for none, or 27 for
 // being told off.
 
-use io { Byte, read, write }
+use io { Byte, write }
+use load { sip }
 use words { typed, idle }
 
 fn main() -> u8
     uses { io.read, io.write, clock.deadline }
 {
-    let xs: list<Byte> = [];
-    read(xs, 65536);
+    let xs = sip(65536);
     let out: list<Byte> = [];
     let t = idle();
     let i: u32 = 1;

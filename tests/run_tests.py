@@ -4177,6 +4177,18 @@ with tempfile.TemporaryDirectory() as _t:
              _out.returncode == 0 and _out.stdout == _want
              and set(_want) == ({26, 27} if _hard % 2 else {26} | {k for k, w in enumerate(_which) if w != "."}),
              f"{_out.returncode} {next((i for i, (a, b) in enumerate(zip(_out.stdout, _want)) if a != b), None)}")
+    # A pipe hands over what it has: one that is slow to fill is not the end.
+    with subprocess.Popen([_exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as _p:
+        try:
+            _p.stdin.write(bytes(100))
+            _p.stdin.flush()
+            _time.sleep(.2)
+            _p.stdin.write(bytes(901))
+            _p.stdin.close()
+        except BrokenPipeError:
+            pass
+        _got = len(_p.stdout.read())
+    case("duke: and what is typed slowly is all heard", _got == 1000, f"{_got}")
 
 _tally, _bad = fuzzc.fuzz(30, "suite")
 case("compiled and interpreted programs agree",
