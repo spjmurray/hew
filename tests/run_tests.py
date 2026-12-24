@@ -4016,7 +4016,7 @@ with tempfile.TemporaryDirectory() as _t:
         case(f"duke: `{_main}` is well formed", not _gc.errors, f"{_gc.errors[:1]}")
     for _file, _least in (("small", 100), ("seen", 150), ("ears", 450), ("mixer", 550),
                           ("overlay", 150), ("things", 100), ("menu", 240), ("front", 65), ("tally", 115),
-                          ("film", 250), ("cinema", 120), ("fixtures", 1000), ("monitor", 190), ("mirror", 500), ("sight", 200),
+                          ("film", 250), ("cinema", 120), ("fixtures", 1000), ("monitor", 190), ("mirror", 500), ("stack", 400), ("sight", 200),
                           ("tape", 250), ("words", 150), ("chart", 800), ("ink", 550), ("shoulder", 100),
                           ("glass", 240), ("gear", 600), ("keys", 800), ("cheat", 600), ("hud", 1000), ("slime", 1700),
                           ("con", 1000), ("load", 200)):
@@ -4041,6 +4041,8 @@ with tempfile.TemporaryDirectory() as _t:
             ("monitor.hew", "if at > s.bytes || len(ys) > s.bytes - at { false } else { patch(s, at, ys) }", "patch(s, at, ys)", "pictured"),
             ("mirror.hew", "if !old_one && len(r) < 64", "if !old_one", "added"),
             ("mirror.hew", "else { point(cs, a, b, c) } }", "else { stump(cs, a, b, c) } }", "trimmed"),
+            ("stack.hew", "while i < 4096 && !is_marker", "while i <= 4096 && !is_marker", "marker"),
+            ("stack.hew", "ok: q.sector < len(m.sectors), e: r", "ok: true, e: r", "beyond"),
             ("con.hew", "k == 107 && n >= 0 && n <= 3", "k == 107 && n >= 0", "aside"),
             ("words.hew", " || was.n > 5000000000000", "", "typed"),
             ("ink.hew", "&& len(ls) < 2048", "", "flats"),
@@ -4084,6 +4086,20 @@ _end = lambda x, y, u, d: _rec("End", {"c": _corner(x, y, u), "off": d})
 _c = _it.call("cut", [_end(0, 0, 0, 30), _end(400, -80, 2048, -10)])
 case("duke: what crosses the glass is cut where it does",
      [_c.fields[_k] for _k in ("a0", "a1", "a3", "b1")] == [300, -60, 1536, 7], f"{_c}")
+
+# Rooms one over the other. What they look like is `framecheck.py`'s again.
+_p = os.path.join(DUKE, "stack.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+case("duke: a floor out of the way is past the eye by whole steps, and a ceiling too",
+     [_it.call("past", _a) for _a in ([20480, 10240, False], [0, 100000, False], [0, 10240, True], [90000, 10240, True])]
+     == [53248, 131072, -32768, -8304], str([_it.call("past", [90000, 10240, True])]))
+_seen = lambda x, y: _rec("Seen", dict(across=x * 16384, ahead=y * 16384))
+case("duke: how far a wall is where it is looked at",
+     [_it.call("away", [_e, _seen(-1000, 1000), _seen(1000, 3000), _c]) for _c in (0, 320, 640)] == [16000, 32000, 4194304],
+     str([_it.call("away", [_e, _seen(-1000, 1000), _seen(1000, 3000), _c]) for _c in (0, 320, 640)]))
+case("duke: a floor out of sight below the picture does not count",
+     [_it.call("edge_shows", [_e, _seen(-1000, 1000), _seen(1000, 1000), 320, _z]) for _z in (12000, 13000, -12000, -13000)]
+     == [True, False, True, False])
 
 # What the later edition changed. Whether it plays the same is `worldcheck.py`'s
 # to say. Its scripts have four more settings among the 26, and are known by it.

@@ -18,13 +18,14 @@ use map { Map, Sprite, Level, map_open }
 use load { Kit, Opened, Backdrop, kit, dress, eye, leaning, backdrop, told, Size }
 use atlas { Found, named, four }
 use fixed { Deg, low, high }
-use things { things }
+use things { Things, Status, things, to_status }
 use overlay { Room }
 use chart { Zoom, chart, told_all, over }
 use ink { plan }
 use sight { Eye, Visit, look }
 use props { props }
 use mirror { panes, across_from, sights, mirrored, followed }
+use stack { gaping, markers, beyond, behind, parted }
 use scene { Pass, world, whole, passes_ok, paint_all }
 
 fn main() -> u8
@@ -111,7 +112,9 @@ fn frame(s: &mut Screen, k: Kit, m: Map, ss: list<Sprite>, e: Eye, b: Backdrop) 
     let cs: list<Corner> = [];
     let ps: list<Pass> = [];
     let vs = look(m, e);
+    stacked(cs, ps, k, m, ss, e, b, vs);
     glazed(cs, ps, k, m, ss, e, b, vs);
+    parted(cs, ps, m, e, k.atlas, vs);
     let qs: list<Pass> = [];
     world(cs, qs, m, e, k.atlas, k.remaps, 0, vs, b.h);
     props(cs, qs, m, ss, e, k.atlas, k.remaps, k.sines, 0, vs);
@@ -142,6 +145,48 @@ fn glazed(cs: &mut list<Corner>, ps: &mut list<Pass>, k: Kit, m: Map, ss: list<S
             let seen = sights(m, o.e, gs[i]);
             mirrored(cs, ps, m, ss, o.e, gs[i], k.atlas, k.remaps, k.sines, 0, seen, b.h)
         } else { false };
+        i = i + 1
+    };
+    true
+}
+
+// The markers of rooms one over the other, where the game would have them.
+fn listed(m: Map) -> Things
+    uses { clock.deadline }
+{
+    let o = things(m);
+    let i: u32 = 0;
+    while i < 4096
+        invariant i <= 4096
+        decreases 4096 - i
+    {
+        if o.ss[i].status < 1024 && o.ss[i].pic == 1 && o.ss[i].lotag >= 43 && o.ss[i].lotag <= 45 { to_status(o, i, Status(15)) } else { false };
+        i = i + 1
+    };
+    o
+}
+
+fn stacked(cs: &mut list<Corner>, ps: &mut list<Pass>, k: Kit, m: Map, ss: list<Sprite>, e: Eye, b: Backdrop, vs: list<Visit>) -> bool
+    requires whole(cs), passes_ok(ps, len(cs)),
+             all i in 0 .. len(vs) :: vs[i].sector < len(m.sectors)
+    ensures  whole(cs), passes_ok(ps, len(cs))
+    uses     { clock.deadline }
+{
+    let t = listed(m);
+    let more = gaping(m, e, vs);
+    let ms = markers(t, e.sector);
+    let i: u32 = 0;
+    while i < len(ms)
+        invariant i <= len(ms), len(ms) <= 3, whole(cs), passes_ok(ps, len(cs)),
+                  all j in 0 .. len(ms) :: ms[j] <= 4095
+        decreases len(ms) - i
+    {
+        let o = beyond(m, t, e, ms[i]);
+        if o.ok && more {
+            let on = look(o.m, o.e);
+            behind(cs, ps, o.m, ss, o.e, k.atlas, k.remaps, k.sines, 0, on, b.h, 3 - i);
+            more = gaping(o.m, o.e, on)
+        };
         i = i + 1
     };
     true

@@ -1,0 +1,300 @@
+// Rooms one over the other. A map is flat, so what looks like one room above
+// another is two rooms apart, each with a marker standing in it for where it
+// joins the other: 40 above, 41 below. Whoever stands in a room with a
+// marker 43 to 45 also sees the far one: from as far from its marker as they
+// are from the near one, with its lid or its floor out of the way. That goes
+// behind everything, and shows where the near room's floor or ceiling is `FOF`.
+
+use screen { Corner }
+use map { Map, Sprite, sector_ok }
+use pics { SECTOREFFECTOR, FOF }
+use fixed { Sines, Near, Tall, clip, int, low, high, area }
+use sight { Eye, Visit, Seen, seen, from_eye }
+use scene { Pass, Paint, Lay, Hinge, Heavens, whole, passes_ok, hinge, ceiling, floor, fan, world, from_height }
+use props { props }
+use mirror { covers, followed }
+use things { Things, first, after }
+use small { lg, big }
+use atlas { Atlas, Remaps }
+
+// The room an eye at `e` sees beyond, if there is one, and the map as it is
+// for that.
+type Beyond = { ok: bool, e: Eye, m: Map }
+
+// Which marker's sectors are opened: 42 has its floor lowered and 43 its
+// ceiling raised.
+type Way = u32 where this == 40 || this == 41
+
+fn is_marker(s: Sprite, k: i32, tag: i32) -> bool
+    uses { }
+{
+    s.status < 1024 && s.pic == SECTOREFFECTOR() && s.lotag == k && s.hitag == tag
+}
+
+fn marker(o: Things, k: i32, tag: i32) -> u32
+    ensures result <= 4096
+    uses    { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < 4096 && !is_marker(o.ss[i], k, tag)
+        invariant i <= 4096
+        decreases 4096 - i
+    {
+        i = i + 1
+    };
+    i
+}
+
+// A height so many 32768s past the eye, and as many as it takes.
+fn past(h: i64, z: i64, up: bool) -> i64
+    requires h >= -2147483648, h <= 2147483647, z >= -16777216, z <= 16777216
+    uses     { }
+{
+    let d = z - h;
+    let n = if d < 0 { 0 - (0 - d) / 32768 } else { d / 32768 };
+    h + (if up { n - 1 } else { n + 1 }) * 32768
+}
+
+fn opened(m: Map, o: Things, tag: i32, z: i64, k: Way) -> Map
+    requires z >= -16777216, z <= 16777216
+    ensures  len(result.sectors) == len(m.sectors)
+    uses     { clock.deadline }
+{
+    let r = m;
+    let n = len(m.sectors);
+    let i: u32 = 0;
+    while i < 4096
+        invariant i <= 4096, len(r.sectors) == n
+        decreases 4096 - i
+    {
+        let s = o.ss[i];
+        if is_marker(s, if k == 40 { 42 } else { 43 }, tag) && s.sector < n {
+            if k == 40 {
+                r.sectors[s.sector].floor_z = big(past(lg(r.sectors[s.sector].floor_z), z, false));
+                r.sectors[s.sector].floor_pic = FOF()
+            } else {
+                r.sectors[s.sector].ceil_z = big(past(lg(r.sectors[s.sector].ceil_z), z, true));
+                r.sectors[s.sector].ceil_pic = FOF()
+            }
+        };
+        i = i + 1
+    };
+    r
+}
+
+// What marker `i` shows an eye that is in its room.
+fn beyond(m: Map, o: Things, e: Eye, i: u32) -> Beyond
+    requires i <= 4095
+    ensures  len(result.m.sectors) == len(m.sectors), result.ok ==> result.e.sector < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let s = o.ss[i];
+    let near: i32 = if s.lotag == 44 { 40 } else { 41 };
+    let a = marker(o, near, s.hitag);
+    let b = marker(o, 81 - near, s.hitag);
+    if a > 4095 || b > 4095 { Beyond { ok: false, e: e, m: m } } else {
+        let p = o.ss[a];
+        let q = o.ss[b];
+        let r = e;
+        r.x = clip(e.x - lg(p.x) + lg(q.x), 131072);
+        r.y = clip(e.y - lg(p.y) + lg(q.y), 131072);
+        r.sector = q.sector;
+        Beyond { ok: q.sector < len(m.sectors), e: r, m: opened(m, o, s.hitag, e.z, Way(if near == 40 { 41 } else { 40 })) }
+    }
+}
+
+fn shows(o: Things, i: u32, at: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    let s = o.ss[i];
+    s.sector == at && s.lotag >= 43 && s.lotag <= 45 && s.angle == 512
+}
+
+type Markers = list<u32> where len(this) <= 3, all i in 0 .. len(this) :: this[i] <= 4095
+
+// The markers that show something to whoever is in sector `at`, in the order
+// they are drawn.
+fn markers(o: Things, at: u32) -> Markers
+    uses { clock.deadline }
+{
+    let out: list<u32> = [];
+    let i = first(o.stats, 15);
+    let n: u32 = 0;
+    while n < 4096 && i <= 4095 && len(out) < 3
+        invariant len(out) <= 3, all j in 0 .. len(out) :: out[j] <= 4095
+        decreases if n < 4096 { 4096 - n } else { 0 }
+    {
+        if shows(o, i, at) { out = append(out, i) };
+        i = after(o.stats, i);
+        n = n + 1
+    };
+    Markers(out)
+}
+
+// ── where there is nothing ────────────────────────────────────────────
+
+// How far ahead of the eye the wall from `p` to `q` is in column `c`, in
+// 16ths of a unit.
+fn away(e: Eye, p: Seen, q: Seen, c: i64) -> i64
+    requires c >= 0, c <= 8192
+    ensures  result >= 1, result <= 4194304
+    uses     { }
+{
+    let x = Near(clip(p.across / 16384, 262144));
+    let y = Near(clip(p.ahead / 16384, 262144));
+    let dx = Near(clip(q.across / 16384 - x, 262144));
+    let dy = Near(clip(q.ahead / 16384 - y, 262144));
+    let turn = area(y, dx) - area(x, dy);
+    let by: i64 = dx * e.across - (2 * c - e.width) * dy;
+    if by == 0 { 4194304 } else { high(1, low(4194304, turn * e.across * 16 / by)) }
+}
+
+// Whether the far edge of a floor or ceiling `z` below the eye is on the
+// picture in column `c`, so that some of it is.
+fn edge_shows(e: Eye, p: Seen, q: Seen, c: i64, z: Tall) -> bool
+    requires c >= 0, c <= 8192
+    uses     { }
+{
+    let row = e.horizon + z * e.across * 2 / (5 * away(e, p, q, c));
+    if z > 0 { row < e.height } else { row > 0 }
+}
+
+// Whether any of what is not there in `v` is in sight. The original draws a
+// far room only if there was some in what it drew last.
+fn gapes(m: Map, e: Eye, v: Visit, top: bool) -> bool
+    requires v.sector < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let s = m.sectors[v.sector];
+    let z = from_height(if top { s.ceil_z } else { s.floor_z }, e.z);
+    let yes = false;
+    if (if top { s.ceil_pic } else { s.floor_pic }) == FOF() && (if top { z < 0 } else { z > 0 }) {
+        let i: u32 = 0;
+        while !yes && i < s.walls
+            invariant i <= s.walls, sector_ok(s, len(m.walls))
+            decreases if !yes && i < s.walls { s.walls - i } else { 0 }
+        {
+            let c = covers(m, e, s.wall + i, v);
+            if c.ok {
+                let a = m.walls[s.wall + i];
+                let b = m.walls[a.point2];
+                let p = seen(e, from_eye(a.x, e.x), from_eye(a.y, e.y));
+                let q = seen(e, from_eye(b.x, e.x), from_eye(b.y, e.y));
+                yes = edge_shows(e, p, q, clip(c.lo, 8192), z) || edge_shows(e, p, q, clip(c.hi, 8192), z)
+            };
+            i = i + 1
+        }
+    };
+    yes
+}
+
+fn gaping(m: Map, e: Eye, vs: list<Visit>) -> bool
+    requires all i in 0 .. len(vs) :: vs[i].sector < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let yes = false;
+    let i: u32 = 0;
+    while !yes && i < len(vs)
+        invariant i <= len(vs), all j in 0 .. len(vs) :: vs[j].sector < len(m.sectors)
+        decreases if !yes && i < len(vs) { len(vs) - i } else { 0 }
+    {
+        yes = gapes(m, e, vs[i], true) || gapes(m, e, vs[i], false);
+        i = i + 1
+    };
+    yes
+}
+
+// A floor or a ceiling that is not there leaves what is behind it as it was,
+// but nothing further off in its own room is to be seen through it.
+fn hole(xs: &mut list<Corner>, ps: &mut list<Pass>, m: Map, e: Eye, v: Visit, h: Hinge, top: bool) -> bool
+    requires whole(xs), v.sector < len(m.sectors), passes_ok(ps, len(xs)), len(ps) <= 100000
+    ensures  whole(xs), len(xs) >= old(len(xs)), passes_ok(ps, len(xs)), len(ps) <= old(len(ps)) + 2
+    uses     { clock.deadline }
+{
+    let s = m.sectors[v.sector];
+    let z = if top { ceiling(m, e, v.sector, h, e.x, e.y) } else { floor(m, e, v.sector, h, e.x, e.y) };
+    if (if top { s.ceil_pic } else { s.floor_pic }) != FOF() || top && z >= 0 || !top && z <= 0 { false } else {
+        let from = len(xs);
+        fan(xs, m, e, h, v, top, Paint { at: 0, wide: 1, stride: 0, over: 1, shade: 0, remap: 0, fog: 0, kind: 64,
+                                         nearer: 0, lo: v.lo, hi: v.hi },
+            Lay { stat: 0, slope: 0, u0: 0, v0: 0, drift_u: 0, drift_v: 0 });
+        let to = len(xs);
+        ps = append(ps, Pass { from: from, to: to, how: 1 });
+        ps = append(ps, Pass { from: from, to: to, how: 2 });
+        true
+    }
+}
+
+fn holes(xs: &mut list<Corner>, ps: &mut list<Pass>, m: Map, e: Eye, a: Atlas, vs: list<Visit>) -> bool
+    requires whole(xs), passes_ok(ps, len(xs)), len(vs) <= 4096, len(ps) <= 60000,
+             all i in 0 .. len(vs) :: vs[i].sector < len(m.sectors)
+    ensures  whole(xs), len(xs) >= old(len(xs)), passes_ok(ps, len(xs))
+    uses     { clock.deadline }
+{
+    let blank = a[FOF()];
+    let was = len(ps);
+    let had = len(xs);
+    // a pass over nothing, after which what has been drawn can be read
+    ps = append(ps, Pass { from: 0, to: 0, how: 3 });
+    let i: u32 = 0;
+    while i < len(vs) && (blank.w == 0 || blank.h == 0)
+        invariant i <= len(vs), whole(xs), len(xs) >= had, len(vs) <= 4096, was <= 60000,
+                  len(ps) <= was + 1 + 4 * i, passes_ok(ps, len(xs)),
+                  all j in 0 .. len(vs) :: vs[j].sector < len(m.sectors)
+        decreases len(vs) - i
+    {
+        let h = hinge(m, vs[i].sector);
+        hole(xs, ps, m, e, vs[i], h, true);
+        hole(xs, ps, m, e, vs[i], h, false);
+        i = i + 1
+    };
+    true
+}
+
+// Everything from corner `from` on goes behind what is not, `back` deep.
+fn sent_back(xs: &mut list<Corner>, from: u32, back: u32) -> bool
+    requires whole(xs), back <= 3
+    ensures  len(xs) == old(len(xs))
+    uses     { clock.deadline }
+{
+    let n = len(xs);
+    let i = from;
+    while i < n
+        invariant len(xs) == n
+        decreases if i < n { n - i } else { 0 }
+    {
+        let d: i64 = xs[i].d2;
+        xs[i].d2 = int(clip(d, 64) + 128 * back);
+        i = i + 1
+    };
+    true
+}
+
+fn parted(cs: &mut list<Corner>, ps: &mut list<Pass>, m: Map, e: Eye, a: Atlas, vs: list<Visit>) -> bool
+    requires whole(cs), passes_ok(ps, len(cs)), len(vs) <= 4096,
+             all i in 0 .. len(vs) :: vs[i].sector < len(m.sectors)
+    ensures  whole(cs), len(cs) >= old(len(cs)), passes_ok(ps, len(cs))
+    uses     { clock.deadline }
+{
+    let qs: list<Pass> = [];
+    holes(cs, qs, m, e, a, vs);
+    followed(ps, qs, len(cs))
+}
+
+// All an eye `e` in the far room sees, `back` deep behind the near one.
+fn behind(cs: &mut list<Corner>, ps: &mut list<Pass>, m: Map, ss: list<Sprite>, e: Eye, a: Atlas, r: Remaps, t: Sines,
+          clock: u32, vs: list<Visit>, k: Heavens, back: u32) -> bool
+    requires whole(cs), passes_ok(ps, len(cs)), len(vs) <= 4096, back <= 3,
+             all i in 0 .. len(vs) :: vs[i].sector < len(m.sectors)
+    ensures  whole(cs), passes_ok(ps, len(cs))
+    uses     { clock.deadline }
+{
+    let from = len(cs);
+    parted(cs, ps, m, e, a, vs);
+    let qs: list<Pass> = [];
+    world(cs, qs, m, e, a, r, clock, vs, k);
+    props(cs, qs, m, ss, e, a, r, t, clock, vs);
+    followed(ps, qs, len(cs));
+    sent_back(cs, from, back)
+}

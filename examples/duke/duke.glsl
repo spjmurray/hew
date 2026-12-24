@@ -16,7 +16,8 @@ layout(location = 2) in ivec4 c;   // v wraps at, shade, remap, fog
 layout(location = 3) in ivec4 d;   // first column and last times 65536;
                                    // 256ths to the right; kind; nearer by
 // In a mirror (kind 32) x and y are 16ths of a unit right and ahead as the
-// eye behind it has them, and kind's 256ths are that eye's angle.
+// eye behind it has them, and kind's 256ths are that eye's angle. Otherwise
+// kind's 128ths are how far behind everything else it goes, 0 to 3.
 layout(binding = 1) uniform usampler2D picture;   // for its size
 uniform int view[16];
 out vec2 uv;
@@ -56,6 +57,7 @@ void main() {
     }
     gl_Position = vec4(2.0 * col / whole.x - w, 2.0 * row / whole.y - w,
                        1.0 + float(d.w) / 4096.0, w);
+    if ((d.z & 32) == 0) gl_Position.z *= exp2(-30.0 * float(d.z >> 7));
 }
 //----
 #version 450 core
@@ -70,7 +72,7 @@ flat in ivec4 span;
 layout(location = 0) out uint pixel;
 int peek(int at) { return int(texelFetch(bytes, ivec2(at & 4095, at >> 12), 0).r); }
 // kind: 1 sky, 2 see-through where 255, 4 blended, 8 flat, 16 blended the
-// other way round, 32 in a mirror
+// other way round, 32 in a mirror, 64 what is there already
 void main() {
     ivec2 here = ivec2(gl_FragCoord.xy);
     int col = here.x, row = here.y, across = view[2] & 65535, wide = view[2] >> 16;
@@ -83,6 +85,10 @@ void main() {
     }
     if ((kind & 32) != 0) col = min(wide - col, wide - 1);
     if (col < span.x || col > span.y) discard;
+    if ((kind & 64) != 0) {
+        pixel = texelFetch(picture, here, 0).r;
+        return;
+    }
     int at, dark, fog = look.z * (512 - (view[10] >> 11)) / 512;
     if ((kind & 1) != 0) {
         // eight tiles go round once; span.z is which, three bits each, and

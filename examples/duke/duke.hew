@@ -31,6 +31,7 @@ use fixed { clip, low, high }
 use sight { Eye, Visit, look }
 use props { props }
 use mirror { panes, across_from, sights, mirrored, followed }
+use stack { gaping, markers, beyond, behind, parted }
 use scene { Pass, whole, world, passes_ok, paint_all }
 use player { Player, Wish }
 use small { with, only, lg, circle, slot, signed, Pos, U32 }
@@ -325,7 +326,11 @@ fn frame(s: &mut Screen, w: &mut World, b: Book, xs: list<Byte>, c: Con, k: Kit,
     let ps: list<Pass> = [];
     let r = Room { w: Size(s.width), h: Size(s.height) };
     let vs = look(m, e);
-    if how.up != 2 { reflected(cs, ps, w, b, m, k, e, g.sky, vs, clock, part) } else { true };
+    if how.up != 2 {
+        stacked(cs, ps, w, b, m, k, e, g.sky, clock, part, vs);
+        reflected(cs, ps, w, b, m, k, e, g.sky, vs, clock, part);
+        parted(cs, ps, m, e, k.atlas, vs)
+    } else { true };
     let qs: list<Pass> = [];
     let ss = cast_of(w, b, View { x: e.x, y: e.y, angle: e.angle, clock: clock, part: part, back: how.back, mirror: false }, vs);
     if how.up != 2 {
@@ -344,6 +349,34 @@ fn frame(s: &mut Screen, w: &mut World, b: Book, xs: list<Byte>, c: Con, k: Kit,
     paint_all(s, cs, ps, tinted(w, k, told(k, e, g.sky, 0)));
     show(s);
     sight.l
+}
+
+// The rooms over this one and under it, behind it.
+fn stacked(cs: &mut list<Corner>, ps: &mut list<Pass>, w: &mut World, b: Book, m: Map, k: Kit, e: Eye, sky: Backdrop,
+           clock: u32, part: Part, vs: list<Visit>) -> bool
+    requires whole(cs), passes_ok(ps, len(cs)),
+             all i in 0 .. len(vs) :: vs[i].sector < len(m.sectors)
+    ensures  whole(cs), passes_ok(ps, len(cs))
+    uses     { clock.deadline }
+{
+    let more = gaping(m, e, vs);
+    let ms = markers(w.o, w.p.sector);
+    let i: u32 = 0;
+    while i < len(ms)
+        invariant i <= len(ms), len(ms) <= 3, whole(cs), passes_ok(ps, len(cs)),
+                  all j in 0 .. len(ms) :: ms[j] <= 4095
+        decreases len(ms) - i
+    {
+        let o = beyond(m, w.o, e, ms[i]);
+        if o.ok && more {
+            let on = look(o.m, o.e);
+            let ss = cast_of(w, b, View { x: e.x, y: e.y, angle: e.angle, clock: clock, part: part, back: false, mirror: false }, on);
+            behind(cs, ps, o.m, ss, o.e, k.atlas, k.remaps, k.sines, clock, on, sky.h, 3 - i);
+            more = gaping(o.m, o.e, on)
+        };
+        i = i + 1
+    };
+    true
 }
 
 // What is in every mirror in sight.

@@ -52,6 +52,7 @@ word is done with. At the hardest skill there are none.
 | `con` | the game's rules, compiled from its own scripts |
 | `sight` `scene` `props` `pose` `window` | what can be seen, as triangles |
 | `mirror` | what is in a mirror |
+| `stack` | rooms one over the other |
 | `hud` `overlay` `glass` | what is over the picture |
 | `chart` `ink` | the map: its lines, its floors, and small letters |
 | `fixtures` | what only the full game has standing about: reactors, force spheres, the range |
