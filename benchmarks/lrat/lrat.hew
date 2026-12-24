@@ -1,0 +1,779 @@
+// An LRAT proof checker (Cruz-Filipe, Heule, Hunt, Kaufmann and
+// Schneider-Kamp, "Efficient Certified RAT Verification", CADE 2017).
+//
+// Standard input is the length of a DIMACS CNF in bytes, a newline, the CNF
+// and then the proof. The answer is VERIFIED or NOT VERIFIED and why.
+//
+// Proved, in the contract of `check`: when it accepts, the assignment `a`
+// does not satisfy the clauses. `a` is any assignment at all, and only
+// specifications read it, so that is a claim about every assignment. That
+// nothing else reads it is not something hew can state: the suite checks it.
+//
+// Not proved: that `cnf` read the clauses the file holds. A misread proof is
+// harmless, since every step of what was read is checked.
+//
+// RAT steps are refused. They keep a formula satisfiable without following
+// from it, so the assignment that satisfies the clauses changes as the
+// proof goes on, and a specification cannot follow one that no code holds.
+
+use io { Byte, read, write }
+
+// 2v for variable v + 1 of the file, and 2v + 1 for its negation.
+type Lit  = { x: u32 } where x < 134217728
+type Num  = { v: u32 }
+type Flag = { on: bool }
+
+// A clause is `lits` from `from` up to `to`. `to` is 0 for one that has been
+// deleted or never was, so place 0 of `lits` is not used.
+type Span = { from: u32, to: u32 }
+
+type Cnf = { lits: list<Lit>, spans: list<Span>, nlits: u32, why: u8 }
+
+fact neg(l: u32) -> u32 { if l % 2 == 0 { l + 1 } else { l - 1 } }
+
+// An assignment gives every variable a value: false, for one past its end.
+fact holds(a: list<Flag>, l: u32) -> bool
+{
+    (l / 2 < len(a) && a[l / 2].on) == (l % 2 == 0)
+}
+
+fact clause(a: list<Flag>, lits: list<Lit>, from: u32, to: u32) -> bool
+{
+    any k in from .. to :: k < len(lits) && holds(a, lits[k].x)
+}
+
+// Every clause has a literal that is true.
+fact satisfies(a: list<Flag>, f: Cnf) -> bool
+{
+    all c in 0 .. len(f.spans) ::
+        clause(a, f.lits, f.spans[c].from, f.spans[c].to)
+}
+
+fact in_range(lits: list<Lit>, n: u32) -> bool
+{
+    all k in 0 .. len(lits) :: lits[k].x < n
+}
+
+fact well_formed(f: Cnf) -> bool
+{
+    f.nlits % 2 == 0 && f.nlits <= 134217728 && len(f.lits) >= 1
+    && in_range(f.lits, f.nlits)
+    && (all c in 0 .. len(f.spans) ::
+            f.spans[c].to >= 1 && f.spans[c].to <= len(f.lits))
+}
+
+fact marked(mark: list<Num>, now: u32, l: u32) -> bool
+{
+    l < len(mark) && mark[l].v == now
+}
+
+fact blank(b: u8) -> bool { b == 32 || b == 9 || b == 10 || b == 13 }
+
+// The next thing in the text, and where what follows it starts.
+type Tok = { kind: u8, minus: bool, v: u32, at: u32 }
+
+fact at_end() -> u8 { 0 }
+fact number() -> u8 { 1 }
+fact other() -> u8 { 2 }         // `v` is the byte
+
+// Numbers stop at 1,000,000,000, which is more than any is allowed to be.
+fn next(text: list<Byte>, from: u32, end: u32) -> Tok
+    requires from <= end,
+             end <= len(text)
+    ensures  result.at <= end,
+             result.at >= from,
+             result.kind != at_end() ==> result.at > from,
+             result.kind == number() ==> result.v <= 1000000000
+    uses     { clock.deadline }
+{
+    let i = from;
+    while i < end && blank(text[i].b)
+        invariant i >= from, i <= end, end <= len(text)
+        decreases end - i
+    {
+        i = i + 1
+    };
+    if i >= end {
+        Tok { kind: at_end(), minus: false, v: 0, at: i }
+    } else {
+        let start = i;
+        let minus = text[i].b == 45;
+        if minus { i = i + 1 };
+        let v: u32 = 0;
+        let first = i;
+        while i < end && text[i].b >= 48 && text[i].b <= 57
+            invariant i >= first, i <= end, end <= len(text), v <= 1000000000
+            decreases end - i
+        {
+            let d: u8 = text[i].b - 48;
+            let w: u32 = d;
+            v = if v >= 100000000 { 1000000000 } else { 10 * v + w };
+            i = i + 1
+        };
+        if i > first && (i == end || blank(text[i].b)) {
+            Tok { kind: number(), minus: minus, v: v, at: i }
+        } else {
+            let b: u32 = text[start].b;
+            Tok { kind: other(), minus: false, v: b, at: start + 1 }
+        }
+    }
+}
+
+// Why a proof is not accepted. 0 is that it is.
+fact fine() -> u8 { 0 }
+fact bad_cnf() -> u8 { 1 }
+fact bad_syntax() -> u8 { 2 }
+fact rat_step() -> u8 { 3 }
+fact bad_id() -> u8 { 4 }
+fact bad_literal() -> u8 { 5 }
+fact no_clause() -> u8 { 6 }
+fact not_unit() -> u8 { 7 }
+fact no_conflict() -> u8 { 8 }
+fact unfinished() -> u8 { 9 }
+fact too_big() -> u8 { 10 }
+
+// How a part of the proof ended, and where the next starts.
+type End = { why: u8, at: u32 }
+
+fact conflict() -> u32 { 4294967295 }
+fact stuck() -> u32 { 4294967294 }
+
+// What a clause says once every marked literal is false: `conflict()` if all
+// of it is, the one literal that is not, or `stuck()`.
+fn unit(lits: list<Lit>, s: Span, mark: list<Num>, now: u32) -> u32
+    requires s.to <= len(lits),
+             in_range(lits, len(mark))
+    ensures  result == conflict() ==>
+                 all k in s.from .. s.to :: marked(mark, now, lits[k].x),
+             result < stuck() ==> result < len(mark),
+             all k in s.from .. s.to :: result < stuck() ==>
+                 lits[k].x == result || marked(mark, now, lits[k].x)
+    uses     { clock.deadline }
+{
+    let u = conflict();
+    let i = s.from;
+    while i < s.to && u != stuck()
+        invariant i >= s.from,
+                  s.from <= s.to ==> i <= s.to,
+                  u < stuck() ==> u < len(mark),
+                  all k in s.from .. i :: u != stuck() ==>
+                      lits[k].x == u || marked(mark, now, lits[k].x)
+        decreases if i < s.to && u != stuck() { s.to - i } else { 0 }
+    {
+        let l = lits[i].x;
+        if mark[l].v != now {
+            u = if u == conflict() || u == l { l } else { stuck() }
+        };
+        i = i + 1
+    };
+    u
+}
+
+// If the clauses hold and the new one does not, what is marked is false.
+fact refuting(f: Cnf, a: list<Flag>, lits: list<Lit>, from: u32,
+              mark: list<Num>, now: u32) -> bool
+{
+    all l in 0 .. len(mark) :: satisfies(a, f) && marked(mark, now, l) ==>
+        !holds(a, l) || clause(a, lits, from, len(lits))
+}
+
+// One hint. The clause is true, so where it has one literal left, that is.
+fn step(f: Cnf, a: list<Flag>, lits: list<Lit>, s: Span, from: u32,
+        mark: &mut list<Num>, now: u32) -> u32
+    requires s.to <= len(lits),
+             len(mark) % 2 == 0,
+             len(mark) <= 134217728,
+             in_range(lits, len(mark)),
+             satisfies(a, f) ==> clause(a, lits, s.from, s.to),
+             refuting(f, a, lits, from, mark, now),
+             all l in 0 .. len(mark) :: mark[l].v <= now
+    ensures  len(mark) == old(len(mark)),
+             all l in 0 .. len(mark) :: mark[l].v <= now,
+             refuting(f, a, lits, from, mark, now),
+             result == conflict() && satisfies(a, f) ==>
+                 clause(a, lits, from, len(lits))
+    uses     { clock.deadline }
+{
+    let u = unit(lits, s, mark, now);
+    if u < stuck() { mark[neg(u)].v = now };
+    u
+}
+
+// The clauses that are there: in bounds, and true if the CNF's are.
+fact bounded(lits: list<Lit>, spans: list<Span>) -> bool
+{
+    all c in 0 .. len(spans) :: spans[c].to <= len(lits)
+}
+
+fact follow(f: Cnf, a: list<Flag>, lits: list<Lit>, spans: list<Span>) -> bool
+{
+    all c in 0 .. len(spans) :: satisfies(a, f) && spans[c].to != 0 ==>
+        clause(a, lits, spans[c].from, spans[c].to)
+}
+
+// Follow the hints to a conflict, and read to the 0 that ends them.
+fn hints(f: Cnf, a: list<Flag>, lits: list<Lit>, spans: list<Span>, from: u32,
+         mark: &mut list<Num>, now: u32, text: list<Byte>, start: u32) -> End
+    requires start <= len(text),
+             len(text) < 4294967295,
+             len(mark) % 2 == 0,
+             len(mark) <= 134217728,
+             in_range(lits, len(mark)),
+             bounded(lits, spans),
+             follow(f, a, lits, spans),
+             refuting(f, a, lits, from, mark, now),
+             all l in 0 .. len(mark) :: mark[l].v <= now
+    ensures  len(mark) == old(len(mark)),
+             all l in 0 .. len(mark) :: mark[l].v <= now,
+             result.at <= len(text),
+             result.at >= start,
+             result.why == fine() && satisfies(a, f) ==>
+                 clause(a, lits, from, len(lits))
+    uses     { clock.deadline }
+{
+    let i = start;
+    let why = no_conflict();
+    let go = true;
+    let found = false;
+    while go
+        invariant i >= start,
+                  i <= len(text),
+                  len(mark) == old(len(mark)),
+                  all l in 0 .. len(mark) :: mark[l].v <= now,
+                  refuting(f, a, lits, from, mark, now),
+                  why == fine() ==> found,
+                  found && satisfies(a, f) ==>
+                      clause(a, lits, from, len(lits))
+        decreases if go { len(text) - i + 1 } else { 0 }
+    {
+        let t = next(text, i, len(text));
+        i = t.at;
+        if t.kind != number() {
+            why = bad_syntax();
+            go = false
+        } else {
+            if t.v == 0 {
+                why = if found { fine() } else { no_conflict() };
+                go = false
+            } else {
+                if t.minus {
+                    why = rat_step();
+                    go = false
+                } else {
+                    // What follows a conflict is not needed.
+                    if !found {
+                        if t.v >= len(spans) || spans[t.v].to == 0 {
+                            why = no_clause();
+                            go = false
+                        } else {
+                            let u = step(f, a, lits, spans[t.v], from, mark,
+                                         now);
+                            found = u == conflict();
+                            if u == stuck() { why = not_unit() };
+                            go = u != stuck()
+                        }
+                    }
+                }
+            }
+        }
+    };
+    End { why: why, at: i }
+}
+
+// Read the literals of a new clause on to the end of `lits`, marking each.
+fn load(lits: &mut list<Lit>, mark: &mut list<Num>, now: u32,
+        text: list<Byte>, start: u32) -> End
+    requires start <= len(text),
+             len(text) < 4294967295,
+             len(mark) <= 134217728,
+             in_range(lits, len(mark)),
+             all l in 0 .. len(mark) :: mark[l].v < now
+    ensures  len(mark) == old(len(mark)),
+             len(lits) >= old(len(lits)),
+             in_range(lits, len(mark)),
+             all k in 0 .. old(len(lits)) :: lits[k] == old(lits)[k],
+             all l in 0 .. len(mark) :: mark[l].v <= now,
+             all l in 0 .. len(mark) :: mark[l].v == now ==>
+                 any k in old(len(lits)) .. len(lits) :: lits[k].x == l,
+             result.at <= len(text),
+             result.at >= start
+    uses     { clock.deadline }
+{
+    let i = start;
+    let why = fine();
+    let go = true;
+    while go
+        invariant i >= start,
+                  i <= len(text),
+                  len(mark) == old(len(mark)),
+                  len(lits) >= old(len(lits)),
+                  in_range(lits, len(mark)),
+                  all k in 0 .. old(len(lits)) :: lits[k] == old(lits)[k],
+                  all l in 0 .. len(mark) :: mark[l].v <= now,
+                  all l in 0 .. len(mark) :: mark[l].v == now ==>
+                      any k in old(len(lits)) .. len(lits) :: lits[k].x == l
+        decreases if go { len(text) - i + 1 } else { 0 }
+    {
+        let t = next(text, i, len(text));
+        i = t.at;
+        if t.kind != number() {
+            why = bad_syntax();
+            go = false
+        } else {
+            if t.v == 0 {
+                go = false
+            } else {
+                let l = 2 * (t.v - 1) + if t.minus { 1 } else { 0 };
+                if l >= len(mark) {
+                    why = bad_literal();
+                    go = false
+                } else {
+                    if len(lits) >= 4294967295 {
+                        why = too_big();
+                        go = false
+                    } else {
+                        lits = append(lits, Lit { x: l });
+                        mark[l].v = now;
+                        go = true
+                    }
+                }
+            }
+        }
+    };
+    End { why: why, at: i }
+}
+
+// Delete the clauses named, up to the 0 that ends them.
+fn delete(spans: &mut list<Span>, text: list<Byte>, start: u32) -> End
+    requires start <= len(text),
+             len(text) < 4294967295
+    ensures  len(spans) == old(len(spans)),
+             all c in 0 .. len(spans) ::
+                 spans[c] == old(spans)[c] || spans[c].to == 0,
+             result.at <= len(text),
+             result.at >= start
+    uses     { clock.deadline }
+{
+    let i = start;
+    let why = fine();
+    let go = true;
+    while go
+        invariant i >= start,
+                  i <= len(text),
+                  len(spans) == old(len(spans)),
+                  all c in 0 .. len(spans) ::
+                      spans[c] == old(spans)[c] || spans[c].to == 0
+        decreases if go { len(text) - i + 1 } else { 0 }
+    {
+        let t = next(text, i, len(text));
+        i = t.at;
+        if t.kind != number() || t.minus {
+            why = bad_syntax();
+            go = false
+        } else {
+            if t.v == 0 {
+                go = false
+            } else {
+                if t.v >= len(spans) || spans[t.v].to == 0 {
+                    why = no_clause();
+                    go = false
+                } else {
+                    spans[t.v].to = 0;
+                    go = true
+                }
+            }
+        }
+    };
+    End { why: why, at: i }
+}
+
+// `why` is `fine()` when the proof is accepted; `id` is the step it is about.
+type Verdict = { why: u8, id: u32 }
+
+// The theorem.
+fn check(f: Cnf, text: list<Byte>, start: u32, a: list<Flag>) -> Verdict
+    requires well_formed(f),
+             start <= len(text),
+             len(text) < 4294967295,
+             len(f.spans) <= 268435456
+    ensures  result.why == fine() ==> !satisfies(a, f)
+    uses     { clock.deadline }
+{
+    let lits = f.lits;
+    let mark: list<Num> = [];
+    while len(mark) < f.nlits
+        invariant len(mark) <= f.nlits,
+                  all l in 0 .. len(mark) :: mark[l].v == 0
+        decreases f.nlits - len(mark)
+    {
+        mark = append(mark, Num { v: 0 })
+    };
+    // The clauses are numbered from 1.
+    let spans = [Span { from: 0, to: 0 }];
+    while len(spans) <= len(f.spans)
+        invariant len(spans) >= 1,
+                  len(spans) <= len(f.spans) + 1,
+                  bounded(f.lits, spans),
+                  follow(f, a, f.lits, spans)
+        decreases len(f.spans) + 1 - len(spans)
+    {
+        spans = append(spans, f.spans[len(spans) - 1])
+    };
+    let now: u32 = 0;
+    let i = start;
+    let why = unfinished();
+    let id: u32 = 0;
+    let go = true;
+    while go
+        invariant i <= len(text),
+                  len(mark) == f.nlits,
+                  len(lits) >= 1,
+                  len(spans) <= 268435457,
+                  in_range(lits, len(mark)),
+                  bounded(lits, spans),
+                  follow(f, a, lits, spans),
+                  all l in 0 .. len(mark) :: mark[l].v <= now,
+                  why == fine() ==> !satisfies(a, f)
+        decreases if go { len(text) - i + 1 } else { 0 }
+    {
+        let t = next(text, i, len(text));
+        i = t.at;
+        if t.kind != number() || t.minus {
+            why = if t.kind == at_end() { unfinished() } else { bad_syntax() };
+            go = false
+        } else {
+            id = t.v;
+            let d = next(text, i, len(text));
+            if d.kind == other() && d.v == 100 {
+                let e = delete(spans, text, d.at);
+                i = e.at;
+                if e.why != fine() { why = e.why };
+                go = e.why == fine()
+            } else {
+                if id < len(spans) || id > 268435455 || now == 4294967295 {
+                    why = bad_id();
+                    go = false
+                } else {
+                    let from = len(lits);
+                    now = now + 1;
+                    let e = load(lits, mark, now, text, i);
+                    let to = len(lits);
+                    if e.why == fine() {
+                        e = hints(f, a, lits, spans, from, mark, now, text,
+                                  e.at)
+                    };
+                    i = e.at;
+                    if e.why != fine() {
+                        why = e.why;
+                        go = false
+                    } else {
+                        if from == to {
+                            why = fine();
+                            go = false
+                        } else {
+                            while len(spans) < id
+                                invariant len(spans) <= id,
+                                          bounded(lits, spans),
+                                          follow(f, a, lits, spans)
+                                decreases id - len(spans)
+                            {
+                                spans = append(spans, Span { from: 0, to: 0 })
+                            };
+                            spans = append(spans, Span { from: from, to: to });
+                            go = true
+                        }
+                    }
+                }
+            }
+        }
+    };
+    Verdict { why: why, id: id }
+}
+
+fn skip_line(text: list<Byte>, from: u32, end: u32) -> u32
+    requires from <= end,
+             end <= len(text)
+    ensures  result >= from,
+             result <= end
+    uses     { clock.deadline }
+{
+    let i = from;
+    while i < end && text[i].b != 10
+        invariant i >= from, i <= end, end <= len(text)
+        decreases end - i
+    {
+        i = i + 1
+    };
+    i
+}
+
+// "cnf", the number of variables and the number of clauses. `kind` is
+// `at_end()` if that is not what is there.
+type Header = { kind: u8, vars: u32, clauses: u32, at: u32 }
+
+fn header(text: list<Byte>, from: u32, end: u32) -> Header
+    requires from <= end,
+             end <= len(text)
+    ensures  result.at >= from,
+             result.at <= end
+    uses     { clock.deadline }
+{
+    let c = next(text, from, end);
+    let n = next(text, c.at, end);
+    let f = next(text, n.at, end);
+    let v = next(text, f.at, end);
+    let m = next(text, v.at, end);
+    let good = c.kind == other() && c.v == 99 && n.kind == other()
+        && n.v == 110 && f.kind == other() && f.v == 102
+        && v.kind == number() && !v.minus && m.kind == number() && !m.minus;
+    Header { kind: if good { number() } else { at_end() },
+             vars: v.v, clauses: m.v, at: m.at }
+}
+
+// Read a DIMACS CNF from `start` up to `end`. This is trusted to read what
+// the file says: nothing here promises it. It refuses what it does not know,
+// and a header that does not agree with what follows. `%` ends the clauses,
+// as in SATLIB.
+fn cnf(text: list<Byte>, start: u32, end: u32) -> Cnf
+    requires start <= end,
+             end <= len(text),
+             len(text) < 4294967295
+    ensures  well_formed(result),
+             len(result.spans) <= 268435454
+    uses     { clock.deadline }
+{
+    let lits = [Lit { x: 0 }];
+    let spans: list<Span> = [];
+    let nlits: u32 = 2;
+    let want: u32 = 0;
+    let seen = false;
+    let from: u32 = 1;
+    let why = fine();
+    let i = start;
+    let go = true;
+    while go
+        invariant i >= start,
+                  i <= end,
+                  end <= len(text),
+                  len(lits) >= 1,
+                  len(lits) <= i - start + 1,
+                  nlits >= 2,
+                  nlits % 2 == 0,
+                  nlits <= 134217728,
+                  in_range(lits, nlits),
+                  len(spans) <= 268435454,
+                  !seen ==> len(lits) == 1 && lits[0].x == 0,
+                  all c in 0 .. len(spans) ::
+                      spans[c].to >= 1 && spans[c].to <= len(lits)
+        decreases if go { end - i + 1 } else { 0 }
+    {
+        let t = next(text, i, end);
+        i = t.at;
+        if t.kind == at_end() || t.kind == other() && t.v == 37 {
+            go = false
+        } else {
+            if t.kind == other() {
+                if t.v == 99 {
+                    i = skip_line(text, i, end);
+                    go = true
+                } else {
+                    let h = header(text, i, end);
+                    i = h.at;
+                    if t.v != 112 || seen || h.kind == at_end()
+                        || h.vars > 67108864 || h.clauses > 268435454 {
+                        why = bad_cnf();
+                        go = false
+                    } else {
+                        nlits = 2 * max(h.vars, 1);
+                        want = h.clauses;
+                        seen = true;
+                        go = true
+                    }
+                }
+            } else {
+                if !seen || t.v > nlits / 2 {
+                    why = bad_cnf();
+                    go = false
+                } else {
+                    if t.v > 0 {
+                        let l = 2 * (t.v - 1) + if t.minus { 1 } else { 0 };
+                        lits = append(lits, Lit { x: l });
+                        go = true
+                    } else {
+                        if len(spans) >= want || len(spans) >= 268435454 {
+                            why = bad_cnf();
+                            go = false
+                        } else {
+                            spans = append(spans,
+                                           Span { from: from, to: len(lits) });
+                            from = len(lits);
+                            go = true
+                        }
+                    }
+                }
+            }
+        }
+    };
+    if !seen || len(spans) != want || from != len(lits) { why = bad_cnf() };
+    Cnf { lits: lits, spans: spans, nlits: nlits, why: why }
+}
+
+fn slurp() -> list<Byte>
+    ensures len(result) < 4294967295
+    uses    { io.read, clock.deadline }
+{
+    let buf: list<Byte> = [];
+    let go = true;
+    while go && len(buf) <= 4294901758
+        invariant len(buf) < 4294967295
+        decreases if go { 4294967295 - len(buf) } else { 0 }
+    {
+        go = read(buf, 65536) > 0
+    };
+    buf
+}
+
+fn say(text: list<Byte>) -> bool
+    uses { io.write }
+{
+    write(text, 0, len(text))
+}
+
+type Digit = u8 where this <= 9
+
+fn say_number(n: u32) -> bool
+    uses { io.write, clock.deadline }
+{
+    let out: list<Byte> = [];
+    let at: u32 = 1000000000;
+    while at > 0
+        invariant at <= 1000000000, len(out) <= 20
+        decreases at
+    {
+        if (n >= at || at == 1) && len(out) < 20 {
+            let d: u32 = n / at % 10;
+            out = append(out, Byte { b: 48 + Digit(d) })
+        };
+        at = at / 10
+    };
+    write(out, 0, len(out))
+}
+
+fn reason(why: u8) -> list<Byte>
+    uses { }
+{
+    // "too big"
+    let xs = [Byte { b: 116 }, Byte { b: 111 }, Byte { b: 111 },
+              Byte { b: 32 }, Byte { b: 98 }, Byte { b: 105 },
+              Byte { b: 103 }, Byte { b: 10 }];
+    if why == bad_cnf() {
+        // "bad CNF"
+        xs = [Byte { b: 98 }, Byte { b: 97 }, Byte { b: 100 },
+              Byte { b: 32 }, Byte { b: 67 }, Byte { b: 78 },
+              Byte { b: 70 }, Byte { b: 10 }]
+    };
+    if why == bad_syntax() {
+        // "bad syntax"
+        xs = [Byte { b: 98 }, Byte { b: 97 }, Byte { b: 100 },
+              Byte { b: 32 }, Byte { b: 115 }, Byte { b: 121 },
+              Byte { b: 110 }, Byte { b: 116 }, Byte { b: 97 },
+              Byte { b: 120 }, Byte { b: 10 }]
+    };
+    if why == rat_step() {
+        // "RAT step"
+        xs = [Byte { b: 82 }, Byte { b: 65 }, Byte { b: 84 },
+              Byte { b: 32 }, Byte { b: 115 }, Byte { b: 116 },
+              Byte { b: 101 }, Byte { b: 112 }, Byte { b: 10 }]
+    };
+    if why == bad_id() {
+        // "bad clause number"
+        xs = [Byte { b: 98 }, Byte { b: 97 }, Byte { b: 100 },
+              Byte { b: 32 }, Byte { b: 99 }, Byte { b: 108 },
+              Byte { b: 97 }, Byte { b: 117 }, Byte { b: 115 },
+              Byte { b: 101 }, Byte { b: 32 }, Byte { b: 110 },
+              Byte { b: 117 }, Byte { b: 109 }, Byte { b: 98 },
+              Byte { b: 101 }, Byte { b: 114 }, Byte { b: 10 }]
+    };
+    if why == bad_literal() {
+        // "unknown variable"
+        xs = [Byte { b: 117 }, Byte { b: 110 }, Byte { b: 107 },
+              Byte { b: 110 }, Byte { b: 111 }, Byte { b: 119 },
+              Byte { b: 110 }, Byte { b: 32 }, Byte { b: 118 },
+              Byte { b: 97 }, Byte { b: 114 }, Byte { b: 105 },
+              Byte { b: 97 }, Byte { b: 98 }, Byte { b: 108 },
+              Byte { b: 101 }, Byte { b: 10 }]
+    };
+    if why == no_clause() {
+        // "missing clause"
+        xs = [Byte { b: 109 }, Byte { b: 105 }, Byte { b: 115 },
+              Byte { b: 115 }, Byte { b: 105 }, Byte { b: 110 },
+              Byte { b: 103 }, Byte { b: 32 }, Byte { b: 99 },
+              Byte { b: 108 }, Byte { b: 97 }, Byte { b: 117 },
+              Byte { b: 115 }, Byte { b: 101 }, Byte { b: 10 }]
+    };
+    if why == not_unit() {
+        // "hint not unit"
+        xs = [Byte { b: 104 }, Byte { b: 105 }, Byte { b: 110 },
+              Byte { b: 116 }, Byte { b: 32 }, Byte { b: 110 },
+              Byte { b: 111 }, Byte { b: 116 }, Byte { b: 32 },
+              Byte { b: 117 }, Byte { b: 110 }, Byte { b: 105 },
+              Byte { b: 116 }, Byte { b: 10 }]
+    };
+    if why == no_conflict() {
+        // "no conflict"
+        xs = [Byte { b: 110 }, Byte { b: 111 }, Byte { b: 32 },
+              Byte { b: 99 }, Byte { b: 111 }, Byte { b: 110 },
+              Byte { b: 102 }, Byte { b: 108 }, Byte { b: 105 },
+              Byte { b: 99 }, Byte { b: 116 }, Byte { b: 10 }]
+    };
+    if why == unfinished() {
+        // "no empty clause"
+        xs = [Byte { b: 110 }, Byte { b: 111 }, Byte { b: 32 },
+              Byte { b: 101 }, Byte { b: 109 }, Byte { b: 112 },
+              Byte { b: 116 }, Byte { b: 121 }, Byte { b: 32 },
+              Byte { b: 99 }, Byte { b: 108 }, Byte { b: 97 },
+              Byte { b: 117 }, Byte { b: 115 }, Byte { b: 101 },
+              Byte { b: 10 }]
+    };
+    xs
+}
+
+fn main() -> u8
+    uses { io.read, io.write, clock.deadline }
+{
+    let text = slurp();
+    let size = next(text, 0, len(text));
+    let start = min(size.at + 1, len(text));
+    let v = Verdict { why: bad_cnf(), id: 0 };
+    if size.kind == number() && !size.minus && size.v < 1000000000
+        && size.v <= len(text) - start {
+        let f = cnf(text, start, start + size.v);
+        if f.why == fine() {
+            let any_at_all: list<Flag> = [];
+            v = check(f, text, start + size.v, any_at_all)
+        }
+    };
+    if v.why == fine() {
+        // "VERIFIED"
+        say([Byte { b: 86 }, Byte { b: 69 }, Byte { b: 82 }, Byte { b: 73 },
+             Byte { b: 70 }, Byte { b: 73 }, Byte { b: 69 }, Byte { b: 68 },
+             Byte { b: 10 }]);
+        0
+    } else {
+        // "NOT VERIFIED: "
+        say([Byte { b: 78 }, Byte { b: 79 }, Byte { b: 84 }, Byte { b: 32 },
+             Byte { b: 86 }, Byte { b: 69 }, Byte { b: 82 }, Byte { b: 73 },
+             Byte { b: 70 }, Byte { b: 73 }, Byte { b: 69 }, Byte { b: 68 },
+             Byte { b: 58 }, Byte { b: 32 }]);
+        if v.why != bad_cnf() {
+            // "step "
+            say([Byte { b: 115 }, Byte { b: 116 }, Byte { b: 101 },
+                 Byte { b: 112 }, Byte { b: 32 }]);
+            say_number(v.id);
+            // ": "
+            say([Byte { b: 58 }, Byte { b: 32 }])
+        };
+        say(reason(v.why));
+        1
+    }
+}
