@@ -48,8 +48,8 @@ Random `u64` keys, `u32` values, structures written in C.
 | `ordered` only | owes | gives |
 |---|---|---|
 | `lowest(m)`, `highest(m)` | `len(m) > 0` | that key |
-| `above(m, k)` | `k < highest(m)` | the least key greater than `k` |
-| `below(m, k)` | `k > lowest(m)` | the greatest key less than `k` |
+| `key_above(m, k)` | `k < highest(m)` | the least key greater than `k` |
+| `key_below(m, k)` | `k > lowest(m)` | the greatest key less than `k` |
 
 - `keys` of an `ordered` is ascending, and its contract says so. That of a
   `map` says only that each key is there once, so a proof cannot lean on an
