@@ -14,7 +14,8 @@
 // 300 is the games to load and 351 where to save one; 1000 to 1009 whether to
 // load that one, 2000 to 2009 whether to save over it, and 360 to 369 what to
 // call it. 15000 is whether to load the last one, dead, and 15001 alive; 25000
-// is that there is no last one. In `menu.txt` those are 3000, 3351, 360, 3600.
+// is that there is no last one. 602 is the maps there are of somebody's own, which
+// episode 100 offers if there are any. In `menu.txt` those are 3000, 3351, 360, 3600.
 
 use pics { BIGALPHANUM, BIGPERIOD, BIGCOMMA, BIGAPPOS, BIGX, BIGQ, BIGSEMI, INGAMEDUKETHREEDEE, MENUBAR,
            MENUSCREEN, TEXTBOX, WINDOWBORDER1, WINDOWBORDER2, SNAPSHOT, ORDERING, TEXTSTORY, F1HELP, SPINNINGNUKEICON, BIGFNTCURSOR, S_KICK_HIT, S_PISTOL_BODYHIT, S_EXITMENUSOUND,
@@ -26,19 +27,22 @@ use con { Quote }
 use small { Pos, circle }
 use pics { PLUTOPAKSPRITE, SLIDEBAR }
 use options { Options, Dial, options, moved, grown, same }
-use hud { Mark, Digit as Code, add, words, written, letters, stride, wide, letter, capital, minor }
+use board { Board, Boards, NO_BOARD }
+use hud { Mark, Digit as Code, add, words, centred, written, letters, stride, wide, letter, capital, minor }
 
 // `at` is the line pointed to; `first` and `fifty` are where that was when
 // pages 0 and 50 were left, and `episode` the last chosen, from 0. `atomic` is
 // the later edition of the full game, with a fourth.
 type Menu = { up: bool, page: u32, at: u32, first: u32, fifty: u32, full: bool, atomic: bool, episode: u32,
-              saves: list<Entry>, spot: u32, last: u32, name: list<Code>, here: Entry, set: Options, playing: bool }
-    where at <= 9, first <= 6, fifty <= 6, episode <= 3, len(saves) == 10, spot <= 9, last <= 10, len(name) <= 19
+              saves: list<Entry>, spot: u32, last: u32, name: list<Code>, here: Entry, set: Options, playing: bool,
+              boards: Boards, board: u32, own: bool }
+    where board <= 90, at <= 89, first <= 6, fifty <= 6, episode <= 3, len(saves) == 10, spot <= 9, last <= 10, len(name) <= 19
 
 // A saved game: what it is called, and where it was. The first of each is 0.
 // `spot` is where pages 300 and 351 were left, `last` the last saved or loaded,
 // or 10, `name` what is being typed, and `here` the game going on. `set` is what
-// the options are, and `playing` that they were come to from a game.
+// the options are, and `playing` that they were come to from a game. `own` is that
+// what was chosen is a map of somebody's own, `board` of `boards`.
 type Entry = { there: bool, name: list<Code>, episode: u32, level: u32, skill: u32 }
     where len(name) <= 19
 
@@ -83,8 +87,9 @@ fn menu(full: bool, atomic: bool) -> Menu
 {
     let e = nothing_saved();
     let none: list<Code> = [];
+    let maps: list<Board> = [];
     Menu { up: false, page: 0, at: 0, first: 0, fifty: 0, full: full, atomic: full && atomic, episode: 0,
-           saves: [e, e, e, e, e, e, e, e, e, e], spot: 0, last: 10, name: none, here: e, set: options(), playing: false }
+           saves: [e, e, e, e, e, e, e, e, e, e], spot: 0, last: 10, name: none, here: e, set: options(), playing: false, boards: Boards(maps), board: NO_BOARD(), own: false }
 }
 
 fn to(m: Menu, page: u32) -> Menu
@@ -95,7 +100,7 @@ fn to(m: Menu, page: u32) -> Menu
     r.up = true;
     r.page = page;
     r.at = if page == 0 { m.first } else { if page == 50 { m.fifty } else { if page == 110 { 1 } else {
-           if page >= 300 && page < 400 { m.spot } else { if page >= 1000 && page <= 1009 { m.at } else { 0 } } } } };
+           if page >= 300 && page < 400 { m.spot } else { if page >= 1000 && page <= 1009 { m.at } else { if page == 602 && m.board < 90 { m.board } else { 0 } } } } } };
     r
 }
 
@@ -109,16 +114,34 @@ fn shut(m: Menu) -> Menu
 }
 
 // How many lines there are to choose from.
-// The last of the episodes is a map of one's own.
-fact lines(page: u32, full: bool, atomic: bool) -> u32
+// `last` is how many episodes there are to see, and one more if there are maps
+// of somebody's own.
+fact lines(page: u32, last: Few) -> u32
 {
-    if page == 0 { 6 } else { if page == 50 { 7 } else { if page == 100 && !full { 3 } else { if page == 100 && atomic { 5 } else { if page == 100 || page == 110 { 4 } else { if page == 300 || page == 351 || page == 200 { 10 } else { if page == 700 { 7 } else { if page == 10000 || page == 10001 { 2 } else { 0 } } } } } } } }
+    if page == 0 { 6 } else { if page == 50 { 7 } else { if page == 100 { last } else { if page == 110 { 4 } else { if page == 300 || page == 351 || page == 200 { 10 } else { if page == 700 { 7 } else { if page == 10000 || page == 10001 { 2 } else { 0 } } } } } } }
+}
+
+type Few = u32 where this <= 5
+
+fn volumes(m: Menu) -> Few
+    ensures result >= 3, result <= 4
+    uses    { }
+{
+    if m.atomic { Few(4) } else { Few(3) }
+}
+
+fn offered(m: Menu) -> Few
+    ensures result >= 3
+    uses    { }
+{
+    if m.full && len(m.boards) > 0 { Few(volumes(m) + 1) } else { volumes(m) }
 }
 
 // The line a key goes to, or 10.
-fn goes_to(page: u32, key: u32, full: bool, atomic: bool) -> u32
-    ensures result == 10 || result < lines(page, full, atomic)
-    uses    { }
+fn goes_to(page: u32, key: u32, last: Few, own: bool) -> u32
+    requires last >= 1
+    ensures  result == 10 || result < lines(page, last)
+    uses     { }
 {
     if page == 0 {
         if key == 17 { 0 } else { if key == 18 { 1 } else { if key == 15 { 2 } else { if key == 11 { 3 } else {
@@ -128,10 +151,9 @@ fn goes_to(page: u32, key: u32, full: bool, atomic: bool) -> u32
         if key == 11 { 4 } else { if key == 24 { 5 } else { if key == 20 { 6 } else { 10 } } } } } } }
     } else {
         if page == 200 || page == 700 || page >= 10000 { 10 } else {
-        let own = page == 100 && full;
-        let last: u32 = if atomic { 4 } else { 3 };
-        if own && key == 24 { last } else {
-        if key >= 30 && key - 30 < lines(page, full, atomic) && !(own && key == 30 + last) { key - 30 } else { 10 } } }
+        let mine = page == 100 && own;
+        if mine && key == 24 { last - 1 } else {
+        if key >= 30 && key - 30 < lines(page, last) && !(mine && key == 29 + last) { key - 30 } else { 10 } } }
     } }
 }
 
@@ -155,6 +177,7 @@ fn step(m: Menu, p: Press, going: bool) -> Did
     if k >= 400 && k <= last { leafed(m, p, 400, last, home) } else {
     if k >= 990 && k <= 992 && m.atomic { shown_on(m, p) } else {
     if k >= 990 && k <= 997 { leafed(m, p, 990, 997, 0) } else {
+    if k == 602 { browsed(m, p) } else {
     if k == 200 { set_up(m, p, going) } else {
     if k == 700 { tuned(m, p, going) } else {
     if k == 10000 { barred(m, p) } else {
@@ -166,23 +189,23 @@ fn step(m: Menu, p: Press, going: bool) -> Did
                 did(to(m, if k == 110 || k == 20000 { 100 } else { home }), S_EXITMENUSOUND(), Nothing)
             }
         }
-    } else { pointed(m, p) } } } } } } } } } } } } }
+    } else { pointed(m, p) } } } } } } } } } } } } } }
 }
 
 fn pointed(m: Menu, p: Press) -> Did
     uses { }
 {
     let r = m;
-    let n = lines(m.page, m.full, m.atomic);
+    let n = lines(m.page, offered(m));
     if p.way == 1 || p.way == 3 {
         if n > 0 {
             r.at = if p.way == 1 { if m.at == 0 { n - 1 } else { m.at - 1 } } else { if m.at + 1 >= n { 0 } else { m.at + 1 } };
-            if m.page == 300 || m.page == 351 { r.spot = r.at }
+            if (m.page == 300 || m.page == 351) && r.at <= 9 { r.spot = r.at }
         };
         did(if p.way == 1 && m.page == 20000 { to(m, 100) } else { r }, S_KICK_HIT(), Nothing)
     } else {
-        let t = goes_to(m.page, p.key, m.full, m.atomic);
-        if t < n { r.at = t; if m.page == 300 || m.page == 351 { r.spot = t }; did(r, S_PISTOL_BODYHIT(), Nothing) } else { did(m, 450, Nothing) }
+        let t = goes_to(m.page, p.key, offered(m), offered(m) > volumes(m));
+        if t < n && t < 10 { r.at = t; if m.page == 300 || m.page == 351 { r.spot = t }; did(r, S_PISTOL_BODYHIT(), Nothing) } else { did(m, 450, Nothing) }
     }
 }
 
@@ -205,18 +228,67 @@ fn chosen(m: Menu) -> Did
             if a == 5 { to(r, 501) } else { if a == 6 { to(r, 500) } else { r } } } } } } }, S_PISTOL_BODYHIT(),
             if a == 1 { Look } else { Nothing })
     } else { if k == 100 {
-        let own: u32 = if m.atomic { 4 } else { 3 };
-        if a < own && (a == 0 || m.full) { r.episode = a };
-        did(if m.full && a >= own { r } else { to(r, if a == 0 || m.full { 110 } else { 20000 }) }, S_PISTOL_BODYHIT(), Nothing)
+        let mine = m.full && a >= volumes(m);
+        if a < volumes(m) && (a == 0 || m.full) { r.episode = a };
+        r.own = false;
+        did(if mine { taking(r) } else { to(r, if a == 0 || m.full { 110 } else { 20000 }) }, S_PISTOL_BODYHIT(), Nothing)
     } else { if k == 110 {
         did(r, if a == 0 { S_JIBBED_ACTOR6() } else { if a == 1 { S_BONUS_SPEECH1() } else {
                if a == 2 { S_DUKE_GETWEAPON2() } else { S_JIBBED_ACTOR5() } } },
             Begin(Hard(if a <= 3 { a + 1 } else { 4 })))
     } else { if k == 300 {
-        did(if m.saves[a].there { to(r, 1000 + a) } else { r }, S_PISTOL_BODYHIT(), Nothing)
+        did(if a < 10 && m.saves[a].there { to(r, 1000 + a) } else { r }, S_PISTOL_BODYHIT(), Nothing)
     } else { if k == 351 {
-        did(if m.saves[a].there { to(r, 2000 + a) } else { naming(r, a, false) }, S_PISTOL_BODYHIT(), Nothing)
+        did(if a >= 10 { r } else { if m.saves[a].there { to(r, 2000 + a) } else { naming(r, a, false) } }, S_PISTOL_BODYHIT(), Nothing)
     } else { did(to(r, 100), S_PISTOL_BODYHIT(), Nothing) } } } } } }
+}
+
+// A map of somebody's own: if there is only the one, that is it.
+fn taking(m: Menu) -> Menu
+    uses { }
+{
+    if len(m.boards) == 1 { taken(m, 0) } else { to(m, 602) }
+}
+
+fn taken(m: Menu, n: u32) -> Menu
+    requires n < 90
+    uses     { }
+{
+    let r = m;
+    r.own = true;
+    r.board = n;
+    r.episode = 0;
+    to(r, 110)
+}
+
+// The list of them, fifteen to a column.
+fn browsed(m: Menu, p: Press) -> Did
+    uses { }
+{
+    let n = len(m.boards);
+    let a = m.at;
+    let r = m;
+    if p.no || n == 0 || a >= n { did(to(m, 100), S_EXITMENUSOUND(), Nothing) } else {
+        if p.yes { did(taken(m, a), S_PISTOL_BODYHIT(), Nothing) } else {
+            r.at = if p.way == 1 { if a == 0 { n - 1 } else { a - 1 } } else { if p.way == 3 { if a + 1 >= n { 0 } else { a + 1 } } else {
+                   if p.way == 4 && a >= 15 { a - 15 } else { if p.way == 2 && a + 15 < n { a + 15 } else { a } } } };
+            did(r, if p.way == 1 || p.way == 3 || r.at != a { S_KICK_HIT() } else { 450 }, Nothing)
+        }
+    }
+}
+
+fn listed(ms: &mut list<Mark>, m: Menu) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < len(m.boards) && i < 90
+        invariant i <= 90
+        decreases 90 - i
+    {
+        minor(ms, 15 + Pos(i / 15) * 54, 32 + Pos(i % 15) * 8, if i == m.at { 0 } else { 16 }, m.boards[i].name);
+        i = i + 1
+    };
+    true
 }
 
 // To the page for typing what spot `a` is to be called, from what it was or
@@ -641,7 +713,7 @@ fn saved(ms: &mut list<Mark>, m: Menu, a: Atlas, xs: list<Byte>, names: list<Quo
     uses     { clock.deadline }
 {
     let k = m.page;
-    let e = m.saves[m.at];
+    let e = if m.at <= 9 { m.saves[m.at] } else { nothing_saved() };
     let typing = k >= 360 && k <= 369;
     add(ms, 160, 100, MENUSCREEN(), 16, 0, 74);
     add(ms, 160, 19, MENUBAR(), 16, 0, 10);
@@ -814,11 +886,11 @@ fn whole(ms: &mut list<Mark>, m: Menu, a: Atlas, xs: list<Byte>, names: list<Quo
     if m.atomic && (k == 0 || k == 50) { add(ms, 260, 36, PLUTOPAKSPRITE() + 2, 4 - glow, 0, 10) } else { true };
     let pictured = m.atomic && k >= 990 && k <= 992;
     if pictured { add(ms, 160, 100, PLUTOPAKSPRITE() + 3 + k - 990, 0, 0, 74) } else { true };
-    if k == 100 || k == 110 || !pictured && k >= 990 && k <= 997 { add(ms, 160, 19, MENUBAR(), 16, 0, 10) } else { true };
+    if k == 100 || k == 110 || k == 602 || !pictured && k >= 990 && k <= 997 { add(ms, 160, 19, MENUBAR(), 16, 0, 10) } else { true };
     if k >= 400 && k <= 403 {
         add(ms, 0, 0, if !m.full { ORDERING() + k - 400 } else { if k == 400 { TEXTSTORY() } else { F1HELP() } }, 0, 0, 90)
     } else { true };
-    if lines(k, m.full, m.atomic) > 0 {
+    if lines(k, offered(m)) > 0 {
         let from_top: i64 = if k == 100 { 60 } else { if k == 110 { 70 } else { 67 } };
         let apart: i64 = if k == 100 { 20 } else { if k == 110 { 19 } else { 16 } };
         let y = from_top + Pos(m.at) * apart - 4;
@@ -829,8 +901,21 @@ fn whole(ms: &mut list<Mark>, m: Menu, a: Atlas, xs: list<Byte>, names: list<Quo
         add(ms, (if k == 20000 { 326 } else { 186 }) - wide(a, BIGFNTCURSOR()) - 4,
             if k == 20000 { 186 } else { if k == 15000 || k == 15001 { 129 } else { 120 } }, SPINNINGNUKEICON() + spin, glow, 0, 10)
     } else { true };
+    if k == 602 { listed(ms, m) } else { if k == 100 && offered(m) > volumes(m) { mine_too(ms, m, a, xs, names, from, end, glow) } else { true } };
     if pictured { true } else { about_one(ms, a, xs, names, from, end, if m.atomic && k == 100 { 2100 } else { if m.full && (k == 0 || k == 50 || k == 100 || k == 997) { k + 1000 } else { if k == 15001 { 15000 } else { k } } },
         if m.last <= 9 { m.saves[m.last] } else { nothing_saved() }) }
+}
+
+// The last of the episodes, and which map it is if that is known.
+fn mine_too(ms: &mut list<Mark>, m: Menu, a: Atlas, xs: list<Byte>, names: list<Quote>, from: u32, end: u32, glow: i64) -> bool
+    requires from <= end, end <= 67108864, len(names) == 4, glow >= -4, glow <= 12
+    uses     { clock.deadline }
+{
+    text(ms, a, xs, names, from, end, if m.atomic { 2101 } else { 1101 });
+    if m.board >= len(m.boards) { true } else {
+        let name = m.boards[m.board].name;
+        if m.atomic { centred(ms, a, name, 143, 20 - glow, 2, 26) } else { centred(ms, a, name, 126, 2, 0, 26) }
+    }
 }
 
 // Eighths of a sine, down to the whole one below.

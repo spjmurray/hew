@@ -1,0 +1,102 @@
+// Maps of somebody's own. They come together in an archive like the game's,
+// after everything else, and each is known by its name, as the original has it:
+// eight letters, a dot and three.
+
+use io { Byte }
+use bytes { inside }
+use grp { grp_open }
+use hud { Digit, letter }
+
+// `at` is from the start of everything.
+type Board = { name: list<Digit>, at: u32, size: u32 } where len(name) <= 12
+type Boards = list<Board> where len(this) <= 90
+
+// Which one is meant, when none is.
+fact NO_BOARD() -> u32 { 90 }
+
+fn boards(xs: list<Byte>, at: u32, n: u32) -> Boards
+    requires inside(at, n, len(xs))
+    uses     { clock.deadline }
+{
+    let ys = part_of(xs, at, n);
+    let g = grp_open(ys);
+    let r: list<Board> = [];
+    let i: u32 = 0;
+    while i < len(g.files) && len(r) < 90
+        invariant i <= len(g.files), len(r) <= 90, inside(at, n, len(xs)), len(ys) == n,
+                  all j in 0 .. len(g.files) :: inside(g.files[j].at, g.files[j].size, len(ys))
+        decreases len(g.files) - i
+    {
+        let f = g.files[i];
+        r = append(r, Board { name: called(ys, f.name), at: at + f.at, size: f.size });
+        i = i + 1
+    };
+    Boards(r)
+}
+
+fn part_of(xs: list<Byte>, at: u32, n: u32) -> list<Byte>
+    requires inside(at, n, len(xs))
+    ensures  len(result) == n
+    uses     { clock.deadline }
+{
+    let o: list<Byte> = [];
+    let i: u32 = 0;
+    while i < n
+        invariant i <= n, inside(at, n, len(xs)), len(o) == i
+        decreases n - i
+    {
+        o = append(o, xs[at + i]);
+        i = i + 1
+    };
+    o
+}
+
+// Up to twelve letters, or to a nought.
+fn called(xs: list<Byte>, at: u32) -> list<Digit>
+    ensures len(result) <= 12
+    uses    { clock.deadline }
+{
+    let o: list<Digit> = [];
+    let i: u32 = 0;
+    let on = at <= 4000000000;
+    while on && i < 12
+        invariant i <= 12, len(o) <= i, on ==> at <= 4000000000
+        decreases if on { 12 - i } else { 0 }
+    {
+        let c = letter(xs, at + i);
+        if c == 0 { on = false; true } else { o = append(o, Digit { d: c }); i = i + 1; true }
+    };
+    o
+}
+
+fn is_called(a: list<Digit>, b: list<Digit>) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    let ok = len(a) == len(b);
+    while ok && i < len(a) && i < len(b)
+        invariant i <= len(a), i <= len(b)
+        decreases len(a) - i
+    {
+        ok = a[i].d == b[i].d;
+        i = i + 1
+    };
+    ok
+}
+
+// Which has that name, if one has.
+fn board_called(bs: Boards, name: list<Digit>) -> u32
+    ensures result == NO_BOARD() || result < len(bs)
+    uses    { clock.deadline }
+{
+    let r = NO_BOARD();
+    let i: u32 = 0;
+    while i < len(bs) && r == NO_BOARD()
+        invariant i <= len(bs), r == NO_BOARD() || r < len(bs)
+        decreases len(bs) - i
+    {
+        if is_called(bs[i].name, name) { r = i };
+        i = i + 1
+    };
+    r
+}

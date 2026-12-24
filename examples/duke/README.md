@@ -14,6 +14,7 @@ No game data is here. You need the shareware's `DUKE3D.GRP`.
 python3 interpreter/hewc.py examples/duke/duke.hew main duke     # some minutes: it proves it first
 python3 examples/duke/duke.py ./duke DUKE3D.GRP                       # the title, and the menus
 python3 examples/duke/duke.py ./duke DUKE3D.GRP E1L1.MAP [SKILL]      # straight in
+python3 examples/duke/duke.py ./duke DUKE3D.GRP mine/MINE.MAP          # the same, a map of your own
 ```
 
 It wants SDL2 and OpenGL 4.5. `FONT` names the SoundFont the music is played
@@ -39,6 +40,11 @@ the menus if they are beside the `GRP`, or in it. They were made with
 an earlier version than the source that was released, which goes astray in two of
 them, as this does on the same tick: the player dies, after 659 of 2164 ticks in
 the first. There the source plays on over the body, and this goes on to the next.
+
+Maps of your own are in the menu, with the episodes, if they are beside the `GRP`
+or in the folder `MAPS` names. That wants the full game, as the original does.
+The later edition's recordings say which map they were made on, and it is found
+by its name.
 
 The cheats are typed while playing: D, N, then `cornholio` or `kroz` (not to be
 hurt), `stuff` (everything), `weapons`, `inventory`, `items`, `keys`, `hyper`,
@@ -86,6 +92,7 @@ word is done with. At the hardest skill there are none.
 | `monitor` | what a security camera sees, on the monitor |
 | `film` `cinema` | the full game's films: unwinding one, and showing it |
 | `words` `cheat` | the cheats: knowing one when it is typed, and what it does |
+| `board` | maps of somebody's own |
 | `tape` `reel` | the recordings that play behind them, and making one |
 | `load` `amp` `duke` | putting it together |
 
@@ -128,7 +135,7 @@ says otherwise. That is also the count of what was found, there and in hew.
 
 ## What is not here
 
-- User maps, which the menus show in grey; other players.
+- Other players.
 - Neither the full game nor the Atomic Edition has been tried with its own
   `GRP`. Their episodes, menus, weapons and monsters, the bosses among them, do
   what the original's do tick by tick, but with the shareware's, which has their

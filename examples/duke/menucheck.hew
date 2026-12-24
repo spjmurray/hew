@@ -12,6 +12,8 @@ use bytes { le32, read_all, put_le32 }
 use load { Kit, Opened, kit }
 use con { con_open }
 use hud { Mark, Digit }
+use board { Board, Boards }
+use options { Dial }
 use small { Pos, lg, signed }
 use menu { Menu, Entry, Press, Did, Deed, menu, to, step, pages }
 use front { Scene, Clock, scenery, bangs }
@@ -52,6 +54,23 @@ fn numbered(d: Deed) -> i64
     match d { Nothing => 0, Begin(n) => Pos(n), Leave => 5, Title => 6, Shut => 0, Save(n) => 7, Load(n) => 8, Again => 0, Look => 0 }
 }
 
+// The maps it is told somebody has.
+fn mapped() -> Boards
+    uses { clock.deadline }
+{
+    let maps: list<Board> = [];
+    let i: u32 = 0;
+    while i < 20
+        invariant i <= 20, len(maps) == i
+        decreases 20 - i
+    {
+        let name: list<Digit> = [Digit { d: 77 }, Digit { d: 65 + i }, Digit { d: 46 }, Digit { d: 77 }, Digit { d: 65 }, Digit { d: 80 }];
+        maps = append(maps, Board { name: name, at: 0, size: 0 });
+        i = i + 1
+    };
+    Boards(maps)
+}
+
 // The games the original is told have been saved.
 fn peopled(m: &mut Menu) -> bool
     uses { }
@@ -75,6 +94,10 @@ fn worked(out: &mut list<Byte>, k: Kit, xs: list<Byte>, words: u32, at: u32, n: 
     let c = con_open(xs, k.grp);
     let m = to(menu(k.full, len(c.limits) == 30), home);
     peopled(m);
+    m.boards = mapped();
+    // as loud as the original is to begin with
+    m.set.loud = Dial(48);
+    m.set.tune = Dial(32);
     m.playing = going;
     let i: u32 = 0;
     while i < n

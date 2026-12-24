@@ -90,6 +90,7 @@ source alone.
 | 64 | `MENUES.C`, `menus`, 2310 | Typing a name for a saved game and then thinking better of it leaves what was typed in the list, over the name of the game that is still there | read; the name comes back here |
 | 65 | `MENUES.C`, `menus`, 1368 | "Enter password" chosen for itself starts with whatever was last typed there, or for a saved game | read; here it starts with nothing |
 | 66 | `MENUES.C`, `loadplayer`, 422 | Loading a game with the lock off puts back what every such wall showed from where it was kept, though a force field uses the same place for something else and is then given picture 0 | read; here only what the lock hid comes back |
+| 67 | `MENUES.C`, `menus`, 2720, against `PREMAP.C`, 1378 | A map chosen from the list for several players is begun as level 7 of the first episode, and only level 8 is looked for by the name chosen, so it is not that map that is played | read; here it is |
 
 JFDuke, which the comparisons run, has some of its own. `MV_16BitReverb` in
 `mix.c` was assembler, and its C takes the sign with the top byte, so an echo

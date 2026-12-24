@@ -2,6 +2,10 @@
 
     duke.py DUKE GRP [MAP] [SKILL] [FRAMES]
 
+MAP is one of the game's, E1L1.MAP, or a file of somebody's own. Those there are
+beside the GRP, or in the folder MAPS names, are in the menu too. As with the
+original, that wants the full game.
+
 With no MAP it starts at the title and its menus, and plays any DEMO1.DMO to
 DEMO3.DMO beside the GRP or in it. With FRAMES it plays by itself for that many and says
 how long each took.
@@ -20,6 +24,7 @@ import threading
 
 FONT = "/usr/share/sounds/sf2/FluidR3_GM.sf2"
 NAMES = [f"HEW{n}.SAV" for n in range(10)] + ["HEW.CFG", None, "DEMO1.DMO"]
+MOST = 1 << 26                                    # all it will be given at once
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -36,6 +41,28 @@ def found(grp, name, *folders):
             return grp[at:at + size]
         at += size
     return b""
+
+
+def short(path):
+    """A map's name as the original would have it: eight letters, a dot and three."""
+    stem, end = os.path.splitext("".join(os.path.basename(path).upper().split()))
+    return stem[:8] + end[:4]
+
+
+def maps(folder, first, room):
+    """The maps of somebody's own, in an archive like the game's, `first` first if there
+    is one, and the rest by name. No more than ninety, nor than there is room for."""
+    paths = sorted((os.path.join(folder, n) for n in os.listdir(folder) if n.upper().endswith(".MAP")), key=short)
+    paths = [first] * bool(first) + [p for p in paths if not first or not os.path.samefile(p, first)]
+    head, body = b"", b""
+    for p in paths[:90]:
+        b = open(p, "rb").read()
+        if len(b) <= room - len(body):
+            head += short(p).encode("ascii", "replace").ljust(12, b"\0") + struct.pack("<I", len(b))
+            body += b
+        elif p == first:
+            raise SystemExit(f"{p}: too big")
+    return b"KenSilverman" + struct.pack("<I", len(head) // 16) + head + body
 
 
 def feed(pipe, data):
@@ -93,9 +120,16 @@ def main():
     grp = open(grp, "rb").read()
     demos = [found(grp, f"DEMO{n}.DMO", folder, beside) for n in (1, 2, 3)]
     saves = [found(b"", n, folder) for n in NAMES[:11]]
-    data = (grp + open(os.path.join(HERE, "duke.glsl"), "rb").read()
-            + open(os.path.join(HERE, "menu.txt"), "rb").read() + b"".join(demos)
-            + b"".join(saves) + bytes(16000) + struct.pack("<11I", *map(len, saves)) + name.encode().ljust(12, b"\0") + struct.pack("<5I", skill, frames, *map(len, demos)))
+    own = name if os.path.isfile(name) else None
+    if own and not found(grp, "E2L1.MAP"):
+        raise SystemExit(f"{own}: the shareware plays no maps but its own")
+    front = (grp + open(os.path.join(HERE, "duke.glsl"), "rb").read()
+             + open(os.path.join(HERE, "menu.txt"), "rb").read())
+    back = b"".join(demos) + b"".join(saves) + bytes(16000)
+    board = maps(os.environ.get("MAPS", beside), own, MOST - len(front) - len(back) - 4096)
+    name = "E1L1.MAP" if own else name
+    data = (front + board + back
+            + struct.pack("<13I", *map(len, saves), len(board), bool(own)) + name.encode().ljust(12, b"\0") + struct.pack("<5I", skill, frames, *map(len, demos)))
     data = struct.pack("<I", len(data)) + data
     font = os.environ.get("FONT", FONT)
     if font and os.path.exists(font):

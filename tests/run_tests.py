@@ -4021,7 +4021,7 @@ with tempfile.TemporaryDirectory() as _t:
                           ("glass", 240), ("gear", 600), ("keys", 800), ("cheat", 600), ("hud", 1000), ("slime", 1700),
                           ("con", 1000), ("load", 200), ("keep", 700), ("save", 100),
                           ("options", 30), ("pane", 200), ("dash", 150), ("settled", 110), ("pcx", 90), ("lock", 50),
-                          ("dials", 50), ("coarse", 80), ("amp", 170), ("reel", 350)):
+                          ("dials", 50), ("coarse", 80), ("amp", 170), ("reel", 350), ("board", 65)):
         _x = os.path.join(DUKE, _file + ".hew")
         _own = {d.name for d in hewast.parse(open(_x, encoding="utf-8").read(), _x)
                 if hasattr(d, "name")}
@@ -4034,10 +4034,13 @@ with tempfile.TemporaryDirectory() as _t:
             ("settled.hew", "while i < 19 && Letter", "while i < 20 && Letter", "spelt"),
             ("pcx.hew", "a < len(xs) && b < len(xs)", "a < len(xs)", "alike"),
             ("dials.hew", "if n > 28 { Dial(0) } else {", "if false { Dial(0) } else {", "brighter"),
+            ("board.hew", "while on && i < 12", "while on && i < 13", "called"),
+            ("menu.hew", "p.way == 2 && a + 15 < n", "p.way == 2", "browsed"),
+            ("save.hew", "while i < 12 && Pos(i) < n", "while Pos(i) < n", "get_name"),
             ("lock.hew", "if i < len(w.m.walls)", "if true", "locks"),
             ("reel.hew", "if len(d) <= 16384", "if true", "developed"),
             ("reel.hew", "if i + 1 >= len(xs) { on = false; true } else {", "if false { true } else {", "longest"),
-            ("tape.hew", "while now < last && now < 65536", "while now < last", "unpacked_later"),
+            ("tape.hew", "while i < end && len(out) < 65536", "while len(out) < 65536", "as_it_was"),
             ("ears.hew", "len(e.voices) > 15 || ", "", "starts"),
             ("save.hew", " || n == 0 || n > 19 {", " || n == 0 {", "entry"),
             ("save.hew", "back < 0 || back > 11 {", "back < 0 {", "unpacked"),
@@ -4149,6 +4152,19 @@ for _wide, _high in ((7, 5), (130, 3)):
          and [_got[_y * _row + _x] for _y in range(_high) for _x in range(_wide)] == _dots
          and _b[_at:] == [12] + [_k * 4 for _k in _hues], f"{len(_b)} {_at}")
 
+# Maps of somebody's own come in an archive of their own, and are known by name.
+_p = os.path.join(DUKE, "board.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_arc = b"KenSilverman" + struct.pack("<I", 2) + b"ONE.MAP".ljust(12, b"\0") + struct.pack("<I", 3) + b"LONGNAME.MAP" + struct.pack("<I", 5) + b"abcdefgh"
+_all = _bytes(b"??" + _arc + b"?")
+_name = lambda b: [hewrun.Record("Digit", {"d": _k}) for _k in b]
+_bs = _it.call("boards", [_all, 2, len(_arc)])
+_got = [(bytes(_d.fields["d"] for _d in _b.fields["name"]), _b.fields["at"], _b.fields["size"]) for _b in _bs]
+case("duke: maps of somebody's own are found, and where", _got == [(b"ONE.MAP", 50, 3), (b"LONGNAME.MAP", 53, 5)], f"{_got}")
+_got = [_it.call("board_called", [_bs, _name(_n)]) for _n in (b"LONGNAME.MAP", b"ONE.MAP", b"ONE.MA", b"")]
+case("duke: and by their names, or not at all", _got == [1, 0, 90, 90], f"{_got}")
+case("duke: and there are none in what is not an archive", _it.call("boards", [_all, 3, len(_arc) - 1]) == [])
+
 # The lock: what it hides, and that what it hid comes back.
 _p = os.path.join(DUKE, "lock.hew")
 _it = Interp(hewc.program(_p)[0], _p)
@@ -4218,10 +4234,10 @@ for _label, _has, _want in (("the first edition's", _first, _first + [176, 0, 64
     case(f"duke: {_label} settings are each in their place", _got == _want, f"{_got}")
 _p = os.path.join(DUKE, "menu.hew")
 _it = Interp(hewc.program(_p)[0], _p)
-_got = [[_it.call("goes_to", [100, _k, _full, _new]) for _k in (30, 31, 32, 33, 34, 24)]
-        for _full, _new in ((True, False), (True, True))]
-case("duke: the later edition has a fourth episode to choose",
-     _got == [[0, 1, 2, 10, 10, 3], [0, 1, 2, 3, 10, 4]], f"{_got}")
+_got = [[_it.call("goes_to", [100, _k, _last, _own]) for _k in (30, 31, 32, 33, 34, 24)]
+        for _last, _own in ((3, False), (4, False), (4, True), (5, True))]
+case("duke: the later edition has a fourth episode to choose, and there may be maps after it",
+     _got == [[0, 1, 2, 10, 10, 10], [0, 1, 2, 3, 10, 10], [0, 1, 2, 10, 10, 3], [0, 1, 2, 3, 10, 4]], f"{_got}")
 _p = os.path.join(DUKE, "front.hew")
 _it = Interp(hewc.program(_p)[0], _p)
 _fade = _it.call("FADE", [])
@@ -4308,7 +4324,7 @@ with tempfile.TemporaryDirectory() as _t:
     case("duke: and so is one of the later edition's",
          _new.returncode == 0 and _new.stdout == _out.stdout, f"{_new.returncode} {len(_new.stdout)}")
     for _label, _bad in (("two players", _later(players=2)), ("the monsters off", _later(calm=1)),
-                         ("somebody's own map", _later(board=b"MINE.MAP")), ("a later version yet", _later(ver=118))):
+                         ("somebody's own map, where one of the game's should be", _later(board=b"MINE.MAP")), ("a later version yet", _later(ver=118))):
         _got = subprocess.run([_exe], input=_bad, capture_output=True)
         case(f"duke: but not with {_label}", _got.returncode == 2, f"{_got.returncode}")
     _codes = set()

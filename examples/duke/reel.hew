@@ -7,6 +7,7 @@ use bytes { put_le32 }
 use small { Pos }
 use tape { Code, Book, pages }
 use player { Wish }
+use hud { Digit }
 use fixed { clip }
 
 type Octet = u8 where this <= 255
@@ -282,7 +283,7 @@ fn noughts(o: &mut list<Byte>, n: u32) -> bool
 
 // How many ticks, where, how hard, and that one player is alone. The later
 // edition says which it is, and has the players' names and a map's.
-fn head(ticks: u32, episode: u32, level: u32, skill: u32, later: bool) -> list<Byte>
+fn head(ticks: u32, episode: u32, level: u32, skill: u32, board: list<Digit>, later: bool) -> list<Byte>
     requires episode <= 3, level >= 1, level <= 11, skill <= 4
     uses     { clock.deadline }
 {
@@ -294,8 +295,23 @@ fn head(ticks: u32, episode: u32, level: u32, skill: u32, later: bool) -> list<B
     two(o, 1); two(o, 0);
     two(o, if skill == 4 { 1 } else { 0 });
     noughts(o, 10);
-    if later { noughts(o, 4 + 512 + 4 + 128); one_of(o, 1) } else { true };
+    if later { noughts(o, 4 + 512 + 4); lettered(o, board); one_of(o, 1) } else { true };
     o
+}
+
+// A name, in 128 letters.
+fn lettered(o: &mut list<Byte>, name: list<Digit>) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < 128
+        invariant i <= 128
+        decreases 128 - i
+    {
+        one_of(o, if i < len(name) { name[i].d % 256 } else { 0 });
+        i = i + 1
+    };
+    true
 }
 
 fn differences(rows: list<Byte>, from: u32, to: u32, start: u32) -> list<Byte>
@@ -316,11 +332,11 @@ fn differences(rows: list<Byte>, from: u32, to: u32, start: u32) -> list<Byte>
 }
 
 // Two and a half thousand ticks at a time, which is a block and what is left.
-fn developed(rows: list<Byte>, episode: u32, level: u32, skill: u32, later: bool) -> list<Byte>
+fn developed(rows: list<Byte>, episode: u32, level: u32, skill: u32, board: list<Digit>, later: bool) -> list<Byte>
     requires episode <= 3, level >= 1, level <= 11, skill <= 4
     uses     { clock.deadline }
 {
-    let o = head(len(rows) / 10, episode, level, skill, later);
+    let o = head(len(rows) / 10, episode, level, skill, board, later);
     let at: u32 = 0;
     while at < len(rows)
         invariant at <= len(rows)

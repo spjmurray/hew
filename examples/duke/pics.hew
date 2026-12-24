@@ -266,6 +266,7 @@ fact CIRCLEPANNELBROKE() -> u32 { 1114 }
 fact PULLSWITCH() -> u32 { 1122 }
 fact MASKWALL8() -> u32 { 1124 }
 fact BIGHOLE() -> u32 { 1141 }
+fact LOADSCREEN() -> u32 { 3281 }
 fact ALIENSWITCH() -> u32 { 1142 }
 fact DOORTILE21() -> u32 { 1144 }
 fact HANDPRINTSWITCH() -> u32 { 1155 }

@@ -532,7 +532,7 @@ fn words(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, q: Quote, y: i64, shade:
 }
 
 // The same of what is not in the archive.
-fn centred(ms: &mut list<Mark>, a: Atlas, cs: list<Digit>, y: i64, stat: u32) -> bool
+fn centred(ms: &mut list<Mark>, a: Atlas, cs: list<Digit>, y: i64, shade: i64, pal: u32, stat: u32) -> bool
     uses { clock.deadline }
 {
     let across: i64 = 0;
@@ -551,7 +551,7 @@ fn centred(ms: &mut list<Mark>, a: Atlas, cs: list<Digit>, y: i64, stat: u32) ->
         decreases 64 - i
     {
         let c = cs[i].d;
-        if c > 32 && c < 127 { add(ms, x, y, STARTALPHANUM() - 33 + c, 0, 0, stat) } else { true };
+        if c > 32 && c < 127 { add(ms, x, y, STARTALPHANUM() - 33 + c, shade, pal, stat) } else { true };
         x = x + stride(a, c);
         i = i + 1
     };
@@ -727,7 +727,7 @@ fn said(ms: &mut list<Mark>, w: World, a: Atlas, xs: list<Byte>, quotes: list<Qu
         let stat: u32 = if t > 4 { 26 } else { if t > 2 { 27 } else { 59 } };
         // that it is to say no more is the last thing it says
         if q.at > 4000000000 || !how.tells && k != 24 { true } else {
-            if k == 26 { centred(ms, a, how.song, 0, stat) } else {
+            if k == 26 { centred(ms, a, how.song, 0, 0, 0, stat) } else {
                 words(ms, a, xs, q, if k == 115 || k == 116 { 151 } else { 0 }, 0, stat)
             }
         }

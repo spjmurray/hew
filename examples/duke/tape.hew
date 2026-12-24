@@ -5,6 +5,8 @@
 // what it is has a bit less; a block that would come out no smaller is as it was.
 
 use io { Byte }
+use hud { Digit }
+use board { called }
 use bytes { inside, le16, le32 }
 use ints { byte, char, short }
 use fixed { clip }
@@ -14,9 +16,10 @@ use player { Wish }
 // Where one is.
 type Tin = { at: u32, size: u32 }
 
-// `episode` counts from 0, and `level` from 1.
-type Tape = { ok: bool, episode: u32, level: u32, skill: i32, rows: list<Byte> }
-    where episode <= 3, level >= 1, level <= 11, skill >= 1, skill <= 4
+// `episode` counts from 0, and `level` from 1. Level 8 of the first is a map of
+// somebody's own, and `board` its name if that was said.
+type Tape = { ok: bool, episode: u32, level: u32, skill: i32, rows: list<Byte>, board: list<Digit> }
+    where len(board) <= 12, episode <= 3, level >= 1, level <= 11, skill >= 1, skill <= 4
 
 type Code = { n: u32 }
 type Book = list<Code> where len(this) == 65536
@@ -32,7 +35,8 @@ fn blank() -> Tape
     uses    { }
 {
     let none: list<Byte> = [];
-    Tape { ok: false, episode: 0, level: 1, skill: 1, rows: none }
+    let name: list<Digit> = [];
+    Tape { ok: false, episode: 0, level: 1, skill: 1, rows: none, board: name }
 }
 
 fn pages() -> Book
@@ -151,7 +155,7 @@ fn unpacked_later(xs: list<Byte>, at: u32, end: u32) -> list<Byte>
         let p = Pack { back: pages(), last: pages(), bit: 32, top: 512, was: 0 };
         let top = Top(256);
         let now: u32 = 256;
-        while now < last && now < 65536
+        while now < last
             invariant now >= 256, now <= 65536, at <= 1000000000, p.bit <= 32 + (now - 256) * 17
             decreases 65536 - now
         {
@@ -164,7 +168,7 @@ fn unpacked_later(xs: list<Byte>, at: u32, end: u32) -> list<Byte>
             p.last[now - 1].n = first;
             p.last[now].n = first;
             now = now + 1;
-            if Pos(now) > top && top <= 65536 { top = Top(top * 2) }
+            if Pos(now) > top { top = Top(top * 2) }
         };
         out
     }
@@ -216,14 +220,20 @@ fn added(rows: &mut list<Byte>, from: u32, new: list<Byte>, most: u32) -> bool
     i > 0
 }
 
-// One player, with the monsters in, on one of the game's own maps.
+// One player, with the monsters in, and a map's name only if it is on that.
 fn alone(xs: list<Byte>, t: Tin) -> bool
     requires inside(t.at, t.size, len(xs)), len(xs) <= 1000000000
     uses     { }
 {
     if t.size < 679 { false } else {
-        le16(xs, t.at + 10) == 1 && le16(xs, t.at + 12) == 0 && byte(xs, t.at + 546) == 0
+        le16(xs, t.at + 10) == 1 && le16(xs, t.at + 12) == 0 && (byte(xs, t.at + 546) == 0 || is_own(byte(xs, t.at + 5), byte(xs, t.at + 6) + 1))
     }
+}
+
+// Whether that is where a map of somebody's own goes. The first level is 1.
+fact is_own(episode: u32, level: u32) -> bool
+{
+    episode == 0 && level == 8
 }
 
 fn wound(xs: list<Byte>, t: Tin) -> Tape
@@ -244,8 +254,10 @@ fn wound(xs: list<Byte>, t: Tin) -> Tape
         let skill = byte(xs, q + 2);
         if ticks < 1 || ticks > 50000 || episode > 3 || level > 10 || skill < 1 || skill > 4 { blank() } else {
             let rows: list<Byte> = [];
+            let none: list<Digit> = [];
             rolled(rows, xs, from, end, ticks * 10, later);
-            Tape { ok: len(rows) == ticks * 10, episode: episode, level: level + 1, skill: Hard(Pos(skill)), rows: rows }
+            Tape { ok: len(rows) == ticks * 10, episode: episode, level: level + 1, skill: Hard(Pos(skill)), rows: rows,
+                   board: if later && t.at <= 1000000000 { called(xs, t.at + 546) } else { none } }
         } }
     }
 }

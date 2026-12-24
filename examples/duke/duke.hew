@@ -17,7 +17,7 @@
 // then it. What is set is the same, as 10, a picture of the screen, as 11, and a
 // recording, as 12.
 
-use pics { F1HELP, TEXTSTORY, FLOORSLIME, ORDERING, S_FLY_BY, S_DUKE_JETPACK_IDLE, SNAPSHOT, S_ENDSEQVOL3SND4, S_BONUSMUSIC, S_BONUS_SPEECH1, S_ENDSEQVOL3SND5, S_NITEVISION_ONOFF, S_PIPEBOMB_EXPLODE, S_SHOTGUN_COCK, S_SQUISHED }
+use pics { LOADSCREEN, F1HELP, TEXTSTORY, FLOORSLIME, ORDERING, S_FLY_BY, S_DUKE_JETPACK_IDLE, SNAPSHOT, S_ENDSEQVOL3SND4, S_BONUSMUSIC, S_BONUS_SPEECH1, S_ENDSEQVOL3SND5, S_NITEVISION_ONOFF, S_PIPEBOMB_EXPLODE, S_SHOTGUN_COCK, S_SQUISHED }
 use io { Byte, write }
 use bytes { inside, le32, read_all, put_le32 }
 use ints { Wide }
@@ -32,7 +32,7 @@ use song { inside_all }
 use mixer { voices, voice_at }
 use ears { ears, passed_on, dice }
 use amp { Amp, amp, tune, fill, heeded }
-use atlas { named, four, with_shot }
+use atlas { Found, named, four, with_shot }
 use con { Con, Name, con_open }
 use fixed { clip, low, high }
 use sight { Eye, Visit, look }
@@ -49,7 +49,7 @@ use tick { tick }
 use words { Typing, typed, idle, is_going }
 use cheat { works }
 use pose { View }
-use hud { Mark, Digit, add, How, hands, titles }
+use hud { Mark, Digit, add, centred, How, hands, titles }
 use dash { hud }
 use glass { Glass, Made, glass, wiped, ticked, heeds, tapped, numbers }
 use chart { Chart, looked, zoomed, wandered, over, lines, pinned }
@@ -61,11 +61,12 @@ use options { Options, Dial }
 use dials { sized, dialled, announced }
 use lock { locks }
 use pane { Fit, picture_of, wall_room, edge_room, walled, edged }
-use menu { Menu, Press, Did, Deed, Spot, Entry, holding, nothing_saved, menu, to, naming, shut, step, pages, text }
+use menu { Menu, Press, Did, Deed, Spot, Entry, holding, nothing_saved, menu, to, naming, shut, step, pages, text, big_words }
 use settled { settled, settling }
 use pcx { Side, pictured }
 use save { Kept, Stored, HEAD, SHOT, packed, unpacked, entry, shot_of }
-use tape { Tin, Tape, Hard, blank, wound, ticks, did }
+use board { Board, Boards, boards, board_called, NO_BOARD }
+use tape { is_own, Tin, Tape, Hard, blank, wound, ticks, did }
 use reel { did_this, developed }
 use tally { Score, Sheet, scored, fight, blows, cry, rung, knock, cocks }
 use monitor { Tube, tube, tuned, on_end }
@@ -358,8 +359,9 @@ type Game = {
     frozen: u32,                       // 1 is that it has been stopped for a while, and 2 without saying so
     snap: bool,                        // a picture of it all is wanted
     help: u32,                         // which page of that is up, or 0
+    arrived: i64,                      // when the level was come to, while that is being said: or -1, or -2 if just now
     want: Deed                         // what the menu asked for that is not yet done
-} where help <= 2, frozen <= 2
+} where help <= 2, frozen <= 2, arrived >= -2, arrived <= 4294967295
 
 // What is up instead of the game, or over it. `at` is when it came up, in
 // 120ths of a second; `bangs` how many have been heard; `turn` whose go it is
@@ -579,9 +581,17 @@ fn poster(s: &mut Screen, w: World, k: Kit, g: Game, clock: Clock, ms: list<Mark
         Scored => true,
         Film(n) => true,
     };
-    ws[12].n = word(if between(g.front.s) { dim(g.front.s, clock, g.front.out) } else { dark(g.front.s, clock) }).n;
+    ws[12].n = word(if g.arrived != -1 && in_play(g.front.s) { coming(clock) } else { if between(g.front.s) { dim(g.front.s, clock, g.front.out) } else { dark(g.front.s, clock) } }).n;
     paint_all(s, cs, ps, brighter(ws, k, g.front.menu.set.bright));
     show(s)
+}
+
+// How dark the word of where it is still is, coming in.
+fn coming(clock: Clock) -> i64
+    ensures result >= 0, result <= 63
+    uses    { }
+{
+    if clock >= 18 { 0 } else { 63 - clock / 2 * 7 }
 }
 
 // 120ths of a second.
@@ -593,6 +603,20 @@ fn circle_free(ticks: u32, part: Part) -> u32
 
 // ── a level ───────────────────────────────────────────────────────────
 
+// The file of a level: one of the game's, or somebody's own.
+fn where_is(xs: list<Byte>, k: Kit, b: Book, m: Menu, episode: Episode, level: Number) -> Tin
+    requires filed(k.grp, len(xs))
+    uses     { clock.deadline }
+{
+    if is_own(episode, level) && m.board < len(m.boards) {
+        let f = m.boards[m.board];
+        Tin { at: f.at, size: f.size }
+    } else {
+        let f = voice_at(xs, k.grp, b.stages[stage(episode, level)].file);
+        Tin { at: f.at, size: f.size }
+    }
+}
+
 // `on` to the next with what is being carried, or to begin again with
 // nothing.
 fn enter(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, to: Number, on: bool) -> Game
@@ -600,7 +624,7 @@ fn enter(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, to: Number, on
     uses     { clock.deadline }
 {
     let r = g;
-    let f = voice_at(xs, k.grp, b.stages[stage(g.episode, to)].file);
+    let f = where_is(xs, k, b, g.front.menu, g.episode, to);
     if f.size == 0 || !inside(f.at, f.size, len(xs)) { r.over = true; r } else {
         match map_open(xs, f.at, f.size) {
             Refused(why, which) => { r.over = true; r },
@@ -614,10 +638,19 @@ fn enter(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, to: Number, on
                 locks(w, e.locked);
                 Game { was: w.p, before: w.m, sky: backdrop(m), episode: g.episode, level: to, back: g.back, held: g.held, typing: g.typing,
                        glass: wiped(g.glass),
-                       ticks: g.ticks, over: false, begun: true, tube: g.tube, song: Song(stage(g.episode, to)), changed: false, frozen: 0, snap: false, help: 0, front: loaded(g, w.skill, to), want: g.want }
+                       ticks: g.ticks, over: false, begun: true, tube: g.tube, song: Song(stage(g.episode, to)), changed: false, frozen: 0, snap: false, help: 0, front: loaded(g, w.skill, to), arrived: -2, want: g.want }
             },
         }
     }
+}
+
+// The name of the one it is on, if it is.
+fn board_of(m: Menu, episode: Episode, level: Number) -> list<Digit>
+    ensures len(result) <= 12
+    uses    { }
+{
+    let none: list<Digit> = [];
+    if is_own(episode, level) && m.board < len(m.boards) { m.boards[m.board].name } else { none }
 }
 
 // Whether what is done in it is to be recorded.
@@ -627,7 +660,7 @@ fn loaded(g: Game, skill: i32, level: Number) -> Front
     let r = g.front;
     if g.front.menu.set.record && in_play(g.front.s) && skill >= 1 && skill <= 4 {
         let none: list<Byte> = [];
-        r.reel = Tape { ok: true, episode: g.episode, level: level, skill: Hard(skill), rows: none }
+        r.reel = Tape { ok: true, episode: g.episode, level: level, skill: Hard(skill), rows: none, board: board_of(r.menu, g.episode, level) }
     };
     r
 }
@@ -643,7 +676,7 @@ fn in_the_can(g: Game, later: bool) -> Game
         r.front.reel = blank();
         r.front.menu.set.record = false;
         if len(t.rows) >= 10 {
-            handed_over(12, developed(t.rows, t.episode, t.level, Skill(t.skill), later));
+            handed_over(12, developed(t.rows, t.episode, t.level, Skill(t.skill), t.board, later));
             r.front.mine = t;
             true
         } else { false };
@@ -1071,6 +1104,17 @@ fn from_the_top(g: Game, clock: Clock) -> Game
     r
 }
 
+// Whether the map a recording was made on is here.
+fn to_hand(xs: list<Byte>, k: Kit, b: Book, was: Menu, t: Tape) -> bool
+    requires filed(k.grp, len(xs))
+    uses     { clock.deadline }
+{
+    let m = was;
+    if len(t.board) > 0 { m.board = board_called(was.boards, t.board) };
+    let f = where_is(xs, k, b, m, Episode(t.episode), Number(t.level));
+    f.size > 0 && inside(f.at, f.size, len(xs))
+}
+
 // The next recording there is, or the wall. The song goes on.
 fn on_with(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>) -> Game
     requires filed(k.grp, len(xs))
@@ -1078,7 +1122,8 @@ fn on_with(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>) -> Game
 {
     let r = g;
     let t = if g.front.which == 0 && g.front.mine.ok { Picked { t: g.front.mine, n: 0 } } else { found(xs, g.front.shelf, g.front.which) };
-    if !t.t.ok { r.front.s = Wall; r } else {
+    if !t.t.ok || !to_hand(xs, k, b, g.front.menu, t.t) { r.front.s = Wall; r } else {
+        if len(t.t.board) > 0 { r.front.menu.board = board_called(g.front.menu.boards, t.t.board) };
         let begun = g.begun;
         w.skill = t.t.skill;
         r.back = Back(0);
@@ -1396,7 +1441,7 @@ fn commence(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>) -> Game
         r.front = opened(r.front, b.atomic && g.front.menu.episode == 3 && !g.front.menu.set.locked);
         hush_all(w);
         r.episode = Episode(g.front.menu.episode);
-        enter(w, r, b, k, xs, Number(1), false)
+        enter(w, r, b, k, xs, if g.front.menu.own { Number(8) } else { Number(1) }, false)
     }
 }
 
@@ -1411,7 +1456,7 @@ fn has_menu(s: Scene) -> bool
 fn stopped(g: Game) -> bool
     uses { }
 {
-    g.front.soon != 0 || !on_show(g.front.s) && (!playing(g) || g.frozen != 0 || g.help != 0)
+    g.arrived != -1 || g.front.soon != 0 || !on_show(g.front.s) && (!playing(g) || g.frozen != 0 || g.help != 0)
 }
 
 fn playing(g: Game) -> bool
@@ -1428,6 +1473,8 @@ fn fronted(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, clock: Clock
 {
     let r = g;
     let was_up = !playing(g);
+    // only a recording comes in behind the menus
+    if g.arrived != -1 && in_play(g.front.s) { hushed(come_in(g, clock), true) } else {
     r = if g.front.soon != 0 { commence(w, g, b, k, xs) } else {
         if g.help != 0 { reads(g) } else { if was_up {
             if has_menu(g.front.s) { answering(w, g, clock) } else {
@@ -1440,7 +1487,20 @@ fn fronted(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, clock: Clock
             } }
         } }
     };
-    hushed(r, was_up || g.help != 0 || !playing(r))
+    hushed(come_in(r, clock), was_up || g.help != 0 || !playing(r))
+    }
+}
+
+// Where it is that has been come to is up for a second, and only for a moment
+// if it is a recording.
+fn come_in(g: Game, clock: Clock) -> Game
+    uses { }
+{
+    let r = g;
+    if g.arrived == -2 { r.arrived = clock } else {
+        if g.arrived >= 0 && clock - g.arrived >= (if on_show(g.front.s) { 30 } else { 120 }) { r.arrived = -1 }
+    };
+    r
 }
 
 // What has been set is what matters from now on.
@@ -1603,7 +1663,12 @@ fn picture(s: &mut Screen, w: &mut World, b: Book, xs: list<Byte>, c: Con, k: Ki
     interlude(ms, w, xs, c, k, g, clock, words);
     if g.frozen == 1 && in_play(g.front.s) && !g.front.menu.up && g.help == 0 { text(ms, k.atlas, xs, c.volumes, k.shaders.e, words, 5) } else { true };
     if g.front.menu.up { pages(ms, g.front.menu, k.atlas, k.sines, xs, c.volumes, k.shaders.e, words, Tics(clock % 1048576)) } else { true };
-    if g.help != 0 {
+    if g.arrived != -1 {
+        let hs: list<Mark> = [];
+        arriving(hs, xs, c, k, g, words);
+        poster(s, w, k, g, if g.arrived < 0 || clock < g.arrived { Clock(0) } else { Clock(clock - g.arrived) }, hs);
+        g.glass.lean
+    } else { if g.help != 0 {
         let hs: list<Mark> = [];
         add(hs, 0, 0, if g.help == 1 { TEXTSTORY() } else { F1HELP() }, 0, 0, 90);
         poster(s, w, k, g, since(g.front, clock), hs);
@@ -1611,7 +1676,26 @@ fn picture(s: &mut Screen, w: &mut World, b: Book, xs: list<Byte>, c: Con, k: Ki
     } else { if in_play(g.front.s) || on_show(g.front.s) { frame(s, w, b, xs, c, k, g, part, ms) } else {
         poster(s, w, k, g, since(g.front, clock), ms);
         g.glass.lean
-    } }
+    } } }
+}
+
+// Where it is that has been come to.
+fn arriving(ms: &mut list<Mark>, xs: list<Byte>, c: Con, k: Kit, g: Game, words: u32) -> bool
+    requires k.shaders.e <= words, words <= 67108864
+    uses     { clock.deadline }
+{
+    add(ms, 160, 100, LOADSCREEN(), 0, 0, 74);
+    if on_show(g.front.s) { text(ms, k.atlas, xs, c.volumes, k.shaders.e, words, 8) } else {
+        let name = board_of(g.front.menu, g.episode, g.level);
+        if len(name) > 0 {
+            text(ms, k.atlas, xs, c.volumes, k.shaders.e, words, 7);
+            centred(ms, k.atlas, name, 100, 14, 2, 26)
+        } else {
+            text(ms, k.atlas, xs, c.volumes, k.shaders.e, words, 6);
+            let q = c.stages[stage(g.episode, g.level)].title;
+            if q.at <= 67108864 { big_words(ms, k.atlas, xs, q, 114, 0) } else { true }
+        }
+    }
 }
 
 type Tics = u32 where this <= 1048576
@@ -1652,7 +1736,7 @@ fn wanted(m: Menu) -> u32
     uses    { }
 {
     let k = m.page;
-    if !m.up { 11 } else { if k == 300 || k == 351 { if m.saves[m.at].there { m.at } else { 11 } } else {
+    if !m.up { 11 } else { if k == 300 || k == 351 { if m.at < 10 && m.saves[m.at].there { m.at } else { 11 } } else {
         if k >= 360 && k <= 369 { 10 } else { if k >= 1000 && k <= 1009 { k - 1000 } else {
             if k >= 2000 && k <= 2009 { k - 2000 } else { 11 }
         } }
@@ -1674,7 +1758,8 @@ fn put_up(s: &mut Screen, al: &mut Album, k: Kit, m: Menu) -> bool
 fn as_kept(w: World, g: Game) -> Kept
     uses { }
 {
-    Kept { ok: true, w: w, episode: g.episode, level: g.level, back: g.back, chart: g.glass.chart, leant: g.glass.lean.on, sky: g.sky }
+    Kept { ok: true, w: w, episode: g.episode, level: g.level, back: g.back, chart: g.glass.chart, leant: g.glass.lean.on, sky: g.sky,
+           board: board_of(g.front.menu, g.episode, g.level) }
 }
 
 // What the menu asked for.
@@ -1781,6 +1866,7 @@ fn back_to(w: &mut World, g: Game, v: Kept) -> Game
         r.sky = v.sky;
         r.episode = v.episode;
         r.level = v.level;
+        if is_own(v.episode, v.level) { r.front.menu.board = board_called(g.front.menu.boards, v.board) };
         r.song = Song(stage(v.episode, v.level));
         r.changed = false;
         r.frozen = 0;
@@ -1792,7 +1878,7 @@ fn back_to(w: &mut World, g: Game, v: Kept) -> Game
         r.typing = idle();
         r.begun = true;
         r.front.s = InPlay;
-        r.front.menu = shut(g.front.menu);
+        r.front.menu = shut(r.front.menu);
         // no more of what is being recorded can be
         r.front.menu.set.record = false;
         r
@@ -1813,6 +1899,19 @@ fn struck_up(a: &mut Amp, fs: list<Byte>, d: Disc, c: Con, s: Scene, song: Song)
     let n = which(s);
     if film_on(s) && n >= 4 && n <= 6 { tune(a, fs, d.g, d.sf, c.songs[stage(Episode(1), Number(1))]) } else {
     if between(s) { a.on = false; false } else { tune(a, fs, d.g, d.sf, if in_play(s) { c.songs[song] } else { c.theme }) } }
+}
+
+// Whether what is to be played now is: a level's waits until it is come to, and
+// what was playing before it stops.
+fn changed(a: &mut Amp, fs: list<Byte>, d: Disc, c: Con, s: Scene, song: Song, arriving: bool) -> bool
+    requires filed(d.g, len(fs)), a.on ==> readable(fs, a.sf) && inside_all(a.first, len(fs)) && inside_all(a.now, len(fs))
+    ensures  a.on ==> readable(fs, a.sf) && inside_all(a.first, len(fs)) && inside_all(a.now, len(fs))
+    uses     { clock.deadline }
+{
+    if !arriving { struck_up(a, fs, d, c, s, song); true } else {
+        if in_play(s) { a.on = false };
+        false
+    }
 }
 
 // The game. A frame is drawn whenever the display will take one, and the
@@ -1850,7 +1949,7 @@ fn play(s: &mut Screen, p: &mut Speaker, a: &mut Amp, w: &mut World, al: &mut Al
         heeded(a, g.front.menu.set, g.frozen != 0);
         if film { al.up = 11; true } else { put_up(s, al, k, g.front.menu); true };
         g = if stopped(g) { still(w, g, thirtieths(gone)) } else { catch_up(w, g, b, k, xs, thirtieths(gone), frames != 0, tics) };
-        if g.begun { struck_up(a, fs, d, c, g.front.s, g.song); g.begun = false };
+        if g.begun { g.begun = !changed(a, fs, d, c, g.front.s, g.song, g.arrived != -1) };
         fill(p, a, w, xs, fs);
         g.glass = ticked(g.glass, if gone > 4294967295 { 4294967295 } else { gone });
         if !film && (in_play(g.front.s) || on_show(g.front.s)) { g.tube = tuned(s, w, b, xs, k, g.sky, g.tube, g.front.menu.set.shadows) };
@@ -1894,24 +1993,46 @@ fn main() -> u8
     let xs = sip(if len(n) == 4 { le32(n, 0) } else { 0 });
     match kit(xs) {
         Short => 1,
-        Ready(k) => if len(xs) < 32 { 3 } else {
+        Ready(k) => if len(xs) < TAIL() || len(xs) - TAIL() < k.shaders.e || len(xs) > 67108864 { 3 } else {
             let tail = len(xs) - 32;
-            let f = named(xs, k.grp, four(xs, tail), four(xs, tail + 4));
-            if !f.ok { 3 } else {
-                match map_open(xs, f.at, f.size) {
-                    Refused(why, which) => 2,
-                    Loaded(m) => started(xs, read_all().bytes, k, m, called(xs, tail), le32(xs, tail + 12), le32(xs, tail + 16)),
+            let own = le32(xs, tail - 4);
+            let ms = if k.full { own_maps(xs, k.shaders.e) } else { let none: list<Board> = []; Boards(none) };
+            if own > len(ms) { 4 } else {
+                let f = if own > 0 { let o = ms[own - 1]; Found { ok: true, at: o.at, size: o.size } } else {
+                    named(xs, k.grp, four(xs, tail), four(xs, tail + 4)) };
+                if !f.ok || !inside(f.at, f.size, len(xs)) { 3 } else {
+                    match map_open(xs, f.at, f.size) {
+                        Refused(why, which) => 2,
+                        Loaded(m) => started(xs, read_all().bytes, k, m, if own > 0 { Place { episode: Episode(0), level: Number(8) } } else { called(xs, tail) },
+                                             ms, if own > 0 { own - 1 } else { NO_BOARD() }, le32(xs, tail + 12), le32(xs, tail + 16)),
+                    }
                 }
             }
         },
     }
 }
 
+// What is after everything else: how long each of the ten saved games and what
+// was set are, and the maps of somebody's own, and which of those to begin
+// with, or 0; the name of the level to begin with, how hard, how many frames,
+// and how long each of the recordings is.
+fact TAIL() -> u32 { 84 }
+
+// The maps are before the recordings.
+fn own_maps(xs: list<Byte>, from: u32) -> Boards
+    requires len(xs) >= TAIL(), len(xs) <= 67108864, from <= len(xs) - TAIL()
+    uses     { clock.deadline }
+{
+    let end = tins(xs, from, saved_games(xs, from, len(xs) - TAIL()).at)[0].at;
+    let n = le32(xs, len(xs) - 40);
+    if n <= end - from { boards(xs, end - n, n) } else { boards(xs, end, 0) }
+}
+
 // Where the three recordings are, end to end before `end`, or nowhere if they
 // do not fit after `from`.
 fn tins(xs: list<Byte>, from: u32, end: u32) -> list<Tin>
     requires len(xs) >= 32, len(xs) <= 67108864, from <= end, end <= len(xs)
-    ensures  len(result) == 3, result[0].at >= from, result[0].at <= len(xs)
+    ensures  len(result) == 3, result[0].at >= from, result[0].at <= end
     uses     { }
 {
     let tail = len(xs) - 32;
@@ -1926,7 +2047,7 @@ fn tins(xs: list<Byte>, from: u32, end: u32) -> list<Tin>
 type Shelved = { files: list<Stored>, at: u32 }
 
 // The ten saved games and what was set, end to end before the room for a picture, and where the
-// first starts. `end` is where the eleven numbers are.
+// first starts. `end` is where the numbers are.
 fn saved_games(xs: list<Byte>, from: u32, end: u32) -> Shelved
     requires from <= end, end <= len(xs), 44 <= len(xs) - end, len(xs) <= 67108864
     ensures  len(result.files) == 11, result.at >= from, result.at <= end
@@ -1985,20 +2106,32 @@ fn entries(m: Menu, files: list<Stored>) -> Menu
     r
 }
 
-fn started(xs: list<Byte>, fs: list<Byte>, kit_: Kit, m: Map, at: Place, skill: u32, frames: u32) -> u8
-    requires len(xs) >= 32, len(xs) <= 67108864, kit_.shaders.ok, kit_.shaders.e <= len(xs),
+fn with_maps(m: Menu, maps: Boards, board: u32) -> Menu
+    requires board <= 90
+    uses     { }
+{
+    let r = m;
+    r.boards = maps;
+    r.board = board;
+    r.own = board < len(maps);
+    r
+}
+
+fn started(xs: list<Byte>, fs: list<Byte>, kit_: Kit, m: Map, at: Place, maps: Boards, board: u32, skill: u32, frames: u32) -> u8
+    requires len(xs) >= TAIL(), kit_.shaders.e <= len(xs) - TAIL(), board <= 90, len(xs) <= 67108864, kit_.shaders.ok, kit_.shaders.e <= len(xs),
              filed(kit_.grp, len(xs))
     uses     { io.write, screen.screen, sound.sound, clock.deadline }
 {
     let from = kit_.shaders.e;
-    let room = len(xs) >= 76 && len(xs) - 76 >= from;
     let none: list<Byte> = [];
-    let kept_ = if room { saved_games(xs, from, len(xs) - 76) } else { let e = Stored { xs: none }; Shelved { files: [e, e, e, e, e, e, e, e, e, e, e], at: from } };
+    let end = len(xs) - TAIL();
+    let kept_ = saved_games(xs, from, end);
     let k = kit_;
-    if room && len(xs) - 76 >= SHOT() { k.atlas = with_shot(k.atlas, SNAPSHOT(), len(xs) - 76 - SHOT()) };
+    if end >= SHOT() { k.atlas = with_shot(k.atlas, SNAPSHOT(), end - SHOT()) };
     let al = Album { files: kept_.files, shot: shot_of(none), up: 11 };
     let shelf = tins(xs, from, kept_.at);
-    let words = shelf[0].at;
+    let n = le32(xs, len(xs) - 40);
+    let words = if n <= shelf[0].at - from { shelf[0].at - n } else { shelf[0].at };
     let c = con_open(xs, k.grp);
     let b = book(k, c);
     let w = begin(b, m, at.level, if skill % 16 == 0 { 2 } else { signed(skill % 16) }, false, k.full, afresh(b));
@@ -2006,9 +2139,10 @@ fn started(xs: list<Byte>, fs: list<Byte>, kit_: Kit, m: Map, at: Place, skill: 
     let g = Game { was: w.p, before: w.m, sky: backdrop(m), episode: at.episode, level: at.level, back: Back(0), held: nobody(), typing: idle(),
                    glass: glass(),
                    ticks: 0, over: false, begun: true,
-                   front: Front { s: if skill % 16 == 0 { opening(k.full) } else { InPlay }, at: 0, out: false, early: false, bangs: 0, menu: entries(menu(k.full, b.atomic), kept_.files), turn: 0,
+                   front: Front { s: if skill % 16 == 0 { opening(k.full) } else { InPlay }, at: 0, out: false, early: false, bangs: 0, menu: with_maps(entries(menu(k.full, b.atomic), kept_.files), maps, board), turn: 0,
                                   soon: 0, after: 0, shelf: shelf, which: 0, tape: blank(), row: 0, dead: 0, reel: blank(), mine: blank(), fresh: false },
-                   tube: tube(), song: Song(stage(at.episode, at.level)), changed: false, frozen: 0, snap: false, help: 0, want: Nothing };
+                   tube: tube(), song: Song(stage(at.episode, at.level)), changed: false, frozen: 0, snap: false, help: 0,
+                   arrived: if skill % 16 == 0 || frames != 0 { -1 } else { -2 }, want: Nothing };
     let gg = grp_open(fs);
     let d = Disc { g: gg, sf: sf2_open(fs, if gg.end <= len(fs) { gg.end } else { 0 }) };
     let a = amp(d.sf);
