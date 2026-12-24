@@ -123,3 +123,38 @@ fn put_number(out: &mut list<Byte>, n: u64, width: u32) -> bool
     };
     true
 }
+
+type Number = { value: u64, end: u32, ok: bool }
+
+// The first decimal number at or after `at`, and where it ends. Not `ok` if
+// there is none, or it is more than a u64 holds.
+fn next_number(xs: list<Byte>, at: u32) -> Number
+    requires at <= len(xs)
+    ensures  result.end >= at,
+             result.end <= len(xs)
+    uses     { clock.deadline }
+{
+    let i = at;
+    while i < len(xs) && (xs[i].b < 48 || xs[i].b > 57)
+        invariant i >= at,
+                  i <= len(xs)
+        decreases len(xs) - i
+    {
+        i = i + 1
+    };
+    let v: u64 = 0;
+    let ok = i < len(xs);
+    while i < len(xs) && xs[i].b >= 48 && xs[i].b <= 57
+        invariant i >= at,
+                  i <= len(xs)
+        decreases len(xs) - i
+    {
+        let d: u64 = xs[i].b - 48;
+        let fits = v < 1844674407370955161
+            || v == 1844674407370955161 && d <= 5;
+        if fits { v = v * 10 + d };
+        ok = ok && fits;
+        i = i + 1
+    };
+    Number { value: v, end: i, ok: ok }
+}

@@ -1,0 +1,115 @@
+// The order things were last used in, proved.
+//
+// Things are numbered, 1 up. Links between them make a ring that starts and
+// ends at 0: after it comes the one used longest ago, before it the one
+// used last. `used` is when, by a clock that ticks once a use. The program
+// never reads it: it is what "longest ago" means here.
+
+type Link = { prev: u32, next: u32, used: u64 }
+
+type Order = { links: list<Link>, n: u32, now: u64 }
+    where n < len(links)
+
+// Each link is matched by one coming back. Of every number but `x`, which
+// is out of the ring; 0 is never out, so with x = 0 it is true of all.
+fact ring(o: Order, x: u32) -> bool
+{
+    all i in 0 .. o.n + 1 :: i == 0 || i != x ==>
+        o.links[i].next <= o.n && o.links[i].prev <= o.n
+        && (o.links[i].next == 0 || o.links[i].next != x)
+        && (o.links[i].prev == 0 || o.links[i].prev != x)
+        && o.links[o.links[i].next].prev == i
+        && o.links[o.links[i].prev].next == i
+}
+
+// Along the ring each was used after the one before it.
+fact aged(o: Order, x: u32) -> bool
+{
+    all i in 1 .. o.n + 1 :: i != x ==>
+        o.links[i].used <= o.now && o.links[i].next <= o.n
+        && (o.links[i].next != 0 ==>
+            o.links[i].used < o.links[o.links[i].next].used)
+}
+
+fact oldest(o: Order) -> u32 { o.links[0].next }
+
+// Take i out.
+fn unlink(o: &mut Order, i: u32) -> bool
+    requires i >= 1,
+             i <= o.n,
+             ring(o, 0),
+             aged(o, 0)
+    ensures  o.n == old(o.n),
+             o.now == old(o.now),
+             len(o.links) == old(len(o.links)),
+             all j in 0 .. o.n + 1 :: o.links[j].used == old(o.links[j].used),
+             aged(o, i),
+             ring(o, i)
+    uses     { clock.deadline }
+{
+    let p = o.links[i].prev;
+    let q = o.links[i].next;
+    o.links[p].next = q;
+    o.links[q].prev = p;
+    true
+}
+
+// Put i, which is out, in last.
+fn link_last(o: &mut Order, i: u32) -> bool
+    requires i >= 1,
+             i <= o.n,
+             o.now < 18446744073709551615,
+             ring(o, i),
+             aged(o, i)
+    ensures  o.n == old(o.n),
+             o.now == old(o.now) + 1,
+             len(o.links) == old(len(o.links)),
+             o.links[i].used == o.now,
+             all j in 0 .. o.n + 1 :: j != i ==>
+                 o.links[j].used == old(o.links[j].used),
+             aged(o, 0),
+             ring(o, 0)
+    uses     { clock.deadline }
+{
+    let t = o.links[0].prev;
+    o.now = o.now + 1;
+    o.links[i].used = o.now;
+    o.links[i].prev = t;
+    o.links[i].next = 0;
+    o.links[t].next = i;
+    o.links[0].prev = i;
+    true
+}
+
+// Nothing in the order was used before the one it says is oldest. This is a
+// theorem about every order, proved by looking for the least and finding
+// that it can only be the first. Nothing needs to call it.
+fn oldest_is_oldest(o: Order) -> bool
+    requires o.n >= 1,
+             ring(o, 0),
+             aged(o, 0)
+    ensures  oldest(o) >= 1,
+             oldest(o) <= o.n,
+             all j in 1 .. o.n + 1 ::
+                 o.links[oldest(o)].used <= o.links[j].used
+    uses     { clock.deadline }
+{
+    let m = 1;
+    let k = 2;
+    while k <= o.n
+        invariant m >= 1,
+                  m <= o.n,
+                  k >= 2,
+                  k <= o.n + 1,
+                  o.n >= 1,
+                  ring(o, 0),
+                  aged(o, 0),
+                  all j in 1 .. k :: o.links[m].used <= o.links[j].used
+        decreases o.n + 1 - k
+    {
+        if o.links[k].used < o.links[m].used { m = k };
+        k = k + 1
+    };
+    // Were it not first, the one before it would be older still.
+    o.links[m].prev == 0 && o.links[0].next == m
+}

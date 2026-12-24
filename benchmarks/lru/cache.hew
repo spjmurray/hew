@@ -1,0 +1,363 @@
+// A least-recently-used cache of a fixed size, proved.
+//
+// It is an order, which says what was used when, and a table, which says
+// which slot a key is in, numbering the same slots. They are kept apart, so
+// that a change to one says nothing about the other. An entry keeps its
+// slot until it is thrown out.
+
+use order { Link, Order, ring, aged, oldest, oldest_is_oldest, unlink, link_last }
+use table { Entry, Row, Slot, Table, listed, tidy, filed, find, drop, file, home }
+
+// Mark slot i as just used.
+fn touch(o: &mut Order, i: u32) -> bool
+    requires i >= 1,
+             i <= o.n,
+             o.now < 18446744073709551615,
+             ring(o, 0),
+             aged(o, 0)
+    ensures  o.n == old(o.n),
+             o.now == old(o.now) + 1,
+             len(o.links) == old(len(o.links)),
+             o.links[i].used == o.now,
+             all j in 1 .. o.n + 1 :: j != i ==>
+                 o.links[j].used == old(o.links[j].used),
+             aged(o, 0),
+             ring(o, 0)
+    uses     { clock.deadline }
+{
+    unlink(o, i);
+    link_last(o, i)
+}
+
+// The slot `key` is in, now the most recently used; or 0, and nothing has
+// changed.
+fn get(o: &mut Order, t: Table, key: u32) -> u32
+    requires o.n == t.n,
+             o.now < 18446744073709551615,
+             listed(t, 0),
+             tidy(t, 0),
+             filed(t),
+             ring(o, 0),
+             aged(o, 0)
+    ensures  result <= t.n,
+             result != 0 ==> t.entries[result].key == key,
+             result == 0 ==> (all j in 1 .. t.n + 1 :: t.entries[j].key != key),
+             o.n == old(o.n),
+             len(o.links) == old(len(o.links)),
+             o.now <= old(o.now) + 1,
+             result != 0 ==> o.links[result].used == o.now
+                             && o.now == old(o.now) + 1,
+             all j in 1 .. o.n + 1 :: j != result ==>
+                 o.links[j].used == old(o.links[j].used),
+             aged(o, 0),
+             ring(o, 0)
+    uses     { clock.deadline }
+{
+    let i = find(t, key);
+    if i != 0 { touch(o, i) } else { true };
+    i
+}
+
+// No key is held twice.
+fact distinct(t: Table) -> bool
+{
+    all i in 1 .. t.n + 1 :: all j in 1 .. t.n + 1 ::
+        i != j ==> t.entries[i].key != t.entries[j].key
+}
+
+// Give slot i another key, out of whatever row it was in.
+fn rekey(t: &mut Table, i: u32, key: u32, val: u32) -> bool
+    requires i >= 1,
+             i <= t.n,
+             all j in 1 .. t.n + 1 :: t.entries[j].key != key,
+             listed(t, 0),
+             tidy(t, 0),
+             filed(t),
+             distinct(t)
+    ensures  t.n == old(t.n),
+             t.mask == old(t.mask),
+             len(t.entries) == old(len(t.entries)),
+             t.entries[i].key == key,
+             t.entries[i].val == val,
+             all j in 1 .. t.n + 1 :: j != i ==>
+                 t.entries[j].key == old(t.entries[j].key)
+                 && t.entries[j].val == old(t.entries[j].val),
+             listed(t, 0),
+             tidy(t, 0),
+             filed(t),
+             distinct(t)
+    uses     { clock.deadline }
+{
+    drop(t, i);
+    file(t, i, key, val)
+}
+
+// Give `key` the next slot, which was not in use.
+fn extend(t: &mut Table, key: u32, val: u32) -> bool
+    requires t.n + 1 < len(t.entries),
+             all j in 1 .. t.n + 1 :: t.entries[j].key != key,
+             listed(t, 0),
+             tidy(t, 0),
+             filed(t),
+             distinct(t)
+    ensures  t.n == old(t.n) + 1,
+             t.mask == old(t.mask),
+             len(t.entries) == old(len(t.entries)),
+             t.entries[t.n].key == key,
+             t.entries[t.n].val == val,
+             all j in 1 .. old(t.n) + 1 ::
+                 t.entries[j].key == old(t.entries[j].key)
+                 && t.entries[j].val == old(t.entries[j].val),
+             all j in 1 .. t.n :: t.entries[j].key != t.entries[t.n].key,
+             distinct(t),
+             listed(t, 0),
+             tidy(t, 0),
+             filed(t)
+    uses     { clock.deadline }
+{
+    let i = t.n + 1;
+    t.n = i;
+    file(t, i, key, val)
+}
+
+// One more in the order, the most recently used.
+fn admit(o: &mut Order) -> bool
+    requires o.n + 1 < len(o.links),
+             o.now < 18446744073709551615,
+             ring(o, 0),
+             aged(o, 0)
+    ensures  o.n == old(o.n) + 1,
+             o.now == old(o.now) + 1,
+             len(o.links) == old(len(o.links)),
+             o.links[o.n].used == o.now,
+             all j in 1 .. old(o.n) + 1 ::
+                 o.links[j].used == old(o.links[j].used),
+             aged(o, 0),
+             ring(o, 0)
+    uses     { clock.deadline }
+{
+    let i = o.n + 1;
+    o.n = i;
+    link_last(o, i)
+}
+
+// Something is oldest if there is anything. That takes proving, and so it
+// is asked only where the answer would be no.
+fn first(o: Order) -> u32
+    requires o.n >= 1,
+             ring(o, 0),
+             aged(o, 0)
+    ensures  result == oldest(o),
+             result >= 1,
+             result <= o.n
+    uses     { clock.deadline }
+{
+    let i = oldest(o);
+    if i == 0 { oldest_is_oldest(o) } else { true };
+    i
+}
+
+// Another value for the key in slot i.
+fn revalue(t: &mut Table, i: u32, val: u32) -> bool
+    requires i >= 1,
+             i <= t.n,
+             listed(t, 0),
+             tidy(t, 0),
+             filed(t),
+             distinct(t)
+    ensures  t.n == old(t.n),
+             t.mask == old(t.mask),
+             len(t.entries) == old(len(t.entries)),
+             t.entries[i].val == val,
+             all j in 1 .. t.n + 1 ::
+                 t.entries[j].key == old(t.entries[j].key)
+                 && t.entries[j].row == old(t.entries[j].row),
+             all j in 1 .. t.n + 1 :: j != i ==>
+                 t.entries[j].val == old(t.entries[j].val),
+             filed(t),
+             distinct(t),
+             listed(t, 0),
+             tidy(t, 0)
+    uses     { clock.deadline }
+{
+    t.entries[i].val = val;
+    true
+}
+
+// The three things that can happen to a key that is put. First: it is held,
+// in slot i.
+fn renew(o: &mut Order, t: &mut Table, i: u32, val: u32) -> bool
+    requires o.n == t.n,
+             i >= 1,
+             i <= t.n,
+             o.now < 18446744073709551615,
+             listed(t, 0),
+             tidy(t, 0),
+             filed(t),
+             distinct(t),
+             ring(o, 0),
+             aged(o, 0)
+    ensures  t.n == old(t.n),
+             o.n == old(o.n),
+             t.mask == old(t.mask),
+             len(o.links) == old(len(o.links)),
+             len(t.entries) == old(len(t.entries)),
+             o.now == old(o.now) + 1,
+             t.entries[i].key == old(t.entries[i].key),
+             t.entries[i].val == val,
+             o.links[i].used == o.now,
+             all j in 1 .. t.n + 1 :: j != i ==>
+                 t.entries[j].key == old(t.entries[j].key)
+                 && t.entries[j].val == old(t.entries[j].val),
+             all j in 1 .. o.n + 1 :: j != i ==>
+                 o.links[j].used == old(o.links[j].used),
+             listed(t, 0),
+             tidy(t, 0),
+             filed(t),
+             distinct(t),
+             aged(o, 0),
+             ring(o, 0)
+    uses     { clock.deadline }
+{
+    revalue(t, i, val);
+    touch(o, i)
+}
+
+// Second: it is not, and there is room.
+fn fill(o: &mut Order, t: &mut Table, key: u32, val: u32) -> bool
+    requires o.n == t.n,
+             t.n + 1 < len(o.links),
+             t.n + 1 < len(t.entries),
+             o.now < 18446744073709551615,
+             all j in 1 .. t.n + 1 :: t.entries[j].key != key,
+             listed(t, 0),
+             tidy(t, 0),
+             filed(t),
+             distinct(t),
+             ring(o, 0),
+             aged(o, 0)
+    ensures  t.n == old(t.n) + 1,
+             o.n == t.n,
+             t.mask == old(t.mask),
+             len(o.links) == old(len(o.links)),
+             len(t.entries) == old(len(t.entries)),
+             o.now == old(o.now) + 1,
+             t.entries[t.n].key == key,
+             t.entries[t.n].val == val,
+             o.links[t.n].used == o.now,
+             all j in 1 .. old(t.n) + 1 ::
+                 t.entries[j].key == old(t.entries[j].key)
+                 && t.entries[j].val == old(t.entries[j].val),
+             all j in 1 .. old(o.n) + 1 ::
+                 o.links[j].used == old(o.links[j].used),
+             listed(t, 0),
+             tidy(t, 0),
+             filed(t),
+             distinct(t),
+             aged(o, 0),
+             ring(o, 0)
+    uses     { clock.deadline }
+{
+    extend(t, key, val);
+    admit(o)
+}
+
+// Third: it is not, and there is none. The entry used longest ago is lost.
+fn evict(o: &mut Order, t: &mut Table, key: u32, val: u32) -> u32
+    requires o.n == t.n,
+             t.n >= 1,
+             o.now < 18446744073709551615,
+             all j in 1 .. t.n + 1 :: t.entries[j].key != key,
+             listed(t, 0),
+             tidy(t, 0),
+             filed(t),
+             distinct(t),
+             ring(o, 0),
+             aged(o, 0)
+    ensures  result == old(oldest(o)),
+             result >= 1,
+             result <= t.n,
+             t.n == old(t.n),
+             o.n == old(o.n),
+             t.mask == old(t.mask),
+             len(o.links) == old(len(o.links)),
+             len(t.entries) == old(len(t.entries)),
+             o.now == old(o.now) + 1,
+             t.entries[result].key == key,
+             t.entries[result].val == val,
+             o.links[result].used == o.now,
+             all j in 1 .. t.n + 1 :: j != result ==>
+                 t.entries[j].key == old(t.entries[j].key)
+                 && t.entries[j].val == old(t.entries[j].val),
+             all j in 1 .. o.n + 1 :: j != result ==>
+                 o.links[j].used == old(o.links[j].used),
+             listed(t, 0),
+             tidy(t, 0),
+             filed(t),
+             distinct(t),
+             aged(o, 0),
+             ring(o, 0)
+    uses     { clock.deadline }
+{
+    let i = first(o);
+    rekey(t, i, key, val);
+    touch(o, i);
+    i
+}
+
+// Hold `val` for `key`, now the most recently used, and say in which slot.
+// A key already held keeps its slot. A new one has the next slot free, and
+// if there is none, that of the entry used longest ago, which is lost.
+fn put(o: &mut Order, t: &mut Table, limit: u32, key: u32, val: u32) -> u32
+    requires o.n == t.n,
+             t.n <= limit,
+             limit >= 1,
+             limit < len(o.links),
+             limit < len(t.entries),
+             o.now < 18446744073709551615,
+             listed(t, 0),
+             tidy(t, 0),
+             filed(t),
+             distinct(t),
+             ring(o, 0),
+             aged(o, 0)
+    ensures  o.n == t.n,
+             t.n <= limit,
+             len(o.links) == old(len(o.links)),
+             len(t.entries) == old(len(t.entries)),
+             o.now == old(o.now) + 1,
+             result >= 1,
+             result <= t.n,
+             t.entries[result].key == key,
+             t.entries[result].val == val,
+             o.links[result].used == o.now,
+             result <= old(t.n) && old(t.entries[result].key) != key ==>
+                 old(t.n) == limit && result == old(oldest(o)),
+             result > old(t.n) ==> old(t.n) < limit && t.n == old(t.n) + 1,
+             result <= old(t.n) ==> t.n == old(t.n),
+             all j in 1 .. old(t.n) + 1 :: j != result ==>
+                 t.entries[j].key == old(t.entries[j].key)
+                 && t.entries[j].val == old(t.entries[j].val),
+             all j in 1 .. old(o.n) + 1 :: j != result ==>
+                 o.links[j].used == old(o.links[j].used),
+             listed(t, 0),
+             tidy(t, 0),
+             filed(t),
+             distinct(t),
+             aged(o, 0),
+             ring(o, 0)
+    uses     { clock.deadline }
+{
+    let i = find(t, key);
+    if i != 0 {
+        renew(o, t, i, val);
+        i
+    } else {
+        if t.n < limit {
+            fill(o, t, key, val);
+            t.n
+        } else {
+            evict(o, t, key, val)
+        }
+    }
+}

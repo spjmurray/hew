@@ -1,0 +1,173 @@
+// lru, from hanabi1224/Programming-Language-Benchmarks.
+//
+// Reads a size and a count. That many times, puts one pseudo-random key in
+// a cache of that size and looks for another, and prints how often it was
+// there and how often not.
+
+use io { Byte, read, write }
+use bytes { next_number, put_byte, put_number }
+use order { Link, Order, ring, aged }
+use table { Entry, Row, Slot, Table, listed, tidy, filed }
+use cache { get, put, distinct }
+
+type Word = u32 where this <= 4294967295
+
+// The next of a sequence of pseudo-random numbers below two to the 31.
+fn after(r: u64) -> u64
+    requires r < 2147483648
+    ensures  result < 2147483648
+    uses     { }
+{
+    (r * 1103515245 + 12345) % 2147483648
+}
+
+// One of `span` keys.
+fn pick(r: u64, span: u32) -> u32
+    requires span >= 1
+    ensures  result < span
+    uses     { }
+{
+    Word(r % span)
+}
+
+fn no_order(limit: u32) -> Order
+    requires limit < 4294967295
+    ensures  result.n == 0,
+             result.now == 0,
+             limit < len(result.links),
+             aged(result, 0),
+             ring(result, 0)
+    uses     { clock.deadline }
+{
+    let links = [Link { prev: 0, next: 0, used: 0 }];
+    while len(links) <= limit
+        invariant len(links) >= 1,
+                  len(links) <= limit + 1,
+                  limit < 4294967295,
+                  links[0].prev == 0,
+                  links[0].next == 0
+        decreases limit + 1 - len(links)
+    {
+        links = append(links, Link { prev: 0, next: 0, used: 0 })
+    };
+    Order { links: links, n: 0, now: 0 }
+}
+
+// Nothing in any row.
+fn no_rows(size: u32) -> list<Row>
+    requires size >= 1
+    ensures  len(result) == size,
+             all b in 0 .. size :: result[b].n == 0
+    uses     { clock.deadline }
+{
+    let rows: list<Row> = [];
+    while len(rows) < size
+        invariant len(rows) <= size,
+                  all b in 0 .. len(rows) :: rows[b].n == 0
+        decreases size - len(rows)
+    {
+        let at: list<Slot> = [];
+        rows = append(rows, Row { at: at, n: 0 })
+    };
+    rows
+}
+
+// As many rows as the next power of two, so that `&` spreads keys evenly.
+fn no_table(limit: u32) -> Table
+    requires limit < 4294967295
+    ensures  result.n == 0,
+             limit < len(result.entries),
+             listed(result, 0),
+             tidy(result, 0),
+             filed(result),
+             distinct(result)
+    uses     { clock.deadline }
+{
+    let entries: list<Entry> = [];
+    while len(entries) <= limit
+        invariant len(entries) <= limit + 1,
+                  limit < 4294967295
+        decreases limit + 1 - len(entries)
+    {
+        entries = append(entries, Entry { key: 0, val: 0, row: 0, spot: 0 })
+    };
+    let size = 1;
+    while size < limit && size <= 1073741824
+        invariant size >= 1,
+                  size <= 2147483648
+        decreases if size < 2147483648 { 2147483648 - size } else { 0 }
+    {
+        size = size * 2
+    };
+    Table { entries: entries, rows: no_rows(size), mask: size - 1, n: 0 }
+}
+
+type Score = { hit: u32, missed: u32 }
+
+fn play(limit: u32, rounds: u32) -> Score
+    requires limit >= 1,
+             limit <= 400000000
+    ensures  result.hit + result.missed == rounds
+    uses     { clock.deadline }
+{
+    let o = no_order(limit);
+    let t = no_table(limit);
+    let r0: u64 = 0;
+    let r1: u64 = 1;
+    let span = 10 * limit;
+    let hit: u32 = 0;
+    let k: u64 = 0;
+    let all_rounds: u64 = rounds;
+    while k < all_rounds
+        invariant k <= all_rounds,
+                  all_rounds == rounds,
+                  span >= 1,
+                  hit <= k,
+                  r0 < 2147483648,
+                  r1 < 2147483648,
+                  limit >= 1,
+                  limit <= 400000000,
+                  o.now <= k + k,
+                  o.n == t.n,
+                  t.n <= limit,
+                  limit < len(o.links),
+                  limit < len(t.entries),
+                  listed(t, 0),
+                  tidy(t, 0),
+                  filed(t),
+                  distinct(t),
+                  aged(o, 0),
+                  ring(o, 0)
+        decreases all_rounds - k
+    {
+        r0 = after(r0);
+        let key = pick(r0, span);
+        put(o, t, limit, key, key);
+        r1 = after(r1);
+        if get(o, t, pick(r1, span)) != 0 { hit = hit + 1 };
+        k = k + 1
+    };
+    Score { hit: hit, missed: rounds - hit }
+}
+
+fn main() -> u8
+    uses { io.read, io.write, clock.deadline }
+{
+    let line: list<Byte> = [];
+    read(line, 64);
+    let size = next_number(line, 0);
+    let times = next_number(line, size.end);
+    if size.ok && times.ok && size.value >= 1 && size.value <= 400000000
+        && times.value <= 4294967295 {
+        let s = play(Word(size.value), Word(times.value));
+        let out: list<Byte> = [];
+        put_number(out, s.hit, 1);
+        put_byte(out, 10);
+        put_number(out, s.missed, 1);
+        put_byte(out, 10);
+        write(out, 0, len(out));
+        0
+    } else {
+        1
+    }
+}

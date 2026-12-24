@@ -678,6 +678,12 @@ What works, in rough order of how often:
   subtraction is what breaks it. Reason child→parent rather than
   parent→child; the reverse direction needs a multiplication under a
   quantifier and generally will not go.
+- **Keep structures apart that are only used together.** Two lists with
+  rules of their own, held in one record, are both in question at every
+  step. As two parameters, a change to one says nothing about the other:
+  `benchmarks/lru` is an order and a table for this reason.
+- **Store what is dear to compute.** An entry that records which row it is
+  in leaves the hash to the one function that needs it.
 - **Never put a quantifier under an `if`.** The prover will not
   instantiate it. Move the guard inside the antecedent:
   `all c in … :: guard ==> claim`.

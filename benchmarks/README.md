@@ -57,6 +57,10 @@ machines.
   standard input. Safety is proved, the digits are not: they are compared
   with the game's sample in the suite, and `record.py` holds the hash of
   10,000 that matched `one-million.txt` in `eneko/Pi`.
+- `lru/` — a cache that throws out what was used longest ago, reading a size
+  and a count from standard input: see below. The rivals are `0-unsafe.rs`,
+  `1.rs`, `2.rs`, `3.rs` and `3.go` in `bench/algorithm/lru` of the second
+  repository below.
 - `binarytrees/` — binary-trees, as a whole program reading the depth from
   standard input. `binarytrees.c` is the same program in C, one `malloc` a
   node: `gcc -O3 -march=native -o DIR/bt_c benchmarks/binarytrees/binarytrees.c`.
@@ -346,3 +350,32 @@ To reproduce, with `lrat-check` and `cake_lpr` in RIVALS:
         --proofs DIR --cadical PATH
     python3 benchmarks/record.py --rivals RIVALS --satlib DIR \
         --proofs DIR --runs 3 lrat-uuf250
+
+### lru: the cache
+
+`order.hew` is what was used when, `table.hew` which slot a key is in, and
+`cache.hew` the two together. The benchmark only counts hits. What is proved
+is that it is a least-recently-used cache:
+
+- `get` finds a key if any slot has it, marks it the last used, and changes
+  no other entry. If it says no, no slot has it, and nothing has changed.
+- `put` leaves the key holding its value, last used. A key already held
+  keeps its slot, a new one takes a free one, and if there is none it takes
+  that of the entry used longest ago. Every other entry is as it was.
+- No key is held twice, and there are never more entries than the limit.
+- `oldest_is_oldest`: in any order at all, nothing was used before the entry
+  it puts first. It is a theorem, not a check, and the cache never runs it
+  but on a branch that cannot be reached.
+- No row of the table can fill, by the counting argument of the sparse array.
+
+Not proved, or different:
+
+- `used`, a clock value for each entry, is kept at run time only to say what
+  "longest ago" means. hew cannot erase it.
+- That a lookup takes constant time on average is neither stated nor proved.
+- That the random numbers are the benchmark's: the counts match its files.
+
+Unlike `lru`'s Rust and Go, which take a hash table from a library, this one
+has its own, for u32 keys only, and masks the key instead of hashing it. That
+is quicker, and these keys are random. Keys that share their low bits would
+all go in one row.

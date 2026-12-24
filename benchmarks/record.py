@@ -48,6 +48,7 @@ BENCH = {
     "pidigits": ("pidigits/pidigits.hew", "main", [], b"10000\n", "10000"),
     "binary-trees": ("binarytrees/binarytrees.hew", "main", [], b"21\n", "21"),
     "heapsort": ("vacid/heapsort.hew", "main", [], b"4000000\n", "4000000"),
+    "lru": ("lru/lru.hew", "main", [], b"1000 3000000\n", "1000 3000000"),
 }
 # The hash of an answer known from outside: 10,000 digits of pi, as the game
 # lays them out, checked against a published million. And binary-trees at 21,
@@ -117,6 +118,12 @@ RIVALS = {
         ("C, qsort", "hs_c", ["qsort"]),
         ("C, heapsort", "hs_c", ["heap"]),
         ("C, heapsort, our transliteration", "hs_c", ["named"])],
+    "lru": [
+        ("Rust #1, Rc links, hashbrown", "lru_rust1", ["1000", "3000000"]),
+        ("Rust #2, VecDeque", "lru_rust2", ["1000", "3000000"]),
+        ("Rust #3, IndexMap", "lru_rust3", ["1000", "3000000"]),
+        ("Rust, hashlink, unsafe", "lru_rust0", ["1000", "3000000"]),
+        ("Go #3, container/list", "lru_go3", ["1000", "3000000"])],
     "satlib-uf250": [("MiniSat", "minisat", ["INPUT"])],
     "satlib-uuf250": [("MiniSat", "minisat", ["INPUT"])],
     LRAT: [("lrat-check", "lrat-check", []),

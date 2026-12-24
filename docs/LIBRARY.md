@@ -85,6 +85,20 @@ fn put_number(out: &mut list<Byte>, n: u64, width: u32) -> bool
     ensures len(out) >= old(len(out)), len(out) <= old(len(out)) + 20
 ```
 
+**`Number`**
+
+```
+type Number = { value: u64, end: u32, ok: bool }
+```
+
+**`next_number`** — The first decimal number at or after `at`, and where it ends. Not `ok` if there is none, or it is more than a u64 holds.
+
+```
+fn next_number(xs: list<Byte>, at: u32) -> Number
+    requires at <= len(xs)
+    ensures result.end >= at, result.end <= len(xs)
+```
+
 ## io
 
 **`Byte`**

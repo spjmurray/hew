@@ -52,6 +52,7 @@ from hewast import (Lit, Name, Bin, Un, Call, FieldGet, Index, RecordLit,
 
 RLIMIT = 2_000_000
 SMOKE_RLIMIT = 200_000
+CROWD = 12
 SEED = 0
 MAX_UNFOLD = 8
 
@@ -1318,11 +1319,11 @@ def solver(z3, rlimit, facts):
     return s
 
 
-def discharge(z3, facts, goal, written=True):
+def discharge(z3, facts, goal, written=True, rlimit=RLIMIT):
     """One query, bounded by step count and pinned, and if it is to be
        `written`, hashed so the proof is an artefact someone else can
        re-check."""
-    s = solver(z3, RLIMIT, tuple(facts) + (z3.Not(goal),))
+    s = solver(z3, rlimit, tuple(facts) + (z3.Not(goal),))
     query = digest(s) if written else ""
     r = s.check()
     try:
@@ -1355,7 +1356,7 @@ class Already:
 
     def __init__(self, z3, restated, written=True):
         self.z3, self.restated, self.written = z3, restated, written
-        self.ids, self.forms = {}, {}
+        self.ids, self.forms, self.spoken = {}, {}, {}
 
     def ident(self, f):
         """Which term this is: the same number for the same term. Asking
@@ -1373,6 +1374,129 @@ class Already:
             self.forms[k] = self.z3.simplify(f)
         return self.ident(self.forms[k])
 
+    def choice(self, fs):
+        """What decides which of two records a formula speaks of, if
+           anything does: the condition of an `if` that changed one."""
+        z3, seen, todo = self.z3, set(), list(fs)[::-1]
+        while todo:
+            t = todo.pop()
+            if t.get_id() in seen:
+                continue
+            seen.add(t.get_id())
+            if z3.is_quantifier(t):
+                todo.append(t.body())
+            elif z3.is_app(t):
+                if t.decl().kind() == z3.Z3_OP_ITE \
+                        and t.sort().kind() == z3.Z3_DATATYPE_SORT \
+                        and self.closed(t.arg(0)):
+                    return t.arg(0)
+                todo += t.children()
+        return None
+
+    def closed(self, t):
+        """Nothing under it belongs to a quantifier above it."""
+        z3, todo = self.z3, [t]
+        while todo:
+            t = todo.pop()
+            if z3.is_var(t):
+                return False
+            if not z3.is_quantifier(t):
+                todo += t.children()
+        return True
+
+    def plainly(self, facts, goal):
+        """Proved from the facts that are not about every element, or None.
+           A goal that is not either is mostly arithmetic, and is lost
+           among those that are."""
+        if self.things(goal)[1]:
+            return None
+        plain = tuple(f for f in facts if not self.things(f)[1])
+        if len(plain) == len(facts):
+            return None
+        r = discharge(self.z3, plain, goal, self.written)
+        return r if r.kind == "PROVED" else None
+
+    def apart(self, f):
+        """The facts that `f` is the conjunction of."""
+        return [x for c in f.children() for x in self.apart(c)] \
+            if self.z3.is_and(f) else [f]
+
+    def by_cases(self, facts, goal, depth):
+        """An `if` leaves one record or the other, and under an `all` that
+           is a question at every place it is read. Settled first, once
+           each way, each is often nothing. Where the goal itself does not
+           ask, a little is spent on the whole first, since most need no
+           more. None if there is no such `if`."""
+        z3 = self.z3
+        on = self.choice((goal, *facts)) if depth else None
+        if on is None:
+            return None
+        said, cost = [], 0
+        if self.choice((goal,)) is None:
+            r = discharge(z3, facts, goal, self.written, SMOKE_RLIMIT)
+            if r.kind != "UNKNOWN":
+                return r
+            cost = r.cost
+        for way in (True, False):
+            v = z3.BoolVal(way, ctx=goal.ctx)
+            want, *some = [z3.simplify(z3.substitute(f, (on, v)))
+                           for f in (goal, *facts)]
+            some = [x for f in some for x in self.apart(f)
+                    if not z3.is_true(x)]
+            some = self.about([*some, on if way else z3.Not(on)], want)
+            got = self.plainly(some, want) \
+                or self.by_cases(some, want, depth - 1) \
+                or discharge(z3, some, want, self.written)
+            if got.kind != "PROVED":
+                return None
+            said.append(got.digest)
+            cost += got.cost
+        return Result("PROVED", "", hashlib.sha256(
+            "".join(said).encode()).hexdigest() if self.written else "", cost)
+
+    def things(self, f):
+        """The records and lists a formula speaks of, and whether it says
+           something of all of anything."""
+        k = self.ident(f)
+        if k not in self.spoken:
+            z3, names, every = self.z3, set(), False
+            seen, todo = set(), [f]
+            while todo:
+                t = todo.pop()
+                if t.get_id() in seen:
+                    continue
+                seen.add(t.get_id())
+                if z3.is_quantifier(t):
+                    every = True
+                    todo.append(t.body())
+                elif z3.is_app(t):
+                    if t.num_args() == 0 and t.sort().kind() in (
+                            z3.Z3_DATATYPE_SORT, z3.Z3_UNINTERPRETED_SORT) \
+                            and t.decl().kind() == z3.Z3_OP_UNINTERPRETED:
+                        names.add(t.decl().name())
+                    todo += t.children()
+            self.spoken[k] = frozenset(names), every
+        return self.spoken[k]
+
+    def about(self, facts, goal):
+        """The facts without those that say something of every part of
+           things the goal has nothing to do with. Each such fact is one
+           more the solver tries everywhere, and a program with two
+           structures in it paid for both at every step. Fewer facts prove
+           nothing false."""
+        mine, _ = self.things(goal)
+        groups = [n for n, every in map(self.things, facts) if every]
+        mine, grew = set(mine), True
+        while grew:
+            grew = False
+            for g in groups:
+                if g & mine and not g <= mine:
+                    mine |= g
+                    grew = True
+        return tuple(f for f in facts
+                     for names, every in (self.things(f),)
+                     if not every or not names or names & mine)
+
     def discharge(self, facts, goal):
         want = self.form(goal)
         near = () if self.z3.is_true(self.forms[self.ident(goal)]) else next(
@@ -1381,6 +1505,23 @@ class Already:
             return Result("PROVED", "", digest(solver(
                 self.z3, RLIMIT, (*near, self.z3.Not(goal))))
                 if self.written else "", 0)
+        # Most need nothing clever, so nothing clever is done first, unless
+        # there is a crowd of facts about every element to get lost in.
+        if sum(map(self.z3.is_quantifier, facts)) <= CROWD:
+            r = discharge(self.z3, facts, goal, self.written, SMOKE_RLIMIT)
+            if r.kind != "UNKNOWN":
+                return r
+        r = self.plainly(facts, goal)
+        if r is not None:
+            return r
+        near = self.about(facts, goal)
+        r = self.by_cases(near, goal, 3)
+        if r is not None and r.kind == "PROVED":
+            return r
+        if len(near) < len(facts):
+            r = discharge(self.z3, near, goal, self.written)
+            if r.kind == "PROVED":
+                return r
         r = discharge(self.z3, facts, goal, self.written)
         if r.kind == "UNKNOWN":
             # What a merge said again follows from the rest, so a verdict
@@ -1393,7 +1534,98 @@ class Already:
 
 
 def satisfiable(z3, facts, rlimit=RLIMIT):
-    return str(solver(z3, rlimit, facts).check())                       # sat | unsat | unknown
+    """`sat`, `unsat` or `unknown`."""
+    return "sat" if small_example(z3, facts, rlimit) \
+        else possible(z3, facts, rlimit)
+
+
+def small_example(z3, facts, rlimit):
+    """Whether something satisfies these with every list in it short. An
+       example is all it takes to show they can hold, and a short one is as
+       good as any and far easier found."""
+    lengths, every, seen, todo = [], False, set(), list(facts)
+    while todo:
+        t = todo.pop()
+        if t.get_id() in seen:
+            continue
+        seen.add(t.get_id())
+        if z3.is_quantifier(t):
+            every = True            # what is under it names no one list
+            continue
+        if z3.is_app(t) and t.decl().name().startswith("len") \
+                and t.num_args() == 1:
+            lengths.append(t)
+        todo += t.children()
+    for most in (1, 2, 3) if lengths or every else ():
+        few = [n <= most if z3.is_int(n) else z3.ULE(n, most)
+               for n in lengths]
+        plain = [written_out(z3, f, most + 1, few) for f in facts]
+        if possible(z3, (*plain, *few), rlimit) == "sat":
+            return True
+    return False
+
+
+def possible(z3, facts, rlimit):
+    return str(solver(z3, rlimit, facts).check())
+
+
+def written_out(z3, f, most, owed):
+    """`f` with every `all i in lo .. hi` as the cases it comes to when
+       `hi` is no more than `most`, which is added to what is `owed`. The
+       two are then the same, and there is nothing left to instantiate."""
+    if z3.is_quantifier(f):
+        if f.is_forall() and f.num_vars() == 1 and z3.is_implies(f.body()):
+            over = below_a_bound(z3, f.body().arg(0))
+            whole = f.var_sort(0).kind() == z3.Z3_INT_SORT
+            if over is not None and (whole or f.var_sort(0).kind()
+                                     == z3.Z3_BV_SORT):
+                at = (lambda k: z3.IntVal(k, f.ctx)) if whole else \
+                    (lambda k: z3.BitVecVal(k, f.var_sort(0)))
+                owed.append(z3.Not(z3.substitute_vars(over, at(most))))
+                cases = [z3.substitute_vars(f.body(), at(k))
+                         for k in range(most)]
+                if whole:           # nothing starts below 0
+                    owed.append(z3.Not(z3.substitute_vars(
+                        f.body().arg(0), at(-1))))
+                return z3.And(*(written_out(z3, c, most, owed)
+                                for c in cases))
+        return f
+    if z3.is_app(f) and f.num_args() and z3.is_bool(f):
+        kids = [written_out(z3, c, most, owed) if z3.is_bool(c) else c
+                for c in f.children()]
+        if any(a is not b for a, b in zip(kids, f.children())):
+            if z3.is_and(f):
+                return z3.And(*kids)
+            if z3.is_or(f):
+                return z3.Or(*kids)
+            return f.decl()(*kids)
+    return f
+
+
+def below_a_bound(z3, guard):
+    """In `lo <= i && i < hi`, the `i < hi`, if `hi` is not about `i`."""
+    strip = (z3.Z3_OP_ZERO_EXT, z3.Z3_OP_SIGN_EXT)
+    todo = [guard]
+    while todo:
+        c = todo.pop()
+        if z3.is_and(c):
+            todo += c.children()
+        elif z3.is_app(c) and c.num_args() == 2 and c.decl().kind() in (
+                z3.Z3_OP_LT, z3.Z3_OP_SLT, z3.Z3_OP_ULT):
+            i, hi = c.children()
+            while z3.is_app(i) and i.decl().kind() in strip:
+                i = i.arg(0)
+            if z3.is_var(i) and z3.get_var_index(i) == 0:
+                seen, free = [hi], True
+                while seen:
+                    t = seen.pop()
+                    if z3.is_var(t) or z3.is_quantifier(t):
+                        free = False
+                        break
+                    seen += t.children()
+                if free:
+                    return c
+    return None
 
 
 # ── declarations ────────────────────────────────────────────────────────
@@ -1604,7 +1836,11 @@ def verify_fn(g, fn):
         except Unmodelled as u:
             g.cannot("postcondition non-trivial", line, str(u))
             continue
-        r = discharge(z3, tuple(g.defs) + known.path, p, g.written)
+        facts = tuple(g.defs) + known.path
+        r = discharge(z3, facts, p, g.written, SMOKE_RLIMIT)
+        if r.kind == "UNKNOWN" and not small_example(
+                z3, (*facts, z3.Not(p)), RLIMIT):
+            r = discharge(z3, facts, p, g.written)
         extra.append(Obligation(
             "postcondition non-trivial", owner, line,
             "an `ensures` that is a tautology claims nothing",
@@ -1636,7 +1872,7 @@ def verify_fn(g, fn):
         if v is None:
             v, end = g.unknown("result", ret, end)
         v = g.coerce(v, ret, end, line)
-        if satisfiable(z3, tuple(g.defs) + end.path, SMOKE_RLIMIT) == "unsat":
+        if possible(z3, tuple(g.defs) + end.path, SMOKE_RLIMIT) == "unsat":
             extra.append(verdict(
                 "the exit is reachable", owner, line,
                 "what this function relies on contradicts itself, so "

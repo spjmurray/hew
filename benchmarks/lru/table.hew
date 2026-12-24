@@ -1,0 +1,228 @@
+// Which slot a key is in, proved.
+//
+// Entries live in numbered slots, 1 up, and never move. A key finds its
+// slot through a table of rows, one for each value of the hash. A row lists
+// slots, and each entry knows its row and its place there, so that taking
+// one out is neither a search nor a hash.
+
+type Entry = { key: u32, val: u32, row: u32, spot: u32 }
+type Slot  = { s: u32 }
+type Row   = { at: list<Slot>, n: u32 } where n <= len(at)
+
+type Table = { entries: list<Entry>, rows: list<Row>, mask: u32, n: u32 }
+    where n < len(entries),
+          mask < len(rows)
+
+fact home(mask: u32, key: u32) -> u32 { key & mask }
+
+// Every entry is listed in its row, at its place. Of every one but slot
+// `x`, which is in none; with x = 0, of all.
+fact listed(t: Table, x: u32) -> bool
+{
+    all i in 1 .. t.n + 1 :: i != x ==>
+        t.entries[i].row <= t.mask
+        && t.entries[i].spot < t.rows[t.entries[i].row].n
+        && t.rows[t.entries[i].row].at[t.entries[i].spot].s == i
+}
+
+// And every row lists only entries that say so.
+fact tidy(t: Table, x: u32) -> bool
+{
+    all b in 0 .. t.mask + 1 :: all p in 0 .. t.rows[b].n ::
+        t.rows[b].at[p].s >= 1 && t.rows[b].at[p].s <= t.n
+        && t.rows[b].at[p].s != x
+        && t.entries[t.rows[b].at[p].s].spot == p
+        && t.entries[t.rows[b].at[p].s].row == b
+}
+
+// An entry's row is the one its key belongs to.
+fact filed(t: Table) -> bool
+{
+    all i in 1 .. t.n + 1 :: t.entries[i].row == home(t.mask, t.entries[i].key)
+}
+
+// The slot in row b that `key` is in, or 0.
+fn scan(t: Table, b: u32, key: u32) -> u32
+    requires b <= t.mask,
+             listed(t, 0),
+             tidy(t, 0)
+    ensures  result <= t.n,
+             result != 0 ==> t.entries[result].key == key,
+             result == 0 ==> (all i in 1 .. t.n + 1 ::
+                 t.entries[i].row == b ==> t.entries[i].key != key)
+    uses     { clock.deadline }
+{
+    let n = t.rows[b].n;
+    let p = 0;
+    let found = 0;
+    while p < n && found == 0
+        invariant b <= t.mask,
+                  n == t.rows[b].n,
+                  p <= n,
+                  listed(t, 0),
+                  tidy(t, 0),
+                  found <= t.n,
+                  found != 0 ==> t.entries[found].key == key,
+                  all q in 0 .. p :: found == 0 ==>
+                      t.entries[t.rows[b].at[q].s].key != key
+        decreases n - p
+    {
+        let s = t.rows[b].at[p].s;
+        if t.entries[s].key == key { found = s };
+        p = p + 1
+    };
+    found
+}
+
+// The slot `key` is in, or 0.
+fn find(t: Table, key: u32) -> u32
+    requires listed(t, 0),
+             tidy(t, 0),
+             filed(t)
+    ensures  result <= t.n,
+             result != 0 ==> t.entries[result].key == key,
+             result == 0 ==> (all i in 1 .. t.n + 1 :: t.entries[i].key != key)
+    uses     { clock.deadline }
+{
+    scan(t, home(t.mask, key), key)
+}
+
+// Take slot i out of its row.
+fn drop(t: &mut Table, i: u32) -> bool
+    requires i >= 1,
+             i <= t.n,
+             listed(t, 0),
+             tidy(t, 0)
+    ensures  t.n == old(t.n),
+             t.mask == old(t.mask),
+             len(t.entries) == old(len(t.entries)),
+             all j in 1 .. t.n + 1 ::
+                 t.entries[j].key == old(t.entries[j].key)
+                 && t.entries[j].val == old(t.entries[j].val)
+                 && t.entries[j].row == old(t.entries[j].row),
+             listed(t, i),
+             tidy(t, i)
+    uses     { clock.deadline }
+{
+    let b = t.entries[i].row;
+    let p = t.entries[i].spot;
+    let end = t.rows[b].n - 1;
+    let s = t.rows[b].at[end].s;
+    t.rows[b].at[p].s = s;
+    t.entries[s].spot = p;
+    t.rows[b].n = end;
+    true
+}
+
+// No row lists more than there are slots to list: its first t.n places
+// would already name every slot, and no slot is in two places.
+fn row_fits(t: Table, b: u32, x: u32) -> bool
+    requires b <= t.mask,
+             tidy(t, x)
+    ensures  t.rows[b].n <= t.n
+    uses     { clock.deadline }
+{
+    if t.rows[b].n <= t.n { true } else {
+        // d is a shuffle of the slots and e undoes it. One place at a time,
+        // d is made to agree with the row.
+        let d: list<Slot> = [];
+        while len(d) < t.n
+            invariant len(d) <= t.n,
+                      all y in 0 .. len(d) :: d[y].s == y
+            decreases t.n - len(d)
+        {
+            d = append(d, Slot { s: len(d) })
+        };
+        let e = d;
+        let k = 0;
+        while k < t.n
+            invariant k <= t.n,
+                      b <= t.mask,
+                      tidy(t, x),
+                      t.rows[b].n > t.n,
+                      len(d) == t.n,
+                      len(e) == t.n,
+                      all y in 0 .. t.n :: d[y].s < t.n && e[d[y].s].s == y,
+                      all y in 0 .. t.n :: e[y].s < t.n && d[e[y].s].s == y,
+                      all y in 0 .. k :: d[y].s + 1 == t.rows[b].at[y].s
+            decreases t.n - k
+        {
+            let v = t.rows[b].at[k].s - 1;
+            let q = e[v].s;
+            let w = d[k].s;
+            d[k].s = v;
+            d[q].s = w;
+            e[v].s = k;
+            e[w].s = q;
+            k = k + 1
+        };
+        // The place after those names a slot that one of them named.
+        let j = t.rows[b].at[t.n].s;
+        let q = e[j - 1].s;
+        t.rows[b].at[q].s != j
+    }
+}
+
+// Put slot i, which is in no row, in the one for `key`.
+fn file(t: &mut Table, i: u32, key: u32, val: u32) -> bool
+    requires i >= 1,
+             i <= t.n,
+             listed(t, i),
+             tidy(t, i)
+    ensures  t.n == old(t.n),
+             t.mask == old(t.mask),
+             len(t.entries) == old(len(t.entries)),
+             t.entries[i].key == key,
+             t.entries[i].val == val,
+             t.entries[i].row == home(t.mask, key),
+             all j in 1 .. t.n + 1 :: j != i ==>
+                 t.entries[j].key == old(t.entries[j].key)
+                 && t.entries[j].val == old(t.entries[j].val)
+                 && t.entries[j].row == old(t.entries[j].row),
+             listed(t, 0),
+             tidy(t, 0)
+    uses     { clock.deadline }
+{
+    push(t, i, home(t.mask, key));
+    t.entries[i].key = key;
+    t.entries[i].val = val;
+    true
+}
+
+// List slot i at the end of row b.
+fn push(t: &mut Table, i: u32, b: u32) -> bool
+    requires i >= 1,
+             i <= t.n,
+             b <= t.mask,
+             listed(t, i),
+             tidy(t, i)
+    ensures  t.n == old(t.n),
+             t.mask == old(t.mask),
+             len(t.entries) == old(len(t.entries)),
+             t.entries[i].row == b,
+             all j in 1 .. t.n + 1 :: j != i ==>
+                 t.entries[j].key == old(t.entries[j].key)
+                 && t.entries[j].val == old(t.entries[j].val)
+                 && t.entries[j].row == old(t.entries[j].row),
+             listed(t, 0),
+             tidy(t, 0)
+    uses     { clock.deadline }
+{
+    let end = t.rows[b].n;
+    if end == len(t.rows[b].at) {
+        if end < 4294967295 {
+            t.rows[b].at = append(t.rows[b].at, Slot { s: i });
+            true
+        } else {
+            // There are not that many slots, so this is never reached.
+            row_fits(t, b, i)
+        }
+    } else {
+        t.rows[b].at[end].s = i;
+        true
+    };
+    t.entries[i].row = b;
+    t.entries[i].spot = end;
+    t.rows[b].n = end + 1;
+    true
+}
