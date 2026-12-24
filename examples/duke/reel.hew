@@ -162,9 +162,9 @@ fn squeezed(xs: list<Byte>, later: bool) -> list<Byte>
         t.next = if t.next < 65535 { t.next + 1 } else { t.next };
         if t.wide < 16 && (if later { Pos(t.next) > power(t.wide) } else { Pos(t.next) >= power(t.wide) }) { t.wide = Wide(t.wide + 1) }
     };
-    // the later edition says the last again
-    if later { writes(o, t, at, later) } else { true };
-    if o.n > 0 && len(o.xs) < 4000000000 { o.xs = append(o.xs, Byte { b: Octet(o.held) }) };
+    // the last is said again, though the first edition may cut it short
+    if i > 0 { writes(o, t, at, later) } else { true };
+    if later && o.n > 0 && len(o.xs) < 4000000000 { o.xs = append(o.xs, Byte { b: Octet(o.held) }) };
     headed(xs, o.xs, t.next, later)
 }
 

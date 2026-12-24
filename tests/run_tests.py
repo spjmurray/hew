@@ -4257,7 +4257,9 @@ def _packed(b):
         bits += wide
         now += 1
         wide += now >= 1 << wide
-    b = struct.pack("<HH", len(b), now) + v.to_bytes(bits // 8 + 3, "little")
+    v |= codes[-1] << bits                       # the last is said again
+    size = (bits + wide) // 8                    # and cut short
+    b = struct.pack("<HH", len(b), now) + (v & (1 << 8 * size) - 1).to_bytes(size, "little")
     return struct.pack("<H", len(b)) + b
 
 
