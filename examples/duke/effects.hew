@@ -10,7 +10,7 @@ use fixed { Deg, Near, Sines, clip, low, high, sine, cosine, has, rough_length }
 use things { Things, first, after, remove }
 use space { halve, sector_at, meets }
 use player { rise }
-use world { World, Book, Mind, I32, U32, Pos, sh, sc, uc, big, lg, rand, chance, sound, heard, mag, distance,
+use world { faces, turns_to, World, Book, Mind, I32, U32, Pos, sh, sc, uc, big, lg, rand, chance, sound, heard, mag, distance,
             signed, slot, circle, place, put_at, far, grid, among, badguy, a_switch, shift, part, makeitfall,
             kind_of, tag_bits, shut, with, only, call, floor_at, ceil_at }
 use stir { way, turning, apart, from_player, guts_flung, quickkill, scrap, carried, rotated, drag,
@@ -253,6 +253,7 @@ fn spun_player(w: &mut World, b: Book, x: i32, y: i32, a: i64, dz: i64) -> bool
     uses     { }
 {
     w.p.angle = circle(w.p.angle + a);
+    w.me.laps = 0;
     w.p.z = rise(w.p.z + dz);
     let to = rotated(b.sines, x, y, big(w.p.x), big(w.p.y), a);
     let dx = clip(to.x - w.p.x, 1048576);
@@ -1080,7 +1081,8 @@ fn railed(w: &mut World, b: Book, i: u32, q: i64, d: Push) -> bool
     w.p.x = grid(to.x);
     w.p.y = grid(to.y);
     carried(w, d.x, d.y);
-    w.p.angle = circle(w.p.angle + q);
+    let faced_ = faces(w);
+    turns_to(w, faced_ + q);
     if !alive(w) {
         let you = w.you;
         w.o.ss[you].x = big(w.p.x);

@@ -13,7 +13,7 @@ use fixed { clip }
 use load { Kit, Opened, kit, slurp }
 use atlas { Found, named, four }
 use con { con_open }
-use world { World, Book, Mind, signed }
+use world { faces, World, Book, Mind, signed }
 use level { book, begin }
 use player { Wish }
 use tick { tick }
@@ -175,7 +175,7 @@ fn line(o: &mut Out, w: World, ss: u32, ws: u32) -> bool
     uses { clock.deadline }
 {
     let p = w.p;
-    put(o, p.x); put(o, p.y); put(o, p.z); num(o, p.sector); num(o, p.angle); put(o, p.horizon);
+    put(o, p.x); put(o, p.y); put(o, p.z); num(o, p.sector); put(o, faces(w)); put(o, p.horizon);
     put(o, p.tilt); put(o, p.vx); put(o, p.vy); put(o, p.vz); put(o, p.sink);
     int(o, w.o.ss[w.you].extra);
     int(o, if p.grounded { 1 } else { 0 });
@@ -208,7 +208,7 @@ fn main() -> u8
                     Loaded(m) => {
                         let c = con_open(xs, k.grp);
                         let w = begin(book(k, c), m, skill(le32(xs, tail + 8)),
-                                      le32(xs, tail + 12) != 0);
+                                      le32(xs, tail + 12) % 2 == 1);
                         let none: list<Byte> = [];
                         let o = Out { xs: none, sum: 0, whole: true };
                         play(o, w, book(k, c), xs, tail, len(m.sectors), len(m.walls));
@@ -229,14 +229,16 @@ fn skill(n: u32) -> i32
 
 type Small = i64 where this >= -2147483648, this <= 2147483647
 
-fn wish(xs: list<Byte>, at: u32) -> Wish
+// `told`: the first two numbers are the push itself, as recordings have it.
+fn wish(xs: list<Byte>, at: u32, told: bool) -> Wish
     requires inside(at, 20, len(xs))
     uses     { }
 {
     let k = le32(xs, at + 16);
     Wish { ahead: clip(Small(long(xs, at)), 90), aside: clip(Small(long(xs, at + 4)), 90),
            turn: clip(Small(long(xs, at + 8)), 127), look: clip(Small(long(xs, at + 12)), 127),
-           keys: k, aiming: k / 8388608 % 2 == 1 }
+           keys: k, aiming: k / 8388608 % 2 == 1,
+           told: told, east: clip(Small(long(xs, at)), 11520), south: clip(Small(long(xs, at + 4)), 11520) }
 }
 
 fn play(o: &mut Out, w: &mut World, b: Book, xs: list<Byte>, tail: u32, ss: u32, ws: u32) -> bool
@@ -245,6 +247,7 @@ fn play(o: &mut Out, w: &mut World, b: Book, xs: list<Byte>, tail: u32, ss: u32,
 {
     let at_ = long(xs, tail + 16);
     let n = le32(xs, tail + 20);
+    let told = le32(xs, tail + 12) / 2 % 2 == 1;
     let from = if n <= tail / 20 { tail - n * 20 } else { 0 };
     let k: u32 = 0;
     let t: i32 = 0;
@@ -255,7 +258,7 @@ fn play(o: &mut Out, w: &mut World, b: Book, xs: list<Byte>, tail: u32, ss: u32,
         decreases 1000000 - k
     {
         if from + k * 20 + 20 <= len(xs) {
-            tick(w, b, wish(xs, from + k * 20));
+            tick(w, b, wish(xs, from + k * 20, told));
             t = if t < 1000000 { t + 1 } else { t };
             shows(o, w, at_, t, ss, ws);
             over = at_ == t || w.me.over != 0
@@ -265,8 +268,25 @@ fn play(o: &mut Out, w: &mut World, b: Book, xs: list<Byte>, tail: u32, ss: u32,
     true
 }
 
+// The sounds of a tick: how many, then each and what makes it.
+fn said(o: &mut Out, w: World) -> bool
+    uses { clock.deadline }
+{
+    num(o, len(w.noise));
+    let i: u32 = 0;
+    while i < len(w.noise)
+        invariant true
+        decreases len(w.noise) - i
+    {
+        int(o, w.noise[i].n);
+        num(o, w.noise[i].by);
+        i = i + 1
+    };
+    true
+}
+
 fn shows(o: &mut Out, w: World, at_: i32, t: i32, ss: u32, ws: u32) -> bool
     uses { clock.deadline }
 {
-    if at_ < 0 { line(o, w, ss, ws) } else { if at_ == t { whole(o, w, ss, ws) } else { true } }
+    if at_ == -2 { said(o, w) } else { if at_ < 0 { line(o, w, ss, ws) } else { if at_ == t { whole(o, w, ss, ws) } else { true } } }
 }

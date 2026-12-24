@@ -12,16 +12,17 @@ use pics { APLAYER, ARMJIB1, BLOOD, BLOODPOOL, BLOODSPLAT1, BLOODSPLAT2, BLOODSP
             HELECOPT, HORSEONSIDE, HURTRAIL, JIBS1, JIBS2, JIBS3, JIBS4, JIBS5, JIBS6,
             LASERLINE, LASERSITE, LEGJIB1, LIZMANARM1, LIZMANHEAD1, LIZMANLEG1, MAIL,
             MASTERSWITCH, MONEY, MORTER, NEON1, NEON2, NEON3, NEON4, NEON5, NEON6, NUKEBARREL,
-            NUKEBARRELDENTED, NUKEBARRELLEAKED, NUKEBUTTON, OOZFILTER, PAPER, PIGCOP, POCKET,
-            PUKE, QUEBALL, RADIUSEXPLOSION, RAT, RECON, RESPAWNMARKERGREEN, RESPAWNMARKERRED,
-            RESPAWNMARKERYELLOW, RPG, RUBBERCAN, SCRAP1, SCRAP3, SCRAP5, SCRAP6, SEENINE,
-            SEENINEDEAD, SHELL, SHOTGUNSHELL, SHRINKEREXPLOSION, SMALLSMOKE, STEAM, STRIPEBALL,
-            S_DUKE_GET, S_DUKE_GRUNT, S_DUKE_LONGTERM_PAIN, S_GLASS_HEAVYBREAK, S_ITEM_SPLASH,
-            S_LASERTRIP_ARMING, S_LASERTRIP_EXPLODE, S_PIPEBOMB_BOUNCE, S_PIPEBOMB_EXPLODE,
-            S_RATTY, S_RECO_ATTACK, S_RECO_PAIN, S_RECO_ROAM, S_RPG_EXPLODE, S_SHORT_CIRCUIT,
-            S_SOMETHING_DRIPPING, S_TELEPORTER, S_VENT_BUST, S_WAR_AMBIENCE2, TIRE, TOILETWATER,
-            TOUCHPLATE, TRANSPORTERBEAM, TRANSPORTERSTAR, TREE1, TREE2, TRIPBOMB, VIEWSCREEN,
-            VIEWSCREEN2, WATERBUBBLE, WATERBUBBLEMAKER, WATERDRIP, WATERSPLASH2, WOODENHORSE }
+            NUKEBARRELDENTED, NUKEBARRELLEAKED, NUKEBUTTON, OOZ, OOZ2, OOZFILTER, PAPER, PIGCOP,
+            POCKET, PUKE, QUEBALL, RADIUSEXPLOSION, RAT, RECON, RESPAWNMARKERGREEN,
+            RESPAWNMARKERRED, RESPAWNMARKERYELLOW, RPG, RUBBERCAN, SCRAP1, SCRAP3, SCRAP5,
+            SCRAP6, SEENINE, SEENINEDEAD, SHELL, SHOTGUNSHELL, SHRINKEREXPLOSION, SMALLSMOKE,
+            STEAM, STRIPEBALL, S_DUKE_GET, S_DUKE_GRUNT, S_DUKE_LONGTERM_PAIN,
+            S_GLASS_HEAVYBREAK, S_ITEM_SPLASH, S_LASERTRIP_ARMING, S_LASERTRIP_EXPLODE,
+            S_PIPEBOMB_BOUNCE, S_PIPEBOMB_EXPLODE, S_RATTY, S_RECO_ATTACK, S_RECO_PAIN,
+            S_RECO_ROAM, S_RPG_EXPLODE, S_SHORT_CIRCUIT, S_SOMETHING_DRIPPING, S_TELEPORTER,
+            S_VENT_BUST, S_WAR_AMBIENCE2, TIRE, TOILETWATER, TOUCHPLATE, TRANSPORTERBEAM,
+            TRANSPORTERSTAR, TREE1, TREE2, TRIPBOMB, VIEWSCREEN, VIEWSCREEN2, WATERBUBBLE,
+            WATERBUBBLEMAKER, WATERDRIP, WATERSPLASH2, WOODENHORSE }
 use map { Map, Sprite, NONE }
 use fixed { Turn, clip, low, high, has, sine, cosine }
 use space { Grid, High, halve, heights, sector_at }
@@ -29,7 +30,7 @@ use things { Status, first, after, remove, to_sector, to_status }
 use clip { Bulk, Hit, Vect, clipmove }
 use player { tick, rise }
 use machine { operate, activate, masters, fields, busy }
-use world { World, Book, Mind, Made, I32, U32, Pos, sh, sc, big, lg, rand, chance, heard, mag, signed, slot, circle,
+use world { faces, turns_to, World, Book, Mind, Made, I32, U32, Pos, sh, sc, uc, big, lg, rand, chance, heard, mag, signed, slot, circle,
             far, grid, badguy, with, only, among, sense, sized, tag_bits, kind_of, limit, floor_at, place, starry,
             make, shift, go, drop_litter, makeitfall, numbered }
 use stir { way, turning, cansee, floor_under, guts, flash, scrap, from_player, apart, apart3 }
@@ -525,6 +526,7 @@ fn acts(w: &mut World, b: Book, i: u32) -> bool
         was_at(w, i);
         if p == HEAVYHBOMB() || p == BOUNCEMINE() || p == MORTER() { bomb(w, b, i, s.sector) } else {
         if p == RECON() { scout(w, b, i, s.sector) } else {
+        if p == OOZ() || p == OOZ2() { oozes(w, b, i) } else {
         if p == CAMERA1() { camera(w, b, i) } else {
         if p == RAT() { rat(w, b, i); acts_so(w, b, i) } else {
         if p == QUEBALL() || p == STRIPEBALL() { ball(w, b, i); acts_so(w, b, i) } else {
@@ -532,8 +534,22 @@ fn acts(w: &mut World, b: Book, i: u32) -> bool
         if p == RESPAWNMARKERRED() || p == RESPAWNMARKERYELLOW() || p == RESPAWNMARKERGREEN() {
             marker(w, b, i);
             acts_so(w, b, i)
-        } else { acts_so(w, b, i) } } } } } } }
+        } else { acts_so(w, b, i) } } } } } } } }
     }
+}
+
+// As wide as the room under it is low.
+fn oozes(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    sense(w, b, i);
+    let h = w.hs[i].h;
+    let j = low(halve(lg(h.floor) - h.ceil, 512), 255);
+    w.o.ss[i].y_repeat = uc(j);
+    w.o.ss[i].x_repeat = uc(low(high(25 - halve(j, 2), 8), 48));
+    w.o.ss[i].z = h.floor;
+    true
 }
 
 fn acts_so(w: &mut World, b: Book, i: u32) -> bool
@@ -719,7 +735,7 @@ fn cued(w: &mut World, b: Book, i: u32) -> bool
     // `using` is one thing: the original marks a shot taken by making it 2
     if x < 1596 && d > -64 && d < 64 && has(w.me.button, 536870912) && w.me.using && !w.me.cued && nearest(w, b, x) {
         w.o.ss[i].x_vel = if w.o.ss[i].pal == 12 { 164 } else { 140 };
-        w.o.ss[i].angle = signed(w.p.angle);
+        w.o.ss[i].angle = sh(faces(w));
         w.me.cued = true
     };
     let s = w.o.ss[i];
@@ -1319,7 +1335,8 @@ fn crane_grabs(w: &mut World, i: u32) -> bool
             w.o.ss[i].owner = -2;
             w.me.crane = i;
             heard(w, S_DUKE_GRUNT(), you);
-            w.p.angle = circle(lg(w.o.ss[i].angle) + 1024);
+            let a = lg(w.o.ss[i].angle);
+            turns_to(w, a + 1024);
             true
         } else {
             let k = caught(w, w.hs[i].h.b);

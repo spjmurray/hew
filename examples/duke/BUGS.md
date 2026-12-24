@@ -50,3 +50,22 @@ source alone.
 | 24 | `PREMAP.C`, 853 | `wall->cstat` where `wal->cstat` was meant: a wall with a fan on it is never made solid, and the first wall of the map is, once for each | shown: kept here, and all six levels start out the same |
 | 25 | `GAME.C`, `spawn`, effector 17 | A lift looks for the next floor up and the next ceiling down, and reads `sector[-1]` if there is none | read |
 | 26 | `GAME.C`, `spawn`, `CRANE` | Takes three places in a table of 2048 without asking whether they are there; the effectors beside it do ask | read |
+| 27 | `SECTOR.C`, `doanimations`, 287 | A movement that ends is replaced by the last in the list, and what follows asks about the one moved in, not the one that ended, so a door's closing sound can hang on another door | read, and kept here |
+| 28 | `SECTOR.C`, `operatesectors`, 824 | `animategoal[sn]`: a list of movements indexed by a sector's number, so a door in a high sector reads past the end of it | read |
+| 29 | `SECTOR.C`, `operatesectors`, 756 to 856 | Six uses of `sector[nextsectorneighborz(...)]` with no check for the -1 it gives when there is none; the lifts just above do check | read |
+| 30 | `SECTOR.C`, `operateforcefields` | Counts down from `numanimwalls`, so it starts one past the last | read |
+| 31 | `ACTORS.C`, `movefta`, 924 | Finds the monster's sector from the player's place: `px, py` where `sx, sy` was worked out for it two lines before | read, and kept here |
+| 32 | `GAME.C`, `lotsofcolourglass` | Uses `sector[sect]` though `sect` starts at -1 and stays so if the glass is outside the map | read |
+| 33 | `ACTORS.C`, `hitradius` | `updatesector(x1, y1, &sect)` the first time round reads `sect` before anything has set it | read |
+| 34 | `SECTOR.C`, `checkhitsprite`, 2366 | The hardest skills make a monster's shot half as strong again, after its strength has been counted | shown: kept here, skills 3 and 4 agree |
+| 35 | `PLAYER.C`, the knee, 473 | Kicking water gives the splash a speed and then moves the player | read, and kept here |
+| 36 | `SECTOR.C`, `checkhitsprite`, 2365 | `sprite[hittype[i].owner]` where the owner can be -1 | read |
+| 37 | `ACTORS.C`, `ceilingspace` and `floorspace`, 102 | Whether a floor is open sky is asked of the ceiling's palette | read, and kept here |
+| 38 | `PLAYER.C`, the step sounds, 3132 | `(lz & 4095) == 49152` is never true, so stepping on a thing never sounds like it | read |
+| 39 | `ACTORS.C`, `SIDEBOLT1`, 2170 | Flips on `l`, which nothing here has set: it is whatever the thing before left in it | read |
+| 40 | `SECTOR.C`, `cheatkeys`, 2585 | Next or last weapon with nothing loaded takes out the foot, and then takes the step, 1 or -1, for a weapon's number: "next" draws the empty pistol | shown: a wild player, E1L1 tick 1206; kept here |
+| 41 | `SECTOR.C`, `cheatkeys`, the holoduke | With none left it still plays the sound, at `sprite[-1]` | shown: kept here, less the reading |
+
+The demos the game came with (`DEMO=file worldcheck.py`) play the same here as
+in the released source, every tick. In two of the three the player dies early
+in both, so the released source is not quite the program they were made with.

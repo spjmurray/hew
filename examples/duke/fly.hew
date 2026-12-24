@@ -2,33 +2,30 @@
 // to another: the original's `movefta`, `moveweapons`, `movetransports`,
 // `movefallers`, `movedummyplayers`, `movefx`, `animatewalls`, `movecyclers`.
 
-use pics { APLAYER, BOSS1, BOSS2, BULLETHOLE, BURNING, BURNING2, CANWITHSOMETHING,
-            CANWITHSOMETHING2, CANWITHSOMETHING3, CANWITHSOMETHING4, CEILINGSTEAM, COMMANDER,
-            COOLEXPLOSION1, EXPLODINGBARREL, EXPLOSION2, EXPLOSION2BOT, FEMPIC2, FEMPIC3, FIRE,
-            FIRE2, FIREBARREL, FIREEXT, FIRELASER, FIREVASE, GREENSLIME, HORSEONSIDE, KNEE,
-            LASERLINE, LIZTROOP, LIZTROOPDUCKING, LIZTROOPJETPACK, LIZTROOPJUSTSIT,
-            LIZTROOPONTOILET, LIZTROOPRUNNING, LIZTROOPSHOOT, MIRROR, MUSICANDSFX, NUKEBARREL,
-            NUKEBARRELDENTED, NUKEBARRELLEAKED, OCTABRAIN, OCTABRAINSTAYPUT, OOZFILTER, PIGCOP,
-            PIGCOPDIVE, PLAYERONWATER, RADIUSEXPLOSION, RECON, RESPAWN, RPG, RUBBERCAN,
-            SCREENBREAK1, SCREENBREAK13, SCREENBREAK14, SCREENBREAK15, SCREENBREAK16,
-            SCREENBREAK17, SCREENBREAK18, SCREENBREAK19, SCREENBREAK5, SCREENBREAK6,
-            SCREENBREAK8, SCREENBREAK9, SEENINE, SHARK, SHOTSPARK1, SHRINKEREXPLOSION,
-            SHRINKSPARK, SMALLSMOKE, SPIT, STEAM, S_BOS1_RECOG, S_DUKE_GASP,
-            S_DUKE_LONGTERM_PAIN, S_DUKE_UNDERWATER, S_OCTA_RECOG, S_PIG_RECOG,
-            S_PISTOL_BODYHIT, S_PRED_RECOG, S_RECO_RECOG, S_RPG_EXPLODE, S_SHRINKER_HIT,
-            S_TELEPORTER, S_WIERDSHOT_FLY, TOILETWATER, TRANSPORTERBEAM, TRANSPORTERSTAR,
-            TRIPBOMB, WATERBUBBLE, WATERSPLASH2, WOODENHORSE, W_FORCEFIELD }
+use pics { APLAYER, BOSS2, BULLETHOLE, BURNING, BURNING2, CANWITHSOMETHING, CANWITHSOMETHING2,
+            CANWITHSOMETHING3, CANWITHSOMETHING4, CEILINGSTEAM, COMMANDER, COOLEXPLOSION1,
+            EXPLODINGBARREL, EXPLOSION2, EXPLOSION2BOT, FEMPIC2, FEMPIC3, FIRE, FIRE2,
+            FIREBARREL, FIREEXT, FIRELASER, FIREVASE, GREENSLIME, HORSEONSIDE, KNEE, LASERLINE,
+            MIRROR, MUSICANDSFX, NUKEBARREL, NUKEBARRELDENTED, NUKEBARRELLEAKED, OCTABRAIN,
+            OOZFILTER, PLAYERONWATER, RADIUSEXPLOSION, RESPAWN, RPG, RUBBERCAN, SCREENBREAK1,
+            SCREENBREAK13, SCREENBREAK14, SCREENBREAK15, SCREENBREAK16, SCREENBREAK17,
+            SCREENBREAK18, SCREENBREAK19, SCREENBREAK5, SCREENBREAK6, SCREENBREAK8,
+            SCREENBREAK9, SEENINE, SHARK, SHOTSPARK1, SHRINKEREXPLOSION, SHRINKSPARK,
+            SMALLSMOKE, SPIT, STEAM, S_DUKE_GASP, S_DUKE_LONGTERM_PAIN, S_DUKE_UNDERWATER,
+            S_PISTOL_BODYHIT, S_RPG_EXPLODE, S_SHRINKER_HIT, S_TELEPORTER, S_WIERDSHOT_FLY,
+            TOILETWATER, TRANSPORTERBEAM, TRANSPORTERSTAR, TRIPBOMB, WATERBUBBLE, WATERSPLASH2,
+            WOODENHORSE, W_FORCEFIELD }
 use map { Map, Sprite, NONE }
 use fixed { Turn, clip, low, high, has, sine, cosine }
 use space { Grid, High, halve, sector_at }
 use things { Status, first, after, remove, to_sector, to_status }
 use player { Fast, Tick, tick, rise }
-use world { World, Book, Mind, Made, I32, U32, Pos, sh, sc, uc, big, lg, rand, chance, sound, heard, mag, signed,
+use world { faces, turns_to, World, Book, Mind, Made, I32, U32, Pos, sh, sc, uc, big, lg, rand, chance, sound, heard, mag, signed,
             slot, circle, far, grid, badguy, with, only, sense, tag_bits, limit, place, put_at, sized, starry, make,
             shift, dart, distance, makeitfall }
 use machine { shaded }
 use stir { way, cansee, guts, flash, scrap, from_player, apart, apart3 }
-use spawn { spawn }
+use spawn { spawn, cries }
 use harm { hit_wall, hit_ceiling, facing }
 use hurt { blast, Blast, hit_thing }
 use act { act, hit_by, stride }
@@ -94,22 +91,6 @@ fn a_prop(p: u32) -> bool
         || p == CANWITHSOMETHING() || p == CANWITHSOMETHING2() || p == CANWITHSOMETHING3()
         || p == CANWITHSOMETHING4() || p == FIREBARREL() || p == FIREVASE() || p == NUKEBARREL()
         || p == NUKEBARRELDENTED() || p == NUKEBARRELLEAKED() || p == TRIPBOMB()
-}
-
-fn cries(w: &mut World, i: u32) -> bool
-    requires i <= 4095
-    uses     { }
-{
-    let s = w.o.ss[i];
-    let p = s.pic;
-    if s.extra <= 0 { false } else {
-        if p == LIZTROOPONTOILET() || p == LIZTROOPJUSTSIT() || p == LIZTROOPSHOOT() || p == LIZTROOPJETPACK()
-            || p == LIZTROOPDUCKING() || p == LIZTROOPRUNNING() || p == LIZTROOP() { heard(w, S_PRED_RECOG(), i) } else {
-        if p == PIGCOP() || p == PIGCOPDIVE() { heard(w, S_PIG_RECOG(), i) } else {
-        if p == RECON() { heard(w, S_RECO_RECOG(), i) } else {
-        if p == OCTABRAIN() || p == OCTABRAINSTAYPUT() { heard(w, S_OCTA_RECOG(), i) } else {
-        if p == BOSS1() { heard(w, S_BOS1_RECOG(), i) } else { false } } } } }
-    }
 }
 
 fn wakes(w: &mut World, i: u32) -> bool
@@ -423,7 +404,7 @@ fn bursts(w: &mut World, b: Book, i: u32, flat: bool, from: From) -> bool
         let k = spawn(w, b, i, EXPLOSION2());
         if k <= 4095 { set_off(w, i, k, flat, from) } else { true };
         if flat && s.x_repeat >= 10 && w.o.ss[i].z_vel > 0 { spawn(w, b, i, EXPLOSION2BOT()); true } else { true };
-        heard(w, S_RPG_EXPLODE(), i);
+        heard(w, S_RPG_EXPLODE(), NONE());
         let r = limit(b, 7);
         if s.x_repeat >= 10 { blasts(w, b, i, r, lg(s.extra), true) } else {
             let more = Pos(w.luck % 4);
@@ -553,7 +534,7 @@ fn teleports(w: &mut World, b: Book, g: Gate, j: u32) -> bool
     let you = w.you;
     if w.p.sector == g.to { w.o.ss[you].extra = 0 };
     let t = w.o.ss[g.o];
-    w.p.angle = circle(t.angle);
+    turns_to(w, lg(t.angle));
     if thirteen(w, g) { w.me.hold = 13 };
     set_down(w, t.x, t.y, lg(t.z) - 9728);
     let p = w.p;
@@ -879,7 +860,7 @@ fn wades(w: &mut World, i: u32) -> bool
         let z = if p.grounded && w.me.warped == 1 { lg(e.ceil_z) + 6912 } else { if e.lotag != 2 { lg(e.floor_z) } else { lg(s.z) } };
         if p.grounded && w.me.warped == 1 {
             w.o.ss[i].stat = 257;
-            w.o.ss[i].angle = signed(p.angle);
+            w.o.ss[i].angle = sh(faces(w));
             w.hs[i].h.a = if w.hs[i].h.a == 8 { 0 } else { big(lg(w.hs[i].h.a) + 1) }
         } else { w.o.ss[i].stat = 32768 };
         place(w, i, big(lg(s.x) + p.x - w.me.old_x), big(lg(s.y) + p.y - w.me.old_y), big(z))

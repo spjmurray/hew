@@ -34,8 +34,10 @@ where speed >= 0, speed <= 65536,
 
 // What is being asked for: along and across the way faced, how far to turn
 // and look, and the original's bits.
-type Wish = { ahead: i64, aside: i64, turn: i64, look: i64, keys: u32, aiming: bool }
-    where ahead >= -90, ahead <= 90, aside >= -90, aside <= 90,
+// A recording has already worked out the push: `east` and `south`, if `told`.
+type Wish = { ahead: i64, aside: i64, turn: i64, look: i64, keys: u32, aiming: bool,
+              told: bool, east: i64, south: i64 }
+    where east >= -11520, east <= 11520, south >= -11520, south <= 11520, ahead >= -90, ahead <= 90, aside >= -90, aside <= 90,
           turn >= -127, turn <= 127, look >= -127, look <= 127
 
 type Cue = { n: u32 }
@@ -104,13 +106,13 @@ type Ground = {
 }
 
 // What the feet are doing that is not up to the keys.
-type Feet = { stop: bool, quick: bool, kicking: bool, warm_x: i64, warm_y: i64, grip: i64 }
-    where grip >= 8192, grip <= 65536, warm_x >= -23040, warm_x <= 23040, warm_y >= -23040, warm_y <= 23040
+type Feet = { stop: bool, quick: bool, kicking: bool, warm_x: i64, warm_y: i64, grip: i64, turned: i64 }
+    where turned >= 0, turned <= 2047, grip >= 8192, grip <= 65536, warm_x >= -23040, warm_x <= 23040, warm_y >= -23040, warm_y <= 23040
 
 fn free() -> Feet
     uses { }
 {
-    Feet { stop: false, quick: false, kicking: false, warm_x: 0, warm_y: 0, grip: GRIP() }
+    Feet { stop: false, quick: false, kicking: false, warm_x: 0, warm_y: 0, grip: GRIP(), turned: 0 }
 }
 
 fn ground(m: Map, o: Things, a: Atlas, t: Sines, p: Player) -> Ground
@@ -400,9 +402,10 @@ fn walk(m: Map, t: Sines, p: Player, g: Ground, w: Wish, f: Fall, k: Feet, luck:
     let vy = if stop || f.halted { Fast(0) } else { p.vy };
     let by = if g.kind == 2 { w.turn * 2 - halve(w.turn * 2, 8) } else { w.turn * 2 };
     let angle = if stop { p.angle } else { Deg((p.angle + by + 2048) % 2048) };
-    let to = pull(t, p.angle, w);
-    let ax = to.x + k.warm_x;
-    let ay = to.y + k.warm_y;
+    // what is asked for was asked for before the player was turned about
+    let to = pull(t, Deg((p.angle + 2048 - k.turned) % 2048), w);
+    let ax = if w.told { w.east } else { to.x + k.warm_x };
+    let ay = if w.told { w.south } else { to.y + k.warm_y };
     if vx == 0 && vy == 0 && ax == 0 && ay == 0 {
         Walk { vx: vx, vy: vy, angle: angle, stepped: p.stepped, seed: luck }
     } else {

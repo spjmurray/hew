@@ -139,7 +139,8 @@ fn fresh(armour: i32) -> Me
          knuckles: 1, kicked: 0, kneed: 0, stamping: NONE(), pressed: 0, button: 0, last_health: 0,
          relieved: 0, spat: 0, dead: 0, by: NONE(), camera: NONE(), flash: 0, red: 0, green: 0,
          blue: 0, said: 0, said_for: 0, leaving: 0, parting: 0, tips: 0, over: 0, stung: 0, drown: 0,
-         crane: NONE(), pushing: 0, cued: false }
+         crane: NONE(), pushing: 0, cued: false, aiming: false, about: 0, turned: false, laps: 0,
+         browsing: 0 }
 }
 
 fn book(k: Kit, c: Con) -> Book

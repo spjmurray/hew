@@ -67,7 +67,7 @@ type Me = {
     last_health: i32, relieved: i32, spat: i32, dead: i32, by: u32, camera: u32,
     flash: i32, red: i32, green: i32, blue: i32, said: i32, said_for: i32, leaving: i32,
     parting: i32, tips: i32, over: i32,
-    stung: i32, drown: i32, crane: u32, pushing: u32, cued: bool    // `hurt_delay`, `extra_extra8`, `on_crane`, keys already seen
+    stung: i32, drown: i32, crane: u32, pushing: u32, cued: bool, aiming: bool, about: i32, turned: bool, laps: i32, browsing: i32    // `hurt_delay`, `extra_extra8`, `on_crane`, keys already seen
 }
 
 type Arm = { got: bool, shots: i32 }
@@ -742,6 +742,24 @@ fn shift(w: &mut World, b: Book, i: u32) -> bool
 // ── neighbours ────────────────────────────────────────────────────────
 
 // Move a sector's floor or its ceiling, or give it another tag.
+// Which way the player faces, as the original has it: turned about, or by a
+// thing, it can be past a whole turn until the next turn of its own.
+fn faces(w: World) -> i64
+    ensures result >= -1048576, result <= 1048576
+    uses    { }
+{
+    clip(Pos(w.p.angle) + lg(w.me.laps), 1048576)
+}
+
+fn turns_to(w: &mut World, a: i64) -> bool
+    uses { }
+{
+    let c = circle(a);
+    w.p.angle = c;
+    w.me.laps = sh(clip(a, 1048576) - c);
+    true
+}
+
 // How much of its speed the player keeps.
 fn grip(b: Book) -> i64
     ensures result >= 8192, result <= 65536

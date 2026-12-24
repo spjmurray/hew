@@ -32,7 +32,7 @@ use fixed { clip, low, high, has }
 use space { Grid, High, Far, halve, sector_at }
 use things { Things, Status, first, after, remove, to_sector, to_status }
 use clip { Bulk, pushmove }
-use world { World, Book, Made, I32, U32, Pos, sh, big, lg, rand, sound, heard, say, mag, signed, slot,
+use world { turns_to, World, Book, Made, I32, U32, Pos, sh, big, lg, rand, sound, heard, say, mag, signed, slot,
             circle, far, grid, badguy, with, only, among, sized, tag_bits, rule_cell, limit, tagged }
 use stir { Seen, seen, way, apart3, scrap, guts, cansee }
 use spawn { spawn }
@@ -619,7 +619,8 @@ fn look_away(w: &mut World) -> bool
         w.p.x = grid(w.me.old_x);
         w.p.y = grid(w.me.old_y);
         w.p.z = rise(w.me.old_z);
-        w.p.angle = circle(w.me.old_angle);
+        let a = lg(w.me.old_angle);
+        turns_to(w, a);
         let was = w.p.sector;
         let n = sector_at(w.m, was, Far(w.p.x), Far(w.p.y));
         w.p.sector = n;

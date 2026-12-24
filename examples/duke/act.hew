@@ -1204,12 +1204,12 @@ fn alters(w: &mut World, b: Book, i: u32, a: u32) -> bool
     if has(a, 512) { after_you(w, b, i, age) } else { true };
     if age < 1 && has(a, 1024) {
         let to = furthest(w, b, i);
-        w.o.ss[i].angle = signed(circle(to));
+        w.o.ss[i].angle = sh(to);
         w.o.ss[i].owner = signed(w.you)
     };
     if age < 1 && has(a, 128) {
         let to = furthest(w, b, i);
-        w.o.ss[i].angle = signed(circle(to))
+        w.o.ss[i].angle = sh(to)
     };
     true
 }

@@ -6,6 +6,7 @@ use player { Wish }
 use world { World, Book, Heard, rand }
 use machine { drives }
 use effects { effectors }
+use keys { keys }
 use you { think, senses, lives }
 use fly { sleeps, flies, carries, drops, wades, hums, screens, breathes }
 use stand { settles, acts, stands }
@@ -50,6 +51,7 @@ fn tick(w: &mut World, b: Book, k: Wish) -> bool
     let r = rand(w);
     w.luck = r;
     all_of(w, b, List(13));
+    keys(w, b, k);
     think(w, b, k);
     senses(w, b, k);
     all_of(w, b, List(2));

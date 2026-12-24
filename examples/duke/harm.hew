@@ -22,7 +22,7 @@ use fixed { Turn, Near, clip, low, high, has, sine, cosine }
 use space { Grid, High, halve, sector_at }
 use things { Things, Status, first, after, remove, to_sector, to_status }
 use clip { Bulk, pushmove }
-use world { World, Book, Made, I32, U32, Pos, sh, sc, uc, big, lg, rand, sound, heard, say, mag,
+use world { faces, World, Book, Made, I32, U32, Pos, sh, sc, uc, big, lg, rand, sound, heard, say, mag,
             distance, signed, slot, circle, make, place, far, grid, badguy, with, only, among,
             chance, shift, sized, tag_bits, rule_cell }
 use stir { Seen, seen, way, apart3, scrap, guts, cansee }
@@ -290,7 +290,7 @@ fn gun(w: &mut World, b: Book, i: u32) -> Gun
     let s = w.o.ss[i];
     if s.pic == APLAYER() {
         w.me.crack = 777;
-        Gun { x: w.p.x, y: w.p.y, z: lg(big(w.p.z)) + lg(big(w.p.sink)) + 1024, a: Pos(w.p.angle),
+        Gun { x: w.p.x, y: w.p.y, z: lg(big(w.p.z)) + lg(big(w.p.sink)) + 1024, a: faces(w),
               sector: s.sector, mine: true }
     } else {
         let z = lg(s.z) - waist(b, s) + 1024 - (if s.pic == ROTATEGUN() { 0 } else { 1792 });
@@ -638,7 +638,7 @@ fn hit_glass(w: &mut World, b: Book, i: u32, at: u32, n: u32, x: i64, y: i64, z:
     pane(w.m, at, GLASS2(), was);
     smash(w, b, i, at, 10, false);
     clear(w.m, at);
-    let a = Pos(w.p.angle);
+    let a = faces(w);
     let j = make(w, b, n, x, y, z, Made { pic: SECTOREFFECTOR(), shade: 0, x_repeat: 0, y_repeat: 0,
                                           angle: a, x_vel: 0, z_vel: 0, owner: i, status: Status(3) });
     if j > 4095 { false } else {

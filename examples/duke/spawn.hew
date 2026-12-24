@@ -36,17 +36,17 @@ use pics { ACCESSCARD, ACCESSSWITCH, ACCESSSWITCH2, ACTIVATOR, ACTIVATORLOCKED, 
             SHARK, SHELL, SHIELD, SHOTGUNAMMO, SHOTGUNSHELL, SHOTGUNSPRITE, SHRINKEREXPLOSION,
             SHRINKERSPRITE, SIDEBOLT1, SIGN1, SIGN2, SIXPAK, SMALLSMOKE, SOLARPANNEL,
             SPACEMARINE, SPEAKER, SPOTLITE, STALL, STATUE, STEAM, STEROIDS, STRIPEBALL,
-            SUSHIPLATE1, SUSHIPLATE2, SUSHIPLATE3, SUSHIPLATE4, SUSHIPLATE5, S_SUBWAY, TARGET,
-            TIRE, TOILET, TOILETWATER, TONGUE, TOUCHPLATE, TOUGHGAL, TRANSPORTERBEAM,
-            TRANSPORTERSTAR, TRASH, TREE1, TREE2, TRIPBOMB, TRIPBOMBSPRITE, TRIPODCAMERA,
-            VACUUM, VASE, VIEWSCREEN, VIEWSCREEN2, WAITTOBESEATED, WATERBUBBLE,
-            WATERBUBBLEMAKER, WATERDRIP, WATERDRIPSPLASH, WATERFOUNTAIN, WATERSPLASH2,
-            WEATHERWARN, WOODENHORSE }
+            SUSHIPLATE1, SUSHIPLATE2, SUSHIPLATE3, SUSHIPLATE4, SUSHIPLATE5, S_BOS1_RECOG,
+            S_OCTA_RECOG, S_PIG_RECOG, S_PRED_RECOG, S_RECO_RECOG, S_SUBWAY, TARGET, TIRE,
+            TOILET, TOILETWATER, TONGUE, TOUCHPLATE, TOUGHGAL, TRANSPORTERBEAM, TRANSPORTERSTAR,
+            TRASH, TREE1, TREE2, TRIPBOMB, TRIPBOMBSPRITE, TRIPODCAMERA, VACUUM, VASE,
+            VIEWSCREEN, VIEWSCREEN2, WAITTOBESEATED, WATERBUBBLE, WATERBUBBLEMAKER, WATERDRIP,
+            WATERDRIPSPLASH, WATERFOUNTAIN, WATERSPLASH2, WEATHERWARN, WOODENHORSE }
 use map { Map, Sector, Wall, Sprite, NONE, sector_ok, wall_ok }
 use fixed { Deg, Across, sine, cosine, angle_of, clip, high, low, has }
 use space { heights, halve, sector_at }
 use things { Things, Status, first, after, remove, to_sector, to_status }
-use world { with, only, World, Book, Head, Mind, Made, Pos, I32, U32, Corner2, make, sized, gone, place, drop_litter,
+use world { faces, with, only, World, Book, Head, Mind, Made, Pos, I32, U32, Corner2, make, sized, gone, place, drop_litter,
             badguy, a_switch, among, rule_cell, ruled, limit, signed, slot, sh, sc, uc, big, lg, far,
             circle, rand, chance, makeitfall, sense, shift, next_height, floor_at, ceil_at, tagged, call, distance, mag }
 
@@ -521,6 +521,23 @@ fn killable(w: &mut World) -> u32
     w.kills
 }
 
+// The original's `check_fta_sounds`: a monster that has just seen the player.
+fn cries(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    let s = w.o.ss[i];
+    let p = s.pic;
+    if s.extra <= 0 { false } else {
+        if p == LIZTROOPONTOILET() || p == LIZTROOPJUSTSIT() || p == LIZTROOPSHOOT() || p == LIZTROOPJETPACK()
+            || p == LIZTROOPDUCKING() || p == LIZTROOPRUNNING() || p == LIZTROOP() { heard(w, S_PRED_RECOG(), i) } else {
+        if p == PIGCOP() || p == PIGCOPDIVE() { heard(w, S_PIG_RECOG(), i) } else {
+        if p == RECON() { heard(w, S_RECO_RECOG(), i) } else {
+        if p == OCTABRAIN() || p == OCTABRAINSTAYPUT() { heard(w, S_OCTA_RECOG(), i) } else {
+        if p == BOSS1() { heard(w, S_BOS1_RECOG(), i) } else { false } } } } }
+    }
+}
+
 fn monster(w: &mut World, b: Book, i: u32, j: u32) -> bool
     requires i <= 4095, j == NONE() || j <= 4095
     uses     { clock.deadline }
@@ -555,6 +572,7 @@ fn monster(w: &mut World, b: Book, i: u32, j: u32) -> bool
         if p == ORGANTIC() { marked(w.o, i, 128) } else { true };
         if j != NONE() {
             w.hs[i].h.sleep = 0;
+            cries(w, i);
             to(w, i, Status(1))
         } else { to(w, i, Status(2)) }
     };
@@ -1198,7 +1216,7 @@ fn shell(w: &mut World, b: Book, i: u32, j: u32) -> bool
             let up: i64 = if w.o.ss[i].pic == SHOTGUNSHELL() { 1536 } else { 768 };
             w.o.ss[i].z = big(up + w.p.sink + w.p.z - (w.p.tilt + w.p.horizon - 100) * 16);
             w.o.ss[i].z_vel = 0 - I32(Pos(rand(w) % 256));
-            Pos(w.p.angle) + 2048 - r + 8
+            faces(w) - r + 8
         } else {
             w.o.ss[i].z = big(lg(f.z) - 9728 + 768);
             lg(w.o.ss[i].angle)

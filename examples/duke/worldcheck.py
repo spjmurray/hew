@@ -4,7 +4,8 @@
 
 The original is `refgame`: it takes a level, a skill, whether there are no
 monsters, and five numbers a tick, and writes a line for the state before the
-first tick and after each. DUMP=t makes either write the whole world after
+first tick and after each. WILD=1 plays everything the keys can do; DEMO=file plays one of
+the recordings the game came with. DUMP=t makes either write the whole world after
 tick t. Prints, for each map, how many ticks were the same, and what was
 different first."""
 
@@ -27,21 +28,74 @@ FIELD = {0: "x", 1: "y", 2: "z", 3: "sector", 4: "angle", 5: "horizon", 6: "tilt
          19: "things", 20: "shots", 21: "shield", 23: "dead"}
 
 
-def ticks(level, n):
-    """A player who wanders, uses things, and sometimes shoots."""
+def ticks(level, n, wild=False):
+    """A player who wanders, uses things, and sometimes shoots; or a wild one
+       who does everything the keys can do."""
     r = random.Random(level)
     out, turn, left = [], 0, 0
-    ahead = aside = 0
+    ahead = aside = held = look = 0
     for _ in range(n):
         if left == 0:
             left = r.randrange(5, 60)
             turn = r.choice((0, 0, 0, 8, -8, 24, -24))
             ahead = r.choice((0, 40, 80, 80, 80, -40))
             aside = r.choice((0, 0, 0, 40, -40))
+            if wild:
+                held = sum(1 << b for b, p in ((0, .15), (1, .15), (2, .4), (3, .05), (4, .05), (5, .5), (6, .03),
+                                               (7, .03), (13, .03), (14, .03), (18, .05), (23, .3)) if r.random() < p)
+                look = r.choice((0, 0, 0, 5, -5))
         left -= 1
         bits = (1 << 29 if r.random() < .08 else 0) | (1 if r.random() < .03 else 0)
-        out.append((ahead, aside, turn, 0, bits))
+        if wild:
+            bits |= held
+            if r.random() < .03:
+                bits |= r.randrange(1, 13) << 8
+            for b in (12, 15, 16, 19, 20, 22, 24, 25, 27, 28, 30):
+                if r.random() < .004:
+                    bits |= 1 << b
+        out.append((ahead, aside, turn, look, bits))
     return b"".join(struct.pack("<5i", *t) for t in out)
+
+
+def unpacked(b):
+    """One block of the 1996 packing: whole-width codes, nine bits and up."""
+    size, top = struct.unpack_from("<HH", b)
+    n, at, wide, now = int.from_bytes(b, "little"), 32, 9, 256
+    last, back, out = list(range(256)) + [0] * 65536, [0] * 65792, bytearray()
+    while now < top:
+        d = n >> at & (1 << wide) - 1
+        at += wide
+        back[now], text = d, []
+        while d >= 256:
+            text.append(last[d])
+            d = back[d]
+        out.append(d)
+        out += bytes(reversed(text))
+        last[now - 1] = last[now] = d
+        now += 1
+        if now >= 1 << wide:
+            wide += 1
+    assert len(out) == size, "not a 1996 recording"
+    return out
+
+
+def recording(path):
+    """A shareware DEMOn.DMO: its level, its skill, and its input."""
+    d = open(path, "rb").read()
+    n, level, skill, at, rows = *struct.unpack_from("<I", d), d[5], d[6], 24, []
+    while len(rows) < n:
+        last = bytes(10)
+        block = min(2520, n - len(rows))
+        while block > 0:
+            size = struct.unpack_from("<H", d, at)[0]
+            got = unpacked(d[at + 2:at + 2 + size])
+            at += 2 + size
+            for k in range(0, len(got), 10):
+                last = bytes(a + b & 255 for a, b in zip(last, got[k:k + 10]))
+                rows.append(last)
+                block -= 1
+    rows = [struct.unpack("<bbhhI", r) for r in rows]
+    return level, skill, b"".join(struct.pack("<4iI", x, y, t, l, k) for t, l, x, y, k in rows)
 
 
 def ours(prog, grp, level, skill, peace, play, dump):
@@ -54,6 +108,9 @@ def ours(prog, grp, level, skill, peace, play, dump):
 def theirs(prog, path, level, skill, peace, play, dump):
     env = dict(os.environ)
     env.pop("DUMP", None)
+    env.pop("SND", None)
+    if dump == -2:
+        env["SND"] = "1"
     if dump >= 0:
         env["DUMP"] = str(dump)
     p = subprocess.run([prog, path, str(level), str(skill), str(peace)], input=play,
@@ -74,6 +131,14 @@ def named(at, ns, nw):
             return what, at // len(fields), fields[at % len(fields)]
         at -= n * len(fields)
     return "end", at, 0
+
+
+def cues(b):
+    out, i, b = [], 0, ints(b)
+    while i < len(b):
+        out.append([(n, by if by < 4096 else -1) for n, by in zip(b[i + 1:i + 1 + 2 * b[i]:2], b[i + 2:i + 2 + 2 * b[i]:2])])
+        i += 1 + 2 * b[i]
+    return out
 
 
 def explain(a, b, show):
@@ -104,8 +169,21 @@ def main():
     levels = [int(x) for x in os.environ.get("LEVELS", "0,1,2,3,4,5").split(",")]
     grp = open(path, "rb").read() + open(os.path.join(HERE, "duke.glsl"), "rb").read()
     good = total = 0
-    for level in levels:
-        play = ticks(level, n)
+    plays = [(x, skill, peace, ticks(x, n, bool(os.environ.get("WILD")))) for x in levels]
+    if os.environ.get("DEMO"):
+        level, skill, play = recording(os.environ["DEMO"])
+        plays = [(level, skill, 2, play)]
+    for level, skill, peace, play in plays:
+        if os.environ.get("SOUNDS"):
+            a = cues(ours(prog, grp, level, skill, peace, play, -2)[1])
+            b = cues(theirs(ref, path, level, skill, peace, play, -2))
+            wrong = [t for t in range(1, min(len(a), len(b))) if a[t] != b[t]]
+            same = len(b) - 1 - len(wrong)
+            good, total = good + same, total + len(b) - 1
+            print(f"E1L{level + 1}: {sum(map(len, b[1:]))} sounds, {same} of {len(b) - 1} ticks the same")
+            for t in wrong[:show]:
+                print(f"      {t}: {a[t]} not {b[t]}")
+            continue
         a = ours(prog, grp, level, skill, peace, play, -1)
         b = theirs(ref, path, level, skill, peace, play, -1)
         x, y = ints(a[1]), ints(b)

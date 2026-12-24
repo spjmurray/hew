@@ -11,7 +11,7 @@ use map { Map, Sprite, NONE }
 use fixed { Turn, Deg, clip, low, high, has, sine, cosine }
 use space { halve, sector_at }
 use things { Things, Status, first, after, to_sector }
-use world { World, Book, Made, I32, U32, Pos, sh, big, lg, rand, heard, mag, signed, slot, circle,
+use world { faces, World, Book, Made, I32, U32, Pos, sh, big, lg, rand, heard, mag, signed, slot, circle,
             make, far, grid, badguy, with, only, among, shift, sized, rule_cell, limit }
 use stir { way, apart, apart3, from_player, cansee }
 use scan { Ray, Shot, ray, shot, how_far }
@@ -328,7 +328,7 @@ fn splashed(w: &mut World, b: Book, i: u32, h: Shot) -> bool
     if j > 4095 { false } else {
         w.o.ss[j].x = big(h.x);
         w.o.ss[j].y = big(h.y);
-        w.o.ss[j].angle = sh(Pos(w.p.angle));
+        w.o.ss[j].angle = sh(faces(w));
         w.o.ss[j].x_vel = 0;
         shift(w, b, i)
     }

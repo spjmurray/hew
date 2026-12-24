@@ -9,17 +9,18 @@ use pics { ACTIVATOR, BIGFORCE, BLOODPOOL, CACTUS, CAMERA1, CHAINGUN, FEM1, FEM1
             RPG, SHELL, SHOTGUN, SHOTGUNSHELL, SHOTSPARK1, STALL, STATUE, S_CHAINGUN_FIRE,
             S_DUKE_CRACK_FIRST, S_DUKE_DRINKING, S_DUKE_HARTBEAT, S_DUKE_JETPACK_OFF,
             S_DUKE_LONGTERM_PAIN, S_DUKE_ONWATER, S_DUKE_PISSRELIEF, S_DUKE_SEARCH,
-            S_DUKE_SEARCH2, S_DUKE_URINATE, S_EJECT_CLIP, S_FLUSH_TOILET, S_INSERT_CLIP,
-            S_MONITOR_ACTIVE, S_NITEVISION_ONOFF, S_PIPEBOMB_EXPLODE, S_PISTOL_FIRE,
-            S_SHORT_CIRCUIT, S_SHOTGUN_COCK, S_SHOTGUN_FIRE, S_SQUISHED, S_TELEPORTER, TOILET,
-            TOUGHGAL, VIEWSCREEN, VIEWSCREEN2, WATERBUBBLE, WATERFOUNTAIN, W_FORCEFIELD }
+            S_DUKE_SEARCH2, S_DUKE_UNDERWATER, S_DUKE_URINATE, S_EJECT_CLIP, S_FLUSH_TOILET,
+            S_INSERT_CLIP, S_MONITOR_ACTIVE, S_NITEVISION_ONOFF, S_PIPEBOMB_EXPLODE,
+            S_PISTOL_FIRE, S_SHORT_CIRCUIT, S_SHOTGUN_COCK, S_SHOTGUN_FIRE, S_SQUISHED,
+            S_TELEPORTER, TOILET, TOUGHGAL, VIEWSCREEN, VIEWSCREEN2, WATERBUBBLE, WATERFOUNTAIN,
+            W_FORCEFIELD }
 use map { Map, Sprite, NONE }
 use fixed { Turn, Deg, clip, low, high, has, sine, cosine, rough_length, Near }
 use space { Grid, High, halve, heights, sector_at }
 use things { Status, first, after, remove, to_sector }
 use clip { Bulk, Hit, Moved, Vect, clipmove, pushmove }
 use player { Player, Wish, Cue, Ground, Fall, Feet, Fast, Seed, Tick, tick, rise, ground, tilted, swim, upright, walk, look, pull }
-use world { grip, World, Book, Made, I32, U32, Pos, sh, sc, big, lg, rand, chance, sound, heard, say, mag, signed,
+use world { faces, turns_to, grip, World, Book, Made, I32, U32, Pos, sh, sc, big, lg, rand, chance, sound, heard, say, mag, signed,
             slot, circle, far, grid, badguy, with, only, sized, tag_bits, kind_of, shut, locked, limit,
             place, starry, make, shift, gone, makeitfall, tagged }
 use stir { way, turning, guts, flash, quickkill, apart3 }
@@ -251,7 +252,7 @@ fn marked(w: &mut World) -> bool
     w.me.old_x = big(p.x);
     w.me.old_y = big(p.y);
     w.me.old_z = big(p.z);
-    w.me.old_angle = signed(p.angle);
+    w.me.old_angle = sh(faces(w));
     true
 }
 
@@ -393,6 +394,8 @@ fn falls(w: &mut World, b: Book, g: Ground, k: Wish) -> bool
         let p = w.p;
         p.seed = Seed(w.seed);
         let f = swim(b.sines, p, g, k);
+        let me = w.you;
+        heard(w, S_DUKE_UNDERWATER(), me);
         fallen(w, f);
         bubbles(w, b);
         true
@@ -521,11 +524,12 @@ fn walks(w: &mut World, b: Book, n: Low, g: Ground, k: Wish, f: Fall, z: i64) ->
                       quick: m.jet == 0 && m.steroids > 0 && m.steroids < 400,
                       kicking: m.weapon == 0 && m.kick > 10,
                       warm_x: conveyed(m.warm_x), warm_y: conveyed(m.warm_y),
-                      grip: grip(b) };
+                      grip: grip(b), turned: if m.turned { 128 } else { 0 } };
     let v = walk(w.m, b.sines, p, g, k, f, feet, Seed(w.seed), Deg(p.bob), cs);
     w.p.vx = v.vx;
     w.p.vy = v.vy;
     w.p.angle = v.angle;
+    if k.turn != 0 && !feet.stop && f.landed == 0 { w.me.laps = 0 };
     w.p.stepped = v.stepped;
     w.seed = v.seed;
     heard_all(w, cs)
@@ -769,6 +773,7 @@ fn breathes(w: &mut World) -> bool
 fn ticks_by(w: &mut World, b: Book, keys: u32) -> bool
     uses { clock.deadline }
 {
+    if w.me.browsing > 0 { w.me.browsing = w.me.browsing - 1 };
     let you = w.you;
     runs_down(w);
     if w.me.kicked > 0 {
@@ -808,7 +813,8 @@ fn stamps(w: &mut World, b: Book) -> bool
                 let s = w.o.ss[t];
                 let p = w.p;
                 let d = turning(Pos(p.angle), Pos(way(b, lg(s.x) - p.x, lg(s.y) - p.y)));
-                w.p.angle = circle(Pos(p.angle) + halve(d, 4));
+                let a = faces(w);
+                turns_to(w, a + halve(d, 4));
                 true
             } else { true }
         }
@@ -896,7 +902,7 @@ fn throws(w: &mut World, b: Book, keys: u32) -> bool
     let low_ = p.grounded && has(keys, 2);
     let hard = clip(w.me.hold_bomb, 1024) * 32;
     let k = make(w, b, p.sector, p.x + halve(cosine(b.sines, p.angle), 64), p.y + halve(sine(b.sines, p.angle), 64),
-                 p.z, Made { pic: HEAVYHBOMB(), shade: -16, x_repeat: 9, y_repeat: 9, angle: Pos(p.angle),
+                 p.z, Made { pic: HEAVYHBOMB(), shade: -16, x_repeat: 9, y_repeat: 9, angle: faces(w),
                              x_vel: (if low_ { 15 } else { 140 }) + hard, z_vel: if low_ { aim } else { -512 - aim },
                              owner: you, status: Status(1) });
     let near = hits(w, b, you) < 512;
@@ -1099,7 +1105,7 @@ fn watches(w: &mut World, b: Book, keys: u32) -> bool
         w.p.x = grid(s.x);
         w.p.y = grid(s.y);
         w.p.z = rise(s.z);
-        w.p.angle = circle(s.angle);
+        turns_to(w, lg(s.angle));
         w.p.vx = Fast(0);
         w.p.vy = Fast(0)
     };
@@ -1161,7 +1167,22 @@ fn paces(w: &mut World) -> bool
     let q = w.p;
     w.p.was_x = q.x;
     w.p.was_y = q.y;
-    marked(w)
+    marked(w);
+    turns_about(w)
+}
+
+// Half way round, an eighth of the way at a time.
+fn turns_about(w: &mut World) -> bool
+    uses { }
+{
+    w.me.turned = w.me.about < 0;
+    if w.me.turned {
+        w.me.about = w.me.about + 128;
+        let a = faces(w);
+        turns_to(w, a + 128);
+        true
+    };
+    true
 }
 
 fn empties(w: &mut World) -> bool
@@ -1314,7 +1335,7 @@ fn comes_back(w: &mut World) -> bool
     w.p.x = grid(m.old_x);
     w.p.y = grid(m.old_y);
     w.p.z = rise(m.old_z);
-    w.p.angle = circle(m.old_angle);
+    turns_to(w, lg(m.old_angle));
     w.p.sector = sector_at(w.m, w.p.sector, far(m.old_x), far(m.old_y));
     look_away(w)
 }
@@ -1567,7 +1588,7 @@ fn lives(w: &mut World, b: Book, i: u32) -> bool
                 let open = if n < len(w.m.sectors) { in_space(w, n) } else { false };
                 if open { quickkill(w, b) } else { true }
             } else { lies_there(w, b, i) };
-            w.o.ss[i].angle = signed(w.p.angle);
+            w.o.ss[i].angle = sh(faces(w));
             true
         }
     } else { decoyed(w, b, i) };
@@ -1596,7 +1617,9 @@ fn lies_there(w: &mut World, b: Book, i: u32) -> bool
         let t = w.o.ss[k];
         if t.status < 1024 {
             let d = turning(Pos(w.p.angle), Pos(way(b, lg(t.x) - s.x, lg(t.y) - s.y)));
-            w.p.angle = circle(Pos(w.p.angle) + halve(d, 2))
+            let a = faces(w);
+            turns_to(w, Pos(circle(a + halve(d, 2))));
+            true
         }
     };
     true
@@ -1635,7 +1658,7 @@ fn strides(w: &mut World, b: Book, i: u32) -> bool
     uses     { clock.deadline }
 {
     let s = w.o.ss[i];
-    let a = Pos(w.p.angle);
+    let a = faces(w);
     if s.extra < 8 {
         w.o.ss[i].x_vel = 128;
         w.o.ss[i].angle = sh(a);

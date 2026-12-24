@@ -490,6 +490,7 @@ fact S_DUKE_GRUNT() -> u32 { 38 }
 fact S_DUKE_HARTBEAT() -> u32 { 39 }
 fact S_DUKE_ONWATER() -> u32 { 40 }
 fact S_DUKE_UNDERWATER() -> u32 { 48 }
+fact S_DUKE_JETPACK_ON() -> u32 { 49 }
 fact S_DUKE_JETPACK_OFF() -> u32 { 51 }
 fact S_SQUISHED() -> u32 { 69 }
 fact S_TELEPORTER() -> u32 { 70 }
@@ -518,6 +519,8 @@ fact S_DUKE_LONGTERM_PAIN() -> u32 { 211 }
 fact S_MONITOR_ACTIVE() -> u32 { 212 }
 fact S_NITEVISION_ONOFF() -> u32 { 213 }
 fact S_DUKE_CRACK_FIRST() -> u32 { 215 }
+fact S_DUKE_USEMEDKIT() -> u32 { 216 }
+fact S_DUKE_TAKEPILLS() -> u32 { 217 }
 fact S_DUKE_PISSRELIEF() -> u32 { 218 }
 fact S_SELECT_WEAPON() -> u32 { 219 }
 fact S_DUKE_GOTHEALTHATLOW() -> u32 { 229 }

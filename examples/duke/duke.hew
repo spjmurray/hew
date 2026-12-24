@@ -113,7 +113,7 @@ fn wish(h: Held) -> Wish
            turn: clip(turn, 127), look: clip(h.looked / 2, 127),
            keys: bit(h.jump, 1) + bit(h.crouch, 2) + bit(h.run, 32) + bit(h.up, 8192)
                + bit(h.down, 16384),
-           aiming: true }
+           aiming: true, told: false, east: 0, south: 0 }
 }
 
 fn used(h: Held) -> Held

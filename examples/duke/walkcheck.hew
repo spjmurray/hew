@@ -115,7 +115,7 @@ fn wish(xs: list<Byte>, p: u32) -> Wish
     let k = le32(xs, p + 16);
     Wish { ahead: within_(long(xs, p), 90), aside: within_(long(xs, p + 4), 90),
            turn: within_(long(xs, p + 8), 127), look: within_(long(xs, p + 12), 127),
-           keys: k % 1073741824, aiming: k >= 1073741824 }
+           keys: k % 1073741824, aiming: k >= 1073741824, told: false, east: 0, south: 0 }
 }
 
 fn one_walk(xs: list<Byte>, k: Kit, m: Map, o: Things, at: u32, n: u32, out: &mut list<Byte>) -> bool
