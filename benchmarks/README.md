@@ -95,11 +95,15 @@ What to look at first, and why it is believed:
   Do not read hew's lead over our C as hew being faster. It frees a node
   before its children, which suits glibc better than C's children first. The
   same C freeing parent, right, left, beat hew by about 4% at depth 20.
-- **heapsort**: the back-edge poll. Best of nine at 4,000,000, interleaved:
-  2.70 s as compiled, 1.05 s with `-DHEW_NO_SAFEPOINT`, and 0.94 s without
-  the call to `least` as well, which is what C takes carrying the same
-  evidence. Why a poll costs that much here is not established: it adds 29%
-  to the instructions, by cachegrind at 200,000.
+- **heapsort**: was the back-edge poll, by the look of it: 2.70 s with, 1.05 s
+  without. It was not the poll, which is predicted and free. With it there,
+  gcc made `if cells[k].v < x { k } else { 0 }` a conditional move, so each
+  level's load waited for the last instead of being guessed at. `hewc.py`
+  now keeps a branch where a choice on loaded data gives an index its value;
+  `-DHEW_NO_STEER` turns that off. Turning conversion off for everything
+  (`-fno-if-conversion`) slowed the SAT solver by half. On x86 only: a POWER
+  core can undo a branch over a single instruction by itself. What the
+  processor does is inferred from timings and the instructions, not counted.
 - **Memory**: a file is read whole into a list that doubles, so the peak is
   above the input's size.
 

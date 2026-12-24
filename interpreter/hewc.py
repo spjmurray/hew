@@ -205,6 +205,8 @@ class Emitter:
         self.held, self.late, self.nest, self.deep = {}, [], 0, False
         self.libs = []
         self.fn_c, self.done, self.protos = [], {}, []
+        self.steers = set()
+        self.find_steers()
         self.line = 0
 
     def refuse(self, why):
@@ -731,6 +733,8 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
             if n.els is not None else (None, [])
         dst = self.settle([(t, tside), (e, eside)]) if want else None
         self.emit(f"if ({c.c}) {{")
+        if id(n) in self.steers:
+            self.emit("HEW_BRANCH();")
         self.out += tside
         if n.els is not None:
             self.emit("} else {")
@@ -1066,6 +1070,61 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
         """A variable. An owning one starts empty, which is all zeroes."""
         return f"    {self.ctype(t)} {c}{' = {0}' if self.owning(t) else ''};"
 
+    # A choice of where to look next, made on something just loaded. As a
+    # branch, the processor guesses and starts fetching; as a conditional
+    # move, which the C compiler may prefer, the next load waits for this
+    # one. So a branch is what it stays.
+    def find_steers(self):
+        """The `if`s on loaded data that give an index its value, whether
+           directly or as the result of a function."""
+        sees, feeds = {}, set()
+        for fn in self.fns.values():
+            keys, gives, todo = set(), [], [fn.body]
+            while todo:
+                n = todo.pop()
+                if isinstance(n, (list, tuple)):
+                    todo += n
+                if not hasattr(n, "__dataclass_fields__"):
+                    continue
+                if isinstance(n, Index):
+                    for x in walk(n.key):
+                        if isinstance(x, Name):
+                            keys.add(x.id)
+                        elif isinstance(x, Call) and isinstance(x.fn, Name):
+                            feeds.add(x.fn.id)
+                elif isinstance(n, Let):
+                    gives.append((n.name, n.value))
+                elif isinstance(n, Assign) and isinstance(n.target, Name):
+                    gives.append((n.target.id, n.value))
+                # A clause is not code: what it indexes is never loaded.
+                todo += [getattr(n, f) for f in n.__dataclass_fields__
+                         if not (isinstance(n, While)
+                                 and f in ("invariants", "decreases"))]
+            sees[fn.name] = keys, gives
+        again = True
+        while again:
+            size = len(feeds), sum(len(k) for k, _ in sees.values())
+            for name, (keys, gives) in sees.items():
+                ends = [v for to, v in gives if to in keys]
+                if name in feeds:
+                    ends.append(self.fns[name].body)
+                while ends:
+                    n = ends.pop()
+                    if isinstance(n, Block):
+                        ends += n.stmts[-1:]
+                    elif isinstance(n, Return):
+                        ends.append(n.e)
+                    elif isinstance(n, Name):
+                        keys.add(n.id)
+                    elif isinstance(n, Call) and isinstance(n.fn, Name):
+                        feeds.add(n.fn.id)
+                    elif isinstance(n, If):
+                        ends += [n.then, n.els]
+                        if any(isinstance(x, Index) for x in walk(n.cond)):
+                            self.steers.add(id(n))
+            again = size != (len(feeds),
+                             sum(len(k) for k, _ in sees.values()))
+
     def function(self, fn):
         if fn.name in self.done:
             return self.done[fn.name]
@@ -1302,6 +1361,12 @@ __attribute__((noreturn, cold)) static void hew_die(const char *why) {
 __attribute__((noreturn, cold)) static void hew_interrupted(void) {
     hew_die("interrupted: the deadline passed at a back-edge");
 }
+// Empty, and opaque to the C compiler: a branch around it stays a branch.
+#ifdef HEW_NO_STEER
+#define HEW_BRANCH() ((void)0)
+#else
+#define HEW_BRANCH() __asm__ volatile("")
+#endif
 #ifdef HEW_NO_SAFEPOINT
 #define HEW_SAFEPOINT() ((void)0)
 #else

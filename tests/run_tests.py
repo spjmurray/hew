@@ -2585,6 +2585,21 @@ shutil.rmtree(d, ignore_errors=True)
 
 # ───────────────────────────────────────────────────────────── summary
 
+# ── a choice on loaded data that feeds an index stays a branch
+_src = """type C = { v: u32 }
+fn pick(xs: list<C>, k: u32, x: u32) -> u32 requires k < len(xs)
+    ensures result <= k uses { } { if xs[k].v < x { k } else { 0 } }
+fn go(xs: list<C>, x: u32) -> u32 requires len(xs) >= 1 uses { }
+{ let k = pick(xs, 0, x); %s }"""
+import hewc as _hewc                                                 # noqa: E402
+for _use, _n in (("xs[k].v", 1), ("k", 0)):
+    _d = parse(_src % _use, "steer.hew")
+    _c = Checker(_d, "steer.hew")
+    _c.check()
+    _got = len(_hewc.Emitter(_d, _c, "steer.hew").steers)
+    case(f"a choice returned to a caller is steered: {_use}", _got == _n,
+         str(_got))
+
 # ── `return` is the last thing a function does, or is refused
 for _label, _want, _body in (
         ("mid-block", False, "if n == 0 { return 1 }; 2"),
