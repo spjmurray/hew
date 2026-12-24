@@ -4049,7 +4049,7 @@ with tempfile.TemporaryDirectory() as _t:
             ("mixer.hew", "let n = if left < 32768 { left } else { 32768 };", "let n = left;", "chunk"),
             ("mixer.hew", "sort == 1 && n >= 2", "sort == 1", "block"),
             ("menu.hew", "ours && e > i + 4", "ours", "about_one"),
-            ("menu.hew", "if a < own && (a == 0 || m.full)", "if a == 0 || m.full", "chosen"),
+            ("menu.hew", "if a < volumes(m) && (a == 0 || m.full)", "if a == 0 || m.full", "chosen"),
             ("world.hew", "if room == 0 { w.o.ss[i].x_repeat = 0; w.o.ss[i].y_repeat = 0; true } else {", "if false { true } else {", "drop_litter"),
             ("tally.hew", "n / 1560 % 60", "n / 1560", "timed"),
             ("film.hew", "while i < n && d + i < 64000", "while i < n", "painted"),
