@@ -74,7 +74,8 @@ type Me = {
     browsing: i32,          // `hurt_delay`, `extra_extra8`, `on_crane`, keys already seen
     turning: i32, glance: i32, lean: i32, hang: i32,
     secret: i32,            // the level a button leads to, if it is not the next
-    paced: i32, tone: u32   // `avel`, `look_ang`, `rotscrnang`, `weapon_sway`, `bobcounter`, `palookup`
+    paced: i32, tone: u32,  // `avel`, `look_ang`, `rotscrnang`, `weapon_sway`, `bobcounter`, `palookup`
+    floor: i32, ceil: i32, bridged: bool        // straight below and above, and whether on a thing
 }
 
 // Where the player's own thing is, which is the last place there was one: off
@@ -86,8 +87,9 @@ fn stood_in(w: World) -> u32
 }
 
 // What typing the right thing gives: not to be hurt, not to be stopped by
-// walls, and money.
-type Powers = { god: bool, clip: bool, cash: bool }
+// walls, money, and what is to become of monsters: 1 is gone from sight and
+// stopped, 2 is back, and so is 3.
+type Powers = { god: bool, clip: bool, cash: bool, monsters: u32 }
 
 type Arm = { got: bool, shots: i32 }
 

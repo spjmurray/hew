@@ -1,0 +1,369 @@
+// Putting the map from above on the screen, and small letters: lines, dots and
+// floors laid flat, as corners.
+
+use io { Byte }
+use bytes { inside }
+use screen { Corner }
+use fixed { Sines, Near, clip, high, has, int, length }
+use map { Map, Sprite, Sector, Wall, NONE, sector_ok }
+use things { Things, first, after }
+use pics { MIRROR }
+use atlas { Atlas, Skin, Remaps, moving }
+use scene { Pass, Paint, Lay, Hinge, whole, passes_ok, triangle, remap, paint, with_wrap, lay, hinge, uv }
+use sight { Eye, Visit }
+use overlay { Room }
+use small { lg, mag }
+use space { halve }
+use chart { Chart, Stroke, Over, Spot, Four, knows, lying, spot }
+
+type Pixel = { x: i64, y: i64 }
+
+// 4096ths of a pixel of a screen 320 across, from the middle, in 16ths of one
+// of ours from the left or the top.
+fn placed(v: i64, w: i64, size: i64) -> i64
+    requires v >= -268435456, v <= 268435456, w >= 16, w <= 4096, size >= 16, size <= 4096
+    ensures  result >= -16777216, result <= 16777216
+    uses     { }
+{
+    clip(size * 8 + v * w / 81920, 16777216)
+}
+
+fn at(r: Room, x: i64, y: i64) -> Pixel
+    requires x >= -268435456, x <= 268435456, y >= -268435456, y <= 268435456
+    uses     { }
+{
+    Pixel { x: placed(x, r.w, r.w), y: placed(y, r.w, r.h) }
+}
+
+fn dab(q: Pixel, dx: i64, dy: i64, u: i64, v: i64, p: Paint) -> Corner
+    requires dx >= -65536, dx <= 65536, dy >= -65536, dy <= 65536
+    uses     { }
+{
+    Corner {
+        a0: int(clip(q.x, 16777216) + dx), a1: int(clip(q.y, 16777216) + dy), a2: 0, a3: int(u),
+        b0: int(v), b1: int(p.at), b2: int(p.wide), b3: int(p.stride),
+        c0: int(p.over), c1: int(p.shade), c2: int(p.remap), c3: int(p.fog),
+        d0: int(p.hi * 65536 + p.lo), d1: 0, d2: int(p.kind), d3: 0
+    }
+}
+
+// Nothing but a colour, out of the first of the tables of shades.
+fn solid(r: Room, shades: u32, ink: u32) -> Paint
+    uses { }
+{
+    Paint { at: if shades <= 16776960 { Wide24(shades) + ink % 256 } else { 0 }, wide: 1, stride: 0, over: 1, shade: 0,
+            remap: 0, fog: 0, kind: 8, nearer: 0, lo: 0, hi: r.w - 1 }
+}
+
+type Wide24 = i64 where this >= 0, this <= 16776960
+
+// ── lines ─────────────────────────────────────────────────────────────
+
+// Half as wide as a line is, in 16ths of a pixel: a pixel at 320 across, three
+// at 1920.
+fn half(r: Room) -> i64
+    ensures result >= 8, result <= 64
+    uses    { }
+{
+    high(8, r.w / 80)
+}
+
+type Lean = { x: i64, y: i64 }
+    where x >= -64, x <= 64, y >= -64, y <= 64
+
+// Square to the way a line goes.
+fn square_to(dx: i64, dy: i64, by: i64) -> Lean
+    requires dx >= -33554432, dx <= 33554432, dy >= -33554432, dy <= 33554432, by >= 8, by <= 64
+    uses     { clock.deadline }
+{
+    let m = high(high(mag(dx), mag(dy)), 1);
+    let ux = Near(clip(dx * 4096 / m, 4096));
+    let uy = Near(clip(dy * 4096 / m, 4096));
+    let n = high(length(ux, uy), 1);
+    Lean { x: clip(over_(0 - uy, by, n), 64), y: clip(over_(ux, by, n), 64) }
+}
+
+fn over_(a: i64, by: i64, n: i64) -> i64
+    requires a >= -4096, a <= 4096, by >= 8, by <= 64, n >= 1
+    uses     { }
+{
+    a * by / n
+}
+
+fn line(xs: &mut list<Corner>, r: Room, p: Paint, l: Stroke) -> bool
+    requires whole(xs)
+    ensures  whole(xs), len(xs) >= old(len(xs))
+    uses     { clock.deadline }
+{
+    let a = at(r, l.x1, l.y1);
+    let b = at(r, l.x2, l.y2);
+    let n = square_to(clip(b.x, 16777216) - clip(a.x, 16777216), clip(b.y, 16777216) - clip(a.y, 16777216), half(r));
+    let c1 = dab(a, n.x, n.y, 0, 0, p);
+    let c3 = dab(b, 0 - n.x, 0 - n.y, 0, 0, p);
+    triangle(xs, c1, dab(b, n.x, n.y, 0, 0, p), c3);
+    triangle(xs, c1, c3, dab(a, 0 - n.x, 0 - n.y, 0, 0, p))
+}
+
+fn strokes(xs: &mut list<Corner>, ps: &mut list<Pass>, r: Room, shades: u32, ls: list<Stroke>) -> bool
+    requires whole(xs), passes_ok(ps, len(xs)), len(ps) <= 200000
+    ensures  whole(xs), passes_ok(ps, len(xs)), len(ps) == old(len(ps)) + 1
+    uses     { clock.deadline }
+{
+    let from = len(xs);
+    let i: u32 = 0;
+    while i < len(ls)
+        invariant whole(xs), len(xs) >= from, passes_ok(ps, len(xs)), len(ps) == old(len(ps))
+        decreases len(ls) - i
+    {
+        line(xs, r, solid(r, shades, ls[i].ink), ls[i]);
+        i = i + 1
+    };
+    ps = append(ps, Pass { from: from, to: len(xs), how: 4 });
+    true
+}
+
+// ── letters ───────────────────────────────────────────────────────────
+
+// Where on a screen 320 by 200 a pixel is lit.
+type Dot = { x: i64, y: i64 } where x >= 0, x <= 4096, y >= 0, y <= 4096
+
+type Letter = { c: u32 }
+
+// The game's own smallest, four across and six down in the middle of eight by
+// eight, a bit to a dot. `font` is where they are.
+fn print(ds: &mut list<Dot>, xs: list<Byte>, font: u32, x: i64, y: i64, cs: list<Letter>) -> bool
+    requires inside(font, 1024, len(xs)), x >= 0, x <= 320, y >= 0, y <= 200
+    uses     { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < len(cs) && i < 64
+        invariant i <= 64
+        decreases 64 - i
+    {
+        glyph(ds, xs, font + cs[i].c % 128 * 8, x + Few(i) * 4, y);
+        i = i + 1
+    };
+    true
+}
+
+type Few = i64 where this >= 0, this <= 64
+
+fn glyph(ds: &mut list<Dot>, xs: list<Byte>, from: u32, x: i64, y: i64) -> bool
+    requires inside(from, 8, len(xs)), x >= 0, x <= 640, y >= 0, y <= 200
+    uses     { clock.deadline }
+{
+    let k: u32 = 0;
+    while k < 24
+        invariant k <= 24
+        decreases 24 - k
+    {
+        let row = k / 4;
+        let col = k % 4;
+        let b: u32 = xs[from + 1 + row].b;
+        let bit: u32 = if col == 0 { 32 } else { if col == 1 { 16 } else { if col == 2 { 8 } else { 4 } } };
+        if b / bit % 2 == 1 && len(ds) < 65536 { ds = append(ds, Dot { x: x + Few(col), y: y + Few(row) }) };
+        k = k + 1
+    };
+    true
+}
+
+fn dots(xs: &mut list<Corner>, ps: &mut list<Pass>, r: Room, shades: u32, ink: u32, ds: list<Dot>) -> bool
+    requires whole(xs), passes_ok(ps, len(xs)), len(ps) <= 200000
+    ensures  whole(xs), passes_ok(ps, len(xs)), len(ps) == old(len(ps)) + 1
+    uses     { clock.deadline }
+{
+    let from = len(xs);
+    let p = solid(r, shades, ink);
+    let i: u32 = 0;
+    while i < len(ds)
+        invariant whole(xs), len(xs) >= from, passes_ok(ps, len(xs)), len(ps) == old(len(ps))
+        decreases len(ds) - i
+    {
+        let x = (ds[i].x - 160) * 4096;
+        let y = (ds[i].y - 100) * 4096;
+        let a = at(r, x, y);
+        let b = at(r, x + 4096, y);
+        let c = at(r, x + 4096, y + 4096);
+        let d = at(r, x, y + 4096);
+        triangle(xs, dab(a, 0, 0, 0, 0, p), dab(b, 0, 0, 0, 0, p), dab(c, 0, 0, 0, 0, p));
+        triangle(xs, dab(a, 0, 0, 0, 0, p), dab(c, 0, 0, 0, 0, p), dab(d, 0, 0, 0, 0, p));
+        i = i + 1
+    };
+    ps = append(ps, Pass { from: from, to: len(xs), how: 4 });
+    true
+}
+
+// ── floors ────────────────────────────────────────────────────────────
+
+fn flatly(p: Paint, shade: i64, kind: i64) -> Paint
+    requires kind >= 0, kind <= 31
+    uses     { }
+{
+    Paint { at: p.at, wide: p.wide, stride: p.stride, over: p.over, shade: high(clip(shade, 1024), 0), remap: p.remap,
+            fog: 0, kind: kind, nearer: 0, lo: p.lo, hi: p.hi }
+}
+
+fn floor_corner(r: Room, h: Hinge, v: Over, p: Paint, l: Lay, w: Wall) -> Corner
+    uses { clock.deadline }
+{
+    let x = clip(w.x, 131072);
+    let y = clip(w.y, 131072);
+    let t = uv(l.stat, l.slope, h, x, y);
+    let s = spot(v, x, y);
+    // the original asks of each pixel at its far corner, and this of its middle
+    dab(at(r, s.x, s.y), -8, -8, t.u - l.drift_u + l.u0, t.v - l.drift_v + l.v0, p)
+}
+
+// As `flat` in `scene` does it: flip whether each pixel is inside, then fill.
+fn ground(xs: &mut list<Corner>, ps: &mut list<Pass>, r: Room, m: Map, e: Eye, v: Over, a: Atlas, rs: Remaps,
+          clock: u32, n: u32) -> bool
+    requires whole(xs), passes_ok(ps, len(xs)), n < len(m.sectors), len(ps) <= 210000
+    ensures  whole(xs), passes_ok(ps, len(xs)), len(ps) <= old(len(ps)) + 2
+    uses     { clock.deadline }
+{
+    let s = m.sectors[n];
+    if has(s.floor_stat, 1) || s.floor_pic >= 6144 || s.floor_pic == MIRROR() { false } else {
+        let k = a[moving(a, s.floor_pic, clock)];
+        if k.w == 0 || k.h == 0 { false } else {
+            let p = flatly(with_wrap(paint(k, 0, remap(rs, s.floor_pal), 0, Visit { sector: 0, lo: 0, hi: r.w - 1 }), k),
+                           lg(s.floor_shade), 8);
+            let h = hinge(m, n);
+            let l = lay(k, s.floor_stat, s.floor_slope, s.floor_x, s.floor_y, h, e);
+            let from = len(xs);
+            fan(xs, r, m, h, v, p, l, n);
+            let to = len(xs);
+            ps = append(ps, Pass { from: from, to: to, how: 1 });
+            ps = append(ps, Pass { from: from, to: to, how: 2 });
+            true
+        }
+    }
+}
+
+fn fan(xs: &mut list<Corner>, r: Room, m: Map, h: Hinge, v: Over, p: Paint, l: Lay, n: u32) -> bool
+    requires whole(xs), n < len(m.sectors)
+    ensures  whole(xs), len(xs) >= old(len(xs))
+    uses     { clock.deadline }
+{
+    let s = m.sectors[n];
+    let first_ = floor_corner(r, h, v, p, l, m.walls[s.wall]);
+    let was = len(xs);
+    let i: u32 = 0;
+    while i < s.walls
+        invariant i <= s.walls, whole(xs), len(xs) >= was, sector_ok(s, len(m.walls))
+        decreases s.walls - i
+    {
+        let a = m.walls[s.wall + i];
+        let b = m.walls[a.point2];
+        triangle(xs, first_, floor_corner(r, h, v, p, l, a), floor_corner(r, h, v, p, l, b));
+        i = i + 1
+    };
+    true
+}
+
+type Low = { i: u32, z: i64 }
+
+// The lowest first, so that what is higher goes over it.
+fn sorted(ls: &mut list<Low>, n: Low) -> bool
+    requires len(ls) < 2048
+    ensures  len(ls) == old(len(ls)) + 1
+    uses     { clock.deadline }
+{
+    let was = len(ls);
+    ls = append(ls, n);
+    let i = was;
+    let done = false;
+    while i > 0 && !done
+        invariant i <= was, len(ls) == was + 1
+        decreases if done { 0 } else { i }
+    {
+        let before = ls[i - 1];
+        if before.z >= n.z { done = true; true } else {
+            ls[i].i = before.i;
+            ls[i].z = before.z;
+            ls[i - 1].i = n.i;
+            ls[i - 1].z = n.z;
+            i = i - 1;
+            true
+        }
+    };
+    true
+}
+
+fn flats(ls: &mut list<Low>, o: Things, n: u32) -> bool
+    requires n <= 1023, len(ls) <= 2048
+    ensures  len(ls) <= 2048
+    uses     { clock.deadline }
+{
+    let i = first(o.sects, n);
+    let left: u32 = 4096;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095, len(ls) <= 2048
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let s = o.ss[i];
+        if s.stat / 16 % 4 == 2 && !(has(s.stat, 64) && has(s.stat, 8)) && len(ls) < 2048 {
+            sorted(ls, Low { i: i, z: lg(s.z) })
+        } else { true };
+        i = after(o.sects, i)
+    };
+    true
+}
+
+fn decal(xs: &mut list<Corner>, r: Room, m: Map, f: Four, a: Atlas, rs: Remaps, clock: u32, s: Sprite) -> bool
+    requires whole(xs)
+    ensures  whole(xs), len(xs) >= old(len(xs))
+    uses     { clock.deadline }
+{
+    if s.pic >= 6144 || s.sector >= len(m.sectors) { false } else {
+        let k = a[moving(a, s.pic, clock)];
+        if k.w == 0 || k.h == 0 { false } else {
+            let c = m.sectors[s.sector];
+            let shade = lg(if has(c.ceil_stat, 1) { c.ceil_shade } else { c.floor_shade }) + lg(s.shade) + 6;
+            let thin = has(s.stat, 2);
+            let p = flatly(paint(k, 0, remap(rs, s.pal), 0, Visit { sector: 0, lo: 0, hi: r.w - 1 }), shade,
+                           (if thin { 14 } else { 10 }) + (if thin && has(s.stat, 512) { 16 } else { 0 }));
+            let u1 = if has(s.stat, 4) { k.w * 2048 } else { 0 };
+            let u2 = k.w * 2048 - u1;
+            let v = k.h * 2048;
+            let c1 = dab(at(r, f.a.x, f.a.y), -8, -8, u1, 0, p);
+            let c3 = dab(at(r, f.c.x, f.c.y), -8, -8, u2, v, p);
+            triangle(xs, c1, dab(at(r, f.b.x, f.b.y), -8, -8, u2, 0, p), c3);
+            triangle(xs, c1, c3, dab(at(r, f.d.x, f.d.y), -8, -8, u1, v, p))
+        }
+    }
+}
+
+// Every floor that is known, and what lies on them.
+fn plan(xs: &mut list<Corner>, ps: &mut list<Pass>, r: Room, m: Map, o: Things, e: Eye, v: Over, a: Atlas, rs: Remaps,
+        t: Sines, c: Chart, clock: u32) -> bool
+    requires whole(xs), passes_ok(ps, len(xs)), len(ps) <= 200000
+    ensures  whole(xs), passes_ok(ps, len(xs)), len(ps) <= old(len(ps)) + 4096
+    uses     { clock.deadline }
+{
+    let ls: list<Low> = [];
+    let was = len(ps);
+    let i: u32 = 0;
+    while i < len(m.sectors) && i < 1024
+        invariant i <= 1024, whole(xs), passes_ok(ps, len(xs)), len(ps) <= was + 2 * i, len(ls) <= 2048
+        decreases 1024 - i
+    {
+        if knows(c, i) {
+            ground(xs, ps, r, m, e, v, a, rs, clock, i);
+            flats(ls, o, i)
+        } else { true };
+        i = i + 1
+    };
+    i = 0;
+    while i < len(ls)
+        invariant i <= len(ls), len(ls) <= 2048, whole(xs), passes_ok(ps, len(xs)), len(ps) <= was + 2048 + i
+        decreases len(ls) - i
+    {
+        let from = len(xs);
+        let n = ls[i].i;
+        if n <= 4095 { decal(xs, r, m, lying(v, t, a, o.ss[n]), a, rs, clock, o.ss[n]) } else { true };
+        ps = append(ps, Pass { from: from, to: len(xs), how: 4 });
+        i = i + 1
+    };
+    true
+}

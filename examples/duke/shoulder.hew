@@ -1,0 +1,195 @@
+// Watching from over the player's shoulder: as far back as there is room for,
+// and no quicker out than half a second.
+
+use map { Map, NONE }
+use fixed { Sines, Deg, Turn, clip, sine }
+use space { halve, heights, within_sector }
+use scan { Ray, Shot, hitscan }
+use small { Pos, lg, big, mag, circle, far, grid, only }
+use stir { way }
+use world { World, Book }
+
+// How far back it is, in 65536ths of the most it can be, and when that was,
+// in 120ths of a second.
+type Lean = { on: bool, out: i64, at: u32 }
+    where out >= -65536, out <= 65536
+
+type Stood = { x: i64, y: i64, z: i64, sector: u32, out: i64, lost: bool }
+    where x >= -262144, x <= 262144, y >= -262144, y <= 262144, z >= -67108864, z <= 67108864,
+          out >= -65536, out <= 65536
+
+fn upright() -> Lean
+    uses { }
+{
+    Lean { on: false, out: 0, at: 0 }
+}
+
+// From close up again.
+fn leant(l: Lean, clock: u32) -> Lean
+    uses { }
+{
+    Lean { on: !l.on, out: 0, at: clock }
+}
+
+fn easing(l: Lean, out: i64, clock: u32) -> Lean
+    requires out >= -65536, out <= 65536
+    uses     { }
+{
+    let gone: i64 = if clock > l.at { if clock - l.at > 128 { 128 } else { Pos(clock - l.at) } } else { 0 };
+    Lean { on: l.on, out: clip(out + gone * 1024, 65536), at: clock }
+}
+
+// ── which sector, minding the height as well ──────────────────────────
+
+fn between(m: Map, s: u32, x: i64, y: i64, z: i64) -> bool
+    requires s < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let h = heights(m, s, far(x), far(y));
+    z >= h.ceil && z <= h.floor && within_sector(m, s, far(x), far(y))
+}
+
+fn sector_by(m: Map, was: u32, x: i64, y: i64, z: i64) -> u32
+    ensures result == NONE() || result < len(m.sectors) || result == was
+    uses    { clock.deadline }
+{
+    if was < len(m.sectors) {
+        if between(m, was, x, y, z) { was } else {
+            let n = next_door(m, was, x, y, z);
+            if n == NONE() { from_the_last(m, x, y, z) } else { n }
+        }
+    } else { from_the_last(m, x, y, z) }
+}
+
+fn next_door(m: Map, was: u32, x: i64, y: i64, z: i64) -> u32
+    requires was < len(m.sectors)
+    ensures  result == NONE() || result < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let c = m.sectors[was];
+    let i: u32 = 0;
+    let got = NONE();
+    while got == NONE() && i < c.walls
+        invariant i <= c.walls, got == NONE() || got < len(m.sectors)
+        decreases if got == NONE() { c.walls - i } else { 0 }
+    {
+        if c.wall + i < len(m.walls) {
+            let n = m.walls[c.wall + i].next_sector;
+            if n < len(m.sectors) { if between(m, n, x, y, z) { got = n } }
+        };
+        i = i + 1
+    };
+    got
+}
+
+fn from_the_last(m: Map, x: i64, y: i64, z: i64) -> u32
+    ensures result == NONE() || result < len(m.sectors)
+    uses    { clock.deadline }
+{
+    let i = len(m.sectors);
+    let got = NONE();
+    while got == NONE() && i > 0
+        invariant i <= len(m.sectors), got == NONE() || got < len(m.sectors)
+        decreases if got == NONE() { i } else { 0 }
+    {
+        i = i - 1;
+        if between(m, i, x, y, z) { got = i }
+    };
+    got
+}
+
+// ── how far back ──────────────────────────────────────────────────────
+
+type Step = i64 where this >= -1024, this <= 1024
+
+// Along the longer way of the two: what is left of it once clear of a wall.
+fn short_of(by: Step, hit: i64) -> i64
+    requires by != 0, hit >= -2097152, hit <= 2097152
+    ensures  result >= -65536, result <= 65536
+    uses     { }
+{
+    clip(hit * 65536 / by, 65536)
+}
+
+fn product(a: i64, c: i64) -> i64
+    requires a >= -33554432, a <= 33554432, c >= -16384, c <= 16384
+    ensures  result >= -549755813888, result <= 549755813888
+    uses     { }
+{
+    a * c
+}
+
+// How far off a wall to stay, `turn` being which way the wall runs.
+fn clear_of(t: Sines, nx: Step, ny: Step, major: Step, turn: Deg) -> i64
+    ensures result >= -1048576, result <= 1048576
+    uses    { }
+{
+    let i = product(nx, sine(t, turn)) + product(ny, sine(t, circle(Pos(turn) + 1536)));
+    clip(halve(product(clip(i, 33554432), major), 268435456), 1048576)
+}
+
+fn room_behind(m: Map, b: Book, s: Shot, x: i64, y: i64, nx: Step, ny: Step, out: i64) -> i64
+    requires x >= -262144, x <= 262144, y >= -262144, y <= 262144, out >= -65536, out <= 65536
+    ensures  result >= -65536, result <= 65536
+    uses     { }
+{
+    let hx = clip(s.x - x, 1048576);
+    let hy = clip(s.y - y, 1048576);
+    let wide = mag(nx) > mag(ny);
+    let by = if wide { nx } else { ny };
+    if by == 0 || mag(nx) + mag(ny) <= mag(hx) + mag(hy) { out } else {
+        let off = if s.wall < len(m.walls) {
+            let a = m.walls[s.wall];
+            let e = m.walls[a.point2];
+            clear_of(b.sines, nx, ny, by, way(b, lg(e.x) - a.x, lg(e.y) - a.y))
+        } else { if s.thing == NONE() { halve(by, 32) } else { 0 } };
+        let left = short_of(by, clip((if wide { hx } else { hy }) - off, 2097152));
+        if left < out { left } else { out }
+    }
+}
+
+fn moved_by(v: i64, by: i64, out: i64) -> i64
+    requires v >= -67108864, v <= 67108864, by >= -65536, by <= 65536, out >= -65536, out <= 65536
+    ensures  result >= -134217728, result <= 134217728
+    uses     { }
+{
+    v + clip(halve(by * out, 65536), 65536)
+}
+
+// Nowhere at all: it stays where it is.
+fn astray(p: Stood) -> Stood
+    uses { }
+{
+    let r = p;
+    r.lost = true;
+    r
+}
+
+// `m` is the world as it is this moment, `p` and the rest where the player's
+// eyes are and what they look at.
+fn stands_back(w: &mut World, b: Book, m: Map, p: Stood, angle: i64, level: i64) -> Stood
+    requires angle >= -4194304, angle <= 4194304, level >= -400, level <= 400
+    uses     { clock.deadline }
+{
+    let nx = Step(clip(halve(sine(b.sines, circle(angle + 1536)), 16), 1024));
+    let ny = Step(clip(halve(sine(b.sines, circle(angle + 1024)), 16), 1024));
+    let nz = (level - 100) * 128;
+    let n = sector_by(m, p.sector, p.x, p.y, p.z);
+    if n >= len(m.sectors) { astray(p) } else {
+        // the look goes through the player
+        let i = w.you;
+        if i > 4095 { astray(p) } else {
+            let was = w.o.ss[i].stat;
+            w.o.ss[i].stat = only(was, 65278);
+            let s = hitscan(m, w.o, b.atlas, b.sines,
+                            Ray { x: grid(p.x), y: grid(p.y), z: p.z, vx: Turn(nx), vy: Turn(ny), vz: nz }, n, 64, 256);
+            w.o.ss[i].stat = was;
+            let near_ = mag(nx) + mag(ny) > mag(clip(s.x - p.x, 1048576)) + mag(clip(s.y - p.y, 1048576));
+            let out = room_behind(m, b, s, p.x, p.y, nx, ny, p.out);
+            let x = clip(moved_by(p.x, nx, out), 262144);
+            let y = clip(moved_by(p.y, ny, out), 262144);
+            let z = clip(moved_by(p.z, clip(nz, 65536), out), 67108864);
+            Stood { x: x, y: y, z: z, sector: sector_by(m, if near_ { s.sector } else { n }, x, y, z), out: out, lost: false }
+        }
+    }
+}

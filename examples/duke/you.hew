@@ -81,6 +81,10 @@ fn around(w: &mut World, b: Book, n: Low, k: Wish) -> Ground
     let foot = match g.on { Thing(t) => t, Clear => NONE(), Side(t) => NONE(), Plane(t) => NONE() };
     if foot <= 4095 && !g.bridged { shrug(w, b, foot) } else { true };
     if g.bridged { w.me.prints = 0 };
+    let h = heights(w.m, n, far(p.x), far(p.y));
+    w.me.floor = big(h.floor);
+    w.me.ceil = big(h.ceil);
+    w.me.bridged = g.bridged;
     g
 }
 

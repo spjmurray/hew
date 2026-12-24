@@ -24,7 +24,8 @@ use stir { way }
 use act { through }
 
 // `part` is how far on from the last tick, in 65536ths.
-type View = { x: i64, y: i64, angle: Deg, clock: u32, part: i64 }
+// `back` is from over the player's shoulder.
+type View = { x: i64, y: i64, angle: Deg, clock: u32, part: i64, back: bool }
     where x >= -262144, x <= 262144, y >= -262144, y <= 262144, part >= 0, part <= 65536
 
 // `more` is that its own rules and shadow are still to come.
@@ -144,7 +145,7 @@ fn midway(w: World, v: View, i: u32, t: Sprite) -> Sprite
     if s.status != 1 && s.pic == APLAYER() && w.me.camera == NONE() && s.owner >= 0 {
         r.x = back(s.x, big(lg(s.x) - w.p.x + w.me.old_x), rest);
         r.y = back(s.y, big(lg(s.y) - w.p.y + w.me.old_y), rest);
-        r.z = big(lg(back(big(w.p.z), w.me.old_z, rest)) + 10240)
+        r.z = big(lg(w.me.old_z) + halve(clip(w.p.z - w.me.old_z, 16777216) * v.part, 65536) + 10240)
     } else {
         if s.status == 0 && s.pic != CRANEPOLE() || s.status == 10 || s.status == 6 || s.status == 4
             || s.status == 5 || s.status == 1 {
@@ -202,9 +203,29 @@ fn burning(w: World, b: Book, v: View, s: Sprite, t: Sprite) -> Sprite
     if k > 4095 { t } else {
         if w.o.ss[k].status != 10 { t } else {
             let r = t;
-            if w.o.ss[k].y_vel == 0 { r.x_repeat = 0 };
-            r
+            if w.o.ss[k].y_vel == 0 && !v.back { r.x_repeat = 0; r } else {
+                let a = way(b, v.x - lg(t.x), v.y - lg(t.y));
+                r.angle = signed(a);
+                r.x = big(lg(w.o.ss[k].x) + halve(cosine(b.sines, a), 1024));
+                r.y = big(lg(w.o.ss[k].y) + halve(sine(b.sines, a), 1024));
+                r
+            }
         }
+    }
+}
+
+// How far up his picture is while he is off the ground. The original has it
+// from the picture before.
+fn off_ground(w: World, i: u32, t: Sprite) -> i32
+    requires i <= 4095
+    uses     { }
+{
+    let s = w.o.ss[i];
+    let n = s.sector;
+    let wading = if n < len(w.m.sectors) { circle(lg(w.m.sectors[n].lotag)) == 1 } else { true };
+    if w.me.crane != NONE() || wading { t.y_off } else {
+        let l = lg(s.z) - w.hs[i].h.floor + 768;
+        if l > 1024 && s.y_repeat > 32 && s.extra > 0 { sc(l / (Pos(s.y_repeat) * 4)) } else { 0 }
     }
 }
 
@@ -223,8 +244,10 @@ fn player_like(w: World, i: u32, v: View, t: Sprite) -> Look
         r.pal = w.me.tone;
         Look { t: coloured(r, floor_pal(w, s)), more: false }
     } else {
-        if w.me.camera == NONE() { Look { t: hidden(u), more: false } } else {
+        if w.me.camera == NONE() && !v.back { Look { t: hidden(u), more: false } } else {
             let r = coloured(u, floor_pal(w, s));
+            if w.me.camera == NONE() { r.stat = with(r.stat, 2) };
+            r.y_off = off_ground(w, i, t);
             if r.z > w.hs[i].h.floor && r.x_repeat < 32 { r.z = w.hs[i].h.floor };
             Look { t: r, more: true }
         }

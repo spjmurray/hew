@@ -3548,7 +3548,8 @@ with tempfile.TemporaryDirectory() as _t:
         case(f"duke: `{_main}` is well formed", not _gc.errors, f"{_gc.errors[:1]}")
     for _file, _least in (("small", 100), ("seen", 150), ("ears", 450), ("mixer", 550),
                           ("overlay", 150), ("things", 100), ("menu", 240), ("front", 50),
-                          ("tape", 250), ("words", 150)):
+                          ("tape", 250), ("words", 150), ("chart", 800), ("ink", 550), ("shoulder", 100),
+                          ("glass", 240)):
         _x = os.path.join(DUKE, _file + ".hew")
         _own = {d.name for d in hewast.parse(open(_x, encoding="utf-8").read(), _x)
                 if hasattr(d, "name")}
@@ -3562,6 +3563,8 @@ with tempfile.TemporaryDirectory() as _t:
             ("mixer.hew", "sort == 1 && n >= 2", "sort == 1", "block"),
             ("menu.hew", "ours && e > i + 4", "ours", "text"),
             ("words.hew", " || was.n > 5000000000000", "", "typed"),
+            ("ink.hew", "&& len(ls) < 2048", "", "flats"),
+            ("chart.hew", "to >= len(m.sectors) || k >=", "k >=", "opening"),
             ("menu.hew", "if m.at == 0 { n - 1 } else { m.at - 1 }", "m.at - 1", "pointed")]:
         _dir = os.path.join(_t, _fn)
         shutil.copytree(DUKE, _dir)

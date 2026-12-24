@@ -10,14 +10,18 @@ use io { Byte, write }
 use bytes { inside, le32, long }
 use map { Map, Level, Sector, Wall, Sprite, NONE, map_open }
 use fixed { clip, has }
-use load { Kit, Opened, kit, slurp }
+use load { Kit, Opened, Size, kit, slurp }
 use grp { filed }
 use atlas { Found, named, four }
-use con { Quote, con_open }
+use con { Con, con_open }
 use small { sh, signed, slot }
 use world { faces, World, Book, Mind, rehum }
 use pose { View, pose }
-use hud { Mark, hud }
+use player { Player }
+use window { Part, moved, watched }
+use shoulder { Lean, upright, leant }
+use chart { Chart, Stroke, Zoom, chart, looked, told_all, over, lines, pinned }
+use hud { Mark, How, hud, hands, titles }
 use level { afresh, kept, book, begin }
 use player { Wish }
 use tick { tick }
@@ -222,7 +226,7 @@ fn main() -> u8
                         w.ears = ears(k.arcs, c.noises, voices(xs, k.grp, c.noises), loud);
                         let none: list<Byte> = [];
                         let o = Out { xs: none, sum: 0, whole: true };
-                        play(o, w, book(k, c), k, xs, c.quotes, tail, len(m.sectors), len(m.walls));
+                        play(o, w, book(k, c), k, xs, c, tail, len(m.sectors), len(m.walls));
                         write(o.xs, 0, len(o.xs));
                         0
                     },
@@ -308,7 +312,7 @@ fn taped(o: &mut Out, r: &mut Tape, w: &mut World, xs: list<Byte>) -> bool
     rehum(w)
 }
 
-fn play(o: &mut Out, w: &mut World, b: Book, kit: Kit, xs: list<Byte>, qs: list<Quote>, tail: u32, ss: u32, ws: u32) -> bool
+fn play(o: &mut Out, w: &mut World, b: Book, kit: Kit, xs: list<Byte>, qc: Con, tail: u32, ss: u32, ws: u32) -> bool
     requires tail <= 1000000000, inside(tail, 24, len(xs)), filed(kit.grp, len(xs))
     uses     { clock.deadline }
 {
@@ -321,7 +325,11 @@ fn play(o: &mut Out, w: &mut World, b: Book, kit: Kit, xs: list<Byte>, qs: list<
     let over = false;
     let e = Extent { ss: ss, ws: ws };
     let r = Tape { b: mix(), t: tables(220), frames: 0 };
-    shows(o, w, b, xs, qs, at_, t, ss, ws);
+    let l = if at_ == -7 { leant(upright(), 0) } else { upright() };
+    let c = chart();
+    let d = digit(xs, tail + 3);
+    let lv = if d >= 49 && d <= 54 { d - 49 } else { 0 };
+    shows(o, w, b, xs, qc, lv, at_, t, ss, ws);
     while !over && k < n && k < 1000000
         invariant k <= 1000000
         decreases 1000000 - k
@@ -331,15 +339,59 @@ fn play(o: &mut Out, w: &mut World, b: Book, kit: Kit, xs: list<Byte>, qs: list<
             // over the look, a word to type first, and one more
             let typed = le32(xs, from + k * 20 + 12) / 65536;
             if typed > 0 && typed <= 26 { works(w, b, typed - 1) } else { true };
+            if typed == 18 { c = told_all(c) };
+            let was = w.p;
+            let before = w.m;
             tick(w, b, wish(xs, from + k * 20, told));
             t = if t < 1000000 { t + 1 } else { t };
-            shows(o, w, b, xs, qs, at_, t, e.ss, e.ws);
+            shows(o, w, b, xs, qc, lv, at_, t, e.ss, e.ws);
+            if at_ == -6 || at_ == -7 { l = seen_by(o, w, b, kit, before, was, l, t) };
+            if at_ == -8 { c = looked(c, w.m, w.p.sector); charted(o, w, b, c, t) } else { true };
             if at_ == -5 { taped(o, r, w, xs) } else { true };
             over = at_ == t || w.me.over != 0
         } else { over = true };
         k = k + 1
     };
     true
+}
+
+// The map from above, at all sorts of sizes, every eighth tick.
+fn charted(o: &mut Out, w: World, b: Book, c: Chart, t: i32) -> bool
+    uses { clock.deadline }
+{
+    let n = clip(Small(Wide(t)), 100000);
+    if n % 8 != 0 { true } else {
+        let zoom = Zoom(48 + (if n < 0 { 0 } else { n * 37 % 2001 }));
+        let ls = lines(w.m, w, b.atlas, b.sines, c, over(b.sines, w.p.x, w.p.y, w.p.angle, zoom));
+        let ms: list<Mark> = [];
+        pinned(ms, w, zoom, slot(clip(n, 1000) * 4));
+        int(o, t); num(o, len(ls)); num(o, len(ms));
+        let i: u32 = 0;
+        while i < len(ls)
+            invariant true
+            decreases len(ls) - i
+        {
+            put(o, ls[i].x1 + 655360); put(o, ls[i].y1 + 409600); put(o, ls[i].x2 + 655360); put(o, ls[i].y2 + 409600);
+            num(o, ls[i].ink);
+            i = i + 1
+        };
+        marked(o, ms)
+    }
+}
+
+// Where it is all seen from, part of the way from the tick before.
+fn seen_by(o: &mut Out, w: &mut World, b: Book, k: Kit, before: Map, was: Player, l: Lean, t: i32) -> Lean
+    uses { clock.deadline }
+{
+    let n = clip(Small(Wide(t)), 1000000);
+    let part = Part(thirds(n));
+    let m = moved(before, w.m, part);
+    if len(m.sectors) < 1 || w.p.sector >= len(m.sectors) { l } else {
+        let r = watched(w, b, m, k, l, slot(clip(n, 1000) * 4), was, part, Size(320), Size(200));
+        int(o, t); put(o, r.e.x); put(o, r.e.y); put(o, r.e.z); num(o, r.e.angle); put(o, r.e.horizon);
+        num(o, r.e.sector); put(o, r.l.out);
+        r.l
+    }
 }
 
 // The sounds of a tick: how many, then each and what makes it.
@@ -360,11 +412,24 @@ fn said(o: &mut Out, w: World) -> bool
 }
 
 // What is put over the picture.
-fn huds(o: &mut Out, w: World, b: Book, xs: list<Byte>, qs: list<Quote>) -> bool
+fn huds(o: &mut Out, w: World, b: Book, xs: list<Byte>, c: Con, lv: u32, how: How) -> bool
+    requires lv <= 5
     uses { clock.deadline }
 {
-    let ms = hud(w, b, xs, qs, 0);
-    num(o, len(ms));
+    let ns = hands(w, b, 0, how);
+    if how.up != 0 { pinned(ns, w, Zoom(768), 0) } else { true };
+    if how.up == 2 {
+        titles(ns, xs, c.volume, c.stages[lv].title)
+    } else { true };
+    let ms = hud(w, b, xs, c.quotes, how);
+    num(o, len(ns) % 65536 + len(ms) % 65536);
+    marked(o, ns);
+    marked(o, ms)
+}
+
+fn marked(o: &mut Out, ms: list<Mark>) -> bool
+    uses { clock.deadline }
+{
     let i: u32 = 0;
     while i < len(ms)
         invariant true
@@ -379,13 +444,13 @@ fn huds(o: &mut Out, w: World, b: Book, xs: list<Byte>, qs: list<Quote>) -> bool
 }
 
 // How everything looks, every sixteenth tick.
-fn poses(o: &mut Out, w: &mut World, b: Book, t: i32) -> bool
+fn poses(o: &mut Out, w: &mut World, b: Book, t: i32, how: How) -> bool
     uses { clock.deadline }
 {
     let i: u32 = if t >= 0 && t % 16 == 0 { 0 } else { 4096 };
     let n = clip(Small(Wide(t)), 1000000);
     let v = View { x: clip(w.p.x, 262144), y: clip(w.p.y, 262144), angle: w.p.angle,
-                   clock: slot(clip(n, 1000000) * 4), part: thirds(n) };
+                   clock: slot(clip(n, 1000000) * 4), part: thirds(n), back: how.back };
     while i < 4096
         invariant i <= 4096
         decreases 4096 - i
@@ -422,8 +487,17 @@ fn posed(o: &mut Out, s: Sprite) -> bool
     num(o, s.x_repeat); num(o, s.y_repeat); int(o, s.angle); int(o, s.x_off); int(o, s.y_off)
 }
 
-fn shows(o: &mut Out, w: &mut World, b: Book, xs: list<Byte>, qs: list<Quote>, at_: i32, t: i32, ss: u32, ws: u32) -> bool
-    uses { clock.deadline }
+// Below -16 the same again, with the map or from over the shoulder.
+fn shows(o: &mut Out, w: &mut World, b: Book, xs: list<Byte>, c: Con, lv: u32, at_: i32, t: i32, ss: u32, ws: u32) -> bool
+    requires lv <= 5
+    uses     { clock.deadline }
 {
-    if at_ == -4 { huds(o, w, b, xs, qs) } else { if at_ == -3 { poses(o, w, b, t) } else { if at_ == -2 { said(o, w) } else { if at_ < 0 { line(o, w, ss, ws) } else { if at_ == t { whole(o, w, ss, ws) } else { true } } } } }
+    let n: u32 = if at_ < 0 && at_ > -1000 { slot((0 - Wide(at_)) / 16) } else { 0 };
+    let what: i32 = if at_ < 0 && at_ > -1000 { at_ % 16 } else { at_ };
+    let how = How { back: n % 2 == 1, up: n / 2 % 3 };
+    if what == -4 { huds(o, w, b, xs, c, lv, how) } else {
+    if what == -3 { poses(o, w, b, t, how) } else {
+    if what == -2 { said(o, w) } else {
+    if what == -1 { line(o, w, ss, ws) } else {
+    if what == t && t >= 0 { whole(o, w, ss, ws) } else { true } } } } }
 }

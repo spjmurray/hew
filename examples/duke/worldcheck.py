@@ -99,6 +99,10 @@ def recording(path):
     return level, skill, b"".join(struct.pack("<4iI", x, y, t, l, k) for t, l, x, y, k in rows)
 
 
+# From over the shoulder, and the map up: over the picture, or instead of it.
+HOW = (os.environ.get("OVER", "0") == "1") + 2 * int(os.environ.get("UP", 0))
+
+
 def ours(prog, grp, level, skill, peace, play, dump):
     n = len(play) // 20
     tail = b"E1L%d.MAP" % (level + 1) + struct.pack("<4i", skill, peace, dump, n)
@@ -115,10 +119,14 @@ def theirs(prog, path, level, skill, peace, play, dump):
     env.pop("PCM", None)
     if dump == -5:
         env["PCM"] = "1"
-    if dump == -4:
-        env["HUD"] = "1"
-    if dump == -3:
-        env["POSE"] = "1"
+    env.pop("EYES", None)
+    env.pop("MAP", None)
+    if dump == -8:
+        env["MAP"] = "1"
+    elif dump <= -6:
+        env["EYES"] = str(-6 - dump)
+    if dump in (-3, -4):
+        env["HUD" if dump == -4 else "POSE"] = str(1 + HOW)
     if dump == -2:
         env["SND"] = "1"
     if dump >= 0:
@@ -169,6 +177,22 @@ def huds(b):
         out.append([b[i + 1 + 8 * k:i + 9 + 8 * k] for k in range(b[i])])
         i += 1 + 8 * b[i]
     return out
+
+
+def charts(b):
+    b, out, i = ints(b), {}, 0
+    while i < len(b):
+        t, n, k = b[i:i + 3]
+        i += 3
+        out[t] = [b[i + 5 * j:i + 5 * j + 5] for j in range(n)], [b[i + 5 * n + 8 * j:i + 5 * n + 8 * j + 8] for j in range(k)]
+        i += 5 * n + 8 * k
+    return out
+
+
+def eyes(b):
+    b = ints(b)
+    # all but the sector: the original works that out again from the place
+    return {b[i]: b[i + 1:i + 6] + b[i + 7:i + 8] for i in range(0, len(b), 8)}
 
 
 def tapes(b, wide):
@@ -235,7 +259,7 @@ def main():
         plays = [(a, s, p, typed(q, WORDS.index(word), int(at))) for a, s, p, q in plays]
     for level, skill, peace, play in plays:
         if os.environ.get("HUDS"):
-            a = huds(ours(prog, grp, level, skill, peace, play, -4)[1])
+            a = huds(ours(prog, grp, level, skill, peace, play, -4 - 16 * HOW)[1])
             b = huds(theirs(ref, path, level, skill, peace, play, -4))
             wrong = [t for t in range(min(len(a), len(b))) if a[t] != b[t]]
             same = len(b) - len(wrong)
@@ -245,8 +269,29 @@ def main():
                 u, v = [m for m in a[t] if m not in b[t]], [m for m in b[t] if m not in a[t]]
                 print(f"      {t}: {u} not {v}")
             continue
+        if os.environ.get("MAP"):
+            a = charts(ours(prog, grp, level, skill, peace, play, -8)[1])
+            b = charts(theirs(ref, path, level, skill, peace, play, -8))
+            wrong = [t for t in b if a.get(t) != b[t]]
+            good, total = good + len(b) - len(wrong), total + len(b)
+            print(f"E1L{level + 1}: {len(b) - len(wrong)} of {len(b)} maps the same, {sum(len(x[0]) for x in b.values())} lines")
+            for t in wrong[:show]:
+                u, v = a.get(t, ([], [])), b[t]
+                print(f"      {t}: {len(u[0])} lines and {len(v[0])}, {u[1]} {v[1]}",
+                      [(x, y) for x, y in zip(u[0], v[0]) if x != y][:2])
+            continue
+        if os.environ.get("EYES"):
+            which = -6 - int(os.environ["EYES"])
+            a = eyes(ours(prog, grp, level, skill, peace, play, which)[1])
+            b = eyes(theirs(ref, path, level, skill, peace, play, which))
+            wrong = [t for t in b if a.get(t) != b[t]]
+            good, total = good + len(b) - len(wrong), total + len(b)
+            print(f"E1L{level + 1}: {len(b) - len(wrong)} of {len(b)} seen from the same place, {len(set(b.values()))} places")
+            for t in wrong[:show]:
+                print(f"      {t}: {a.get(t)} not {b[t]}")
+            continue
         if os.environ.get("POSES"):
-            a = poses(ours(prog, grp, level, skill, peace, play, -3)[1])
+            a = poses(ours(prog, grp, level, skill, peace, play, -3 - 16 * HOW)[1])
             b = poses(theirs(ref, path, level, skill, peace, play, -3))
             same = sum(a.get(k) == v for k, v in b.items())
             good, total = good + same, total + len(b)

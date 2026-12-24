@@ -141,7 +141,8 @@ fn fresh(armour: i32) -> Me
          relieved: 0, spat: 0, dead: 0, by: NONE(), camera: NONE(), lamp: 0, flash: 0, red: 0, green: 0,
          blue: 0, said: 0, said_for: 0, leaving: 0, parting: 0, tips: 0, over: 0, stung: 0, drown: 0,
          crane: NONE(), pushing: 0, cued: false, aiming: false, about: 0, turned: false, laps: 0,
-         browsing: 0, turning: 0, glance: 0, lean: 0, hang: 0, secret: 0, paced: 0, tone: 0 }
+         browsing: 0, turning: 0, glance: 0, lean: 0, hang: 0, secret: 0, paced: 0, tone: 0,
+         floor: 0, ceil: 0, bridged: false }
 }
 
 fn book(k: Kit, c: Con) -> Book
@@ -213,7 +214,7 @@ fn begin(b: Book, at: Map, number: u32, skill: i32, peace: bool, k: Kept) -> Wor
     let w = World { m: m, o: things(m), hs: minds(), p: born(m), you: 0, seed: 17,
                     skill: skill, peace: peace, cyclers: none, movers: still, corners: corners(), used: 0,
                     litter: litter(), dropped: 0, kills: 0, dead: 0, secrets: 0, noise: quiet, ears: ears(b.arcs, mute, absent, false), exit_x: 0,
-                    exit_y: 0, me: brought(b, k), arms: k.arms, powers: Powers { god: false, clip: false, cash: false }, drives: drives(), driving: 0,
+                    exit_y: 0, me: brought(b, k), arms: k.arms, powers: Powers { god: false, clip: false, cash: false, monsters: 0 }, drives: drives(), driving: 0,
                     sky: NONE(), under: 0, luck: 0, quake: 0, ticks: 0, showing: NONE() };
     w.me.glance = if number % 2 == 1 { 512 } else { -512 };
     sectors(w);

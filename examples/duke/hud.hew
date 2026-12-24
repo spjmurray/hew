@@ -598,11 +598,17 @@ fn said(ms: &mut list<Mark>, w: World, a: Atlas, xs: list<Byte>, quotes: list<Qu
     }
 }
 
-fn hud(w: World, b: Book, xs: list<Byte>, quotes: list<Quote>, jig: u32) -> list<Mark>
+// Which way it is looked at: `back` over the shoulder, `up` 1 with the map over
+// it and 2 with nothing but.
+type How = { back: bool, up: u32 }
+
+// What is nearest the eye, under any map.
+fn hands(w: World, b: Book, jig: u32, how: How) -> list<Mark>
     uses { clock.deadline }
 {
     let ms: list<Mark> = [];
     let a = b.atlas;
+    if how.back || how.up == 2 { ms } else {
     weapon(ms, w, b, jig);
     if w.me.scuba && w.me.camera == NONE() && w.p.sector < len(w.m.sectors) {
         let pal: u32 = if w.o.ss[w.you].pal == 1 { 1 } else { w.m.sectors[w.p.sector].floor_pal };
@@ -610,9 +616,60 @@ fn hud(w: World, b: Book, xs: list<Byte>, quotes: list<Quote>, jig: u32) -> list
         add(ms, 43, y, SCUBAMASK(), 0, pal, 18);
         add(ms, 277, y, SCUBAMASK(), 0, pal, 22)
     } else { true };
+    ms }
+}
+
+// Where this is, under the map: the names of the episode and the level. The
+// first has one even if the rules give it none.
+fn titles(ms: &mut list<Mark>, xs: list<Byte>, episode: Quote, level: Quote) -> bool
+    uses { clock.deadline }
+{
+    entitled(ms, if episode.n > 0 { spelt(xs, episode) } else {
+        [Digit { d: 76 }, Digit { d: 46 }, Digit { d: 65 }, Digit { d: 46 }, Digit { d: 32 },
+         Digit { d: 77 }, Digit { d: 69 }, Digit { d: 76 }, Digit { d: 84 }, Digit { d: 68 }, Digit { d: 79 }, Digit { d: 87 }, Digit { d: 78 }]
+    }, 153);
+    entitled(ms, spelt(xs, level), 159)
+}
+
+fn spelt(xs: list<Byte>, q: Quote) -> list<Digit>
+    uses { clock.deadline }
+{
+    let out: list<Digit> = [];
+    let i: u32 = 0;
+    while i < q.n && i < 64
+        invariant i <= 64, len(out) <= i
+        decreases 64 - i
+    {
+        out = append(out, Digit { d: if q.at <= 4000000000 { letter(xs, q.at + i) } else { 32 } });
+        i = i + 1
+    };
+    out
+}
+
+fn entitled(ms: &mut list<Mark>, cs: list<Digit>, y: i64) -> bool
+    uses { clock.deadline }
+{
+    let x: i64 = 1;
+    let i: u32 = 0;
+    while i < len(cs) && i < 64
+        invariant i <= 64, x >= 1, x <= 1 + Pos(i) * 5
+        decreases 64 - i
+    {
+        let c = cs[i].d;
+        if c >= 33 && c <= 126 { add(ms, x, y, MINIFONT() - 33 + c, 0, 0, 26); x = x + 4 } else { x = x + 5 };
+        i = i + 1
+    };
+    true
+}
+
+fn hud(w: World, b: Book, xs: list<Byte>, quotes: list<Quote>, how: How) -> list<Mark>
+    uses { clock.deadline }
+{
+    let ms: list<Mark> = [];
+    let a = b.atlas;
     if w.me.browsing > 0 { pack(ms, w) } else { true };
     bar(ms, w, a);
     said(ms, w, a, xs, quotes);
-    if w.me.camera == NONE() { add(ms, 160 - halve(clip(lg(w.me.glance), 65536), 2), 100, CROSSHAIR(), 0, 0, 3) } else { true };
+    if w.me.camera == NONE() && how.up == 0 { add(ms, 160 - halve(clip(lg(w.me.glance), 65536), 2), 100, CROSSHAIR(), 0, 0, 3) } else { true };
     ms
 }

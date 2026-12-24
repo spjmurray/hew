@@ -85,10 +85,11 @@ fn works(w: &mut World, b: Book, word: u32) -> bool
     if word == 8 { pockets(w, b); w.me.access = 7; say(w, 5) } else {
     if word == 11 { say(w, 105) } else {
     if word == 12 { w.me.steroids = 399; w.me.heat = 1200; say(w, 37) } else {
+    if word == 13 { w.powers.monsters = w.powers.monsters % 3 + 1; true } else {
     if word == 16 { say(w, 99) } else {
     if word == 19 { say(w, 79) } else {
     if word == 20 { let on = !w.powers.clip; w.powers.clip = on; say(w, if on { 113 } else { 112 }) } else {
     if word == 21 { armoury(w, b); say(w, 119) } else {
     if word == 22 { pockets(w, b); say(w, 120) } else {
-    if word == 23 { w.me.access = 7; say(w, 121) } else { false } } } } } } } } } } } } }
+    if word == 23 { w.me.access = 7; say(w, 121) } else { false } } } } } } } } } } } } } }
 }

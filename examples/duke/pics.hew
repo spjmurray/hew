@@ -319,6 +319,7 @@ fact COOLEXPLOSION1() -> u32 { 1360 }
 fact WATERSPLASH2() -> u32 { 1380 }
 fact FIREVASE() -> u32 { 1390 }
 fact FEM7() -> u32 { 1395 }
+fact APLAYERTOP() -> u32 { 1400 }
 fact APLAYER() -> u32 { 1405 }
 fact PLAYERONWATER() -> u32 { 1420 }
 fact DUKELYINGDEAD() -> u32 { 1518 }

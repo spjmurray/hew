@@ -558,7 +558,20 @@ fn acts_so(w: &mut World, b: Book, i: u32) -> bool
     requires i <= 4095
     uses     { clock.deadline }
 {
-    if w.o.ss[i].status >= 1024 { true } else { let x = from_player(w, i); act(w, b, i, x) }
+    if w.o.ss[i].status >= 1024 || badguy(w.o.ss[i].pic) && put_away(w, i) { true } else {
+        let x = from_player(w, i);
+        act(w, b, i, x)
+    }
+}
+
+// Whether a monster is to do nothing, for the asking.
+fn put_away(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    let how = w.powers.monsters;
+    if how == 1 { w.o.ss[i].stat = 32768 } else { if how == 2 { w.o.ss[i].stat = 257 } };
+    how == 1
 }
 
 fn marker(w: &mut World, b: Book, i: u32) -> bool
@@ -780,6 +793,13 @@ fn scout(w: &mut World, b: Book, i: u32, n: u32) -> bool
     let to = lg(if has(c.ceil_stat, 1) { c.ceil_shade } else { c.floor_shade });
     w.o.ss[i].shade = sc(lg(s.shade) + halve(to - s.shade, 2));
     if s.z < lg(c.ceil_z) + 8192 { w.o.ss[i].z = big(lg(c.ceil_z) + 8192) };
+    if put_away(w, i) { true } else { flits(w, b, i) }
+}
+
+fn flits(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
     if hit_by(w, b, i) {
         if w.o.ss[i].extra < 0 && w.hs[i].h.a != -1 { w.hs[i].h.a = -1; w.o.ss[i].extra = 0 };
         heard(w, S_RECO_PAIN(), i);
