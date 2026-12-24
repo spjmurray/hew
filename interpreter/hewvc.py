@@ -239,6 +239,7 @@ class Engine:
         self.tc = checker.tc
         self.types = checker.types
         self.sccs = checker.sccs()
+        self.written = True         # whether to hash each query
         self.begin("", 0)
 
     def begin(self, owner, line, me=None):
@@ -247,6 +248,8 @@ class Engine:
         self.owed = []              # (kind, line, note, assertions, goal)
         self.defs = []              # true in every program
         self.def_ids = set()
+        self.parts = {}             # values taken apart: see `where_env`
+        self.ranges = {}            # and what `ranged` says of them
         self.restated = set()       # what a merge said again
         self.raised = []            # exits not yet handled
         self.bound = []             # quantified variables in scope
@@ -344,6 +347,13 @@ class Engine:
 
     # ── types: `where` is owed at construction and known ever after
     def where_env(self, d, term):
+        k = d.name, id(term)
+        if k not in self.parts:
+            # The term is held, so that its id stays its own.
+            self.parts[k] = term, self.parts_of(d, term)
+        return dict(self.parts[k][1])
+
+    def parts_of(self, d, term):
         env = {"this": Val(term, T.Named(d.name))}
         if d.kind == "record":
             dt = self.e.datatypes[d.name]
@@ -427,17 +437,24 @@ class Engine:
     def ranged(self, v, st, depth=0):
         """That a value is one its type can hold, `where` aside. Every
            number in it is within its width."""
+        k = v.ty, id(v.term), depth
+        if k not in self.ranges:
+            # The term is held, so that its id stays its own.
+            self.ranges[k] = v.term, tuple(self.ranges_of(v, depth))
+        return st.know(*self.ranges[k][1])
+
+    def ranges_of(self, v, depth):
         k = self.num(v.ty)
         if k is not None:
             fact = self.e.num.in_type(v.term, *k)
-            return st if fact is None else st.know(fact)
+            return () if fact is None else (fact,)
         rep = T.underlying(T.strip(v.ty), self.types)
         d = self.types.get(getattr(rep, "name", None))
-        if d is not None and d.kind == "record" and depth <= 4:
-            env = self.where_env(d, v.term)
-            for f in d.fields:
-                st = self.ranged(env[f.name], st, depth + 1)
-        return st
+        if d is None or d.kind != "record" or depth > 4:
+            return ()
+        env = self.where_env(d, v.term)
+        return [x for f in d.fields
+                for x in self.ranged(env[f.name], State({}), depth + 1).path]
 
     def coerce(self, v, ty, st, line):
         """Use a value at a type. Free if every value of its own type fits."""
@@ -1289,18 +1306,21 @@ def solver(z3, rlimit, facts):
     s = z3.Solver(ctx=ctx)
     s.set("rlimit", rlimit)
     s.set("random_seed", SEED)
-    s.add(*[f.translate(ctx) for f in facts])
+    # All in one go: they are mostly made of the same terms, and one at a
+    # time each is copied again for every fact it is in.
+    together = z3.AstVector(ctx=facts[0].ctx) if facts else ()
+    for f in facts:
+        together.push(f)
+    s.add(*(together.translate(ctx) if facts else ()))
     return s
 
 
-def discharge(z3, facts, goal):
-    """One query, bounded by step count and pinned, hashed so the proof is
-       an artefact someone else can re-check."""
+def discharge(z3, facts, goal, written=True):
+    """One query, bounded by step count and pinned, and if it is to be
+       `written`, hashed so the proof is an artefact someone else can
+       re-check."""
     s = solver(z3, RLIMIT, tuple(facts) + (z3.Not(goal),))
-    # The whole query, in the solver's own words. Printing it for a reader
-    # shortens a long formula to `...`, and two different queries then
-    # had one digest.
-    query = hashlib.sha256(s.to_smt2().encode()).hexdigest()
+    query = digest(s) if written else ""
     r = s.check()
     try:
         cost = int(s.statistics().get_key_value("rlimit count"))
@@ -1315,38 +1335,57 @@ def discharge(z3, facts, goal):
     return out
 
 
+def digest(s):
+    """The whole query, in the solver's own words. Printing it for a reader
+       shortens a long formula to `...`, and two different queries then
+       had one digest."""
+    return hashlib.sha256(s.to_smt2().encode()).hexdigest()
+
+
 class Already:
     """What is owed is often word for word something already known: a field
        write owes the whole of its type's `where`, and most of that is
-       about the fields it did not touch. Asking the solver with only the
-       fact that says so is a small question where all of them is a large
-       one. It is the same solver, and fewer assumptions prove no more."""
+       about the fields it did not touch. The solver simplifies whatever it
+       is asked, and here that has made a fact and the goal one term, so
+       the fact without the goal is a contradiction and nothing is left to
+       search for. Two obligations in three are like this."""
 
-    def __init__(self, z3, restated):
-        self.z3, self.forms, self.restated = z3, {}, restated
+    def __init__(self, z3, restated, written=True):
+        self.z3, self.restated, self.written = z3, restated, written
+        self.ids, self.forms = {}, {}
+
+    def ident(self, f):
+        """Which term this is: the same number for the same term. Asking
+           the solver's library is slow, and the same objects come back
+           for every obligation."""
+        if id(f) not in self.ids:
+            # Held, because a number is only good while what it is of lives.
+            self.ids[id(f)] = (f, f.get_id())
+        return self.ids[id(f)][1]
 
     def form(self, f):
-        if f.get_id() not in self.forms:
-            # Held, because an id is only good while its term lives.
-            self.forms[f.get_id()] = (f, self.z3.simplify(f))
-        return self.forms[f.get_id()][1]
+        """Which term this comes to, simplified."""
+        k = self.ident(f)
+        if k not in self.forms:
+            self.forms[k] = self.z3.simplify(f)
+        return self.ident(self.forms[k])
 
     def discharge(self, facts, goal):
         want = self.form(goal)
-        near = () if self.z3.is_true(want) else next(
-            ((f,) for f in facts if self.form(f).eq(want)), None)
+        near = () if self.z3.is_true(self.forms[self.ident(goal)]) else next(
+            ((f,) for f in facts if self.form(f) == want), None)
         if near is not None:
-            r = discharge(self.z3, near, goal)
-            if r.kind == "PROVED":
-                return r
-        r = discharge(self.z3, facts, goal)
+            return Result("PROVED", "", digest(solver(
+                self.z3, RLIMIT, (*near, self.z3.Not(goal))))
+                if self.written else "", 0)
+        r = discharge(self.z3, facts, goal, self.written)
         if r.kind == "UNKNOWN":
             # What a merge said again follows from the rest, so a verdict
             # without it is as good, and a counterexample easier to find.
             fewer = tuple(f for f in facts
-                          if f.get_id() not in self.restated)
+                          if self.ident(f) not in self.restated)
             if len(fewer) < len(facts):
-                return discharge(self.z3, fewer, goal)
+                return discharge(self.z3, fewer, goal, self.written)
         return r
 
 
@@ -1356,20 +1395,22 @@ def satisfiable(z3, facts, rlimit=RLIMIT):
 
 # ── declarations ────────────────────────────────────────────────────────
 
-def verify(checker, only=None, numbers=(Integers, Bits), workers=None):
+def verify(checker, only=None, numbers=(Integers, Bits), workers=None,
+           written=True):
     """Every obligation in the program, with a verdict for each. No
        declaration's proof depends on another's, so a long program is
        shared among as many processes as there are processors; `workers`
-       says how many instead."""
+       says how many instead. Each query is hashed unless it need not be
+       `written`, which only a report of the proof wants."""
     jobs = [("type", n) for n, d in sorted(checker.types.items())
             if not only and (d.where or d.linear)]
     jobs += [("fn", n) for n in sorted(checker.fns) if not only or n in only]
     workers = workers or min(os.cpu_count() or 1, len(jobs) // 4)
     if workers < 2 or "fork" not in multiprocessing.get_all_start_methods():
-        render = Renderings(checker, numbers)
+        render = Renderings(checker, numbers, written)
         return [o for job in jobs for o in settle(checker, render, *job)]
     with multiprocessing.get_context("fork").Pool(
-            workers, starting, (checker, numbers)) as pool:
+            workers, starting, (checker, numbers, written)) as pool:
         return [o for os_ in pool.imap(started, jobs) for o in os_]
 
 
@@ -1386,8 +1427,8 @@ def settle(checker, render, what, name):
 WORKER = []                        # what a worker process is working on
 
 
-def starting(checker, numbers):
-    WORKER[:] = [checker, Renderings(checker, numbers)]
+def starting(*what):
+    WORKER[:] = [what[0], Renderings(*what)]
 
 
 def started(job):
@@ -1397,13 +1438,15 @@ def started(job):
 class Renderings:
     """Do something with the first rendering of numbers that can."""
 
-    def __init__(self, checker, numbers=(Integers, Bits)):
+    def __init__(self, checker, numbers=(Integers, Bits), written=True):
         self.checker, self.numbers, self.made = checker, numbers, {}
+        self.written = written
 
     def __call__(self, go):
         for k in self.numbers:
             if k not in self.made:
                 self.made[k] = Engine(self.checker, k)
+                self.made[k].written = self.written
             try:
                 return go(self.made[k])
             except NeedsBits:
@@ -1423,13 +1466,13 @@ def guarded(g, owner, line, fn, go):
         g.cannot("body satisfies its contract", line,
                  str(u) or type(u).__name__)
         extra = []
-    done, seen, already = [], set(), Already(z3, g.restated)
+    done, seen, already = [], set(), Already(z3, g.restated, g.written)
     for kind, ln, note, facts, goal in g.owed:
         if goal is None:
             done.append(Obligation(kind, owner, ln, note,
                                    Result("UNMODELLED", note)))
             continue
-        key = (kind, ln, goal.get_id(), tuple(f.get_id() for f in facts))
+        key = (kind, ln, already.ident(goal), tuple(map(already.ident, facts)))
         if key not in seen:
             seen.add(key)
             done.append(Obligation(kind, owner, ln, note,
@@ -1534,7 +1577,7 @@ def verify_fn(g, fn):
         except Unmodelled as u:
             g.cannot("postcondition non-trivial", line, str(u))
             continue
-        r = discharge(z3, tuple(g.defs) + known.path, p)
+        r = discharge(z3, tuple(g.defs) + known.path, p, g.written)
         extra.append(Obligation(
             "postcondition non-trivial", owner, line,
             "an `ensures` that is a tautology claims nothing",

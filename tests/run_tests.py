@@ -1654,6 +1654,54 @@ fn sum_to(n: u32) -> u32
     case("the same program produces the same queries, hash for hash",
          _h1 == _h2 and any(_h1), f"{_h1[:3]} vs {_h2[:3]}")
 
+    # What is not going to be read is not written down, and that is all the
+    # difference it makes.
+    _quick = hewvc.verify(_c, written=False)
+    case("a proof nobody will re-ask is the same proof, without the hashes",
+         [(o.kind, o.line, o.result.kind) for o in _quick]
+         == [(o.kind, o.line, o.result.kind) for o in hewvc.verify(_c)]
+         and not any(o.result.digest for o in _quick))
+
+    # An obligation that simplifies to a fact is not searched for. Searching
+    # must say the same, and one that only resembles a fact is searched for.
+    _asked, _keep = [], hewvc.Already.discharge
+
+    def _both(self, facts, goal):
+        r = _keep(self, facts, goal)
+        near = [f for f in facts if self.form(f) == self.form(goal)]
+        if near:
+            _asked.append((r.kind, hewvc.discharge(
+                self.z3, near[:1], goal).kind))
+        return r
+    hewvc.Already.discharge = _both
+    try:
+        hewvc.verify(_c, workers=1)
+    finally:
+        hewvc.Already.discharge = _keep
+    case("what is settled by being known already, a search settles too",
+         len(_asked) > 5 and set(_asked) == {("PROVED", "PROVED")},
+         f"{len(_asked)} {set(_asked)}")
+    _x = z3.Int("x")
+    _al = hewvc.Already(z3, set())
+    case("a goal that is not quite a fact is not taken for one",
+         [_al.discharge((_x >= 3,), g).kind
+          for g in (_x >= 3, 3 <= _x, _x >= 2, _x > 3, _x <= 3)]
+         == ["PROVED"] * 3 + ["REFUTED"] * 2)
+
+    # The call graph is taken apart once, however many functions ask.
+    _n, _keep = [], Checker.components
+    Checker.components = lambda self, g: _n.append(1) or _keep(self, g)
+    try:
+        _c3 = Checker(parse(open(ex("cidr.hew"), encoding="utf-8").read(),
+                            ex("cidr.hew")), ex("cidr.hew"))
+        _c3.check()
+        _once, _c3._graph = len(_n), None
+        _c3.sccs()
+    finally:
+        Checker.components = _keep
+    case("the call graph is taken apart once, and again if it is another",
+         (_once, len(_n)) == (1, 2), f"{_once} {len(_n)}")
+
     # a refined type's `where` is a free hypothesis about its values
     _src = ("type B = { n: u32 } where n <= 10\n"
             "fn f(b: B) -> bool ensures result == true { b.n <= 10 }")

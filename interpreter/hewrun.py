@@ -156,7 +156,7 @@ class Checker:
             for op in e.ops:
                 self.op_of[f"{e.name}.{op.name}"] = e.name
         self._regions = None
-        self._graph = None
+        self._graph, self._sccs = None, (None, None)
 
     def err(self, line, msg):
         m = f"{at(self.file, line)}: {msg}"
@@ -319,7 +319,13 @@ class Checker:
         return out
 
     def sccs(self):
+        # Kept with the graph it is of, so that one cannot outlive the other.
         g = self.graph()
+        if self._sccs[0] is not g:
+            self._sccs = g, self.components(g)
+        return self._sccs[1]
+
+    def components(self, g):
         idx, low, on, stack, out, c = {}, {}, set(), [], {}, [0]
 
         def strong(v):

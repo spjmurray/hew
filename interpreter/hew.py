@@ -34,7 +34,7 @@ def unproved(path, checker):
         return ["no solver, so nothing is proved: pip install z3-solver"]
     return [f"{at(path, o.line)}: {o.result.kind} {o.kind} in {o.owner}"
             + (f": {o.note}" if o.note else "")
-            for o in verify(checker) if o.result.kind != "PROVED"]
+            for o in verify(checker, written=False) if o.result.kind != "PROVED"]
 
 
 def read(into, most):
