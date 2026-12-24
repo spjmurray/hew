@@ -1,56 +1,114 @@
-// Duke Nukem 3D, as far as it goes: a map to walk round.
+// Duke Nukem 3D.
 //
-//     (cat DUKE3D.GRP duke.glsl; printf 'E1L1.MAP\0\0\0\0\0\0\0\0') | ./duke
+//     (cat DUKE3D.GRP duke.glsl; printf 'E1L1.MAP\0\0\0\0\2\0\0\0\0\0\0\0') | ./duke
 //
-// `duke.py` does the piping. The last four bytes are how many frames to run
-// for, walking by itself, before writing out when each was shown, in
-// milliseconds; 0 is to play. Escape leaves.
+// `duke.py` does the piping. After the name of the level come the skill, 1 to
+// 4, and how many frames to run for, playing by itself, before writing out
+// when each was shown, in milliseconds; 0 is to play. Escape leaves.
 
+use pics { FLOORSLIME }
 use io { Byte, write }
-use bytes { inside, le32 }
-use screen { Screen, Corner, Event, screen, open, close, show, event, now }
-use map { Map, Level, map_open }
-use load { Kit, Opened, Backdrop, slurp, kit, dress, eye, backdrop, told, Size }
-use atlas { Found, named, four }
-use fixed { Deg, Sines, clip, low, high }
+use bytes { inside, le32, Wide }
+use screen { Screen, Corner, Event, Word, screen, open, close, show, event, now }
+use map { Map, map_open }
+use load { Kit, Opened, Backdrop, slurp, kit, dress, backdrop, told, Size, word }
+use grp { filed }
+use atlas { named, four }
+use con { Con, con_open }
+use fixed { clip }
 use sight { Eye, look }
 use props { props }
-use scene { Pass, world, passes_ok, paint_all }
-use things { Things, things }
-use player { Player, Wish, Cue, step, born }
+use scene { Pass, whole, world, passes_ok, paint_all }
+use player { Player, Wish }
+use world { World, Book, with, only, lg, circle, slot, signed }
+use level { afresh, kept, book, begin }
+use tick { tick }
+use pose { View }
+use hud { hud }
+use overlay { Room, overlay }
+use window { Part, moved, eyes, cast_of }
 
+// ── what the player is doing ──────────────────────────────────────────
+
+// `keys` are the original's bits for whatever is down, and `tapped` for
+// whatever has been since the last tick, however briefly.
 type Held = {
-    ahead: bool, back: bool, left: bool, right: bool, anti: bool, clock: bool,
-    jump: bool, crouch: bool, run: bool, up: bool, down: bool, quit: bool,
+    ahead: bool, back: bool, left: bool, right: bool, anti: bool, clock: bool, quit: bool,
+    keys: u32, tapped: u32, pick: u32,
     turned: i64, looked: i64,          // the mouse, not yet used
     since: u32                         // ticks a turning key has been down
 }
-where turned >= -65536, turned <= 65536, looked >= -65536, looked <= 65536, since <= 100
+where turned >= -65536, turned <= 65536, looked >= -65536, looked <= 65536, since <= 100, pick <= 15
 
 fn nobody() -> Held
     uses { }
 {
     Held { ahead: false, back: false, left: false, right: false, anti: false, clock: false,
-           jump: false, crouch: false, run: false, up: false, down: false, quit: false,
-           turned: 0, looked: 0, since: 0 }
+           quit: false, keys: 0, tapped: 0, pick: 0, turned: 0, looked: 0, since: 0 }
+}
+
+// A key's place on the keyboard, and what it does.
+fn does(key: i32) -> u32
+    uses { }
+{
+    if key == 44 { 1 } else {                             // space: jump
+    if key == 224 || key == 6 { 2 } else {                // left control, C: crouch
+    if key == 74 { 8 } else {                             // home: aim up
+    if key == 77 { 16 } else {                            // end: aim down
+    if key == 225 { 32 } else {                           // left shift: run
+    if key == 73 { 64 } else {                            // insert: look left
+    if key == 76 { 128 } else {                           // delete: look right
+    if key == 21 { 4096 } else {                          // R: steroids
+    if key == 75 { 8192 } else {                          // page up: look up
+    if key == 78 { 16384 } else {                         // page down: look down
+    if key == 17 { 32768 } else {                         // N: night vision
+    if key == 16 { 65536 } else {                         // M: first aid
+    if key == 25 { 262144 } else {                        // V: look ahead again
+    if key == 27 || key == 71 { 524288 } else {           // X, scroll lock: put the weapon away
+    if key == 47 { 1048576 } else {                       // [: the thing before
+    if key == 20 || key == 53 { 4194304 } else {          // Q, `: kick
+    if key == 11 { 16777216 } else {                      // H: holoduke
+    if key == 13 { 33554432 } else {                      // J: jetpack
+    if key == 48 { 134217728 } else {                     // ]: the thing after
+    if key == 42 { 268435456 } else {                     // backspace: about turn
+    if key == 8 { 536870912 } else {                      // E: open, use
+    if key == 40 { 1073741824 } else {                    // return: use the thing shown
+    0
+    } } } } } } } } } } } } } } } } } } } } } }
+}
+
+// 1 to 0 along the top, then the weapon before and the one after.
+fn picks(key: i32) -> u32
+    ensures result <= 15
+    uses    { }
+{
+    if key >= 30 && key <= 39 { Choice(key - 29) } else { if key == 54 { 11 } else { if key == 55 { 12 } else { 0 } } }
+}
+
+type Choice = u32 where this <= 15
+
+fn down(h: Held, bits: u32, on: bool) -> Held
+    uses { }
+{
+    let r = h;
+    if on { r.keys = with(h.keys, bits); r.tapped = with(h.tapped, bits) } else {
+        r.keys = only(h.keys, 4294967295 - bits)
+    };
+    r
 }
 
 fn pressed(h: Held, key: i32, on: bool) -> Held
     uses { }
 {
-    let r = h;
+    let r = down(h, does(key), on);
     if key == 26 || key == 82 { r.ahead = on };
     if key == 22 || key == 81 { r.back = on };
     if key == 4 { r.left = on };
     if key == 7 { r.right = on };
     if key == 80 { r.anti = on };
     if key == 79 { r.clock = on };
-    if key == 44 { r.jump = on };
-    if key == 224 || key == 6 { r.crouch = on };
-    if key == 225 { r.run = on };
-    if key == 75 { r.up = on };
-    if key == 78 { r.down = on };
     if key == 41 { r.quit = true };
+    if on && picks(key) != 0 { r.pick = picks(key) };
     r
 }
 
@@ -62,6 +120,9 @@ fn heard(h: Held, e: Event) -> Held
     if e.kind == 3 {
         r.turned = clip(h.turned + e.code, 65536);
         r.looked = clip(h.looked - e.by, 65536)
+    };
+    if e.kind == 4 || e.kind == 5 {
+        r = down(h, if e.code == 1 { 4 } else { if e.code == 3 { 4194304 } else { 536870912 } }, e.kind == 4)
     };
     if e.kind == 6 { r.quit = true };
     r
@@ -94,25 +155,17 @@ fn both(a: bool, b: bool, by: i64) -> i64
     if a == b { 0 } else { if a { by } else { 0 - by } }
 }
 
-fn bit(on: bool, n: u32) -> u32
-    requires n <= 16384
-    ensures  result <= n
-    uses     { }
-{
-    if on { n } else { 0 }
-}
-
 // As the original turns keys into speeds: turning starts gently.
 fn wish(h: Held) -> Wish
     uses { }
 {
-    let pace: i64 = if h.run { 80 } else { 40 };
-    let swing: i64 = if h.since < 4 { 5 } else { if h.run { 30 } else { 15 } };
+    let run = only(h.keys, 32) != 0;
+    let pace: i64 = if run { 80 } else { 40 };
+    let swing: i64 = if h.since < 4 { 5 } else { if run { 30 } else { 15 } };
     let turn = both(h.clock, h.anti, swing) + h.turned / 4;
     Wish { ahead: both(h.ahead, h.back, pace), aside: both(h.left, h.right, pace),
            turn: clip(turn, 127), look: clip(h.looked / 2, 127),
-           keys: bit(h.jump, 1) + bit(h.crouch, 2) + bit(h.run, 32) + bit(h.up, 8192)
-               + bit(h.down, 16384),
+           keys: with(with(h.keys, h.tapped), 8388608 + h.pick * 256),
            aiming: true, told: false, east: 0, south: 0 }
 }
 
@@ -122,6 +175,8 @@ fn used(h: Held) -> Held
     let r = h;
     r.turned = h.turned % 4;
     r.looked = h.looked % 2;
+    r.tapped = 0;
+    r.pick = 0;
     r.since = if h.clock != h.anti { if h.since < 100 { h.since + 1 } else { h.since } } else { 0 };
     r
 }
@@ -132,124 +187,198 @@ fn by_itself(n: u32) -> Held
 {
     let r = nobody();
     r.ahead = true;
-    r.run = n / 64 % 2 == 0;
     r.clock = n / 32 % 4 == 1;
     r.anti = n / 32 % 4 == 3;
-    r.jump = n / 16 % 8 == 5;
+    r.keys = (if n / 64 % 2 == 0 { 32 } else { 0 }) + (if n / 16 % 8 == 5 { 1 } else { 0 })
+        + (if n / 8 % 6 == 2 { 4 } else { 0 }) + (if n / 4 % 8 == 1 { 536870912 } else { 0 });
     r.since = 4;
     r
 }
 
-// Between two ticks, `part` of 33 of the way.
-fn between(a: i64, b: i64, part: i64) -> i64
-    requires part >= 0, part <= 33, a >= -16777216, a <= 16777216, b >= -16777216, b <= 16777216
-    ensures  result >= -50331648, result <= 50331648
+// ── a picture ─────────────────────────────────────────────────────────
+
+// Which colours, and how far towards which other everything is.
+fn tinted(w: World, k: Kit, ws: list<Word>) -> list<Word>
+    requires len(ws) == 16
+    ensures  len(result) == 16
     uses     { }
 {
-    a + (b - a) * part / 33
+    let r: list<Word> = ws;
+    let n = w.p.sector;
+    let slimy = w.me.heat_on || (if n < len(w.m.sectors) {
+        w.m.sectors[n].ceil_pic >= FLOORSLIME() && w.m.sectors[n].ceil_pic - FLOORSLIME() <= 2
+    } else { false });
+    let wet = if n < len(w.m.sectors) { w.m.sectors[n].lotag == 2 } else { false };
+    if slimy { r[7].n = word(Wide(k.slime)).n } else { if wet { r[7].n = word(Wide(k.under)).n } };
+    if w.me.flash > 0 && w.me.spat == 0 {
+        r[12].n = word(lg(w.me.flash) % 128).n;
+        r[13].n = word(lg(w.me.red)).n;
+        r[14].n = word(lg(w.me.green)).n;
+        r[15].n = word(lg(w.me.blue)).n
+    };
+    r
 }
 
-fn eyes(k: Kit, m: Map, was: Player, p: Player, part: i64, s: Room) -> Eye
-    requires part >= 0, part <= 33, p.sector < len(m.sectors)
-    ensures  result.sector < len(m.sectors)
-    uses     { }
-{
-    let turn = (Wide(p.angle) + 3072 - Wide(was.angle)) % 2048 - 1024;
-    let angle = Deg((Wide(was.angle) + turn * part / 33 + 4096) % 2048);
-    eye(k.sines, between(was.x, p.x, part), between(was.y, p.y, part),
-        between(was.z, p.z, part) + between(was.sink, p.sink, part), p.sector, angle,
-        between(was.horizon, p.horizon, part) + between(was.tilt, p.tilt, part), s.w, s.h)
+type Game = {
+    was: Player, before: Map,          // as they were a tick ago
+    sky: Backdrop, level: u32,
+    back: u32,                         // the level to go on to after a secret one
+    held: Held, ticks: u32, over: bool
 }
+where level >= 1, level <= 6, back <= 6
 
-type Wide = i64 where this >= 0, this <= 4294967295
-type Room = { w: Size, h: Size }
-
-fn frame(s: &mut Screen, k: Kit, m: Map, o: Things, e: Eye, b: Backdrop) -> bool
-    requires s.programs == 2, e.sector < len(m.sectors)
+fn frame(s: &mut Screen, w: &mut World, b: Book, xs: list<Byte>, c: Con, k: Kit, g: Game, part: Part) -> bool
+    requires s.programs == 2, s.width >= 16, s.height >= 16
     ensures  s.programs == 2, s.width == old(s.width), s.height == old(s.height)
     uses     { screen.screen, clock.deadline }
 {
+    let m = moved(g.before, w.m, part);
+    let e = eyes(w, m, k, g.was, part, Size(s.width), Size(s.height));
+    let clock = circle_free(w.ticks, part);
     let cs: list<Corner> = [];
     let ps: list<Pass> = [];
     let vs = look(m, e);
-    world(cs, ps, m, e, k.atlas, k.remaps, 0, vs, b.h);
-    props(cs, ps, m, o.ss, e, k.atlas, k.remaps, k.sines, 0, vs);
-    paint_all(s, cs, ps, told(k, e, b, 0));
+    let ss = cast_of(w, b, View { x: e.x, y: e.y, angle: e.angle, clock: clock, part: part }, vs);
+    world(cs, ps, m, e, k.atlas, k.remaps, clock, vs, g.sky.h);
+    props(cs, ps, m, ss, e, k.atlas, k.remaps, k.sines, clock, vs);
+    overlaid(cs, ps, w, b, xs, c, k, Room { w: Size(s.width), h: Size(s.height) }, clock);
+    paint_all(s, cs, ps, tinted(w, k, told(k, e, g.sky, 0)));
     show(s)
 }
 
-type Game = { was: Player, now: Player, held: Held, ticks: u32 }
+fn overlaid(cs: &mut list<Corner>, ps: &mut list<Pass>, w: World, b: Book, xs: list<Byte>, c: Con,
+            k: Kit, r: Room, clock: u32) -> bool
+    requires whole(cs), passes_ok(ps, len(cs))
+    ensures  whole(cs), passes_ok(ps, len(cs))
+    uses     { clock.deadline }
+{
+    if len(ps) > 200000 { false } else {
+        overlay(cs, ps, r, k.atlas, k.remaps, clock, hud(w, b, xs, c.quotes, clock / 4))
+    }
+}
+
+// 120ths of a second.
+fn circle_free(ticks: u32, part: Part) -> u32
+    uses { }
+{
+    ticks % 1000000 * 4 + slot(part * 4 / 65536) % 5
+}
+
+// ── a level ───────────────────────────────────────────────────────────
+
+// `on` to the next with what is being carried, or to begin again with
+// nothing.
+fn enter(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, to: u32, on: bool) -> Game
+    requires to >= 1, to <= 6, filed(k.grp, len(xs))
+    uses     { clock.deadline }
+{
+    let r = g;
+    // the name's first four letters, with the level's number in them
+    let f = named(xs, k.grp, 1160858624 + 48 + to, 776814928);
+    if !f.ok || !inside(f.at, f.size, len(xs)) { r.over = true; r } else {
+        match map_open(xs, f.at, f.size) {
+            Refused(why, which) => { r.over = true; r },
+            Loaded(m) => {
+                w = begin(b, m, 48 + to, w.skill, w.peace, if on { kept(w) } else { afresh(b) });
+                Game { was: w.p, before: w.m, sky: backdrop(m), level: to, back: g.back, held: g.held,
+                       ticks: g.ticks, over: false }
+            },
+        }
+    }
+}
+
+type Number = u32 where this >= 1, this <= 6
+
+// The level after this one: where a hidden button says, or back from there, or
+// the next. After the last comes the first.
+fn onward(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>) -> Game
+    requires filed(k.grp, len(xs))
+    uses     { clock.deadline }
+{
+    let r = g;
+    let next: u32 = if g.level >= 6 { 1 } else { g.level + 1 };
+    let s = w.me.secret;
+    if s >= 1 && s <= 6 && g.back == 0 {
+        r.back = next;
+        enter(w, r, b, k, xs, Number(s), true)
+    } else {
+        r.back = 0;
+        enter(w, r, b, k, xs, if g.back >= 1 { g.back } else { next }, true)
+    }
+}
+
+fn turn(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, alone: bool) -> Game
+    requires filed(k.grp, len(xs))
+    uses     { clock.deadline }
+{
+    let r = g;
+    let h = if alone { by_itself(g.ticks) } else { g.held };
+    r.was = w.p;
+    r.before = w.m;
+    r.held = used(g.held);
+    r.ticks = if g.ticks < 4294967295 { g.ticks + 1 } else { 0 };
+    tick(w, b, wish(h));
+    if w.me.over == 0 { r } else {
+        if w.me.over == 1 { onward(w, r, b, k, xs) } else { enter(w, r, b, k, xs, r.level, false) }
+    }
+}
 
 // As many ticks as are owed. Behind by more than eight, it lets them go.
-fn catch_up(k: Kit, m: Map, o: Things, g: Game, owed: u32, alone: bool) -> Game
-    requires g.now.sector < len(m.sectors)
-    ensures  result.now.sector < len(m.sectors)
+fn catch_up(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, owed: u32, alone: bool) -> Game
+    requires filed(k.grp, len(xs))
     uses     { clock.deadline }
 {
     let r = g;
     let n: u32 = 0;
     let due = if owed > g.ticks { owed - g.ticks } else { 0 };
-    while n < due && n < 8
-        invariant n <= 8, r.now.sector < len(m.sectors)
-        decreases 8 - n
+    while n < due && n < 8 && !r.over
+        invariant n <= 8
+        decreases if r.over { 0 } else { 8 - n }
     {
         n = n + 1;
-        r = turn(k, m, o, r, alone)
+        r = turn(w, r, b, k, xs, alone)
     };
-    Game { was: r.was, now: r.now, held: r.held, ticks: owed }
-}
-
-fn turn(k: Kit, m: Map, o: Things, g: Game, alone: bool) -> Game
-    requires g.now.sector < len(m.sectors)
-    ensures  result.now.sector < len(m.sectors)
-    uses     { clock.deadline }
-{
-    let cs: list<Cue> = [];
-    let h = if alone { by_itself(g.ticks) } else { g.held };
-    let p = step(m, o, k.atlas, k.sines, k.arcs, g.now, wish(h), cs);
-    let ticks = if g.ticks < 4294967295 { g.ticks + 1 } else { 0 };
-    if p.sector < len(m.sectors) && !p.dead {
-        Game { was: g.now, now: p, held: used(g.held), ticks: ticks }
-    } else {
-        let q = born(m);
-        Game { was: q, now: q, held: used(g.held), ticks: ticks }
-    }
+    r.ticks = owed;
+    r
 }
 
 type Stamp = { at: u32 }
 
 // The game. A frame is drawn whenever the display will take one, and the
 // world goes on thirty times a second regardless.
-fn play(s: &mut Screen, k: Kit, m: Map, o: Things, frames: u32) -> list<Stamp>
-    requires s.programs == 2, s.width >= 16, s.height >= 16
+fn play(s: &mut Screen, w: &mut World, first: Game, b: Book, c: Con, k: Kit, xs: list<Byte>, frames: u32)
+        -> list<Stamp>
+    requires s.programs == 2, s.width >= 16, s.height >= 16, filed(k.grp, len(xs))
     ensures  s.programs == 2
     uses     { screen.screen, clock.deadline }
 {
-    let b = backdrop(m);
-    let q = born(m);
-    let g = Game { was: q, now: q, held: nobody(), ticks: 0 };
+    let g = first;
     let out: list<Stamp> = [];
     let left = if frames == 0 { 4294967295 } else { frames };
     let start = now(s);
-    while left > 0 && !g.held.quit
+    while left > 0 && !g.held.quit && !g.over
         invariant s.programs == 2, s.width >= 16, s.height >= 16,
-                  s.width == old(s.width), s.height == old(s.height),
-                  g.now.sector < len(m.sectors)
-        decreases if g.held.quit { 0 } else { left }
+                  s.width == old(s.width), s.height == old(s.height)
+        decreases if g.held.quit || g.over { 0 } else { left }
     {
         left = left - 1;
         g.held = listen(s, g.held);
         let t = now(s);
         let gone = if t > start { t - start } else { 0 };
-        g = catch_up(k, m, o, g, gone / 33, frames != 0);
-        frame(s, k, m, o, eyes(k, m, g.was, g.now, Wide(gone % 33),
-                            Room { w: Size(s.width), h: Size(s.height) }), b);
+        g = catch_up(w, g, b, k, xs, thirtieths(gone), frames != 0);
+        frame(s, w, b, xs, c, k, g, Part(Wide(gone % 100 * 3 % 100) * 65536 / 100));
         if frames != 0 && len(out) < 1000000 {
             let at = now(s);
             out = append(out, Stamp { at: at })
         }
     };
     out
+}
+
+fn thirtieths(ms: u32) -> u32
+    uses { }
+{
+    ms / 100 * 3 + ms % 100 * 3 / 100
 }
 
 fn stamped(ts: list<Stamp>) -> list<Byte>
@@ -279,26 +408,33 @@ fn main() -> u8
     let xs = slurp();
     match kit(xs) {
         Short => 1,
-        Ready(k) => if len(xs) < 16 { 3 } else {
-            let tail = len(xs) - 16;
+        Ready(k) => if len(xs) < 20 { 3 } else {
+            let tail = len(xs) - 20;
             let f = named(xs, k.grp, four(xs, tail), four(xs, tail + 4));
             if !f.ok { 3 } else {
                 match map_open(xs, f.at, f.size) {
                     Refused(why, which) => 2,
-                    Loaded(m) => started(xs, k, m, le32(xs, tail + 12)),
+                    Loaded(m) => started(xs, k, m, xs[tail + 3].b, le32(xs, tail + 12), le32(xs, tail + 16)),
                 }
             }
         },
     }
 }
 
-fn started(xs: list<Byte>, k: Kit, m: Map, frames: u32) -> u8
-    requires len(xs) >= 1, len(xs) <= 16777216, k.shaders.ok, k.shaders.e <= len(xs)
+fn started(xs: list<Byte>, k: Kit, m: Map, letter: u8, skill: u32, frames: u32) -> u8
+    requires len(xs) >= 1, len(xs) <= 16777216, k.shaders.ok, k.shaders.e <= len(xs),
+             filed(k.grp, len(xs))
     uses     { io.write, screen.screen, clock.deadline }
 {
+    let c = con_open(xs, k.grp);
+    let b = book(k, c);
+    let level = if letter >= 49 && letter <= 54 { Number(letter - 48) } else { Number(1) };
+    let w = begin(b, m, 48 + level, signed(skill % 16), false, afresh(b));
+    let g = Game { was: w.p, before: w.m, sky: backdrop(m), level: level, back: 0, held: nobody(),
+                   ticks: 0, over: false };
     let s = open(1280, 800, true);
     dress(s, xs, k);
-    let ts = play(s, k, m, things(m), frames);
+    let ts = play(s, w, g, b, c, k, xs, frames);
     close(s);
     let out = stamped(ts);
     write(out, 0, len(out));

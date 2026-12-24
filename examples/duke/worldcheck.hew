@@ -11,12 +11,13 @@ use bytes { inside, le32, long }
 use map { Map, Level, Sector, Wall, Sprite, NONE, map_open }
 use fixed { clip, has }
 use load { Kit, Opened, kit, slurp }
+use grp { filed }
 use atlas { Found, named, four }
 use con { Quote, con_open }
 use world { faces, World, Book, Mind, signed, slot }
 use pose { View, pose }
 use hud { Mark, hud }
-use level { book, begin }
+use level { afresh, kept, book, begin }
 use player { Wish }
 use tick { tick }
 
@@ -210,10 +211,10 @@ fn main() -> u8
                     Loaded(m) => {
                         let c = con_open(xs, k.grp);
                         let w = begin(book(k, c), m, digit(xs, tail + 3), skill(le32(xs, tail + 8)),
-                                      le32(xs, tail + 12) % 2 == 1);
+                                      le32(xs, tail + 12) % 2 == 1, afresh(book(k, c)));
                         let none: list<Byte> = [];
                         let o = Out { xs: none, sum: 0, whole: true };
-                        play(o, w, book(k, c), xs, c.quotes, tail, len(m.sectors), len(m.walls));
+                        play(o, w, book(k, c), k, xs, c.quotes, tail, len(m.sectors), len(m.walls));
                         write(o.xs, 0, len(o.xs));
                         0
                     },
@@ -249,8 +250,30 @@ fn wish(xs: list<Byte>, at: u32, told: bool) -> Wish
            told: told, east: clip(Small(long(xs, at)), 11520), south: clip(Small(long(xs, at + 4)), 11520) }
 }
 
-fn play(o: &mut Out, w: &mut World, b: Book, xs: list<Byte>, qs: list<Quote>, tail: u32, ss: u32, ws: u32) -> bool
-    requires tail <= 1000000000, inside(tail, 24, len(xs))
+// On to the next level, with what is being carried.
+type Extent = { ss: u32, ws: u32 }
+
+fn goes_on(w: &mut World, b: Book, k: Kit, xs: list<Byte>, tail: u32, was: Extent) -> Extent
+    requires inside(tail, 24, len(xs)), filed(k.grp, len(xs))
+    uses     { clock.deadline }
+{
+    let n = digit(xs, tail + 3);
+    let to: u32 = if n < 49 || n > 53 { 49 } else { n + 1 };
+    // the name's first four letters, with that number in it
+    let f = named(xs, k.grp, 1160858624 + to % 256, 776814928);
+    if !f.ok || !inside(f.at, f.size, len(xs)) { was } else {
+        match map_open(xs, f.at, f.size) {
+            Refused(why, which) => was,
+            Loaded(m) => {
+                w = begin(b, m, to, w.skill, w.peace, kept(w));
+                Extent { ss: len(m.sectors), ws: len(m.walls) }
+            },
+        }
+    }
+}
+
+fn play(o: &mut Out, w: &mut World, b: Book, kit: Kit, xs: list<Byte>, qs: list<Quote>, tail: u32, ss: u32, ws: u32) -> bool
+    requires tail <= 1000000000, inside(tail, 24, len(xs)), filed(kit.grp, len(xs))
     uses     { clock.deadline }
 {
     let at_ = long(xs, tail + 16);
@@ -260,15 +283,17 @@ fn play(o: &mut Out, w: &mut World, b: Book, xs: list<Byte>, qs: list<Quote>, ta
     let k: u32 = 0;
     let t: i32 = 0;
     let over = false;
+    let e = Extent { ss: ss, ws: ws };
     shows(o, w, b, xs, qs, at_, t, ss, ws);
     while !over && k < n && k < 1000000
         invariant k <= 1000000
         decreases 1000000 - k
     {
         if from + k * 20 + 20 <= len(xs) {
+            if le32(xs, tail + 12) >= 8 && k == le32(xs, tail + 12) / 8 { e = goes_on(w, b, kit, xs, tail, e) };
             tick(w, b, wish(xs, from + k * 20, told));
             t = if t < 1000000 { t + 1 } else { t };
-            shows(o, w, b, xs, qs, at_, t, ss, ws);
+            shows(o, w, b, xs, qs, at_, t, e.ss, e.ws);
             over = at_ == t || w.me.over != 0
         } else { over = true };
         k = k + 1

@@ -11,6 +11,13 @@ type Grp = { ok: bool, files: list<Entry>, end: u32 }
 
 fact MAX_FILES() -> u32 { 65536 }
 
+// Every file of it, and its name, is inside the `n` bytes it came in.
+fact filed(g: Grp, n: u32) -> bool
+{
+    (all i in 0 .. len(g.files) :: inside(g.files[i].at, g.files[i].size, n))
+        && (all i in 0 .. len(g.files) :: inside(g.files[i].name, 12, n))
+}
+
 // Every entry of an accepted archive lies inside it, whatever it said.
 fn grp_open(xs: list<Byte>) -> Grp
     ensures all i in 0 .. len(result.files) ::

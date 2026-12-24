@@ -3,7 +3,7 @@
 // what it may read is settled by whoever starts it.
 
 use io { Byte, read }
-use bytes { inside, Wide }
+use bytes { inside, byte, Wide }
 use grp { Grp, grp_open }
 use palette { Palette, palette_open }
 use fixed { Sines, Arcs, sines, arcs, Deg, Near, clip, Turn, sine, cosine }
@@ -65,6 +65,7 @@ fn shaders(xs: list<Byte>, at: u32) -> Shaders
 }
 
 type Kit = { grp: Grp, atlas: Atlas, remaps: Remaps, sines: Sines, arcs: Arcs, pal: Palette,
+             under: u32, slime: u32,     // the colours seen in water, and in slime
              shaders: Shaders }
 
 type Opened = | Ready(Kit) | Short
@@ -92,10 +93,14 @@ fn kit(xs: list<Byte>) -> Opened
         let l = named(xs, g, 1280266059, 1431318084);    // LOOKUP.D
         let t = named(xs, g, 1413562956, 1163079236);    // TABLES.D
         let s = shaders(xs, g.end);
-        if !p.ok || !l.ok || !t.ok || t.size < 5376 || !s.ok { Short } else {
+        if !p.ok || !l.ok || !t.ok || l.size < 1 || t.size < 5376 || !s.ok { Short } else {
             let pal = palette_open(xs, p.at, p.size);
             if !pal.ok { Short } else {
-                Ready(Kit { grp: g, atlas: atlas(xs, g), remaps: remaps(xs, l.at, l.size),
+                let n = byte(xs, l.at) * 257 + 1;
+                let more = n + 1536 <= l.size;
+                Ready(Kit { under: if more { l.at + n } else { pal.colours },
+                            slime: if more { l.at + n + 768 } else { pal.colours },
+                            grp: g, atlas: atlas(xs, g), remaps: remaps(xs, l.at, l.size),
                             sines: sines(xs, t.at), arcs: arcs(xs, t.at), pal: pal, shaders: s })
             }
         }

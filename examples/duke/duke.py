@@ -1,8 +1,8 @@
 """Play it.
 
-    duke.py DUKE GRP [MAP] [FRAMES]
+    duke.py DUKE GRP [MAP] [SKILL] [FRAMES]
 
-With FRAMES it walks by itself for that many and says how long each took.
+With FRAMES it plays by itself for that many and says how long each took.
 """
 import os
 import struct
@@ -15,9 +15,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 def main():
     exe, grp = sys.argv[1:3]
     name = sys.argv[3] if len(sys.argv) > 3 else "E1L1.MAP"
-    frames = int(sys.argv[4]) if len(sys.argv) > 4 else 0
+    skill = int(sys.argv[4]) if len(sys.argv) > 4 else 2
+    frames = int(sys.argv[5]) if len(sys.argv) > 5 else 0
     data = (open(grp, "rb").read() + open(os.path.join(HERE, "duke.glsl"), "rb").read()
-            + name.encode().ljust(12, b"\0") + struct.pack("<I", frames))
+            + name.encode().ljust(12, b"\0") + struct.pack("<2I", skill, frames))
     r = subprocess.run([exe], input=data, capture_output=bool(frames))
     if r.returncode:
         raise SystemExit(f"exit {r.returncode} {(r.stderr or b'').decode()}")

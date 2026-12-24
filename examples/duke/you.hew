@@ -1449,7 +1449,8 @@ fn ends_it(w: &mut World, b: Book, t: u32) -> bool
     let open = if j < len(w.m.walls) { w.m.walls[j].over_pic == 0 } else { false };
     if open && w.hs[t].h.a == 0 {
         w.hs[t].h.a = 1;
-        w.o.ss[t].owner = signed(w.you)
+        w.o.ss[t].owner = signed(w.you);
+        w.me.secret = if w.o.ss[t].pal != 0 { w.o.ss[t].lotag } else { 0 }
     };
     true
 }

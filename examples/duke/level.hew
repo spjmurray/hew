@@ -140,7 +140,7 @@ fn fresh(armour: i32) -> Me
          relieved: 0, spat: 0, dead: 0, by: NONE(), camera: NONE(), flash: 0, red: 0, green: 0,
          blue: 0, said: 0, said_for: 0, leaving: 0, parting: 0, tips: 0, over: 0, stung: 0, drown: 0,
          crane: NONE(), pushing: 0, cued: false, aiming: false, about: 0, turned: false, laps: 0,
-         browsing: 0, turning: 0, glance: 0, lean: 0, hang: 0, paced: 0, tone: 0 }
+         browsing: 0, turning: 0, glance: 0, lean: 0, hang: 0, secret: 0, paced: 0, tone: 0 }
 }
 
 fn book(k: Kit, c: Con) -> Book
@@ -150,9 +150,57 @@ fn book(k: Kit, c: Con) -> Book
            limits: c.limits }
 }
 
+// What is brought from the level before. It is less than one might think, and
+// more: steroids part used up are lost, and swimming gear stays on.
+type Kept = { yes: bool, me: Me, arms: list<Arm> } where len(arms) == 12
+
+fn afresh(b: Book) -> Kept
+    uses { clock.deadline }
+{
+    Kept { yes: false, me: fresh(limit(b, 3)), arms: arms() }
+}
+
+fn kept(w: World) -> Kept
+    uses { }
+{
+    Kept { yes: true, me: w.me, arms: w.arms }
+}
+
+fn brought(b: Book, k: Kept) -> Me
+    uses { }
+{
+    let o = k.me;
+    let r = fresh(limit(b, 3));
+    if !k.yes { r } else {
+        let still = o.steroids >= 400;
+        r.shield = o.shield;
+        r.weapon = o.weapon;
+        r.last_weapon = o.last_weapon;
+        r.kick = if o.weapon == 1 { 5 } else { 0 };
+        r.steroids = if still { o.steroids } else { 0 };
+        r.icon = if still { o.icon } else { 0 };
+        r.holo = o.holo;
+        r.jet_fuel = o.jet_fuel;
+        r.heat = o.heat;
+        r.first_aid = o.first_aid;
+        r.scuba_air = o.scuba_air;
+        r.scuba = o.scuba;
+        r.boots = o.boots;
+        r.bombs_out = o.bombs_out;
+        r.flash = o.flash;
+        r.red = o.red;
+        r.green = o.green;
+        r.blue = o.blue;
+        r.full = o.full;
+        r.leaving = o.leaving;
+        r.parting = o.parting;
+        r
+    }
+}
+
 // A level is come into looking off to one side: the odd ones left, the even
 // ones right.
-fn begin(b: Book, at: Map, number: u32, skill: i32, peace: bool) -> World
+fn begin(b: Book, at: Map, number: u32, skill: i32, peace: bool, k: Kept) -> World
     uses { clock.deadline }
 {
     let m = filled(at);
@@ -162,7 +210,7 @@ fn begin(b: Book, at: Map, number: u32, skill: i32, peace: bool) -> World
     let w = World { m: m, o: things(m), hs: minds(), p: born(m), you: 0, seed: 17,
                     skill: skill, peace: peace, cyclers: none, movers: still, corners: corners(), used: 0,
                     litter: litter(), dropped: 0, kills: 0, dead: 0, secrets: 0, noise: quiet, exit_x: 0,
-                    exit_y: 0, me: fresh(limit(b, 3)), arms: arms(), drives: drives(), driving: 0,
+                    exit_y: 0, me: brought(b, k), arms: k.arms, drives: drives(), driving: 0,
                     sky: NONE(), under: 0, luck: 0, quake: 0, ticks: 0, showing: NONE() };
     w.me.glance = if number % 2 == 1 { 512 } else { -512 };
     sectors(w);
@@ -176,6 +224,7 @@ fn begin(b: Book, at: Map, number: u32, skill: i32, peace: bool) -> World
     w.p.horizon = Tick(140);
     w.p.centring = 9;
     enter(w, b);
+    if k.yes && k.me.last_health != 0 { w.o.ss[w.you].extra = k.me.last_health };
     if on_something_hot(w) { bare(w, limit(b, 3)) } else { true };
     w.me.old_x = big(w.p.x); w.me.old_y = big(w.p.y); w.me.old_z = big(w.p.z);
     w.me.old_angle = signed(w.p.angle);

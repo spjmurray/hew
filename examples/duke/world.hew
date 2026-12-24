@@ -70,6 +70,7 @@ type Me = {
     stung: i32, drown: i32, crane: u32, pushing: u32, cued: bool, aiming: bool, about: i32, turned: bool, laps: i32,
     browsing: i32,          // `hurt_delay`, `extra_extra8`, `on_crane`, keys already seen
     turning: i32, glance: i32, lean: i32, hang: i32,
+    secret: i32,            // the level a button leads to, if it is not the next
     paced: i32, tone: u32   // `avel`, `look_ang`, `rotscrnang`, `weapon_sway`, `bobcounter`, `palookup`
 }
 

@@ -6,7 +6,7 @@
 // view: 0 cosine, 1 sine, 2 width, 3 height, 4 horizon, 5 rise (how many
 // 8192ths of a pixel a unit of z is, one unit away), 6 the shade tables,
 // 7 the colours, 8 the blend table, 9 how many shades, 10 angle,
-// 11 the sky's horizon, 12 the remap of the whole picture's colours.
+// 11 the sky's horizon, 12 how far the colours shown go to 13, 14, 15.
 layout(location = 0) in ivec4 a;   // x, y, z from the eye; u
 layout(location = 1) in ivec4 b;   // v, and the tile: where, wide, stride
 layout(location = 2) in ivec4 c;   // v wraps at, shade, remap, fog
@@ -105,7 +105,9 @@ void main() {
     int i = view[7] + 3 * int(texture(picture, at).r);
     vec3 c;
     for (int k = 0; k < 3; k++)
-        c[k] = float(texelFetch(bytes, ivec2((i + k) & 4095, (i + k) >> 12), 0).r) / 63.0;
+        c[k] = float(texelFetch(bytes, ivec2((i + k) & 4095, (i + k) >> 12), 0).r);
+    // pain, and picking things up: so many 64ths of the way to a colour
+    c = floor(mix(c, vec3(view[13], view[14], view[15]), float(view[12]) / 64.0)) / 63.0;
     colour = vec4(c, 1.0);
 }
 //----

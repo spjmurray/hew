@@ -1,0 +1,106 @@
+// Putting pictures straight on the screen: what `hud` asks for, as corners.
+
+use screen { Corner }
+use fixed { clip, has }
+use atlas { Atlas, Skin, Remaps, moving }
+use scene { Pass, Paint, whole, passes_ok, corner, triangle, remap, paint }
+use sight { Visit }
+use fixed { Near, Tall }
+use hud { Mark }
+
+type Room = { w: i64, h: i64 } where w >= 16, w <= 4096, h >= 16, h <= 4096
+
+// Where 65536ths of a pixel of a screen 320 across land, in 16ths of one of
+// ours from the left or the top. The middle stays in the middle.
+fn lands(r: Room, v: i64, middle: i64, size: i64) -> Near
+    requires v >= -68719476736, v <= 68719476736, middle >= 0, middle <= 160, size >= 16, size <= 4096
+    uses     { }
+{
+    Near(clip(size * 8 + widened(v - middle * 65536, r.w) / 1310720, 131072))
+}
+
+fn widened(v: i64, w: i64) -> i64
+    requires v >= -68732583936, v <= 68732583936, w >= 16, w <= 4096
+    ensures  result >= -281538983346176, result <= 281538983346176
+    uses     { }
+{
+    v * w
+}
+
+// `n` texels at `size` 65536ths each.
+fn sized(n: i64, size: i64) -> i64
+    requires n >= -65536, n <= 65536, size >= 0, size <= 262144
+    ensures  result >= -17179869184, result <= 17179869184
+    uses     { }
+{
+    n * size
+}
+
+// One picture. Half a turn about its middle, or upside down, or both, which
+// is the picture in a glass.
+fn mark(xs: &mut list<Corner>, r: Room, a: Atlas, rs: Remaps, clock: u32, m: Mark) -> bool
+    requires whole(xs)
+    ensures  whole(xs), len(xs) >= old(len(xs))
+    uses     { clock.deadline }
+{
+    if m.pic >= 6144 { false } else {
+        let k = a[moving(a, m.pic, clock)];
+        if k.w == 0 || k.h == 0 { false } else {
+            let edge = has(m.stat, 16);
+            let xo = if edge { 0 } else { k.x_off + k.w / 2 };
+            let yo = if edge { 0 } else { k.y_off + k.h / 2 };
+            let back = m.turn == 1024;
+            let flip = has(m.stat, 4) != back;
+            let size = clip(m.size, 262144);
+            let big = if size < 0 { 0 } else { size };
+            let left = if back { sized(xo, big) } else { sized(0 - xo, big) };
+            let right = if back { sized(xo - k.w, big) } else { sized(k.w - xo, big) };
+            let top = if flip { sized(yo, big) } else { sized(0 - yo, big) };
+            let foot = if flip { sized(yo - k.h, big) } else { sized(k.h - yo, big) };
+            let x = clip(m.x, 4294967296);
+            let y = clip(m.y, 4294967296);
+            let x1 = lands(r, x + left, 160, r.w);
+            let x2 = lands(r, x + right, 160, r.w);
+            let y1 = lands(r, y + top, 100, r.h);
+            let y2 = lands(r, y + foot, 100, r.h);
+            let p = flatly(paint(k, 0, remap(rs, m.pal), 0, Visit { sector: 0, lo: 0, hi: r.w - 1 }), m);
+            let z = Tall(0);
+            let u = k.w * 2048;
+            let v = k.h * 2048;
+            let c1 = corner(x1, y1, z, 0, 0, p);
+            let c3 = corner(x2, y2, z, u, v, p);
+            triangle(xs, c1, corner(x2, y1, z, u, 0, p), c3);
+            triangle(xs, c1, c3, corner(x1, y2, z, 0, v, p))
+        }
+    }
+}
+
+fn flatly(p: Paint, m: Mark) -> Paint
+    uses { }
+{
+    let thin = has(m.stat, 1);
+    Paint { at: p.at, wide: p.wide, stride: p.stride, over: p.over, shade: clip(m.shade, 1024),
+            remap: p.remap, fog: 0,
+            kind: 10 + (if thin { 4 } else { 0 }) + (if thin && has(m.stat, 32) { 16 } else { 0 }),
+            nearer: 0, lo: p.lo, hi: p.hi }
+}
+
+// All of them, each its own pass: one may be seen through another.
+fn overlay(xs: &mut list<Corner>, ps: &mut list<Pass>, r: Room, a: Atlas, rs: Remaps, clock: u32,
+           ms: list<Mark>) -> bool
+    requires whole(xs), passes_ok(ps, len(xs)), len(ps) <= 200000
+    ensures  whole(xs), passes_ok(ps, len(xs))
+    uses     { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < len(ms) && i < 4096
+        invariant i <= 4096, whole(xs), passes_ok(ps, len(xs)), len(ps) <= 200000 + i
+        decreases len(ms) - i
+    {
+        let from = len(xs);
+        mark(xs, r, a, rs, clock, ms[i]);
+        ps = append(ps, Pass { from: from, to: len(xs), how: 4 });
+        i = i + 1
+    };
+    true
+}
