@@ -53,3 +53,9 @@ batch,commit,machine,benchmark,size,implementation,wall_s,cpu_s,peak_mb,runs,not
 2026-12-24T13:43Z,f2270e9,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",satlib-uuf250,20,hew,100.1846,99.9714,,2,first 20 by name
 2026-12-24T13:43Z,f2270e9,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",satlib-uuf250,20,"hew, checking its own proofs",111.3911,111.1586,91,2,first 20 by name
 2026-12-24T13:43Z,f2270e9,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",satlib-uuf250,20,MiniSat,80.2191,80.0619,,2,first 20 by name
+2026-12-24T15:52Z,303d9f4,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",lru,1000 3000000,hew,0.1015,0.0997,,9,
+2026-12-24T15:52Z,303d9f4,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",lru,1000 3000000,"Rust #1, Rc links, hashbrown",0.1610,0.1603,,9,
+2026-12-24T15:52Z,303d9f4,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",lru,1000 3000000,"Rust #2, VecDeque",0.9900,0.9838,,9,
+2026-12-24T15:52Z,303d9f4,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",lru,1000 3000000,"Rust #3, IndexMap",7.4835,7.4761,,9,
+2026-12-24T15:52Z,303d9f4,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",lru,1000 3000000,"Rust, hashlink, unsafe",0.1371,0.1362,,9,
+2026-12-24T15:52Z,303d9f4,"Intel(R) Xeon(R) Processor @ 2.30GHz, 2 cores",lru,1000 3000000,"Go #3, container/list",0.2999,0.2956,,9,
