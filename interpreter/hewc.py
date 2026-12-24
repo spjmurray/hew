@@ -102,7 +102,12 @@ class Deaths:
        and never a value. So a name bound twice in a function is never
        taken to die where one of them is written, and an operand counts as
        wanted until every operand after it has run, because C may read it
-       that late."""
+       that late.
+
+       A field of a named record is followed by itself, as (name, field),
+       so that `let xs = input.bytes` takes the bytes though `input.whole`
+       is still to be read. Wanting the name wants every field of it, and
+       a name is dead only when all of its fields are."""
     def __init__(self, fn):
         self.last, bound = set(), [p.name for p in fn.params]
         for n in walk(fn.body):
@@ -122,11 +127,44 @@ class Deaths:
         return frozenset(x.id for n in ns for x in walk(n)
                          if isinstance(x, Name))
 
+    @staticmethod
+    def reads(n):
+        """What an operand reads: fields by themselves where it can."""
+        out, todo = set(), [n]
+        while todo:
+            n = todo.pop()
+            if isinstance(n, (list, tuple)):
+                todo += n
+            elif isinstance(n, FieldGet) and isinstance(n.obj, Name):
+                out.add((n.obj.id, n.name))
+            elif isinstance(n, Name):
+                out.add(n.id)
+            elif hasattr(n, "__dataclass_fields__"):
+                todo += [getattr(n, f) for f in n.__dataclass_fields__]
+        return frozenset(out)
+
+    @staticmethod
+    def wanted(live, name, field=None):
+        return name in live or (
+            (name, field) in live if field is not None else
+            any(isinstance(x, tuple) and x[0] == name for x in live))
+
+    def without(self, live, names):
+        gone = self.once.intersection(names)
+        return frozenset(x for x in live
+                         if (x[0] if isinstance(x, tuple) else x) not in gone)
+
+    def keep_fields(self, n):
+        """Never take a field that is read here: it is being written, or
+           looked into while its parts are lent."""
+        self.last.difference_update(id(x) for x in walk(n)
+                                    if isinstance(x, FieldGet))
+
     def seq(self, ns, live):
         """Operands, evaluated left to right and read at the end."""
         for i in reversed(range(len(ns))):
-            self.go(ns[i], live | self.names(ns[:i]))
-            live |= self.names([ns[i]])
+            self.go(ns[i], live | self.reads(ns[:i]))
+            live |= self.reads(ns[i])
         return live
 
     def go(self, n, live):
@@ -134,14 +172,22 @@ class Deaths:
         if n is None or isinstance(n, Lit):
             return live
         if isinstance(n, Name):
-            (self.last.discard if n.id in live else self.last.add)(id(n))
+            (self.last.discard if self.wanted(live, n.id)
+             else self.last.add)(id(n))
             return live | {n.id}
         if isinstance(n, (Un, Return)):
             return self.go(n.e, live)
         if isinstance(n, Bin):
             return self.seq([n.l, n.r], live)
         if isinstance(n, FieldGet):
-            return self.go(n.obj, live)
+            if not isinstance(n.obj, Name):
+                return self.go(n.obj, live)
+            x = n.obj.id
+            (self.last.discard if self.wanted(live, x, n.name)
+             else self.last.add)(id(n))
+            (self.last.discard if self.wanted(live, x)
+             else self.last.add)(id(n.obj))
+            return live | {(x, n.name)}
         if isinstance(n, Index):
             return self.seq([n.obj, n.key], live)
         if isinstance(n, RecordLit):
@@ -158,15 +204,17 @@ class Deaths:
         if isinstance(n, Match):
             before = frozenset().union(*(self.go(b, live)
                                          for _, _, b in n.arms))
-            return self.go(n.scrut, before
-                           - self.once.intersection(self.binders(n)))
+            before = self.go(n.scrut, self.without(before, self.binders(n)))
+            self.keep_fields(n.scrut)
+            return before
         if isinstance(n, Let) and n.handler is None:
-            return self.go(n.value, live - self.once.intersection([n.name]))
+            return self.go(n.value, self.without(live, [n.name]))
         if isinstance(n, Assign):
             if isinstance(n.target, Name):
-                live -= self.once.intersection([n.target.id])
+                live = self.without(live, [n.target.id])
             else:
-                live = self.go(n.target, live)
+                live = self.go(n.target, live) | self.names([n.target])
+                self.keep_fields(n.target)
             return self.go(n.value, live)
         if isinstance(n, While):
             body = frozenset()
@@ -620,7 +668,10 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
         if isinstance(n, FieldGet):
             o = self.expr(n.obj)
             ty = dict(self.fields(self.norm(o.ty)))[n.name]
-            return Val(f"{o.c}.m_{n.name}", ty, place=o.place)
+            dead = o.temp or (id(n) in self.last and isinstance(n.obj, Name)
+                              and self.env[n.obj.id].movable)
+            return Val(f"{o.c}.m_{n.name}", ty, place=o.place,
+                       temp=dead and self.owning(ty))
         if isinstance(n, Index):
             o, k = self.exprs([n.obj, n.key])
             return Val(f"{o.c}.at[{k.c}]", self.norm(o.ty).args[0],

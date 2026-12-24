@@ -10,7 +10,8 @@
 //
 // A literal is 2v for v and 2v + 1 for not-v.
 
-use io { Byte, read, write }
+use io { Byte, write }
+use bytes { read_all }
 
 type Lit   = { x: u32 } where x < 32768
 type Num   = { v: u32 }
@@ -854,20 +855,6 @@ fn fresh(nvars: u32) -> S
 type Cnf = { lits: list<Num>, nvars: u32, ok: bool }
     where nvars <= 16384
 
-fn slurp() -> list<Byte>
-    uses { io.read, clock.deadline }
-{
-    let buf: list<Byte> = [];
-    let go = true;
-    while go && len(buf) <= 4294967295 - 65536
-        invariant true
-        decreases if go { 4294967295 - len(buf) } else { 0 }
-    {
-        go = read(buf, 65536) > 0
-    };
-    buf
-}
-
 fact blank(b: u8) -> bool { b == 32 || b == 9 || b == 10 || b == 13 }
 
 // `c` and `p` lines are skipped and `%` ends the input. `ok` is false for
@@ -1133,10 +1120,12 @@ fn say_unknown() -> bool
 fn main() -> u8
     uses { io.read, io.write, clock.deadline }
 {
-    let cnf = parse(slurp());
+    let input = read_all();
+    let cnf = parse(input.bytes);
     let status: u32 = 2;
     let s = fresh(cnf.nvars);
-    if cnf.ok {
+    // Half a problem says nothing about the whole of it.
+    if cnf.ok && input.whole {
         if load(s, cnf.lits) {
             status = solve(s, 1000000000000);
             if status == 1 && !model(s, cnf.lits) { status = 3 }

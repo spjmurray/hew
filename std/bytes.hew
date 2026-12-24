@@ -1,0 +1,125 @@
+// Whole inputs, and numbers in and out of bytes. All of it is proved: only
+// `io`, underneath, is trusted.
+
+use io { Byte, read }
+
+type Input = { bytes: list<Byte>, whole: bool }
+type Digit = u8 where this <= 9
+type Octet = u8 where this <= 255
+
+// All of standard input. `whole` is false if there was more than a list can
+// hold, which is about 4 GB: the bytes are then only the first of it.
+fn read_all() -> Input
+    uses { io.read, clock.deadline }
+{
+    let buf: list<Byte> = [];
+    let go = true;
+    while go && len(buf) <= 4294967295 - 1048576
+        invariant true
+        decreases if go { 4294967295 - len(buf) } else { 0 }
+    {
+        go = read(buf, 1048576) > 0
+    };
+    Input { bytes: buf, whole: !go }
+}
+
+// Do `size` bytes from `at` lie inside `n`? It cannot wrap, as
+// `at + size <= n` can.
+fact inside(at: u32, size: u32, n: u32) -> bool
+{
+    at <= n && size <= n - at
+}
+
+// The little-endian u16 at `at`.
+fn le16(xs: list<Byte>, at: u32) -> u32
+    requires inside(at, 2, len(xs))
+    ensures  result <= 65535
+    uses     { }
+{
+    let a: u32 = xs[at].b;
+    let b: u32 = xs[at + 1].b;
+    b * 256 + a
+}
+
+// The little-endian u32 at `at`.
+fn le32(xs: list<Byte>, at: u32) -> u32
+    requires inside(at, 4, len(xs))
+    uses     { }
+{
+    let a: u32 = xs[at].b;
+    let b: u32 = xs[at + 1].b;
+    let c: u32 = xs[at + 2].b;
+    let d: u32 = xs[at + 3].b;
+    d * 16777216 + c * 65536 + b * 256 + a
+}
+
+// Append one byte.
+fn put_byte(out: &mut list<Byte>, b: u8) -> bool
+    requires len(out) < 4294967295
+    ensures  len(out) == old(len(out)) + 1,
+             out[old(len(out))].b == b
+    uses     { }
+{
+    out = append(out, Byte { b: b });
+    true
+}
+
+// Append several bytes, given as their codes.
+fn put_bytes(out: &mut list<Byte>, xs: list<u8>) -> bool
+    requires len(xs) <= 4294967295 - len(out)
+    ensures  len(out) == old(len(out)) + len(xs)
+    uses     { clock.deadline }
+{
+    let i = 0;
+    while i < len(xs)
+        invariant i <= len(xs),
+                  len(xs) <= 4294967295 - old(len(out)),
+                  len(out) == old(len(out)) + i
+        decreases len(xs) - i
+    {
+        out = append(out, Byte { b: xs[i] });
+        i = i + 1
+    };
+    true
+}
+
+// Append a u32, little-endian.
+fn put_le32(out: &mut list<Byte>, v: u32) -> bool
+    requires len(out) <= 4294967291
+    ensures  len(out) == old(len(out)) + 4
+    uses     { }
+{
+    out = append(out, Byte { b: Octet(v % 256) });
+    out = append(out, Byte { b: Octet(v / 256 % 256) });
+    out = append(out, Byte { b: Octet(v / 65536 % 256) });
+    out = append(out, Byte { b: Octet(v / 16777216) });
+    true
+}
+
+// Append a number in decimal, with zeros in front to make at least `width`
+// digits. A width of 0 or 1 is a plain number.
+fn put_number(out: &mut list<Byte>, n: u64, width: u32) -> bool
+    requires len(out) <= 4294967275,
+             width <= 20
+    ensures  len(out) >= old(len(out)),
+             len(out) <= old(len(out)) + 20
+    uses     { clock.deadline }
+{
+    let p: u64 = 10000000000000000000;
+    let left = 20;
+    while left > 0
+        invariant left <= 20,
+                  p >= 1,
+                  old(len(out)) <= 4294967275,
+                  len(out) >= old(len(out)),
+                  len(out) <= old(len(out)) + (20 - left)
+        decreases left
+    {
+        if p <= n || left <= width || left == 1 {
+            out = append(out, Byte { b: Digit(n / p % 10) + 48 })
+        };
+        p = max(p / 10, 1);
+        left = left - 1
+    };
+    true
+}
