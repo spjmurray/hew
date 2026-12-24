@@ -15,7 +15,7 @@ use things { Things, Status, first, after, remove, things }
 use con { Con }
 use load { Kit }
 use player { Player, Tick, born }
-use world { World, Book, Drive, Way, Me, Arm, Head, Mind, Made, Heard, Cycler, Moving, Corner2, Slot, Pos, I32, U32,
+use world { say, World, Book, Drive, Way, Me, Arm, Head, Mind, Made, Heard, Cycler, Moving, Corner2, Slot, Pos, I32, U32,
             with, only, make, signed, sh, lg, big, far, among, blank_mind, floor_at, ceil_at, tagged,
             limit }
 use spawn { wake, tag_with }
@@ -140,7 +140,7 @@ fn fresh(armour: i32) -> Me
          relieved: 0, spat: 0, dead: 0, by: NONE(), camera: NONE(), flash: 0, red: 0, green: 0,
          blue: 0, said: 0, said_for: 0, leaving: 0, parting: 0, tips: 0, over: 0, stung: 0, drown: 0,
          crane: NONE(), pushing: 0, cued: false, aiming: false, about: 0, turned: false, laps: 0,
-         browsing: 0 }
+         browsing: 0, turning: 0, glance: 0, lean: 0, hang: 0, paced: 0, tone: 0 }
 }
 
 fn book(k: Kit, c: Con) -> Book
@@ -150,7 +150,9 @@ fn book(k: Kit, c: Con) -> Book
            limits: c.limits }
 }
 
-fn begin(b: Book, at: Map, skill: i32, peace: bool) -> World
+// A level is come into looking off to one side: the odd ones left, the even
+// ones right.
+fn begin(b: Book, at: Map, number: u32, skill: i32, peace: bool) -> World
     uses { clock.deadline }
 {
     let m = filled(at);
@@ -162,6 +164,7 @@ fn begin(b: Book, at: Map, skill: i32, peace: bool) -> World
                     litter: litter(), dropped: 0, kills: 0, dead: 0, secrets: 0, noise: quiet, exit_x: 0,
                     exit_y: 0, me: fresh(limit(b, 3)), arms: arms(), drives: drives(), driving: 0,
                     sky: NONE(), under: 0, luck: 0, quake: 0, ticks: 0, showing: NONE() };
+    w.me.glance = if number % 2 == 1 { 512 } else { -512 };
     sectors(w);
     placed(w);
     woken(w, b, false);
@@ -177,6 +180,8 @@ fn begin(b: Book, at: Map, skill: i32, peace: bool) -> World
     w.me.old_x = big(w.p.x); w.me.old_y = big(w.p.y); w.me.old_z = big(w.p.z);
     w.me.old_angle = signed(w.p.angle);
     w.me.last_health = w.o.ss[w.you].extra;
+    w.me.tone = w.o.ss[w.you].pal;
+    if number == 49 { say(w, 40) } else { true };
     w
 }
 
@@ -506,7 +511,9 @@ fn on_something_hot(w: World) -> bool
 fn bare(w: &mut World, shield: i32) -> bool
     uses { clock.deadline }
 {
+    let glance = w.me.glance;
     w.me = fresh(shield);
+    w.me.glance = glance;
     w.arms = arms();
     w.arms[1].got = false;
     w.arms[1].shots = 0;

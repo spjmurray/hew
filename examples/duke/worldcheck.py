@@ -110,6 +110,9 @@ def theirs(prog, path, level, skill, peace, play, dump):
     env.pop("DUMP", None)
     env.pop("SND", None)
     env.pop("POSE", None)
+    env.pop("HUD", None)
+    if dump == -4:
+        env["HUD"] = "1"
     if dump == -3:
         env["POSE"] = "1"
     if dump == -2:
@@ -156,6 +159,14 @@ def poses(b):
     return out
 
 
+def huds(b):
+    out, i, b = [], 0, ints(b)
+    while i < len(b):
+        out.append([b[i + 1 + 8 * k:i + 9 + 8 * k] for k in range(b[i])])
+        i += 1 + 8 * b[i]
+    return out
+
+
 def explain(a, b, show):
     a, b = ints(a), ints(b)
     if len(a) != len(b):
@@ -189,6 +200,17 @@ def main():
         level, skill, play = recording(os.environ["DEMO"])
         plays = [(level, skill, 2, play)]
     for level, skill, peace, play in plays:
+        if os.environ.get("HUDS"):
+            a = huds(ours(prog, grp, level, skill, peace, play, -4)[1])
+            b = huds(theirs(ref, path, level, skill, peace, play, -4))
+            wrong = [t for t in range(min(len(a), len(b))) if a[t] != b[t]]
+            same = len(b) - len(wrong)
+            good, total = good + same, total + len(b)
+            print(f"E1L{level + 1}: {same} of {len(b)} screens the same, {sum(map(len, b))} pictures")
+            for t in wrong[:show]:
+                u, v = [m for m in a[t] if m not in b[t]], [m for m in b[t] if m not in a[t]]
+                print(f"      {t}: {u} not {v}")
+            continue
         if os.environ.get("POSES"):
             a = poses(ours(prog, grp, level, skill, peace, play, -3)[1])
             b = poses(theirs(ref, path, level, skill, peace, play, -3))

@@ -1,0 +1,617 @@
+// What is over the picture: the weapon in hand, the little status bar, what
+// the game has to say, and the crosshair. All of it is a list of pictures to
+// put on a screen 320 by 200, in the order the original puts them.
+
+use pics { AIRTANK_ICON, AMMOBOX, ARROW, BOOT_ICON, CHAINGUN, CRACKKNUCKLES, CROSSHAIR,
+            DIGITALNUM, FIRSTAID_ICON, FIRSTGUN, HANDHOLDINGACCESS, HANDHOLDINGLASER,
+            HANDREMOTE, HANDTHROW, HEALTHBOX, HEAT_ICON, HOLODUKE_ICON, INVENTORYBOX,
+            JETPACK_ICON, KNEE, MINIFONT, RPGGUN, SCUBAMASK, SHOTGUN, SHRINKER, STARTALPHANUM,
+            STEROIDS_ICON, THREEBYFIVE, TIP }
+use io { Byte }
+use bytes { inside }
+use map { NONE }
+use fixed { Sines, clip, low, high, has, sine }
+use space { halve }
+use atlas { Atlas }
+use con { Quote }
+use world { World, Book, U32, Pos, lg, mag, slot, circle, signed }
+
+// `x`, `y` and `size` are 65536ths; `turn` is out of 2048. Of `stat`, 1 is
+// seen through, 4 is upside down, 16 is placed by its corner and not its
+// middle, 32 is seen through the other way.
+type Mark = { x: i64, y: i64, size: i64, turn: u32, pic: u32, shade: i64, pal: u32, stat: u32 }
+
+// `jig` is where the shaking of a gun that is firing comes from.
+type Hand = { x: i64, arc: i64, up: i64, aside: i64, shade: i64, pal: u32, jig: u32 }
+    where x >= -4096, x <= 4096, arc >= -1024, arc <= 131072, up >= -4294967296, up <= 4294967296,
+          aside >= -65536, aside <= 65536
+
+fn add(ms: &mut list<Mark>, x: i64, y: i64, pic: u32, shade: i64, pal: u32, stat: u32) -> bool
+    uses { }
+{
+    if len(ms) >= 4096 { false } else {
+        ms = append(ms, Mark { x: clip(x, 65536) * 65536, y: clip(y, 65536) * 65536, size: 65536,
+                               turn: if has(stat, 4) { 1024 } else { 0 }, pic: pic, shade: shade,
+                               pal: pal, stat: stat });
+        true
+    }
+}
+
+// ── the weapon ────────────────────────────────────────────────────────
+
+fn held(ms: &mut list<Mark>, h: Hand, x: i64, y: i64, pic: u32, stat: u32) -> bool
+    requires x >= -65536, x <= 65536, y >= -65536, y <= 65536
+    uses     { }
+{
+    add(ms, h.x + x - h.aside, h.arc + y - h.up, pic, h.shade, h.pal, stat)
+}
+
+fn lit(h: Hand, shade: i64, pal: u32) -> Hand
+    uses { }
+{
+    let r = h;
+    r.shade = shade;
+    r.pal = pal;
+    r
+}
+
+fn shaken(h: Hand, by: u32, k: u32) -> i64
+    requires by >= 1, by <= 8, k <= 6
+    ensures  result >= 0, result < 8
+    uses     { }
+{
+    let part = if k == 0 { h.jig } else { if k == 1 { h.jig / 8 } else { if k == 2 { h.jig / 64 } else { h.jig / 512 } } };
+    Pos(part % by)
+}
+
+fn shifted(h: Hand, x: i64, up: i64) -> Hand
+    requires x >= -2048, x <= 2048, up >= -65536, up <= 65536
+    uses     { }
+{
+    let r = h;
+    r.x = clip(h.x + x, 4096);
+    r.up = clip(h.up + up, 4294967296);
+    r
+}
+
+// A leg is the player's own colour where the floor has none.
+fn in_trousers(w: World, h: Hand) -> Hand
+    uses { }
+{
+    let r = h;
+    if h.pal == 0 { r.pal = w.me.tone };
+    r
+}
+
+fn boot(ms: &mut list<Mark>, h: Hand, k: i32) -> bool
+    uses { }
+{
+    if k <= 0 { true } else {
+        if k < 5 || k > 9 { held(ms, h, 220, 250, KNEE(), 2) } else { held(ms, h, 160, 214, KNEE() + 1, 2) }
+    }
+}
+
+fn pistol(ms: &mut list<Mark>, h: Hand, k: i32) -> bool
+    uses { }
+{
+    let n = clip(lg(k), 100);
+    let f = h;
+    f.x = 0;
+    if n < 5 {
+        let frame: u32 = if n == 1 { 1 } else { if n == 2 { 2 } else { 0 } };
+        held(ms, h, if n == 2 { 180 } else { 183 }, 244, FIRSTGUN() + frame, 2)
+    } else {
+    if n < 10 { held(ms, f, 194, 230, FIRSTGUN() + 4, 2) } else {
+    if n < 15 {
+        held(ms, f, 244 - n * 8, 130 + n * 16, FIRSTGUN() + 6, 2);
+        held(ms, f, 224, 220, FIRSTGUN() + 5, 2)
+    } else {
+    if n < 20 {
+        held(ms, f, 124 + n * 2, 430 - n * 8, FIRSTGUN() + 6, 2);
+        held(ms, f, 224, 220, FIRSTGUN() + 5, 2)
+    } else {
+    if n < 23 {
+        held(ms, f, 184, 235, FIRSTGUN() + 8, 2);
+        held(ms, f, 224, 210, FIRSTGUN() + 5, 2)
+    } else {
+    if n < 25 {
+        held(ms, f, 164, 245, FIRSTGUN() + 8, 2);
+        held(ms, f, 224, 220, FIRSTGUN() + 5, 2)
+    } else {
+    if n < 27 { held(ms, f, 194, 235, FIRSTGUN() + 5, 2) } else { true } } } } } } }
+}
+
+fn shotgun(ms: &mut list<Mark>, at: Hand, n: i32) -> bool
+    uses { }
+{
+    let h = shifted(at, -8, 0);
+    if n == 1 || n == 2 { held(ms, lit(h, -128, h.pal), 168, 201, SHOTGUN() + 2, 2) } else { true };
+    if n >= 0 && n <= 2 || n >= 6 && n <= 8 { held(ms, h, 146, 202, SHOTGUN(), 2) } else {
+    if n >= 3 && n <= 5 || n >= 9 && n <= 12 {
+        if n < 5 {
+            let q = shifted(h, 20, -40);
+            held(ms, lit(q, -128, h.pal), 178, 194, SHOTGUN() + 2, 2);
+            held(ms, q, 158, 220, SHOTGUN() + 3, 2)
+        } else { held(ms, h, 158, 220, SHOTGUN() + 3, 2) }
+    } else {
+    if n >= 13 && n <= 15 { held(ms, h, 198, 210, SHOTGUN() + 4, 2) } else {
+    if n >= 16 && n <= 19 || n >= 24 && n <= 27 { held(ms, h, 234, 196, SHOTGUN() + 5, 2) } else {
+    if n >= 20 && n <= 23 { held(ms, h, 240, 196, SHOTGUN() + 6, 2) } else {
+    if n >= 28 && n <= 30 { held(ms, h, 188, 206, SHOTGUN() + 4, 2) } else { true } } } } } }
+}
+
+type Fired = i64 where this >= 1, this <= 100
+
+fn chaingun(ms: &mut list<Mark>, b: Book, at: Hand, k: i32, frozen: bool) -> bool
+    uses { }
+{
+    let n = clip(lg(k), 100);
+    if n <= 0 {
+        held(ms, at, 168, 260, CHAINGUN(), 2);
+        held(ms, at, 178, 233, CHAINGUN() + 1, 2)
+    } else {
+        let h = shifted(at, if frozen { 0 } else { 1 - shaken(at, 4, 0) },
+                        0 - halve(sine(b.sines, circle(n * 128)), 4096));
+        held(ms, h, 168, 260, CHAINGUN(), 2);
+        let i = if frozen { 0 } else { shaken(h, 8, 1) };
+        let j = if frozen { 0 } else { shaken(h, 8, 2) };
+        let l = shaken(h, 8, 3);
+        let down = 208 - n / 2;
+        if n > 4 && n < 12 {
+            let p = CHAINGUN() + 5 + of(n - 4, 5);
+            held(ms, h, i + 136, i + down, p, 2);
+            held(ms, h, j + 180, j + down, p, 2)
+        } else { true };
+        if n < 8 {
+            held(ms, h, l + 158, l + down, CHAINGUN() + 5 + of(n - 2, 5), 2);
+            held(ms, h, 178, 233, CHAINGUN() + 1 + of(n, 2), 2)
+        } else { held(ms, h, 178, 233, CHAINGUN() + 1, 2) }
+    }
+}
+
+fn of(a: i64, b: i64) -> u32
+    requires a >= -100, a <= 100, b >= 1
+    ensures  result <= 100
+    uses     { }
+{
+    let q = a / b;
+    if q < 0 { 0 } else { U32(q) }
+}
+
+fn rocket(ms: &mut list<Mark>, b: Book, at: Hand, k: i32) -> bool
+    uses { }
+{
+    let n = clip(lg(k), 100);
+    let by = clip(halve(sine(b.sines, circle(768 + n * 128)), 2048), 8);
+    let h = shifted(at, 0 - by, by);
+    h.arc = high(-2, clip(at.arc, 1000) * 2);
+    h.aside = 0;
+    if n > 0 && n < 8 { held(ms, h, 164, 176, RPGGUN() + of(n, 2), 2) } else { true };
+    held(ms, h, 164, 176, RPGGUN(), 2)
+}
+
+fn grenade(ms: &mut list<Mark>, at: Hand, k: i32) -> bool
+    uses { }
+{
+    let n = clip(lg(k), 100);
+    if n == 0 { held(ms, at, 190, 260, HANDTHROW(), 2) } else {
+        let up = if n < 7 { -10 * n } else { if n < 12 { 20 * (n - 10) } else { if n < 20 { -9 * (n - 14) } else { 0 } } };
+        let frame: u32 = if n < 5 { 0 } else { if n < 12 { 1 } else { 2 } };
+        held(ms, shifted(at, 0, up), 190, 250, HANDTHROW() + frame, 2)
+    }
+}
+
+fn trigger(ms: &mut list<Mark>, at: Hand, n: i32) -> bool
+    uses { }
+{
+    let h = at;
+    h.x = -48;
+    let frame: u32 = if n == 3 { 2 } else { if n == 1 || n == 2 || n == 4 || n == 5 { 1 } else { 0 } };
+    held(ms, h, 150, 258, HANDREMOTE() + frame, 2)
+}
+
+fn shrinker(ms: &mut list<Mark>, b: Book, w: World, at: Hand, n: i32, frozen: bool) -> bool
+    uses { }
+{
+    let h = shifted(at, 28, 0);
+    h.arc = clip(at.arc, 1000) + 18;
+    if n == 0 {
+        let glow = 16 - halve(sine(b.sines, circle(lg(w.me.club))), 1024);
+        held(ms, lit(h, glow, 0), 184, 240, SHRINKER() + 2, 2);
+        held(ms, h, 188, 240, SHRINKER(), 2)
+    } else {
+        let q = if frozen { h } else { shifted(h, shaken(h, 4, 0), shaken(h, 4, 1)) };
+        held(ms, lit(q, -32, 0), 184, 240, SHRINKER() + 3 + slot(lg(n)) % 4, 2);
+        held(ms, q, 188, 240, SHRINKER() + 1, 2)
+    }
+}
+
+// How far up an arm has come, a step at a time.
+fn reach(n: i32) -> i64
+    ensures result >= -108, result <= 0
+    uses    { }
+{
+    if n <= 0 { 0 } else {
+    if n == 1 || n >= 21 { -8 } else {
+    if n == 2 || n == 20 { -16 } else {
+    if n == 3 || n == 19 { -32 } else {
+    if n == 4 || n == 18 { -64 } else {
+    if n == 17 { -72 } else {
+    if n == 5 { -84 } else {
+    if n == 16 { -96 } else { -108 } } } } } } } }
+}
+
+fn knee_at(n: i32) -> i64
+    ensures result >= -108, result <= 0
+    uses    { }
+{
+    if n >= 9 { if n == 9 { -72 } else { if n == 10 { -32 } else { -8 } } } else { reach(n) }
+}
+
+// Things the hands do that are not holding a weapon. True if that is all
+// that is to be seen of them.
+fn busy(ms: &mut list<Mark>, w: World, h: Hand, turn: i64) -> bool
+    requires turn >= -65536, turn <= 65536
+    uses     { }
+{
+    let m = w.me;
+    let r = h;
+    r.x = clip(halve(turn, 16), 4096);
+    r.up = halve(w.p.horizon - w.p.tilt, 16);
+    let alive = w.o.ss[w.you].extra > 0;
+    if m.knuckles != 0 && alive {
+        let k = m.knuckles / 2;
+        let f: u32 = if k == 1 || k == 9 { 1 } else { if k == 2 || k == 3 || k == 7 || k == 8 { 2 } else {
+                     if k >= 4 && k <= 6 { 3 } else { 0 } } };
+        held(ms, r, 160, 180, CRACKKNUCKLES() + f, 6)
+    } else {
+    if m.tips != 0 {
+        held(ms, r, 170, halve(reach(m.tips), 2) + 240, TIP() + (if m.tips <= 10 { 1 } else { 0 }), 2)
+    } else {
+    if m.reaching != 0 && alive {
+        let y = reach(m.reaching);
+        let q = r;
+        q.pal = if m.reach_thing <= 4095 { w.o.ss[m.reach_thing].pal } else { 0 };
+        if m.reaching >= 11 {
+            held(ms, q, 170 + halve(y, 4), y + 266, HANDHOLDINGLASER() + slot(lg(m.reaching)) / 8, 2)
+        } else { held(ms, q, 170 + halve(y, 4), y + 266, HANDHOLDINGACCESS(), 6) }
+    } else { false } } }
+}
+
+fn stamp(ms: &mut list<Mark>, w: World, h: Hand, turn: i64) -> bool
+    requires turn >= -65536, turn <= 65536
+    uses     { }
+{
+    let n = w.me.kneed;
+    if n > 11 || n == 0 || w.o.ss[w.you].extra <= 0 { false } else {
+        let r = h;
+        r.x = clip(halve(turn, 16), 4096);
+        r.up = halve(w.p.horizon - w.p.tilt, 16);
+        let y = knee_at(n);
+        held(ms, in_trousers(w, r), 105 + halve(y, 4), y + 280, KNEE(), 6)
+    }
+}
+
+fn weapon(ms: &mut list<Mark>, w: World, b: Book, jig: u32) -> bool
+    uses { }
+{
+    let m = w.me;
+    let s = w.o.ss[w.you];
+    let frozen = s.pal == 1;
+    if m.camera != NONE() || !frozen && s.extra <= 0 || w.p.sector >= len(w.m.sectors) { false } else {
+        let turn = clip(lg(m.turning), 127);
+        let floor = w.m.sectors[w.p.sector].floor_pal;
+        let look = clip(lg(m.glance), 65536);
+        let land = clip(w.p.landed, 4096) * 8;
+        let pal: u32 = if frozen { 1 } else { floor };
+        let shade: i64 = low(lg(s.shade), 24);
+        let sway = lg(m.hang);
+        let h = Hand { x: clip(12 - sine(b.sines, circle(halve(sway, 2) + 512)) / 1536, 4096),
+                       arc: mag(look) / 9,
+                       up: 80 - clip(lg(m.raised), 1024) * clip(lg(m.raised), 1024)
+                           - mag(halve(sine(b.sines, circle(halve(sway, 2))), 1024)) - land,
+                       aside: halve(look, 2), shade: shade, pal: pal, jig: jig };
+        let arms = h;
+        arms.arc = clip(h.arc - land, 1024);
+        if busy(ms, w, arms, turn) { true } else {
+            stamp(ms, w, arms, turn);
+            let n = 14 - lg(m.kicked);
+            if n != 14 {
+                let r = in_trousers(w, h);
+                if n < 5 || n > 9 { held(ms, r, 80, 250, KNEE(), 6) } else { held(ms, r, 144, 214, KNEE() + 1, 6) }
+            } else { true };
+            fires(ms, w, b, h, if m.last_weapon >= 0 { m.last_weapon } else { m.weapon }, frozen)
+        }
+    }
+}
+
+fn fires(ms: &mut list<Mark>, w: World, b: Book, h: Hand, k: i32, frozen: bool) -> bool
+    uses { }
+{
+    let n = w.me.kick;
+    if k == 0 { boot(ms, in_trousers(w, h), n) } else {
+    if k == 1 { pistol(ms, h, n) } else {
+    if k == 2 { shotgun(ms, h, n) } else {
+    if k == 3 { chaingun(ms, b, h, n, frozen) } else {
+    if k == 4 { rocket(ms, b, h, n) } else {
+    if k == 5 { grenade(ms, h, n) } else {
+    if k == 6 { shrinker(ms, b, w, h, n, frozen) } else {
+    if k == 10 { trigger(ms, h, n) } else { true } } } } } } } }
+}
+
+// ── numbers and words ─────────────────────────────────────────────────
+
+type Digit = { d: u32 }
+
+fn digits(n: i64) -> list<Digit>
+    requires n >= 0, n <= 999999
+    ensures  len(result) >= 1, len(result) <= 6,
+             all i in 0 .. len(result) :: result[i].d <= 9
+    uses     { clock.deadline }
+{
+    let out: list<Digit> = [];
+    let by: i64 = 100000;
+    let left: u32 = 6;
+    while left > 0
+        invariant left <= 6, by >= 1, by <= 100000, len(out) <= 6 - left, left == 0 ==> len(out) >= 1,
+                  all i in 0 .. len(out) :: out[i].d <= 9
+        decreases left
+    {
+        let d = n / by % 10;
+        if d != 0 || len(out) > 0 || left == 1 { out = append(out, Digit { d: U32(d) }) };
+        by = high(1, by / 10);
+        left = left - 1
+    };
+    out
+}
+
+fn wide(a: Atlas, pic: u32) -> i64
+    ensures result >= 0, result <= 65536
+    uses    { }
+{
+    if pic < 6144 { low(high(0, a[pic].w), 65536) } else { 0 }
+}
+
+// Big figures, about the middle.
+fn figures(ms: &mut list<Mark>, a: Atlas, x: i64, y: i64, n: i64) -> bool
+    requires x >= 0, x <= 320, n >= 0, n <= 999999
+    uses     { clock.deadline }
+{
+    let ds = digits(n);
+    let across: i64 = 0;
+    let i: u32 = 0;
+    while i < len(ds)
+        invariant i <= len(ds), len(ds) <= 6, across >= 0, across <= Pos(i) * 65537,
+                  all j in 0 .. len(ds) :: ds[j].d <= 9
+        decreases len(ds) - i
+    {
+        across = across + wide(a, DIGITALNUM() + ds[i].d) + 1;
+        i = i + 1
+    };
+    let at = x - across / 2;
+    i = 0;
+    while i < len(ds)
+        invariant i <= len(ds), len(ds) <= 6, at >= -400000 , at <= 320 + Pos(i) * 65537,
+                  all j in 0 .. len(ds) :: ds[j].d <= 9
+        decreases len(ds) - i
+    {
+        let p = DIGITALNUM() + ds[i].d;
+        add(ms, at, y, p, -16, 0, 26);
+        at = at + wide(a, p) + 1;
+        i = i + 1
+    };
+    true
+}
+
+// Little ones: how much is left of what is carried.
+fn little(ms: &mut list<Mark>, x: i64, y: i64, n: i64) -> bool
+    requires x >= 0, x <= 320, n >= 0, n <= 255
+    uses     { clock.deadline }
+{
+    let ds = digits(n);
+    let i: u32 = 0;
+    let from = if len(ds) == 1 { x + 4 } else { if len(ds) == 2 { x } else { x - 4 } };
+    while i < len(ds) && i < 6
+        invariant i <= 6, all j in 0 .. len(ds) :: ds[j].d <= 9
+        decreases 6 - i
+    {
+        add(ms, from + Pos(i) * 4, y, THREEBYFIVE() + ds[i].d, 0, 0, 10);
+        i = i + 1
+    };
+    true
+}
+
+type Text = { at: u32, n: u32 }
+
+fn letter(xs: list<Byte>, i: u32) -> u32
+    uses { }
+{
+    if i < len(xs) { U32(Pos(xs[i].b)) } else { 0 }
+}
+
+fn stride(a: Atlas, c: u32) -> i64
+    ensures result >= 0, result <= 65536
+    uses    { }
+{
+    if c == 32 { 5 } else { if c >= 48 && c <= 57 { 8 } else { if c < 33 || c > 126 { 0 } else { wide(a, STARTALPHANUM() - 33 + c) } } }
+}
+
+// A line of words, in the middle of the screen.
+fn words(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, q: Quote, y: i64, stat: u32) -> bool
+    requires q.at <= 4000000000
+    uses     { clock.deadline }
+{
+    let n = if q.n < 64 { q.n } else { 64 };
+    let across: i64 = 0;
+    let i: u32 = 0;
+    while i < n
+        invariant i <= n, n <= 64, across >= 0, across <= Pos(i) * 65536, q.at <= 4000000000
+        decreases n - i
+    {
+        across = across + stride(a, letter(xs, q.at + i));
+        i = i + 1
+    };
+    let x = 160 - across / 2;
+    i = 0;
+    while i < n
+        invariant i <= n, n <= 64, x >= -4194304, x <= 160 + Pos(i) * 65536, q.at <= 4000000000
+        decreases n - i
+    {
+        let c = letter(xs, q.at + i);
+        if c > 32 && c < 127 { add(ms, x, y, STARTALPHANUM() - 33 + c, 0, 0, stat) } else { true };
+        x = x + stride(a, c);
+        i = i + 1
+    };
+    true
+}
+
+// Tiny ones, by their letters.
+fn tiny(ms: &mut list<Mark>, x: i64, y: i64, pal: u32, cs: list<Digit>) -> bool
+    requires x >= 0, x <= 320
+    uses     { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < len(cs) && i < 32
+        invariant i <= 32
+        decreases 32 - i
+    {
+        let c = cs[i].d;
+        if c >= 33 && c <= 126 { add(ms, x + Pos(i) * 4, y, MINIFONT() - 33 + c, 0, pal, 26) } else { true };
+        i = i + 1
+    };
+    true
+}
+
+// ── the status bar ────────────────────────────────────────────────────
+
+fn icon_of(n: i32) -> u32
+    uses { }
+{
+    if n == 1 { FIRSTAID_ICON() } else { if n == 2 { STEROIDS_ICON() } else { if n == 3 { HOLODUKE_ICON() } else {
+    if n == 4 { JETPACK_ICON() } else { if n == 5 { HEAT_ICON() } else { if n == 6 { AIRTANK_ICON() } else {
+        BOOT_ICON() } } } } } }
+}
+
+fn left_of(w: World, n: i32) -> i64
+    ensures result >= 0, result <= 255
+    uses    { }
+{
+    let m = w.me;
+    let v = if n == 1 { lg(m.first_aid) } else { if n == 2 { (lg(m.steroids) + 3) / 4 } else {
+            if n == 3 { (lg(m.holo) + 15) / 24 } else { if n == 4 { (lg(m.jet_fuel) + 15) / 16 } else {
+            if n == 5 { lg(m.heat) / 12 } else { if n == 6 { (lg(m.scuba_air) + 63) / 64 } else {
+                lg(m.boots) / 2 } } } } } };
+    high(0, clip(v, 255))
+}
+
+fn carried(ms: &mut list<Mark>, w: World, n: i32) -> bool
+    uses { clock.deadline }
+{
+    let m = w.me;
+    add(ms, 73, 179, icon_of(n), 0, 0, 26);
+    tiny(ms, 104, 190, 6, [Digit { d: 37 }]);
+    little(ms, 96, 194, left_of(w, n));
+    if n >= 3 && n <= 5 {
+        let on = if n == 3 { m.decoy != NONE() && m.decoy != 0 } else { if n == 4 { m.jet > 0 } else { m.heat_on } };
+        if on { tiny(ms, 100, 180, 0, [Digit { d: 79 }, Digit { d: 78 }]) } else {
+            tiny(ms, 96, 180, 2, [Digit { d: 79 }, Digit { d: 70 }, Digit { d: 70 }])
+        }
+    } else { true };
+    if n >= 6 {
+        tiny(ms, 91, 180, 2, [Digit { d: 65 }, Digit { d: 85 }, Digit { d: 84 }, Digit { d: 79 }])
+    } else { true };
+    true
+}
+
+fn bar(ms: &mut list<Mark>, w: World, a: Atlas) -> bool
+    uses { clock.deadline }
+{
+    let m = w.me;
+    add(ms, 5, 172, HEALTHBOX(), 0, 21, 26);
+    if m.icon != 0 { add(ms, 69, 170, INVENTORYBOX(), 0, 21, 26) } else { true };
+    let frozen = w.o.ss[w.you].pal == 1 && m.last_health < 2;
+    figures(ms, a, 20, 183, if frozen { 1 } else { high(0, clip(lg(m.last_health), 999999)) });
+    add(ms, 37, 172, AMMOBOX(), 0, 21, 26);
+    let k = if m.weapon == 10 { 5 } else { slot(lg(m.weapon)) };
+    figures(ms, a, 53, 183, if k < len(w.arms) { high(0, clip(lg(w.arms[k].shots), 999999)) } else { 0 });
+    if m.icon != 0 { carried(ms, w, m.icon) } else { true }
+}
+
+fn owned(w: World, n: i32) -> bool
+    uses { }
+{
+    let m = w.me;
+    if n == 1 { m.first_aid > 0 } else { if n == 2 { m.steroids > 0 } else { if n == 3 { m.holo > 0 } else {
+    if n == 4 { m.jet_fuel > 0 } else { if n == 5 { m.heat > 0 } else { if n == 6 { m.scuba_air > 0 } else {
+        n == 7 && m.boots > 0 } } } } } }
+}
+
+// Everything carried, in a row, while choosing.
+fn pack(ms: &mut list<Mark>, w: World) -> bool
+    uses { clock.deadline }
+{
+    let x: i64 = 225;
+    let n: u32 = 1;
+    while n <= 7
+        invariant n >= 1, n <= 8, x >= 148, x <= 225
+        decreases 8 - n
+    {
+        if owned(w, signed(n)) { x = high(148, x - 11) };
+        n = n + 1
+    };
+    n = 1;
+    while n <= 7
+        invariant n >= 1, n <= 8, x >= 148, x <= 225 + Pos(n) * 22
+        decreases 8 - n
+    {
+        if owned(w, signed(n)) {
+            add(ms, x + (if n == 2 { 1 } else { if n == 3 { 2 } else { 0 } }), if n == 7 { 171 } else { 172 },
+                icon_of(signed(n)), 0, 0, 18);
+            x = x + 22;
+            if w.me.icon == signed(n) {
+                if len(ms) < 4096 {
+                    ms = append(ms, Mark { x: (x - 2) * 65536, y: 12517376, size: 65536, turn: 1024,
+                                           pic: ARROW(), shade: -32, pal: 0, stat: 18 })
+                };
+                true
+            } else { true }
+        } else { true };
+        n = n + 1
+    };
+    true
+}
+
+// ── the lot ───────────────────────────────────────────────────────────
+
+fn said(ms: &mut list<Mark>, w: World, a: Atlas, xs: list<Byte>, quotes: list<Quote>) -> bool
+    uses { clock.deadline }
+{
+    let t = w.me.said_for;
+    let k = slot(lg(w.me.said));
+    if t <= 1 || k >= len(quotes) { true } else {
+        let q = quotes[k];
+        if q.at > 4000000000 { true } else {
+            words(ms, a, xs, q, if k == 115 || k == 116 { 151 } else { 0 },
+                  if t > 4 { 26 } else { if t > 2 { 27 } else { 59 } })
+        }
+    }
+}
+
+fn hud(w: World, b: Book, xs: list<Byte>, quotes: list<Quote>, jig: u32) -> list<Mark>
+    uses { clock.deadline }
+{
+    let ms: list<Mark> = [];
+    let a = b.atlas;
+    weapon(ms, w, b, jig);
+    if w.me.scuba && w.me.camera == NONE() && w.p.sector < len(w.m.sectors) {
+        let pal: u32 = if w.o.ss[w.you].pal == 1 { 1 } else { w.m.sectors[w.p.sector].floor_pal };
+        let y = 200 - (if SCUBAMASK() < 6144 { clip(a[SCUBAMASK()].h, 1000) } else { 0 });
+        add(ms, 43, y, SCUBAMASK(), 0, pal, 18);
+        add(ms, 277, y, SCUBAMASK(), 0, pal, 22)
+    } else { true };
+    if w.me.browsing > 0 { pack(ms, w) } else { true };
+    bar(ms, w, a);
+    said(ms, w, a, xs, quotes);
+    if w.me.camera == NONE() { add(ms, 160 - halve(clip(lg(w.me.glance), 65536), 2), 100, CROSSHAIR(), 0, 0, 3) } else { true };
+    ms
+}

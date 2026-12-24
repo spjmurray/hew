@@ -220,7 +220,7 @@ fn player_like(w: World, i: u32, v: View, t: Sprite) -> Look
         let high_ = lg(w.hs[i].h.floor) - s.z > 16384;
         let r = turned(u, u.pic, k, 4, 8);
         r.pic = picture(Pos(r.pic) + (if wet { 390 } else { if high_ { 60 } else { 0 } }));
-        r.pal = 0;
+        r.pal = w.me.tone;
         Look { t: coloured(r, floor_pal(w, s)), more: false }
     } else {
         if w.me.camera == NONE() { Look { t: hidden(u), more: false } } else {
