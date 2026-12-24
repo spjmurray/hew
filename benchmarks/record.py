@@ -2,7 +2,7 @@
 """Time hew against published programs, and keep the figures.
 
     python3 benchmarks/record.py [--rivals DIR] [--satlib DIR] [--runs N]
-                                 [--note TEXT] [NAME ...]
+                                 [--proofs DIR] [--note TEXT] [NAME ...]
     python3 benchmarks/record.py --show
 
 Appends one row per program and implementation to `results.csv`, then
@@ -21,6 +21,7 @@ import os
 import platform
 import re
 import resource
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -64,6 +65,14 @@ SATLIB = {
     "satlib-uuf250": "UUF250.1065.100",
 }
 LIMIT = 10              # seconds an instance
+# LRAT proofs of SATLIB's uuf250, NAME.lrat in --proofs for each NAME.cnf.
+# The row is as for a family. Each checker must say this line on every one,
+# which shows that they take these proofs and not that they refuse bad ones:
+# `lrat/corrupt.py` is for that.
+LRAT = "lrat-uuf250"
+LRAT_LIMIT = 60
+VERIFIED = {"hew": b"VERIFIED", "lrat-check": b"c VERIFIED",
+            "cake_lpr": b"s VERIFIED UNSAT"}
 # name: [(label, file in DIR, arguments)]. INPUT is the FASTA file's path.
 RIVALS = {
     "fannkuch-redux": [
@@ -110,6 +119,9 @@ RIVALS = {
         ("C, heapsort, our transliteration", "hs_c", ["named"])],
     "satlib-uf250": [("MiniSat", "minisat", ["INPUT"])],
     "satlib-uuf250": [("MiniSat", "minisat", ["INPUT"])],
+    LRAT: [("lrat-check", "lrat-check", []),
+           ("cake_lpr", "cake_lpr",
+            ["--CML_HEAP_SIZE=2000", "--CML_STACK_SIZE=1000"])],
 }
 
 
@@ -243,6 +255,39 @@ def family(files, field, runs, out):
     return best, late, wrong
 
 
+def checkers(files, proofs, field, runs, tmp):
+    """As `family`, for proof checkers: the best totals, and who did not
+       say verified every time, in time."""
+    best, wrong = {}, set()
+    joined, out = os.path.join(tmp, "joined"), os.path.join(tmp, "out")
+    for _ in range(runs):
+        total = {label: (0, 0, 0) for label, _ in field}
+        for cnf in files:
+            stem = os.path.basename(cnf)[:-len(".cnf")]
+            proof = os.path.join(proofs, stem + ".lrat")
+            # hew reads one stream. Written before any clock starts, and in
+            # pieces, so that our own peak stays below theirs.
+            with open(joined, "wb") as j:
+                j.write(b"%d\n" % os.path.getsize(cnf))
+                for part in (cnf, proof):
+                    with open(part, "rb") as f:
+                        shutil.copyfileobj(f, j)
+            for label, cmd in field:
+                hew = label == "hew"
+                wall, cpu, mb, _ = once(cmd if hew else [*cmd, cnf, proof],
+                                        joined if hew else None, out,
+                                        LRAT_LIMIT)
+                with open(out, "rb") as f:
+                    if VERIFIED[label] not in f.read().splitlines() \
+                            or wall >= LRAT_LIMIT:
+                        wrong.add(label)
+                w, c, m = total[label]
+                total[label] = (w + wall, c + cpu, max(m, mb))
+        for label, t in total.items():
+            best[label] = min(best.get(label, t), t)
+    return best, wrong
+
+
 def keep(rows, head, name, size, label, wall, cpu, mb):
     # A child starts as a copy of this process, so a peak no higher than
     # ours says nothing about it.
@@ -271,6 +316,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--rivals", default="")
     ap.add_argument("--satlib", default="")
+    ap.add_argument("--proofs", default="")
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--note", default="")
     ap.add_argument("--show", action="store_true")
@@ -291,7 +337,29 @@ def main():
     rows, bad = [], 0
     with tempfile.TemporaryDirectory() as tmp:
         fasta = os.path.join(a.rivals, "fasta_1_gcc")
-        for name in a.names or [*BENCH, *SATLIB]:
+        for name in a.names or [*BENCH, *SATLIB, LRAT]:
+            if name == LRAT:
+                d = os.path.join(a.satlib, SATLIB["satlib-uuf250"])
+                if not (a.satlib and a.proofs and os.path.isdir(d)):
+                    continue
+                files = sorted(os.path.join(d, f) for f in os.listdir(d)
+                               if f.endswith(".cnf"))
+                exe = os.path.join(tmp, "hew")
+                hewc.build(os.path.join(HERE, "lrat", "lrat.hew"),
+                           "main", exe)
+                field = [("hew", [exe])]
+                for label, f, extra in RIVALS[name]:
+                    p = os.path.join(a.rivals, f)
+                    if a.rivals and os.path.exists(p):
+                        field.append((label, [p, *extra]))
+                best, wrong = checkers(files, a.proofs, field, a.runs, tmp)
+                for label, t in best.items():
+                    if label in wrong:
+                        print(f"{name}: {label} gave the wrong answer")
+                        bad += 1
+                        continue
+                    keep(rows, head, name, str(len(files)), label, *t)
+                continue
             if name in SATLIB:
                 d = os.path.join(a.satlib, SATLIB[name])
                 if not a.satlib or not os.path.isdir(d):
