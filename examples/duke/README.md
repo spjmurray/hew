@@ -18,7 +18,11 @@ python3 examples/duke/duke.py ./duke DUKE3D.GRP E1L1.MAP [SKILL]      # straight
 It wants SDL2 and OpenGL 4.5. `FONT` names the SoundFont the music is played
 on, and without one there is none. W, A, S and D walk, the mouse looks and
 shoots, E opens, space jumps, the number keys choose a weapon, escape brings up the menu;
-`does` in `duke.hew` has the rest.
+`does` in `duke.hew` has the rest. The recordings the game came with play behind
+the menus if they are beside the `GRP`. They were made with
+an earlier version than the source that was released, which goes astray in two of
+them, as this does on the same tick: the player dies, after 659 of 2164 ticks in
+the first. There the source plays on over the body, and this goes on to the next.
 
 ## Where things are
 
@@ -35,6 +39,7 @@ shoots, E opens, space jumps, the number keys choose a weapon, escape brings up 
 | `ears` `mixer` | which sounds are heard, and the noise they make |
 | `midi` `font` `voice` `song` `strip` `room` `echo` `dsp` `band` | the music |
 | `front` `menu`, `menu.txt` | the title, the menus, and what they say |
+| `tape` | the recordings that play behind them |
 | `load` `amp` `duke` | putting it together |
 
 What is trusted is `std/io`, `std/screen` and `std/sound`, and the shaders in
@@ -66,7 +71,7 @@ says otherwise. That is also the count of what was found, there and in hew.
 ## What is not here
 
 - Options, saving and loading, which the menus show in grey; the screens
-  between levels; the recordings that played behind the menu; other players.
+  between levels; the cheats; other players.
 - What only the full game has: the freezer, laser trip bombs, the devastator,
   and the later monsters.
 - The picture leaning when the player does, or dies. The tick has the angle

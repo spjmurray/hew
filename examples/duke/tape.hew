@@ -1,0 +1,220 @@
+// A recording the game came with: a level, how hard, and what the player did
+// each tick, ten bytes of it. They are written as how each differs from the
+// one before, and that is packed, a block at a time, in codes of nine bits
+// and up.
+
+use io { Byte }
+use bytes { inside, le16, le32, byte, char, short }
+use fixed { clip }
+use small { Pos, U32 }
+use player { Wish }
+
+// Where one is.
+type Tin = { at: u32, size: u32 }
+
+type Tape = { ok: bool, level: u32, skill: i32, rows: list<Byte> }
+    where level >= 1, level <= 6, skill >= 1, skill <= 4
+
+type Code = { n: u32 }
+type Book = list<Code> where len(this) == 65536
+type Octet = u8 where this <= 255
+
+// `top` is the first code too wide for how wide they are now, which goes up
+// to 65536.
+type Pack = { back: Book, last: Book, bit: u32, top: i64, was: u32 }
+    where top >= 512, top <= 131072, was <= 255
+
+fn blank() -> Tape
+    ensures !result.ok
+    uses    { }
+{
+    let none: list<Byte> = [];
+    Tape { ok: false, level: 1, skill: 1, rows: none }
+}
+
+fn pages() -> Book
+    uses { clock.deadline }
+{
+    let out: list<Code> = [];
+    while len(out) < 65536
+        invariant len(out) <= 65536
+        decreases 65536 - len(out)
+    {
+        out = append(out, Code { n: 0 })
+    };
+    Book(out)
+}
+
+fn octet(xs: list<Byte>, at: u32, end: u32) -> i64
+    ensures result >= 0, result <= 255
+    uses    { }
+{
+    if at < end && at < len(xs) { Pos(xs[at].b) } else { 0 }
+}
+
+fn eighth(n: u32) -> i64
+    ensures result >= 1, result <= 128
+    uses    { }
+{
+    if n == 0 { 1 } else { if n == 1 { 2 } else { if n == 2 { 4 } else { if n == 3 { 8 } else {
+    if n == 4 { 16 } else { if n == 5 { 32 } else { if n == 6 { 64 } else { 128 } } } } } } }
+}
+
+// The code `bit` bits past `at`.
+fn code(xs: list<Byte>, at: u32, end: u32, bit: u32, top: i64) -> u32
+    requires at <= 1000000000, bit <= 2000000, top >= 512, top <= 131072
+    ensures  result <= 65535
+    uses     { }
+{
+    let i = at + bit / 8;
+    let v = octet(xs, i, end) + octet(xs, i + 1, end) * 256 + octet(xs, i + 2, end) * 65536;
+    let n = v / eighth(bit % 8) % top;
+    if n > 65535 { 0 } else { U32(n) }
+}
+
+fn wide(top: i64) -> u32
+    ensures result >= 9, result <= 17
+    uses    { }
+{
+    if top < 1024 { 9 } else { if top < 2048 { 10 } else { if top < 4096 { 11 } else { if top < 8192 { 12 } else {
+    if top < 16384 { 13 } else { if top < 32768 { 14 } else { if top < 65536 { 15 } else { if top < 131072 { 16 } else { 17 } } } } } } } }
+}
+
+// What a code stands for: it is followed back, and comes out the other way
+// round. What is left at the end is the first byte of it.
+fn spelt(p: Pack, code: u32, out: &mut list<Byte>) -> u32
+    requires code <= 65535
+    ensures  result <= 255, len(out) >= old(len(out))
+    uses     { clock.deadline }
+{
+    let text: list<Byte> = [];
+    let d = code;
+    while d >= 256 && len(text) < 65536
+        invariant d <= 65535, len(text) <= 65536
+        decreases 65536 - len(text)
+    {
+        text = append(text, Byte { b: Octet(p.last[d].n % 256) });
+        d = p.back[d].n % 65536
+    };
+    let first = d % 256;
+    if len(out) < 1000000 { out = append(out, Byte { b: Octet(first) }) };
+    let i = len(text);
+    let n = len(out);
+    while i > 0 && len(out) < 1000000
+        invariant i <= len(text), len(out) >= n
+        decreases i
+    {
+        i = i - 1;
+        let c = text[i];
+        out = append(out, c)
+    };
+    first
+}
+
+// A block: how long it comes to, the last code, and the codes.
+fn unpacked(xs: list<Byte>, at: u32, end: u32) -> list<Byte>
+    requires at <= 1000000000, end <= len(xs), at <= end, end - at >= 4
+    uses     { clock.deadline }
+{
+    let last = le16(xs, at + 2);
+    let p = Pack { back: pages(), last: pages(), bit: 32, top: 512, was: 0 };
+    let out: list<Byte> = [];
+    let now: u32 = 256;
+    while now < last && now < 65536
+        invariant now >= 256, now <= 65536, at <= 1000000000, p.bit <= 32 + (now - 256) * 17
+        decreases 65536 - now
+    {
+        let d = code(xs, at, end, p.bit, p.top);
+        p.bit = p.bit + wide(p.top);
+        p.back[now].n = d;
+        let first = spelt(p, d, out);
+        p.last[now - 1].n = first;
+        p.last[now].n = first;
+        now = now + 1;
+        if Pos(now) >= p.top && p.top <= 65536 { p.top = p.top * 2 }
+    };
+    out
+}
+
+// Each byte is how it differs from the one ten before, but for the first ten
+// of every 2520 ticks.
+fn added(rows: &mut list<Byte>, from: u32, new: list<Byte>, most: u32) -> bool
+    requires from <= len(rows), most <= 1000000
+    ensures  len(rows) >= old(len(rows))
+    uses     { clock.deadline }
+{
+    let i: u32 = 0;
+    let n = len(rows);
+    while i < len(new) && len(rows) < most
+        invariant from <= len(rows), len(rows) >= n, most <= 1000000
+        decreases len(new) - i
+    {
+        let k = len(rows);
+        let past = if k - from >= 10 { Pos(rows[k - 10].b) } else { 0 };
+        rows = append(rows, Byte { b: Octet(U32((Pos(new[i].b) + past) % 256)) });
+        i = i + 1
+    };
+    i > 0
+}
+
+fn wound(xs: list<Byte>, t: Tin) -> Tape
+    requires inside(t.at, t.size, len(xs)), len(xs) <= 1000000000
+    uses     { clock.deadline }
+{
+    let end = t.at + t.size;
+    if t.size < 28 { blank() } else {
+        let ticks = le32(xs, t.at);
+        let level = byte(xs, t.at + 5);
+        let skill = byte(xs, t.at + 6);
+        if ticks < 1 || ticks > 50000 || level > 5 || skill < 1 || skill > 4 || byte(xs, t.at + 4) != 0 { blank() } else {
+            let rows: list<Byte> = [];
+            rolled(rows, xs, t.at + 24, end, ticks * 10);
+            Tape { ok: len(rows) == ticks * 10, level: level + 1, skill: Hard(Pos(skill)), rows: rows }
+        }
+    }
+}
+
+type Hard = i32 where this >= 1, this <= 4
+
+fn rolled(rows: &mut list<Byte>, xs: list<Byte>, start: u32, end: u32, most: u32) -> bool
+    requires start <= end, end <= len(xs), end <= 1000000000, most <= 1000000
+    uses     { clock.deadline }
+{
+    let at = start;
+    let from = len(rows);
+    let go = true;
+    while go && end - at >= 4 && len(rows) < most
+        invariant at <= end, end <= len(xs), end <= 1000000000, most <= 1000000, from <= len(rows)
+        decreases if go { end - at + 1 } else { 0 }
+    {
+        let size = le16(xs, at);
+        if size < 4 || size > end - at - 2 || at > end - 6 { go = false; false } else {
+            added(rows, from, unpacked(xs, at + 2, at + 2 + size), most);
+            at = at + 2 + size;
+            if len(rows) - from >= 25200 { from = len(rows) };
+            true
+        }
+    };
+    go
+}
+
+fn ticks(t: Tape) -> u32
+    uses { }
+{
+    len(t.rows) / 10
+}
+
+// What the player did on a tick, or nothing.
+fn did(t: Tape, n: u32) -> Wish
+    uses { }
+{
+    if n > 100000 || n * 10 + 10 > len(t.rows) {
+        Wish { ahead: 0, aside: 0, turn: 0, look: 0, keys: 0, aiming: true, told: true, east: 0, south: 0 }
+    } else {
+        let at = n * 10;
+        let keys = le32(t.rows, at + 6);
+        Wish { ahead: 0, aside: 0, turn: clip(char(t.rows, at), 127), look: clip(char(t.rows, at + 1), 127),
+               keys: keys, aiming: keys / 8388608 % 2 == 1, told: true,
+               east: clip(short(t.rows, at + 2), 11520), south: clip(short(t.rows, at + 4), 11520) }
+    }
+}

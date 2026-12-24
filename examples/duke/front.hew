@@ -1,5 +1,6 @@
-// What there is before the game: the two pictures it starts with, and the
-// wall the menus hang on. Clocks are 120ths of a second.
+// What there is before the game: the two pictures it starts with, the
+// recordings that play behind the menus, and the wall there is if there are
+// none. Clocks are 120ths of a second.
 
 use pics { BETASCREEN, BETAVERSION, BIGHOLE, DREALMS, DUKENUKEM, THREEDEE, S_BOS1_WALK, S_CHAINGUN_FIRE,
            S_DUKE_GRUNT, S_DUKE_LAND_HURT, S_KICK_HIT, S_LASERTRIP_EXPLODE, S_NITEVISION_ONOFF,
@@ -9,7 +10,7 @@ use small { Pos }
 use hud { Mark, add }
 
 // Which is up. The first two come and go by themselves.
-type Scene = | Realms | Titled | Wall | InPlay
+type Scene = | Realms | Titled | Wall | Showing | InPlay
 
 type Clock = i64 where this >= 0, this <= 4294967295
 
@@ -25,7 +26,7 @@ fn lasts(s: Scene) -> i64
     ensures result >= 0, result <= 980
     uses    { }
 {
-    match s { Realms => 840, Titled => 980, Wall => 0, InPlay => 0 }
+    match s { Realms => 840, Titled => 980, Wall => 0, Showing => 0, InPlay => 0 }
 }
 
 // How far a picture is towards black, in 64ths: seven at a time, as it comes
@@ -34,8 +35,8 @@ fn dark(s: Scene, clock: Clock) -> i64
     ensures result >= 0, result <= 63
     uses    { }
 {
-    let leaves = match s { Realms => true, Titled => false, Wall => false, InPlay => false };
-    let game = match s { Realms => false, Titled => false, Wall => false, InPlay => true };
+    let leaves = match s { Realms => true, Titled => false, Wall => false, Showing => false, InPlay => false };
+    let game = in_play(s) || on_show(s);
     if game { 0 } else {
         if clock < FADE() { 63 - clock / 2 * 7 } else {
             let past = clock - FADE() - lasts(s);
@@ -51,6 +52,7 @@ fn is_over(s: Scene, clock: Clock) -> bool
         Realms => clock >= 880,
         Titled => clock >= 1000,
         Wall => false,
+        Showing => false,
         InPlay => false,
     }
 }
@@ -58,7 +60,7 @@ fn is_over(s: Scene, clock: Clock) -> bool
 fn next(s: Scene) -> Scene
     uses { }
 {
-    match s { Realms => Titled, Titled => Wall, Wall => Wall, InPlay => InPlay }
+    match s { Realms => Titled, Titled => Wall, Wall => Wall, Showing => Showing, InPlay => InPlay }
 }
 
 // When something has been pressed: straight to the end, and for the first
@@ -70,6 +72,7 @@ fn cut_short(s: Scene, clock: Clock) -> Clock
         Realms => if clock < 860 { Clock(860) } else { clock },
         Titled => Clock(1000),
         Wall => clock,
+        Showing => clock,
         InPlay => clock,
     }
 }
@@ -99,6 +102,12 @@ fn least(a: i64, b: i64) -> i64
     if a < b { a } else { b }
 }
 
+fn shareware(ms: &mut list<Mark>, menu: bool) -> bool
+    uses { }
+{
+    if menu { true } else { add(ms, 270, 9, BETAVERSION(), 0, 0, 26) }
+}
+
 fn scenery(ms: &mut list<Mark>, s: Scene, clock: Clock, menu: bool) -> bool
     uses { clock.deadline }
 {
@@ -119,8 +128,9 @@ fn scenery(ms: &mut list<Mark>, s: Scene, clock: Clock, menu: bool) -> bool
                 add(ms, i % 3 * 128, i / 3 * 128, BIGHOLE(), 8, 0, 90);
                 i = i + 1
             };
-            if menu { true } else { add(ms, 270, 9, BETAVERSION(), 0, 0, 26) }
+            shareware(ms, menu)
         },
+        Showing => shareware(ms, menu),
         InPlay => true,
     }
 }
@@ -128,13 +138,19 @@ fn scenery(ms: &mut list<Mark>, s: Scene, clock: Clock, menu: bool) -> bool
 fn in_play(s: Scene) -> bool
     uses { }
 {
-    match s { Realms => false, Titled => false, Wall => false, InPlay => true }
+    match s { Realms => false, Titled => false, Wall => false, Showing => false, InPlay => true }
 }
 
 fn on_the_wall(s: Scene) -> bool
     uses { }
 {
-    match s { Realms => false, Titled => false, Wall => true, InPlay => false }
+    match s { Realms => false, Titled => false, Wall => true, Showing => false, InPlay => false }
+}
+
+fn on_show(s: Scene) -> bool
+    uses { }
+{
+    match s { Realms => false, Titled => false, Wall => false, Showing => true, InPlay => false }
 }
 
 // What the menu coming up sounds like, a different thing each time.

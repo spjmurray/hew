@@ -248,28 +248,28 @@ fn numbered(xs: list<Byte>, at: u32, end: u32) -> u32
     n
 }
 
-// Everything `menu.txt`, which is at `from`, has for a page.
-fn text(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, from: u32, page: u32) -> bool
-    requires from <= len(xs), len(xs) <= 16777216
+// Everything `menu.txt`, which is between `from` and `end`, has for a page.
+fn text(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, from: u32, end: u32, page: u32) -> bool
+    requires from <= end, end <= 16777216
     uses     { clock.deadline }
 {
     let ours = false;
     let i = from;
-    while i < len(xs)
-        invariant i <= len(xs), len(xs) <= 16777216
-        decreases len(xs) - i
+    while i < end
+        invariant i <= end, end <= 16777216
+        decreases end - i
     {
         let e = i;
-        while e < len(xs) && letter(xs, e) != 10
-            invariant e >= i, e <= len(xs), i <= len(xs), len(xs) <= 16777216
-            decreases len(xs) - e
+        while e < end && letter(xs, e) != 10
+            invariant e >= i, e <= end, i <= end, end <= 16777216
+            decreases end - e
         {
             e = e + 1
         };
         if letter(xs, i) == 35 && e > i { ours = e > i + 1 && numbered(xs, i + 1, e) == page } else {
             if ours && e > i + 4 { line(ms, a, xs, i, e) } else { true };
         };
-        i = if e < len(xs) { e + 1 } else { e }
+        i = if e < end { e + 1 } else { e }
     };
     true
 }
@@ -287,8 +287,8 @@ fn line(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, i: u32, e: u32) -> bool
 }
 
 // `clock` is 120ths of a second.
-fn pages(ms: &mut list<Mark>, m: Menu, a: Atlas, t: Sines, xs: list<Byte>, from: u32, clock: u32) -> bool
-    requires from <= len(xs), len(xs) <= 16777216
+fn pages(ms: &mut list<Mark>, m: Menu, a: Atlas, t: Sines, xs: list<Byte>, from: u32, end: u32, clock: u32) -> bool
+    requires from <= end, end <= 16777216
     uses     { clock.deadline }
 {
     let k = m.page;
@@ -308,7 +308,7 @@ fn pages(ms: &mut list<Mark>, m: Menu, a: Atlas, t: Sines, xs: list<Byte>, from:
         add(ms, (if k == 20000 { 326 } else { 186 }) - wide(a, BIGFNTCURSOR()) - 4,
             if k == 20000 { 186 } else { 120 }, SPINNINGNUKEICON() + spin, glow, 0, 10)
     } else { true };
-    text(ms, a, xs, from, k)
+    text(ms, a, xs, from, end, k)
 }
 
 // Eighths of a sine, down to the whole one below.

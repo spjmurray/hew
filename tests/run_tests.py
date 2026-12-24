@@ -3366,11 +3366,12 @@ with tempfile.TemporaryDirectory() as _t:
 # read what a file says or keep something within bounds. Whether it is the
 # same game is `worldcheck.py`'s to say, which needs the original.
 with tempfile.TemporaryDirectory() as _t:
-    for _main in ("duke", "worldcheck", "menucheck"):
+    for _main in ("duke", "worldcheck", "menucheck", "tapecheck"):
         _gd, _gc = hewc.program(os.path.join(DUKE, _main + ".hew"))
         case(f"duke: `{_main}` is well formed", not _gc.errors, f"{_gc.errors[:1]}")
     for _file, _least in (("small", 100), ("seen", 150), ("ears", 450), ("mixer", 550),
-                          ("overlay", 150), ("things", 100), ("menu", 240), ("front", 50)):
+                          ("overlay", 150), ("things", 100), ("menu", 240), ("front", 50),
+                          ("tape", 250)):
         _x = os.path.join(DUKE, _file + ".hew")
         _own = {d.name for d in hewast.parse(open(_x, encoding="utf-8").read(), _x)
                 if hasattr(d, "name")}
@@ -3393,6 +3394,57 @@ with tempfile.TemporaryDirectory() as _t:
             hewc.program(os.path.join(_dir, _file))[1], {_fn})}
         case(f"duke: `{_fn}` without its check is refuted",
              _src.count(_old) == 1 and "REFUTED" in _kinds, f"{_kinds}")
+
+# A recording is unpacked as it was packed, and a damaged one is refused or
+# read, and does no more harm than that.
+def _packed(b):
+    """One block, as the original packs it: codes for the longest it has seen."""
+    seen, codes, at = {bytes([i]): i for i in range(256)}, [], 0
+    while at < len(b):
+        n = 1
+        while at + n < len(b) and b[at:at + n + 1] in seen:
+            n += 1
+        codes.append(seen[b[at:at + n]])
+        seen[b[at:at + n + 1]] = 256 + len(codes) - 1
+        at += n
+    bits, wide, v, now = 0, 9, 0, 256
+    for c in codes:
+        v |= c << bits
+        bits += wide
+        now += 1
+        wide += now >= 1 << wide
+    b = struct.pack("<HH", len(b), now) + v.to_bytes(bits // 8 + 3, "little")
+    return struct.pack("<H", len(b)) + b
+
+
+with tempfile.TemporaryDirectory() as _t:
+    _exe = os.path.join(_t, "tapecheck")
+    hewc.build(os.path.join(DUKE, "tapecheck.hew"), "main", _exe)
+    _r = random.Random(3)
+    _want, _said = [], b""
+    for _i in range(3000):
+        _want.append((0 if _i < 900 else _r.randrange(-9, 9), _i // 40 % 5, _i % 700, -(_i // 7), _r.choice((0, 0, 4, 1 << 29))))
+    _raw = [struct.pack("<bbhhI", *w) for w in _want]
+    for _from in range(0, 3000, 2520):
+        _last, _d = bytes(10), b""
+        for _x in _raw[_from:_from + 2520]:
+            _d += bytes(a - b & 255 for a, b in zip(_x, _last))
+            _last = _x
+        for _k in range(0, len(_d), 16380):
+            _said += _packed(_d[_k:_k + 16380])
+    _tape = struct.pack("<I4B16x", 3000, 0, 2, 3, 1) + _said
+    _out = subprocess.run([_exe], input=_tape, capture_output=True)
+    case("duke: a recording is unpacked as it was packed",
+         _out.returncode == 0 and _out.stdout == struct.pack("<2I", 3, 3) + b"".join(
+             struct.pack("<4iI", x, y, t, l, k) for t, l, x, y, k in _want), f"{_out.returncode} {len(_out.stdout)}")
+    _codes = set()
+    for _k in range(60):
+        _b = bytearray(_tape)
+        for _ in range(_r.randrange(1, 9)):
+            _b[_r.randrange(len(_b))] = _r.randrange(256)
+        _codes.add(subprocess.run([_exe], input=bytes(_b[:_r.randrange(len(_b))] if _k % 3 == 0 else _b),
+                                  capture_output=True).returncode)
+    case("duke: a damaged one is refused or read", _codes <= {0, 2} and 2 in _codes, f"{_codes}")
 
 _tally, _bad = fuzzc.fuzz(30, "suite")
 case("compiled and interpreted programs agree",

@@ -55,14 +55,14 @@ fn numbered(d: Deed) -> i64
 }
 
 fn worked(out: &mut list<Byte>, k: Kit, xs: list<Byte>, words: u32, at: u32, n: u32, going: bool) -> bool
-    requires words <= len(xs), len(xs) <= 16777216, at <= len(xs), n <= 100000, n * 16 <= len(xs) - at
+    requires words <= at, len(xs) <= 16777216, at <= len(xs), n <= 100000, n * 16 <= len(xs) - at
     uses     { clock.deadline }
 {
     let home: u32 = if going { 50 } else { 0 };
     let m = to(menu(), home);
     let i: u32 = 0;
     while i < n
-        invariant words <= len(xs), len(xs) <= 16777216, at <= len(xs), n <= 100000, n * 16 <= len(xs) - at, i <= n
+        invariant words <= at, len(xs) <= 16777216, at <= len(xs), n <= 100000, n * 16 <= len(xs) - at, i <= n
         decreases n - i
     {
         let q = at + i * 16;
@@ -78,7 +78,7 @@ fn worked(out: &mut list<Byte>, k: Kit, xs: list<Byte>, words: u32, at: u32, n: 
         put(out, Pos(d.m.at));
         m = if over { to(d.m, home) } else { d.m };
         let ms: list<Mark> = [];
-        pages(ms, m, k.atlas, k.sines, xs, words, i * 7);
+        pages(ms, m, k.atlas, k.sines, xs, words, at, i * 7);
         shown(out, ms);
         i = i + 1
     };
@@ -112,7 +112,7 @@ fn main() -> u8
         Ready(k) => if len(xs) < 8 { 2 } else {
             let tail = len(xs) - 8;
             let n = le32(xs, tail + 4);
-            if n > 100000 || n * 16 > tail { 3 } else {
+            if n > 100000 || n * 16 > tail || tail - n * 16 < k.shaders.e { 3 } else {
                 let out: list<Byte> = [];
                 worked(out, k, xs, k.shaders.e, tail - n * 16, n, le32(xs, tail) != 0);
                 titled(out);
