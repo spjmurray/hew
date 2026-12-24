@@ -1,0 +1,156 @@
+// A security camera's picture, on the monitor it was last put on. What the
+// camera sees is drawn small, and laid over the monitor's own tile where the
+// card has it. The archive is as it was, so that can always be put back.
+
+use io { Byte }
+use screen { Screen, Corner, screen, pixels, patch }
+use map { Sprite, NONE }
+use fixed { clip, low }
+use sight { Eye, Visit, look }
+use scene { Pass, world, paint_all }
+use props { props }
+use atlas { Skin }
+use load { Kit, Size, Backdrop, eye, told }
+use pose { View }
+use window { cast_of }
+use small { lg, slot, circle, U32 }
+use stir { from_player, apart3 }
+use world { World, Book }
+
+// `pic` is the tile that is not as the archive has it, or 0; `n` how long
+// since that was drawn, and `ticks` when that was last asked.
+type Tube = { pic: u32, n: u32, ticks: u32 }
+    where pic <= 6143, n <= 11
+
+fn tube() -> Tube
+    uses { }
+{
+    Tube { pic: 0, n: 0, ticks: 0 }
+}
+
+// The original counts the pictures it draws, and shows the camera's on every
+// twelfth, so how smooth that is depends on the machine. Here it is ticks.
+fn tuned(s: &mut Screen, w: &mut World, b: Book, xs: list<Byte>, k: Kit, sky: Backdrop, t: Tube) -> Tube
+    requires s.programs == 2
+    ensures  s.programs == 2, s.width == old(s.width), s.height == old(s.height)
+    uses     { screen.screen, clock.deadline }
+{
+    let i = w.showing;
+    if i > 4095 { if t.pic != 0 { restored(s, xs, k, t.pic) } else { true }; tube() } else {
+        if w.ticks == t.ticks { t } else {
+            let r = t;
+            r.ticks = w.ticks;
+            r.n = if t.n >= 11 { 0 } else { t.n + 1 };
+            if r.n == 1 && from_player(w, i) >= 2048 {
+                w.showing = NONE();
+                if t.pic != 0 { restored(s, xs, k, t.pic) } else { true };
+                tube()
+            } else {
+                let c = slot(w.o.ss[i].owner);
+                let you = w.you;
+                let pic = w.o.ss[i].pic;
+                if r.n == 0 && c <= 4095 && pic <= 6143 && apart3(w, you, i) < 2048 {
+                    if pictured(s, w, b, k, sky, c, k.atlas[pic]) { r.pic = pic }
+                };
+                r
+            }
+        }
+    }
+}
+
+fn restored(s: &mut Screen, xs: list<Byte>, k: Kit, pic: u32) -> bool
+    requires pic <= 6143, s.programs == 2
+    ensures  s.programs == 2, s.width == old(s.width), s.height == old(s.height)
+    uses     { screen.screen, clock.deadline }
+{
+    let t = k.atlas[pic];
+    let n = area(t);
+    let at = U32(t.at);
+    let out: list<Byte> = [];
+    if n > 1048576 || at > len(xs) || n > len(xs) - at || at > s.bytes || n > s.bytes - at { false } else {
+        let i: u32 = 0;
+        while i < n
+            invariant i <= n, len(out) == i, n <= len(xs) - at, at <= len(xs), n <= 1048576
+            decreases n - i
+        {
+            out = append(out, xs[at + i]);
+            i = i + 1
+        };
+        patch(s, at, out)
+    }
+}
+
+fn area(t: Skin) -> u32
+    uses { }
+{
+    U32(t.w * t.h)
+}
+
+// What camera `c` sees, on tile `t`.
+fn pictured(s: &mut Screen, w: &mut World, b: Book, k: Kit, sky: Backdrop, c: u32, t: Skin) -> bool
+    requires s.programs == 2, c <= 4095
+    ensures  s.programs == 2, s.width == old(s.width), s.height == old(s.height)
+    uses     { screen.screen, clock.deadline }
+{
+    let o = w.o.ss[c];
+    if o.sector >= len(w.m.sectors) || t.w < 16 || t.h < 16 || t.w > 256 || t.h > 256 || t.w > s.width || t.h > s.height { false } else {
+        let e = eye(k.sines, o.x, o.y, o.z, o.sector, circle(o.angle), 100 + lg(o.shade), Size(t.w), Size(t.h));
+        seen_by(s, w, b, k, sky, e);
+        let out: list<Byte> = [];
+        pixels(s, U32(t.w), U32(t.h), out);
+        let at = U32(t.at);
+        let ys = on_end(out, U32(t.w), U32(t.h));
+        if at > s.bytes || len(ys) > s.bytes - at { false } else { patch(s, at, ys) }
+    }
+}
+
+fn seen_by(s: &mut Screen, w: &mut World, b: Book, k: Kit, sky: Backdrop, e: Eye) -> bool
+    requires s.programs == 2, e.sector < len(w.m.sectors)
+    ensures  s.programs == 2, s.width == old(s.width), s.height == old(s.height)
+    uses     { screen.screen, clock.deadline }
+{
+    let m = w.m;
+    let clock = w.ticks % 1000000 * 4;
+    let vs = look(m, e);
+    let ss = cast_of(w, b, View { x: e.x, y: e.y, angle: e.angle, clock: clock, part: 65536, back: false, mirror: true }, vs);
+    let cs: list<Corner> = [];
+    let ps: list<Pass> = [];
+    world(cs, ps, m, e, k.atlas, k.remaps, clock, vs, sky.h);
+    props(cs, ps, m, ss, e, k.atlas, k.remaps, k.sines, clock, vs);
+    paint_all(s, cs, ps, told(k, e, sky, 0))
+}
+
+// Rows as columns, which is how a tile is kept.
+fn on_end(xs: list<Byte>, w: u32, h: u32) -> list<Byte>
+    requires w >= 1, w <= 256, h >= 1, h <= 256, len(xs) == w * h
+    ensures  len(result) == w * h
+    uses     { clock.deadline }
+{
+    let out: list<Byte> = [];
+    let x: u32 = 0;
+    while x < w
+        invariant x <= w, w <= 256, h <= 256, len(out) == x * h, len(xs) == w * h
+        decreases w - x
+    {
+        column(out, xs, w, h, x);
+        x = x + 1
+    };
+    out
+}
+
+fn column(out: &mut list<Byte>, xs: list<Byte>, w: u32, h: u32, x: u32) -> bool
+    requires x < w, w <= 256, h <= 256, len(xs) == w * h, len(out) <= 65536
+    ensures  len(out) == old(len(out)) + h
+    uses     { clock.deadline }
+{
+    let n = len(out);
+    let y: u32 = 0;
+    while y < h
+        invariant y <= h, len(out) == n + y, n <= 65536, x < w, w <= 256, h <= 256, len(xs) == w * h
+        decreases h - y
+    {
+        out = append(out, xs[y * w + x]);
+        y = y + 1
+    };
+    true
+}

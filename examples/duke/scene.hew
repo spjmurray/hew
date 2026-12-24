@@ -24,7 +24,7 @@ type Paint = { at: i64, wide: i64, stride: i64, over: i64, shade: i64, remap: i6
           at >= 0, at <= 67108864, stride >= 0, stride <= 32768,
           shade >= -1024, shade <= 1024, remap >= 0, remap <= 67108864,
           fog >= 0, fog <= 16384, kind >= 0, kind <= 31,
-          nearer >= 0, nearer <= 4096, lo >= 0, lo <= 4096, hi >= 0, hi <= 4096
+          nearer >= 0, nearer <= 4096, lo >= 0, lo <= 8192, hi >= 0, hi <= 8192
 
 fn corner(x: Near, y: Near, z: Tall, u: i64, v: i64, p: Paint) -> Corner
     uses { }

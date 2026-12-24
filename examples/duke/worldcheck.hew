@@ -195,7 +195,7 @@ fn line(o: &mut Out, w: World, ss: u32, ws: u32) -> bool
     int(o, if p.grounded { 1 } else { 0 });
     int(o, w.me.weapon); int(o, w.me.kick); num(o, w.me.access); num(o, w.seed % 2147483648);
     summed(o, w, ss, ws);
-    int(o, w.arms[1].shots); int(o, w.me.shield); int(o, if w.me.lamp == 8 { 1 } else { 0 }); num(o, w.dead); int(o, w.me.spent); int(o, w.me.found)
+    int(o, w.arms[1].shots); int(o, w.me.shield); int(o, if w.me.lamp == 8 { 1 } else { 0 }); num(o, w.dead); int(o, w.me.spent); int(o, w.me.found); int(o, w.me.lean)
 }
 
 fn whole(o: &mut Out, w: World, ss: u32, ws: u32) -> bool
@@ -443,7 +443,7 @@ fn poses(o: &mut Out, w: &mut World, b: Book, t: i32, how: How) -> bool
     let i: u32 = if t >= 0 && t % 16 == 0 { 0 } else { 4096 };
     let n = clip(Small(Wide(t)), 1000000);
     let v = View { x: clip(w.p.x, 262144), y: clip(w.p.y, 262144), angle: w.p.angle,
-                   clock: slot(clip(n, 1000000) * 4), part: thirds(n), back: how.back };
+                   clock: slot(clip(n, 1000000) * 4), part: thirds(n), back: how.back, mirror: false };
     while i < 4096
         invariant i <= 4096
         decreases 4096 - i

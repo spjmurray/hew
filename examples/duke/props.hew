@@ -262,7 +262,7 @@ fn degrees(v: i32) -> Deg
 
 fn prop(xs: &mut list<Corner>, m: Map, e: Eye, a: Atlas, r: Remaps, t: Sines,
         clock: u32, s: Sprite, hi: i64) -> bool
-    requires whole(xs), s.sector < len(m.sectors), hi >= 0, hi <= 4096
+    requires whole(xs), s.sector < len(m.sectors), hi >= 0, hi <= 8192
     ensures  whole(xs), len(xs) >= old(len(xs))
     uses     { clock.deadline }
 {

@@ -16,7 +16,7 @@ use bytes { inside, le32, read_all, put_le32 }
 use ints { Wide }
 use screen { Screen, Corner, Event, Word, screen, open, close, show, event, now, memory }
 use map { Map, map_open, NONE }
-use load { Episode, Number, Place, called, stage, volumes, last, Kit, Opened, Backdrop, sip, kit, dress, backdrop, told, Size, word, eye }
+use load { Episode, Number, Place, called, stage, volumes, last, Kit, Opened, Backdrop, sip, kit, dress, backdrop, told, Size, word, eye, leaning }
 use grp { Grp, grp_open, filed }
 use midi { Sf2, sf2_open }
 use sound { Speaker, speaker, silence }
@@ -49,6 +49,7 @@ use overlay { Room, overlay }
 use menu { Menu, Press, Did, Deed, menu, to, shut, step, pages }
 use tape { Tin, Tape, blank, wound, ticks, did }
 use tally { Score, Sheet, scored, fight, blows, cry, rung, knock, cocks }
+use monitor { Tube, tube, tuned }
 use film { Reel, Sheet as Still, unseen, hues, frame as unwound }
 use cinema { on_file, due, noise, besides, shows }
 use front { Scene, Pic, Which, Clock, between, comes, dim, dark, is_over, next, cut_short, bangs, scenery, in_play, on_the_wall, on_show, greeting }
@@ -276,7 +277,7 @@ fn tinted(w: World, k: Kit, ws: list<Word>) -> list<Word>
     let wet = if n < len(w.m.sectors) { w.m.sectors[n].lotag == 2 } else { false };
     if slimy { r[7].n = word(Wide(k.slime)).n } else { if wet { r[7].n = word(Wide(k.under)).n } };
     if w.me.flash > 0 && w.me.spat == 0 {
-        r[12].n = word(lg(w.me.flash) % 128).n;
+        r[12].n = word(lg(ws[12].n) + lg(w.me.flash) % 128).n;
         r[13].n = word(lg(w.me.red)).n;
         r[14].n = word(lg(w.me.green)).n;
         r[15].n = word(lg(w.me.blue)).n
@@ -293,7 +294,8 @@ type Game = {
     back: Back,                        // the level to go on to after a secret one, or 0
     held: Held, typing: Typing, glass: Glass, ticks: u32, over: bool,
     begun: bool,                       // the level is new, and its song has not been struck up
-    front: Front
+    front: Front,
+    tube: Tube
 }
 
 // What is up instead of the game, or over it. `at` is when it came up, in
@@ -315,13 +317,13 @@ fn frame(s: &mut Screen, w: &mut World, b: Book, xs: list<Byte>, c: Con, k: Kit,
     let clock = circle_free(w.ticks, part);
     let c_ = g.glass.chart;
     let sight = watched(w, b, m, k, g.glass.lean, clock, g.was, part, Size(s.width), Size(s.height));
-    let e = sight.e;
+    let e = leaning(k.sines, sight.e, circle(w.me.lean));
     let how = How { back: g.glass.lean.on, up: c_.up };
     let cs: list<Corner> = [];
     let ps: list<Pass> = [];
     let r = Room { w: Size(s.width), h: Size(s.height) };
     let vs = look(m, e);
-    let ss = cast_of(w, b, View { x: e.x, y: e.y, angle: e.angle, clock: clock, part: part, back: how.back }, vs);
+    let ss = cast_of(w, b, View { x: e.x, y: e.y, angle: e.angle, clock: clock, part: part, back: how.back, mirror: false }, vs);
     if how.up != 2 {
         world(cs, ps, m, e, k.atlas, k.remaps, clock, vs, g.sky.h);
         props(cs, ps, m, ss, e, k.atlas, k.remaps, k.sines, clock, vs)
@@ -432,7 +434,7 @@ fn enter(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, to: Number, on
                 w.ears = passed_on(e);
                 Game { was: w.p, before: w.m, sky: backdrop(m), episode: g.episode, level: to, back: g.back, held: g.held, typing: g.typing,
                        glass: wiped(g.glass),
-                       ticks: g.ticks, over: false, begun: true, front: g.front }
+                       ticks: g.ticks, over: false, begun: true, tube: g.tube, front: g.front }
             },
         }
     }
@@ -1216,6 +1218,7 @@ fn play(s: &mut Screen, p: &mut Speaker, a: &mut Amp, w: &mut World, first: Game
         if g.begun { struck_up(a, fs, d, c, g.front.s, g.episode, g.level); g.begun = false };
         fill(p, a, w, xs, fs);
         g.glass = ticked(g.glass, if gone > 4294967295 { 4294967295 } else { gone });
+        if !film && (in_play(g.front.s) || on_show(g.front.s)) { g.tube = tuned(s, w, b, xs, k, g.sky, g.tube) };
         if !film_on(g.front.s) && !film { g.glass.lean = picture(s, w, b, xs, c, k, g, Part(Wide(gone % 100 * 3 % 100) * 65536 / 100), tics, words) };
         if frames != 0 && len(out) < 1000000 {
             let at = now(s);
@@ -1298,7 +1301,8 @@ fn started(xs: list<Byte>, fs: list<Byte>, k: Kit, m: Map, at: Place, skill: u32
                    glass: glass(),
                    ticks: 0, over: false, begun: true,
                    front: Front { s: if skill % 16 == 0 { opening(k.full) } else { InPlay }, at: 0, out: false, early: false, bangs: 0, menu: menu(k.full), turn: 0,
-                                  soon: 0, after: 0, shelf: shelf, which: 0, tape: blank(), row: 0, dead: 0 } };
+                                  soon: 0, after: 0, shelf: shelf, which: 0, tape: blank(), row: 0, dead: 0 },
+                   tube: tube() };
     let gg = grp_open(fs);
     let d = Disc { g: gg, sf: sf2_open(fs, if gg.end <= len(fs) { gg.end } else { 0 }) };
     let a = amp(d.sf);

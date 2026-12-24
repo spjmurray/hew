@@ -113,7 +113,7 @@ fn write(xs: list<Byte>, from: u32, to: u32) -> bool
 **`Screen`**
 
 ```
-linear type Screen = { width: u32, height: u32, corners: u32, programs: u32 } discharged_by close where width >= 1, width <= 4096, height >= 1, height <= 4096
+linear type Screen = { width: u32, height: u32, corners: u32, programs: u32, bytes: u32 } discharged_by close where width >= 1, width <= 4096, height >= 1, height <= 4096
 ```
 
 **`Corner`** — What a vertex shader is given, as four `ivec4`s in this order. Nothing here says what they mean: the program does.
@@ -139,7 +139,7 @@ type Event = { kind: u32, code: i32, by: i32 }
 ```
 fn open(width: u32, height: u32, shown: bool) -> Screen
     requires width >= 1, width <= 4096, height >= 1, height <= 4096
-    ensures result.width == width, result.height == height, result.corners == 0, result.programs == 0
+    ensures result.width == width, result.height == height, result.corners == 0, result.programs == 0, result.bytes == 0
 ```
 
 **`close`** **trusted**
@@ -153,7 +153,7 @@ fn close(s: Screen) -> bool
 ```
 fn program(s: &mut Screen, xs: list<Byte>, vertex: u32, fragment: u32, end: u32) -> bool
     requires s.programs < 2, vertex < fragment, fragment < end, end <= len(xs)
-    ensures s.programs == old(s.programs) + 1, s.corners == old(s.corners), s.width == old(s.width), s.height == old(s.height)
+    ensures s.programs == old(s.programs) + 1, s.corners == old(s.corners), s.bytes == old(s.bytes), s.width == old(s.width), s.height == old(s.height)
 ```
 
 **`memory`** **trusted** — Bytes the shaders can read: a texture of unsigned bytes, 4096 wide, on unit 0. The picture itself is on unit 1.
@@ -161,7 +161,15 @@ fn program(s: &mut Screen, xs: list<Byte>, vertex: u32, fragment: u32, end: u32)
 ```
 fn memory(s: &mut Screen, xs: list<Byte>) -> bool
     requires len(xs) >= 1, len(xs) <= 67108864
-    ensures s.programs == old(s.programs), s.corners == old(s.corners), s.width == old(s.width), s.height == old(s.height)
+    ensures s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == len(xs), s.width == old(s.width), s.height == old(s.height)
+```
+
+**`patch`** **trusted** — Other bytes in place of some of them, from `at` on.
+
+```
+fn patch(s: &mut Screen, at: u32, xs: list<Byte>) -> bool
+    requires at <= s.bytes, len(xs) <= s.bytes - at
+    ensures s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes), s.width == old(s.width), s.height == old(s.height)
 ```
 
 **`view`** **trusted** — `uniform int view[16]`, in both programs.
@@ -169,21 +177,21 @@ fn memory(s: &mut Screen, xs: list<Byte>) -> bool
 ```
 fn view(s: &mut Screen, ws: list<Word>) -> bool
     requires s.programs == 2, len(ws) == 16
-    ensures s.programs == old(s.programs), s.corners == old(s.corners), s.width == old(s.width), s.height == old(s.height)
+    ensures s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes), s.width == old(s.width), s.height == old(s.height)
 ```
 
 **`corners`** **trusted**
 
 ```
 fn corners(s: &mut Screen, xs: list<Corner>) -> bool
-    ensures s.corners == len(xs), s.programs == old(s.programs), s.width == old(s.width), s.height == old(s.height)
+    ensures s.corners == len(xs), s.programs == old(s.programs), s.bytes == old(s.bytes), s.width == old(s.width), s.height == old(s.height)
 ```
 
 **`clear`** **trusted** — Empty the picture: every pixel 0, and nothing in front of anything.
 
 ```
 fn clear(s: &mut Screen) -> bool
-    ensures s.programs == old(s.programs), s.corners == old(s.corners), s.width == old(s.width), s.height == old(s.height)
+    ensures s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes), s.width == old(s.width), s.height == old(s.height)
 ```
 
 **`draw`** **trusted** — Corners `from .. to` as triangles, one of five ways: 0 nearest wins; 1 marks no pixel but flips whether each is inside; 2 fills what is inside, and forgets it; 3 as 0 but hides nothing behind it, and may read the picture; 4 over everything, and may read the picture.
@@ -191,15 +199,15 @@ fn clear(s: &mut Screen) -> bool
 ```
 fn draw(s: &mut Screen, from: u32, to: u32, how: u32) -> bool
     requires s.programs == 2, from <= to, to <= s.corners, how <= 4, (to - from) % 3 == 0
-    ensures s.programs == old(s.programs), s.corners == old(s.corners), s.width == old(s.width), s.height == old(s.height)
+    ensures s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes), s.width == old(s.width), s.height == old(s.height)
 ```
 
-**`pixels`** **trusted** — Append the picture, a byte a pixel, top row first.
+**`pixels`** **trusted** — Append the top left of the picture, a byte a pixel, top row first.
 
 ```
-fn pixels(s: &mut Screen, into: &mut list<Byte>) -> bool
-    requires len(into) <= 4294967295 - s.width * s.height
-    ensures s.programs == old(s.programs), s.corners == old(s.corners), s.width == old(s.width), s.height == old(s.height), len(into) == old(len(into)) + s.width * s.height
+fn pixels(s: &mut Screen, width: u32, height: u32, into: &mut list<Byte>) -> bool
+    requires width <= s.width, height <= s.height, len(into) <= 4294967295 - width * height
+    ensures s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes), s.width == old(s.width), s.height == old(s.height), len(into) == old(len(into)) + width * height
 ```
 
 **`show`** **trusted** — Put the picture in the window, and wait for the display to take it.
@@ -207,21 +215,21 @@ fn pixels(s: &mut Screen, into: &mut list<Byte>) -> bool
 ```
 fn show(s: &mut Screen) -> bool
     requires s.programs == 2
-    ensures s.programs == old(s.programs), s.corners == old(s.corners), s.width == old(s.width), s.height == old(s.height)
+    ensures s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes), s.width == old(s.width), s.height == old(s.height)
 ```
 
 **`event`** **trusted** — The next thing the player did, or kind 0.
 
 ```
 fn event(s: &mut Screen) -> Event
-    ensures result.kind <= 6, s.programs == old(s.programs), s.corners == old(s.corners), s.width == old(s.width), s.height == old(s.height)
+    ensures result.kind <= 6, s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes), s.width == old(s.width), s.height == old(s.height)
 ```
 
 **`now`** **trusted** — Milliseconds since `open`.
 
 ```
 fn now(s: &mut Screen) -> u32
-    ensures s.programs == old(s.programs), s.corners == old(s.corners), s.width == old(s.width), s.height == old(s.height)
+    ensures s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes), s.width == old(s.width), s.height == old(s.height)
 ```
 
 ## sound

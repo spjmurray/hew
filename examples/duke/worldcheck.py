@@ -20,7 +20,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LINE = 26
+LINE = 27
 SECTOR = ("ceil_z floor_z ceil_stat floor_stat ceil_pic ceil_slope ceil_shade ceil_pal ceil_x ceil_y "
           "floor_pic floor_slope floor_shade floor_pal floor_x floor_y lotag hitag extra").split()
 WALL = ("x y stat pic over_pic shade pal x_repeat y_repeat x_pan y_pan lotag hitag extra").split()
@@ -29,7 +29,7 @@ THING = ("status x y z stat pic shade pal clip x_repeat y_repeat x_off y_off sec
 FIELD = {0: "x", 1: "y", 2: "z", 3: "sector", 4: "angle", 5: "horizon", 6: "tilt", 7: "vx", 8: "vy",
          9: "vz", 10: "sink", 11: "health", 12: "grounded", 13: "weapon", 14: "kick",
          15: "access", 16: "seed", 17: "sectors", 18: "walls",
-         19: "things", 20: "shots", 21: "shield", 22: "a flash", 23: "dead", 24: "time", 25: "found"}
+         19: "things", 20: "shots", 21: "shield", 22: "a flash", 23: "dead", 24: "time", 25: "found", 26: "lean"}
 
 
 def ticks(level, n, wild=False):

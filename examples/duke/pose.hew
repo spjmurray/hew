@@ -13,7 +13,7 @@ use pics { APLAYER, ARMJIB1, ATOMICHEALTH, BLIMP, BLOODPOOL, BLOODSPLAT1, BLOODS
             NEON1, NEON2, NEON3, NEON4, NEON5, NEON6, PAPER, PLAYERONWATER, PUKE, RAT, REACTOR2,
             RECON, RESPAWNMARKERGREEN, RESPAWNMARKERRED, RESPAWNMARKERYELLOW, RPG, SCRAP1,
             SCRAP2, SCRAP3, SCRAP4, SCRAP5, SCRAP6, SECTOREFFECTOR, SHELL, SHOTGUNSHELL,
-            SHRINKEREXPLOSION, SHRINKSPARK, TREE1, TREE2, TRIPBOMB, VIEWSCREEN, VIEWSCREEN2,
+            SHRINKEREXPLOSION, SHRINKSPARK, STATIC, TREE1, TREE2, TRIPBOMB, VIEWSCREEN, VIEWSCREEN2,
             WATERBUBBLE, WATERSPLASH2 }
 use map { Sprite, NONE }
 use fixed { Deg, clip, high, low, has, sine, cosine }
@@ -25,7 +25,9 @@ use act { through }
 
 // `part` is how far on from the last tick, in 65536ths.
 // `back` is from over the player's shoulder.
-type View = { x: i64, y: i64, angle: Deg, clock: u32, part: i64, back: bool }
+// `back` is that this is from over the shoulder, and `mirror` that it is not the
+// player who looks.
+type View = { x: i64, y: i64, angle: Deg, clock: u32, part: i64, back: bool, mirror: bool }
     where x >= -262144, x <= 262144, y >= -262144, y <= 262144, part >= 0, part <= 65536
 
 // `more` is that its own rules and shadow are still to come.
@@ -244,9 +246,9 @@ fn player_like(w: World, i: u32, v: View, t: Sprite) -> Look
         r.pal = w.me.tone;
         Look { t: coloured(r, floor_pal(w, s)), more: false }
     } else {
-        if w.me.camera == NONE() && !v.back { Look { t: hidden(u), more: false } } else {
+        if w.me.camera == NONE() && !v.back && !v.mirror { Look { t: hidden(u), more: false } } else {
             let r = coloured(u, floor_pal(w, s));
-            if w.me.camera == NONE() { r.stat = with(r.stat, 2) };
+            if w.me.camera == NONE() && !v.mirror { r.stat = with(r.stat, 2) };
             r.y_off = off_ground(w, i, t);
             if r.z > w.hs[i].h.floor && r.x_repeat < 32 { r.z = w.hs[i].h.floor };
             Look { t: r, more: true }
@@ -263,6 +265,7 @@ fn dressed(w: World, b: Book, v: View, i: u32, t: Sprite) -> Look
     let p = s.pic;
     if p == APLAYER() { player_like(w, i, v, t) } else {
     if p == TRIPBOMB() || p == FORCESPHERE() { Look { t: t, more: false } } else {
+    if p == VIEWSCREEN() || p == VIEWSCREEN2() { Look { t: tuned(w, i, v, t), more: true } } else {
     if p == CRYSTALAMMO() {
         Look { t: dim(t, halve(sine(b.sines, circle(Pos(v.clock) * 16)), 1024)), more: false }
     } else {
@@ -270,7 +273,7 @@ fn dressed(w: World, b: Book, v: View, i: u32, t: Sprite) -> Look
         let r = if p == DUKELYINGDEAD() { lifted(t, 6144) } else {
             if feet_mark(p) { if p != PUKE() && t.pal == 6 { dim(t, -127) } else { t } } else {
             if among(p, MONEY(), MONEY() + 1) || among(p, MAIL(), MAIL() + 1)
-                || among(p, PAPER(), PAPER() + 1) || p == VIEWSCREEN() || p == VIEWSCREEN2() { t } else {
+                || among(p, PAPER(), PAPER() + 1) { t } else {
             if p == BURNING() || p == BURNING2() { burning(w, b, v, s, t) } else {
             if p == ATOMICHEALTH() { lifted(t, -1024) } else {
             if p == SHRINKSPARK() || p == GROWSPARK() {
@@ -295,7 +298,25 @@ fn dressed(w: World, b: Book, v: View, i: u32, t: Sprite) -> Look
                 q
             } else { coloured(t, floor_pal(w, s)) } } } } } } } } } };
         Look { t: r, more: true }
-    } } }
+    } } } }
+}
+
+// A monitor whose camera has been shot has nothing but noise on it.
+fn tuned(w: World, i: u32, v: View, t: Sprite) -> Sprite
+    requires i <= 4095
+    uses     { }
+{
+    let k = slot(w.o.ss[i].owner);
+    let lost = if w.showing != NONE() && k <= 4095 { w.hs[k].h.a == 1 } else { false };
+    if !lost { t } else {
+        let r = t;
+        r.pic = STATIC();
+        // the original throws dice for which way round it is
+        r.stat = with(with(t.stat, if v.clock / 4 % 3 == 0 { 4 } else { 0 }), if v.clock / 4 % 5 < 2 { 8 } else { 0 });
+        r.x_repeat = (t.x_repeat % 256 + 8) % 256;
+        r.y_repeat = (t.y_repeat % 256 + 8) % 256;
+        r
+    }
 }
 
 // The picture its script has got to, from the side it is seen.

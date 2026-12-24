@@ -3,16 +3,19 @@
 // file, each ended by a comment of dashes: vertex and fragment of what draws
 // the picture, then of what shows it.
 //
-// view: 0 cosine, 1 sine, 2 width, 3 height, 4 horizon, 5 rise (how many
+// view: 0 cosine, 1 sine, 2 width, 3 height, each with 65536 times that of
+// what is drawn when the picture is rolled, which is about its middle, 4 horizon, 5 rise (how many
 // 8192ths of a pixel a unit of z is, one unit away), 6 the shade tables,
 // 7 the colours, 8 the blend table, 9 how many shades, 10 angle, and 2048 times
 // how much of the dark is gone, in 512ths,
-// 11 the sky's horizon, 12 how far the colours shown go to 13, 14, 15.
+// 11 the sky's horizon, 12 how far the colours shown go to 13, 14, 15,
+// and 256 times how far it is rolled, clockwise, in 2048ths of a turn.
 layout(location = 0) in ivec4 a;   // x, y, z from the eye; u
 layout(location = 1) in ivec4 b;   // v, and the tile: where, wide, stride
 layout(location = 2) in ivec4 c;   // v wraps at, shade, remap, fog
 layout(location = 3) in ivec4 d;   // first column and last times 65536;
                                    // 256ths to the right; kind; nearer by
+layout(binding = 1) uniform usampler2D picture;   // for its size
 uniform int view[16];
 out vec2 uv;
 out float far;
@@ -23,11 +26,13 @@ void main() {
     tile = ivec4(b.yzw, c.x);
     look = ivec4(c.yzw, d.z);
     span = ivec4(d.x & 65535, d.x >> 16, a.w, b.x);
-    vec2 size = vec2(view[2], view[3]);
+    vec2 size = vec2(view[2] & 65535, view[3] & 65535);
+    vec2 wide = vec2(view[2] >> 16, view[3] >> 16);
+    vec2 whole = vec2(textureSize(picture, 0));       // more, for a monitor's
     uv = vec2(a.w, b.x) / 2048.0;
     if ((d.z & 8) != 0) {          // flat: x and y are 16ths of a pixel
         far = 0.0;
-        gl_Position = vec4(vec2(a.xy) / 8.0 / size - 1.0, 0.5, 1.0);
+        gl_Position = vec4(vec2(a.xy) / 8.0 / whole - 1.0, 0.5, 1.0);
         return;
     }
     vec2 turn = vec2(view[0], view[1]) / 16384.0;
@@ -35,9 +40,15 @@ void main() {
     float across = float(a.y) * turn.x - float(a.x) * turn.y + float(d.y) / 256.0;
     far = w;
     // the original samples column x at x, and row y at y + 1
-    float col = 0.5 * size.x * (across + w) + 0.5 * w;
+    float col = 0.5 * size.x * (across + w) + 0.5 * (wide.x - size.x) * w + 0.5 * w;
     float row = float(view[4]) * w + float(a.z) * float(view[5]) / 8192.0 - 0.5 * w;
-    gl_Position = vec4(2.0 * col / size.x - w, 2.0 * row / size.y - w,
+    if (view[12] >> 8 != 0) {
+        float lean = radians(float(view[12] >> 8) * 360.0 / 2048.0);
+        vec2 p = vec2(col, row) - 0.5 * wide * w;
+        col = p.x * cos(lean) - p.y * sin(lean) + 0.5 * size.x * w;
+        row = p.x * sin(lean) + p.y * cos(lean) + 0.5 * size.y * w;
+    }
+    gl_Position = vec4(2.0 * col / whole.x - w, 2.0 * row / whole.y - w,
                        1.0 + float(d.w) / 4096.0, w);
 }
 //----
@@ -55,18 +66,25 @@ int peek(int at) { return int(texelFetch(bytes, ivec2(at & 4095, at >> 12), 0).r
 // kind: 1 sky, 2 see-through where 255, 4 blended, 8 flat, 16 blended the
 // other way round
 void main() {
-    int col = int(gl_FragCoord.x), row = int(gl_FragCoord.y);
+    ivec2 here = ivec2(gl_FragCoord.xy);
+    int col = here.x, row = here.y, across = view[2] & 65535, wide = view[2] >> 16;
     int kind = look.w;
+    if ((kind & 8) == 0 && view[12] >> 8 != 0) {
+        float lean = radians(float(view[12] >> 8) * 360.0 / 2048.0);
+        vec2 p = gl_FragCoord.xy - 0.5 * vec2(across, view[3] & 65535);
+        col = int(floor(p.x * cos(lean) + p.y * sin(lean) + 0.5 * float(wide)));
+        row = int(floor(p.y * cos(lean) - p.x * sin(lean) + 0.5 * float(view[3] >> 16)));
+    }
     if (col < span.x || col > span.y) discard;
     int at, dark, fog = look.z * (512 - (view[10] >> 11)) / 512;
     if ((kind & 1) != 0) {
         // eight tiles go round once; span.z is which, three bits each, and
         // span.w is how far the picture is panned down
-        int turn = (int(floor(float((col - view[2] / 2) * 512) / float(view[2]))) + view[10]) & 2047;
+        int turn = (int(floor(float((col - wide / 2) * 512) / float(across))) + view[10]) & 2047;
         int along = turn * tile.y >> 8;
         int which = (span.z >> (3 * (along / tile.y))) & 7;
         float down = float(span.w) / 256.0
-            + float(row - view[11] + 1) * 320.0 / float(view[2]);
+            + float(row - view[11] + 1) * 320.0 / float(across);
         at = tile.x + (which * tile.y + along % tile.y) * tile.z
             + (int(floor(down)) & (tile.w - 1));
         dark = look.x + (fog >> 9);
@@ -82,7 +100,7 @@ void main() {
     if (look.y != 0) ink = peek(look.y + ink);
     ink = peek(view[6] + clamp(dark, 0, view[9] - 1) * 256 + ink);
     if ((kind & 4) != 0) {
-        int under = int(texelFetch(picture, ivec2(col, row), 0).r);
+        int under = int(texelFetch(picture, here, 0).r);
         ink = peek(view[8] + ((kind & 16) != 0 ? ink * 256 + under : under * 256 + ink));
     }
     pixel = uint(ink);
@@ -108,7 +126,7 @@ void main() {
     for (int k = 0; k < 3; k++)
         c[k] = float(texelFetch(bytes, ivec2((i + k) & 4095, (i + k) >> 12), 0).r);
     // pain, and picking things up: so many 64ths of the way to a colour
-    c = floor(mix(c, vec3(view[13], view[14], view[15]), float(view[12]) / 64.0)) / 63.0;
+    c = floor(mix(c, vec3(view[13], view[14], view[15]), float(view[12] & 255) / 64.0)) / 63.0;
     colour = vec4(c, 1.0);
 }
 //----

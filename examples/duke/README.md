@@ -60,6 +60,7 @@ word is done with. At the hardest skill there are none.
 | `midi` `font` `voice` `song` `strip` `room` `echo` `dsp` `band` | the music |
 | `front` `menu`, `menu.txt` | the title, the menus, and what they say |
 | `tally` | between levels: how it was done, and the end of the first episode |
+| `monitor` | what a security camera sees, on the monitor |
 | `film` `cinema` | the full game's films: unwinding one, and showing it |
 | `words` `cheat` | the cheats: knowing one when it is typed, and what it does |
 | `tape` | the recordings that play behind them |
@@ -88,7 +89,7 @@ unit, by a script that says what it compares:
 | `menucheck.py` | the title, and thousands of presses in the menus: every picture, page and sound |
 | `tallycheck.py` | what is up between levels, against the released `dobonus` itself |
 | `filmcheck.py` | films, every picture, when it is due and what is heard with it, against the released `ANIMLIB.C` and `playanm` |
-| `framecheck.py`, and with `PLAN=1` | the picture, and the floors of the map, pixel by pixel |
+| `framecheck.py`, and with `PLAN=1` or `LEAN=512` | the picture, the floors of the map, and the picture on its side, pixel by pixel |
 | `synthcheck.py` `songcheck.py` `dspcheck.py` `stripcheck.py` | the music, against FluidSynth and floating point |
 
 `worldcheck.py` wants the original: its released source, built without a
@@ -108,9 +109,6 @@ says otherwise. That is also the count of what was found, there and in hew.
   for the ones it starts and ends with.
 - The tongue, which nothing in the game puts out.
 - What the Atomic Edition changed.
-- The picture leaning when the player does, or dies. The tick has the angle
-  (`lean`), but `sight` would have to draw wider than the window.
-- What a security camera sees, on the monitor's own screen. Using one works.
 
 ## Things that cost time
 

@@ -7,7 +7,8 @@ use bytes { inside }
 use ints { byte, Wide }
 use grp { Grp, grp_open }
 use palette { Palette, palette_open }
-use fixed { Sines, Arcs, sines, arcs, Deg, Near, clip, Turn, sine, cosine }
+use fixed { Sines, Arcs, sines, arcs, Deg, Near, clip, low, high, Turn, sine, cosine }
+use small { mag }
 use atlas { Atlas, Remaps, atlas, remaps, named }
 use screen { Screen, Word, program, memory, screen }
 use map { Map }
@@ -180,14 +181,46 @@ type Size = i64 where this >= 16, this <= 4096
 // `level` is the original's `horiz`: 100 is straight ahead, and more is up.
 fn eye(t: Sines, x: i64, y: i64, z: i64, sector: u32, angle: Deg, level: i64,
        width: Size, height: Size) -> Eye
-    ensures result.sector == sector, result.width == width, result.height == height
+    ensures result.sector == sector, result.width == width, result.height == height,
+            result.across == width, result.down == height, result.lean == 0
     uses    { }
 {
     let tip = clip(clip(level, 100000) - 100, 1000);
     Eye { x: clip(x, 131072), y: clip(y, 131072), z: clip(z, 16777216), sector: sector,
           angle: angle, cos: cosine(t, angle), sin: sine(t, angle),
           width: width, height: height,
-          horizon: clip(below(scaled(tip, width), 320) + height / 2, 65536) }
+          horizon: clip(below(scaled(tip, width), 320) + height / 2, 65536),
+          across: width, down: height, lean: Deg(0) }
+}
+
+// The same, with its head on one side.
+fn leaning(t: Sines, e: Eye, lean: Deg) -> Eye
+    ensures result.sector == e.sector
+    uses    { }
+{
+    if lean == 0 { e } else {
+        let c = mag(cosine(t, lean));
+        let s = mag(sine(t, lean));
+        let w = covers(e.across, e.down, c, s);
+        let h = covers(e.down, e.across, c, s);
+        let r = e;
+        r.horizon = clip(e.horizon - e.height / 2 + h / 2, 65536);
+        r.width = w;
+        r.height = h;
+        r.lean = lean;
+        r
+    }
+}
+
+// How far a box `a` by `b` reaches along what was `a`, once it is turned. An
+// even number, so that its middle is one.
+fn covers(a: i64, b: i64, c: i64, s: i64) -> i64
+    requires a >= 16, a <= 4096, b >= 16, b <= 4096, c >= 0, c <= 16384, s >= 0, s <= 16384
+    ensures  result >= 16, result <= 8192
+    uses     { }
+{
+    let n = scaled(a, c) / 16384 + scaled(b, s) / 16384 + 4;
+    low(high(n - n % 2, 16), 8192)
 }
 
 fn below(a: i64, b: i64) -> i64
@@ -243,15 +276,16 @@ fn word(v: i64) -> Word
 type Uniform = i32 where this >= -2147483648, this <= 2147483647
 
 fn told(k: Kit, e: Eye, b: Backdrop, tint: i64) -> list<Word>
-    ensures len(result) == 16
-    uses    { }
+    requires tint >= 0, tint <= 255
+    ensures  len(result) == 16
+    uses     { }
 {
     let mid = e.height / 2;
     let sky = below(scaled(e.horizon - mid, b.squash), 65536) + mid;
-    [word(e.cos), word(e.sin), word(e.width), word(e.height), word(e.horizon),
-     word(e.width * 65536 / 320), word(Wide(k.pal.shade_at)), word(Wide(k.pal.colours)),
+    [word(e.cos), word(e.sin), word(e.across + e.width * 65536), word(e.down + e.height * 65536), word(e.horizon),
+     word(e.across * 65536 / 320), word(Wide(k.pal.shade_at)), word(Wide(k.pal.colours)),
      word(Wide(k.pal.blend_at)), word(Wide(k.pal.shades)), word(Wide(e.angle)),
-     word(sky), word(tint), word(0), word(0), word(0)]
+     word(sky), word(tint + Wide(e.lean) * 256), word(0), word(0), word(0)]
 }
 
 fn scaled(a: i64, b: i64) -> i64

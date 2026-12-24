@@ -1590,8 +1590,14 @@ HOST = {
     return true;
 }""",
     "screen.memory": """static bool NAME(T0 *restrict s, const T1 *a) {
-    (void)s;
     hew_screen_memory(a->at, a->len);
+    s->m_bytes = a->len;
+    return true;
+}""",
+    "screen.patch": """static bool NAME(T0 *restrict s, uint32_t at, const T2 *a) {
+    (void)s;
+    _Static_assert(sizeof *a->at == 1, "bytes");
+    hew_screen_patch(at, (const uint8_t *)a->at, a->len);
     return true;
 }""",
     "screen.view": """static bool NAME(T0 *restrict s, const T1 *a) {
@@ -1616,10 +1622,12 @@ HOST = {
     hew_screen_draw(from, to, how);
     return true;
 }""",
-    "screen.pixels": """static bool NAME(T0 *restrict s, T1 *restrict a) {
-    uint32_t n = s->m_width * s->m_height;
-    T1_room(a, a->len + n);
-    hew_screen_pixels(a->at + a->len);
+    "screen.pixels": """static bool NAME(T0 *restrict s, uint32_t w, uint32_t h,
+        T3 *restrict a) {
+    (void)s;
+    uint32_t n = w * h;
+    T3_room(a, a->len + n);
+    hew_screen_pixels(w, h, a->at + a->len);
     a->len += n;
     return true;
 }""",

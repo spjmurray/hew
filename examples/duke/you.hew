@@ -248,6 +248,9 @@ fn lies(w: &mut World, b: Book, g: Ground) -> bool
         w.p.y = q.y;
         w.p.sector = q.sector
     };
+    if g.floor > g.ceil + 4096 && w.o.ss[i].pal != 1 {
+        w.me.lean = signed(circle(lg(w.me.dead) + halve(g.floor + w.p.z, 128)))
+    };
     w.me.warped = 0;
     true
 }

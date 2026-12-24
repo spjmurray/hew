@@ -9,16 +9,20 @@
 use map { Map, Sector, Wall, NONE, sector_ok, wall_ok }
 use fixed { Turn, Near, Deg, clip, low, high, has, times, area }
 
-// Where the eye is. `horizon` is the row it looks level along.
+// Where the eye is. `horizon` is the row it looks level along. `lean` is how
+// far the picture is rolled, clockwise, about the middle of a window `across`
+// by `down`; `width` by `height` is what covers that however it is rolled, and
+// the same when it is not.
 type Eye = { x: i64, y: i64, z: i64, sector: u32, angle: Deg, cos: Turn, sin: Turn,
-             width: i64, height: i64, horizon: i64 }
+             width: i64, height: i64, horizon: i64, across: i64, down: i64, lean: Deg }
     where x >= -131072, x <= 131072, y >= -131072, y <= 131072,
           z >= -16777216, z <= 16777216,
-          width >= 16, width <= 4096, height >= 16, height <= 4096,
+          width >= 16, width <= 8192, height >= 16, height <= 8192,
+          across >= 16, across <= 4096, down >= 16, down <= 4096,
           horizon >= -65536, horizon <= 65536
 
 type Visit = { sector: u32, lo: i64, hi: i64 }
-    where lo >= 0, lo <= 4096, hi >= 0, hi <= 4096
+    where lo >= 0, lo <= 8192, hi >= 0, hi <= 8192
 
 // A place as the eye sees it, in 16384ths.
 type Seen = { across: i64, ahead: i64 }
@@ -46,25 +50,25 @@ fn from_eye(v: i32, eye: i64) -> Near
 // The column something ahead is in, and one either side in case.
 fn column(e: Eye, p: Seen, spare: i64) -> i64
     requires p.ahead > 0, spare >= -1, spare <= 1
-    ensures  result >= 0, result <= 4096
+    ensures  result >= 0, result <= 8192
     uses     { }
 {
     let half = e.width / 2;
     let a = clip(p.across, 8589934592);
-    let c = clip(across(a, half) / p.ahead, 8192);
+    let c = clip(across(a, e.across / 2) / p.ahead, 8192);
     high(0, low(half + c + spare, e.width - 1))
 }
 
 fn across(a: i64, half: i64) -> i64
-    requires a >= -8589934592, a <= 8589934592, half >= 0, half <= 2048
-    ensures  result >= -17592186044416, result <= 17592186044416
+    requires a >= -8589934592, a <= 8589934592, half >= 0, half <= 4096
+    ensures  result >= -35184372088832, result <= 35184372088832
     uses     { }
 {
     a * half
 }
 
 type Span = { ok: bool, lo: i64, hi: i64 }
-    where lo >= 0, lo <= 4096, hi >= 0, hi <= 4096
+    where lo >= 0, lo <= 8192, hi >= 0, hi <= 8192
 
 // What of the window a wall takes up, if it faces the eye. An end behind the
 // eye, or off to the side, takes the window's own edge.
@@ -76,9 +80,13 @@ fn span(e: Eye, x1: Near, y1: Near, x2: Near, y2: Near, v: Visit) -> Span
     let q = seen(e, x2, y2);
     let turn = area(x1, y2) - area(x2, y1);
     if turn <= 0 || p.ahead <= 0 && q.ahead <= 0 { none } else {
-        let lo = if p.ahead > 0 && p.across >= 0 - p.ahead { column(e, p, -1) } else { 0 };
-        let hi = if q.ahead > 0 && q.across <= q.ahead { column(e, q, 1) } else { e.width - 1 };
-        let off = p.ahead > 0 && p.across > p.ahead || q.ahead > 0 && q.across < 0 - q.ahead;
+        let edge_p = across(p.ahead, e.width / 2);
+        let edge_q = across(q.ahead, e.width / 2);
+        let at_p = across(p.across, e.across / 2);
+        let at_q = across(q.across, e.across / 2);
+        let lo = if p.ahead > 0 && at_p >= 0 - edge_p { column(e, p, -1) } else { 0 };
+        let hi = if q.ahead > 0 && at_q <= edge_q { column(e, q, 1) } else { e.width - 1 };
+        let off = p.ahead > 0 && at_p > edge_p || q.ahead > 0 && at_q < 0 - edge_q;
         let l = high(lo, v.lo);
         let h = low(hi, v.hi);
         if off || l > h { none } else { Span { ok: true, lo: l, hi: h } }

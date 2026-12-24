@@ -123,6 +123,15 @@ static void hew_screen_memory(const void *xs, uint32_t n) {
         GL_RED_INTEGER, GL_UNSIGNED_BYTE, (const char *)xs + 4096 * (size_t)rows);
 }
 
+static void hew_screen_patch(uint32_t at, const uint8_t *xs, uint32_t n) {
+    while (n) {
+        uint32_t x = at % 4096, k = n < 4096 - x ? n : 4096 - x;
+        glTextureSubImage2D(hew_gl.memory, 0, (GLint)x, (GLint)(at / 4096), (GLsizei)k, 1,
+            GL_RED_INTEGER, GL_UNSIGNED_BYTE, xs);
+        at += k, xs += k, n -= k;
+    }
+}
+
 static void hew_screen_view(const GLint *ws) {
     for (int i = 0; i < 2; i++)
         glProgramUniform1iv(hew_gl.programs[i],
@@ -156,9 +165,9 @@ static void hew_screen_draw(uint32_t from, uint32_t to, uint32_t how) {
     glDrawArrays(GL_TRIANGLES, (int)from, (int)(to - from));
 }
 
-static void hew_screen_pixels(void *into) {
+static void hew_screen_pixels(uint32_t w, uint32_t h, void *into) {
     glBindFramebuffer(GL_READ_FRAMEBUFFER, hew_gl.frame);
-    glReadPixels(0, 0, hew_gl.width, hew_gl.height, GL_RED_INTEGER,
+    glReadPixels(0, 0, (GLsizei)w, (GLsizei)h, GL_RED_INTEGER,
         GL_UNSIGNED_BYTE, into);
 }
 

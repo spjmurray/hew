@@ -6,7 +6,8 @@
 // TAIL is the poses, each six 32-bit numbers (x, y, z, angle, horiz,
 // sector), then the map's name in twelve bytes, how many poses, and the
 // width and height, and 0 to leave the sprites out,
-// or 2 for the map from above, with `horiz` for how near. Exit status: 1 for a bad archive, 2 a bad map, 3 a bad
+// or 2 for the map from above, with `horiz` for how near, and 4 times how far
+// the head is to one side. Exit status: 1 for a bad archive, 2 a bad map, 3 a bad
 // tail.
 
 use io { Byte, write }
@@ -14,7 +15,7 @@ use bytes { inside, le32, read_all }
 use ints { long }
 use screen { Screen, Corner, screen, open, close, pixels }
 use map { Map, Sprite, Level, map_open }
-use load { Kit, Opened, Backdrop, kit, dress, eye, backdrop, told, Size }
+use load { Kit, Opened, Backdrop, kit, dress, eye, leaning, backdrop, told, Size }
 use atlas { Found, named, four }
 use fixed { Deg, low, high }
 use things { things }
@@ -59,7 +60,7 @@ fn every(xs: list<Byte>, k: Kit, m: Map, at: u32, n: u32, w: u32, h: u32,
         dress(s, xs, k);
         let b = backdrop(m);
         let none: list<Sprite> = [];
-        let ss = if full != 0 { m.sprites } else { none };
+        let ss = if full % 4 != 0 { m.sprites } else { none };
         let i: u32 = 0;
         while i < n
             invariant i <= n, n <= 4096, inside(at, n * 24, len(xs)),
@@ -73,7 +74,7 @@ fn every(xs: list<Byte>, k: Kit, m: Map, at: u32, n: u32, w: u32, h: u32,
                 let e = eye(k.sines, long(xs, p), long(xs, p + 4), long(xs, p + 8),
                             sector, Deg(le32(xs, p + 12) % 2048), long(xs, p + 16),
                             Size(w), Size(h));
-                if full == 2 { sheet(s, k, m, e, b, long(xs, p + 16)) } else { frame(s, k, m, ss, e, b) }
+                if full % 4 == 2 { sheet(s, k, m, e, b, long(xs, p + 16)) } else { frame(s, k, m, ss, leaning(k.sines, e, Deg(full / 4 % 2048)), b) }
             } else { false };
             i = i + 1
         };
@@ -95,7 +96,9 @@ fn sheet(s: &mut Screen, k: Kit, m: Map, e: Eye, b: Backdrop, zoom: i64) -> bool
     plan(cs, ps, r, m, things(m), e, over(k.sines, e.x, e.y, e.angle, z), k.atlas, k.remaps, k.sines, told_all(chart()), 0);
     paint_all(s, cs, ps, told(k, e, b, 0));
     let out: list<Byte> = [];
-    pixels(s, out);
+    let wide = s.width;
+    let tall = s.height;
+    pixels(s, wide, tall, out);
     write(out, 0, len(out))
 }
 
@@ -111,6 +114,8 @@ fn frame(s: &mut Screen, k: Kit, m: Map, ss: list<Sprite>, e: Eye, b: Backdrop) 
     props(cs, ps, m, ss, e, k.atlas, k.remaps, k.sines, 0, vs);
     paint_all(s, cs, ps, told(k, e, b, 0));
     let out: list<Byte> = [];
-    pixels(s, out);
+    let wide = s.width;
+    let tall = s.height;
+    pixels(s, wide, tall, out);
     write(out, 0, len(out))
 }

@@ -4,7 +4,7 @@
 //
 // GL is a state machine, so the state a call relies on is a field of the
 // `Screen`: `corners` is how many were uploaded, and `draw` owes that its
-// range is inside them. A `Screen` is linear, so there is no drawing before
+// range is inside them, and `bytes` is how many the shaders can read. A `Screen` is linear, so there is no drawing before
 // `open` or after `close`, and no forgetting to close.
 //
 // Anything GL or the window system refuses ends the process, as a failed
@@ -16,7 +16,7 @@ effect screen {
     screen() -> bool
 }
 
-linear type Screen = { width: u32, height: u32, corners: u32, programs: u32 }
+linear type Screen = { width: u32, height: u32, corners: u32, programs: u32, bytes: u32 }
     discharged_by close
     where width >= 1, width <= 4096, height >= 1, height <= 4096
 
@@ -39,7 +39,7 @@ type Event = { kind: u32, code: i32, by: i32 }
 fn open(width: u32, height: u32, shown: bool) -> Screen
     requires width >= 1, width <= 4096, height >= 1, height <= 4096
     ensures  result.width == width, result.height == height,
-             result.corners == 0, result.programs == 0
+             result.corners == 0, result.programs == 0, result.bytes == 0
     uses     { screen.screen }
 
 fn close(s: Screen) -> bool
@@ -51,7 +51,7 @@ fn close(s: Screen) -> bool
 fn program(s: &mut Screen, xs: list<Byte>, vertex: u32, fragment: u32, end: u32) -> bool
     requires s.programs < 2,
              vertex < fragment, fragment < end, end <= len(xs)
-    ensures  s.programs == old(s.programs) + 1, s.corners == old(s.corners),
+    ensures  s.programs == old(s.programs) + 1, s.corners == old(s.corners), s.bytes == old(s.bytes),
              s.width == old(s.width), s.height == old(s.height)
     uses     { screen.screen }
 
@@ -59,25 +59,32 @@ fn program(s: &mut Screen, xs: list<Byte>, vertex: u32, fragment: u32, end: u32)
 // unit 0. The picture itself is on unit 1.
 fn memory(s: &mut Screen, xs: list<Byte>) -> bool
     requires len(xs) >= 1, len(xs) <= 67108864
-    ensures  s.programs == old(s.programs), s.corners == old(s.corners),
+    ensures  s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == len(xs),
+             s.width == old(s.width), s.height == old(s.height)
+    uses     { screen.screen }
+
+// Other bytes in place of some of them, from `at` on.
+fn patch(s: &mut Screen, at: u32, xs: list<Byte>) -> bool
+    requires at <= s.bytes, len(xs) <= s.bytes - at
+    ensures  s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes),
              s.width == old(s.width), s.height == old(s.height)
     uses     { screen.screen }
 
 // `uniform int view[16]`, in both programs.
 fn view(s: &mut Screen, ws: list<Word>) -> bool
     requires s.programs == 2, len(ws) == 16
-    ensures  s.programs == old(s.programs), s.corners == old(s.corners),
+    ensures  s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes),
              s.width == old(s.width), s.height == old(s.height)
     uses     { screen.screen }
 
 fn corners(s: &mut Screen, xs: list<Corner>) -> bool
-    ensures  s.corners == len(xs), s.programs == old(s.programs),
+    ensures  s.corners == len(xs), s.programs == old(s.programs), s.bytes == old(s.bytes),
              s.width == old(s.width), s.height == old(s.height)
     uses     { screen.screen }
 
 // Empty the picture: every pixel 0, and nothing in front of anything.
 fn clear(s: &mut Screen) -> bool
-    ensures  s.programs == old(s.programs), s.corners == old(s.corners),
+    ensures  s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes),
              s.width == old(s.width), s.height == old(s.height)
     uses     { screen.screen }
 
@@ -88,34 +95,35 @@ fn clear(s: &mut Screen) -> bool
 fn draw(s: &mut Screen, from: u32, to: u32, how: u32) -> bool
     requires s.programs == 2, from <= to, to <= s.corners, how <= 4,
              (to - from) % 3 == 0
-    ensures  s.programs == old(s.programs), s.corners == old(s.corners),
+    ensures  s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes),
              s.width == old(s.width), s.height == old(s.height)
     uses     { screen.screen }
 
-// Append the picture, a byte a pixel, top row first.
-fn pixels(s: &mut Screen, into: &mut list<Byte>) -> bool
-    requires len(into) <= 4294967295 - s.width * s.height
-    ensures  s.programs == old(s.programs), s.corners == old(s.corners),
+// Append the top left of the picture, a byte a pixel, top row first.
+fn pixels(s: &mut Screen, width: u32, height: u32, into: &mut list<Byte>) -> bool
+    requires width <= s.width, height <= s.height,
+             len(into) <= 4294967295 - width * height
+    ensures  s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes),
              s.width == old(s.width), s.height == old(s.height),
-             len(into) == old(len(into)) + s.width * s.height
+             len(into) == old(len(into)) + width * height
     uses     { screen.screen }
 
 // Put the picture in the window, and wait for the display to take it.
 fn show(s: &mut Screen) -> bool
     requires s.programs == 2
-    ensures  s.programs == old(s.programs), s.corners == old(s.corners),
+    ensures  s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes),
              s.width == old(s.width), s.height == old(s.height)
     uses     { screen.screen }
 
 // The next thing the player did, or kind 0.
 fn event(s: &mut Screen) -> Event
     ensures  result.kind <= 6,
-             s.programs == old(s.programs), s.corners == old(s.corners),
+             s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes),
              s.width == old(s.width), s.height == old(s.height)
     uses     { screen.screen }
 
 // Milliseconds since `open`.
 fn now(s: &mut Screen) -> u32
-    ensures  s.programs == old(s.programs), s.corners == old(s.corners),
+    ensures  s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes),
              s.width == old(s.width), s.height == old(s.height)
     uses     { screen.screen }

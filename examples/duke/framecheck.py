@@ -19,13 +19,15 @@ import numpy as np
 
 # PLAN is the map from above, out of NAME.pref, with `horiz` for how near.
 FULL = 2 if os.environ.get("PLAN") else int(bool(os.environ.get("SPRITES")))
+# LEAN is how far the head is to one side, in 2048ths of a turn.
+LEAN = int(os.environ.get("LEAN", 0)) % 2048
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def render(exe, grp, name, poses, w, h):
     tail = b"".join(struct.pack("<6i", *p) for p in poses)
     tail += name.encode().ljust(12, b"\0") + struct.pack(
-        "<4I", len(poses), w, h, FULL)
+        "<4I", len(poses), w, h, FULL + 4 * LEAN)
     r = subprocess.run([exe], input=grp + tail, capture_output=True)
     if r.returncode:
         raise SystemExit(f"{name}: exit {r.returncode} {r.stderr.decode()}")

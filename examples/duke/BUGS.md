@@ -84,6 +84,7 @@ source alone.
 | 57 | `GAME.C`, `dobonus`, 9133, and `DUKE3D.H` | Time is meant to go by at 26 ticks a second, and `TICSPERFRAME` is 120 / 26, which as a whole number is 4: it goes at 30. The screen after a level still divides by 26, so a minute's play is shown as 1:09 | shown: `tallycheck.py`; kept here |
 | 58 | `GAME.C`, `dobonus`, 9133 | The minutes are shown modulo 60: a level that took an hour and five minutes is said to have taken five | shown: `tallycheck.py`; kept here |
 | 60 | `ACTORS.C`, `REACTOR`, 4292 | A reactor going up deletes the first other thing in its sector, four times over, without asking what it is. The player is one | read; kept here |
+| 61 | `SECTOR.C`, `animatecamsprite`, 382 | A monitor gets a new picture, and is turned off when the player has gone, on every twelfth picture drawn, so how smooth it is depends on the machine | read; here it is every twelfth tick |
 
 JFDuke, which the comparisons run, has some of its own. `MV_16BitReverb` in
 `mix.c` was assembler, and its C takes the sign with the top byte, so an echo

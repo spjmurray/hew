@@ -3946,13 +3946,18 @@ with tempfile.TemporaryDirectory() as _t:
 """, "len(xs) <= 67108864", "len(xs) <= 67108865", "call"),
             ("showing a picture after closing", _shown, "    show(s);\n    close(s);",
              "    close(s);\n    show(s);", "was moved"),
+            ("writing past what the card was given", _shown.replace("    program(s, xs, 0, 1, 2);\n    let",
+             "    memory(s, xs);\n    patch(s, 1, [Byte { b: 3 }]);\n    program(s, xs, 0, 1, 2);\n    let").replace(
+             "clear, draw", "clear, memory, patch, draw"), "patch(s, 1,", "patch(s, 2,", "call"),
+            ("reading more of the picture than there is", _shown.replace("    show(s);", "    let got: list<Byte> = [];\n    pixels(s, 320, 200, got);\n    show(s);").replace(
+             "clear, draw", "clear, pixels, draw"), "320, 200, got", "321, 200, got", "call"),
             ("a window left open", _shown, "    show(s);\n    close(s);", "    show(s);", "without consuming"),
             ("half a frame", _heard, "[z, z, z, z]", "[z, z]", "call"),
             ("a rate no speaker has", _heard, "44100", "4410", "call"),
             ("a speaker left on", _heard, "    silence(p);\n", "", "without consuming")]:
         _got = _held(_src.replace(_old, _new), _t)
         case(f"std: refused, {_label}",
-             _src.count(_old) == 1 and _got not in ("C", "") and _says in _got, _got)
+             _src.count(_old) == 1 and _held(_src, _t) == "C" and _got not in ("C", "") and _says in _got, _got)
 
 # The game. All of it is proved before it is compiled, which takes some
 # minutes; here is that it still hangs together, and proofs of the parts that
@@ -3964,7 +3969,7 @@ with tempfile.TemporaryDirectory() as _t:
         case(f"duke: `{_main}` is well formed", not _gc.errors, f"{_gc.errors[:1]}")
     for _file, _least in (("small", 100), ("seen", 150), ("ears", 450), ("mixer", 550),
                           ("overlay", 150), ("things", 100), ("menu", 240), ("front", 65), ("tally", 115),
-                          ("film", 250), ("cinema", 120), ("fixtures", 1000),
+                          ("film", 250), ("cinema", 120), ("fixtures", 1000), ("monitor", 190), ("sight", 200),
                           ("tape", 250), ("words", 150), ("chart", 800), ("ink", 550), ("shoulder", 100),
                           ("glass", 240), ("gear", 600), ("keys", 800), ("cheat", 600), ("hud", 1000), ("slime", 1700),
                           ("con", 1000), ("load", 200)):
@@ -3985,6 +3990,7 @@ with tempfile.TemporaryDirectory() as _t:
             ("film.hew", "while i < n && d + i < 64000", "while i < n", "painted"),
             ("film.hew", "if d + n > 64000 { 64000 } else { d + n }", "d + n", "along"),
             ("fixtures.hew", "if room > 0 { r % room } else { 0 }", "r % room", "melts"),
+            ("monitor.hew", "if at > s.bytes || len(ys) > s.bytes - at { false } else { patch(s, at, ys) }", "patch(s, at, ys)", "pictured"),
             ("con.hew", "k == 107 && n >= 0 && n <= 3", "k == 107 && n >= 0", "aside"),
             ("words.hew", " || was.n > 5000000000000", "", "typed"),
             ("ink.hew", "&& len(ls) < 2048", "", "flats"),
@@ -4001,6 +4007,16 @@ with tempfile.TemporaryDirectory() as _t:
             hewc.program(os.path.join(_dir, _file))[1], {_fn})}
         case(f"duke: `{_fn}` without its check is refuted",
              _src.count(_old) == 1 and "REFUTED" in _kinds, f"{_kinds}")
+
+# What covers a window however the picture in it is rolled, and a picture
+# turned into a tile. How it looks is `framecheck.py`'s to say.
+_p = os.path.join(DUKE, "monitor.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_got = _it.call("on_end", [[hewrun.Record("Byte", {"b": _k}) for _k in range(6)], 3, 2])
+case("duke: rows are stood on end", [d.fields["b"] for d in _got] == [0, 3, 1, 4, 2, 5], f"{_got}")
+case("duke: a leaning picture covers the window",
+     [_it.call("covers", [320, 200, _c, _s]) for _c, _s in ((16384, 0), (0, 16384), (11585, 11585))] == [324, 204, 370],
+     f"{[_it.call('covers', [320, 200, _c, _s]) for _c, _s in ((16384, 0), (0, 16384), (11585, 11585))]}")
 
 # How a level was done: to the second, and never by the hour. What it looks
 # like is `tallycheck.py`'s to say, which needs the original.
