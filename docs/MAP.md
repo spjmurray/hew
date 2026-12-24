@@ -1,4 +1,4 @@
-# A map for hew: the plan
+# Maps for hew: the plan
 
 **Designed, not approved. Nothing here is implemented.** Figures were taken on
 24 December 2026 with throwaway programs that are not in this repository: Xeon
@@ -7,40 +7,70 @@ between designs, not for `results.csv`. Step 1 makes them repeatable.
 
 ## Decisions
 
-1. **`map<K, V>` is built in.** Its contract is known to the prover.
-2. **What runs is written in hew and proved.** No trusted C but the hash.
-3. **It is a chained hash table**, not a B-tree.
-4. **The hash is strong and seeded**, and the prover knows only that it is a
-   function giving a row in range.
-5. **`keys(m)` sorts when asked.** No order is kept.
-6. **No generics.** The map does not need them.
+1. **Two types, and the author picks.** `map<K, V>` is an unordered hash.
+   `ordered<K, V>` is an ordered tree. Neither is hidden behind the other.
+2. **Both are built in.** Their contracts are known to the prover.
+3. **What runs is written in hew and proved.** No trusted C but the hash.
+4. **`map` starts on a cheap hash and moves itself to a strong seeded one** when
+   a row gets long.
+5. **`ordered` is a tree two levels deep**: blocks of sorted keys, and a sorted
+   list of blocks.
+6. **No generics.** Neither needs them.
+
+## Which to pick
+
+| | `map` | `ordered` |
+|---|---|---|
+| pick it when | you only look keys up | you need order: lowest, next, in sequence |
+| look up, 100,000 keys | 13 ns | 90 ns |
+| look up, 4,000,000 keys | 38 ns | 317 ns |
+| insert, 100,000 keys | 17 ns | 102 ns |
+| delete and insert, 100,000 keys | 48 ns | 263 ns |
+| `keys(m)` | in no promised order | ascending |
+| lowest, or next above | not offered | one search |
+| memory an entry | 26 bytes | 17 bytes |
+| worst case | rests on the seed | does not depend on the keys |
+
+Random `u64` keys, `u32` values, structures written in C.
 
 ## What an author sees
 
-| | owes | gives |
+| both types | owes | gives |
 |---|---|---|
-| `let m: map<u32, Cell> = []` | | an empty map |
+| `let m: map<u32, Cell> = []` | | an empty one |
 | `has(m, k)` | | is `k` held |
 | `m[k]`, `m[k].f = v` | `has(m, k)` | its value |
 | `m = keep(m, k, v)` | `k` is held, or there is room | `k` reads `v`, all else as before |
 | `m = forget(m, k)` | | `k` is not held, all else as before |
 | `len(m)` | | how many |
-| `keys(m)` | | a `list<K>`: each key once, ascending |
+| `keys(m)` | | a `list<K>`: each key once |
 
+| `ordered` only | owes | gives |
+|---|---|---|
+| `lowest(m)`, `highest(m)` | `len(m) > 0` | that key |
+| `above(m, k)` | `k < highest(m)` | the least key greater than `k` |
+| `below(m, k)` | `k > lowest(m)` | the greatest key less than `k` |
+
+- `keys` of an `ordered` is ascending, and its contract says so. That of a
+  `map` says only that each key is there once, so a proof cannot lean on an
+  order. Asking a `map` for its `lowest` is a type error.
+- A run must still give one answer everywhere. A `map` lists keys in the order
+  its slots hold them, which no hash or seed affects. The interpreter does the same.
 - K is any integer type. V is any plain type; a linear one is refused, since
   `forget` would lose it.
-- A map is a value, like a list. `m = keep(m, ..)` works in place, as
+- Both are values, like a list. `m = keep(m, ..)` works in place, as
   `xs = append(xs, ..)` does.
 - `all q in keys(m) :: ..` means "of every key held", and is how a
-  specification speaks of a whole map. In code, `keys` is the only way through.
+  specification speaks of a whole map.
 - `keys` needs `clock.deadline`. The rest need nothing, as `append` does not.
-- `==` on maps is refused. The prover could not always agree with a run.
-- A builtin hides any function of its name, and `put` is taken 17 times over.
-  `has`, `keep` and `keys` are each taken once, in Duke, and those are renamed.
+- `==` is refused on both. The prover could not always agree with a run.
+- A builtin hides any function of its name. `has`, `keep` and `keys` are each
+  taken once, in Duke, and those are renamed.
 
 ## Why built in
 
-Two functions, one that moves an entry to a new key and one that counts a
+Both types have the same contract but for order, so one set of figures serves. Two
+functions, one that moves an entry to a new key and one that counts a
 list, each proved both ways:
 
 | solver steps | built in | library | |
@@ -58,133 +88,93 @@ It takes no new proof rule. Each operation is a call with the contract above;
 held keys and their values are the solver's own arrays. A first attempt that
 defined them with quantifiers ran out of steps, so arrays it is.
 
-## Why proved, not trusted C
+## `map`: chained, with a hash that changes
 
-It can be done, and it costs little. Find, insert, delete and growth are
-proved over any number of `u64` keys: **424 obligations, none unproved, about
-6 s**, in 303 lines, by a prover altered only to treat the hash as unknown. Five broken versions all failed to prove.
+Entries are numbered, and a new one goes on the front of its row, so links
+always run from a higher number to a lower one. "Every entry can be reached" is
+then a plain statement about numbers, with no recursion.
 
-The idea that made it easy: entries are numbered, and a new one goes on the
-front of its row, so links always run from a higher number to a lower one.
-"Every entry can be reached" is then a plain statement about numbers. No
-recursion, and a walk ends because the number falls.
+Find, insert, delete, growth and the change of hash are proved over any number
+of `u64` keys: **443 obligations, none unproved, 7.5 s**. That is with a prover
+altered only to treat the hash as an unknown function. Two versions that
+mishandle the change of hash fail to prove, as did five broken in other ways.
 
-The same structure compiled from hew and written by hand in C, ns an operation:
+No single hash will do. A cheap one keeps neighbouring keys together, which
+suits real data and fails on some patterns. A strong one is never bad and
+costs a lot. So a `map` starts cheap, and the first time an insertion leaves
+more than 16 in a row it picks the strong one and files everything again.
 
-| | hew | C |
-|---|---|---|
-| look up, 100,000 keys | 18.6 | 17.0 |
-| look up, 4,000,000 keys | 68 to 69 | 41 to 53 |
-| delete and insert, 100,000 keys | 24.4 | 19.0 |
-| delete and insert, 4,000,000 keys | 75 to 114 | 62 to 70 |
+| | cheap | strong | changes itself |
+|---|---|---|---|
+| k-nucleotide, 25,000,000 | 4.15 s | 11.35 s | **4.07 s** |
+| 105 awkward key sets, mean entries looked at | 4,838 | 1.5 | **1.7** |
+| the same, worst | 16,385 | 1.5 | **8.5** |
+| 40,000 keys chosen to collide | | 2.0 s | **1.2 ms** |
 
-So 10% on a table that fits in cache and 30% to 70% on lookups in one that
-does not. Why is not established. It is the C backend's to fix, and every
-program would gain.
+The strong hash's 2.0 s is with no seed, against keys chosen for it; those in
+the last column were chosen for the cheap one. The seed, picked at start-up, is
+what stops anyone choosing keys for the strong one. No program can see it. It
+is not a cryptographic defence and is not claimed as one.
 
-**Still trusted:** the hash, that it is a function and in range; that the
-proof for one V holds for another, since the code moves values and never looks
-inside; and that the solver's contract says what the hew one does. The fuzzers
-test the last two. They are not proofs.
+- **k-nucleotide moves to `map`.** Its own table takes 4.89 s in the same race.
+- **lru stays as it is.** On a `map` it takes 0.145 s against 0.116 s. Its table
+  numbers its slots for it, which no map does.
+- Compiled from hew, a chained table was 10% slower than the same in C at
+  100,000 keys, and 30% to 70% on lookups at 4,000,000. Why is not
+  established. It is the C backend's to fix.
 
-## Why chained
+## `ordered`: sorted blocks
 
-Random `u64` keys and `u32` values, ns an operation, all with the same hash.
-These are C, to compare layouts and nothing else:
-
-| 100,000 entries | insert | look up | delete and insert | `keys`, per key | bytes an entry |
+| 100,000 entries, ns | insert | look up | delete and insert | `keys`, per key | bytes an entry |
 |---|---|---|---|---|---|
-| **chained** | 20 | 14 | 56 | 17 | 26 |
-| open, separate entries | 20 | 14 | 74 | 17 | 32 |
-| open, entries in the table | 33 | 10 | 69 | 26 | 42 |
-| rows, as `lru/table.hew` | 94 | 25 | 99 | 18 | 86 |
-| B-tree, 31 keys a node | 140 | 93 | 382 | 2 | 42 |
-| Rust `HashMap`, its own hash | 26 | 20 | 73 | 16 | |
-| Rust `HashMap`, Fx hash | 16 | 6 | 37 | 16 | |
+| **sorted blocks of 128** | 102 | 90 | 263 | 1.1 | 17 |
+| B-tree, 31 keys a node | 145 | 96 | 418 | 2.1 | 42 |
 | Rust `BTreeMap` | 115 | 124 | 304 | 5 | |
 
-- At 4,000,000 entries a chained lookup is 41 ns and a B-tree's 342.
-- `lru/table.hew` is proved already, but each row is an allocation of its own.
-- The proved version also stores each entry's row: 4 bytes more than shown.
-- A B-tree wins only at `keys`: overall, only where there is less than one
-  lookup for every five keys listed.
-- The open table with entries inside looks up faster, and is the dearest to
-  insert into. Its deletion shuffles entries along, and was not proved.
-- One core serves every K, as `u64`. A signed key is shifted, keeping its order.
+At 4,000,000 a lookup is 317 ns against the B-tree's 388. Two levels is also
+what makes it provable: "sorted within a block, and each block below the next"
+has no recursion in it, where a B-tree's does.
 
-## The hash is where the cost is
+Searching the whole structure, and inserting into a block, are proved: 173
+obligations, 1.9 s. **Splitting a full block, deleting, and joining the parts
+together are not.**
 
-k-nucleotide, 25,000,000, with its table replaced:
+## Still trusted
 
-| | its own cheap hash | the strong hash |
-|---|---|---|
-| its open table | 4.33 s | 8.64 s |
-| chained, proved core | 4.15 s | 11.08 s |
+- The hash: that it is a function, and in range.
+- That the proof for one V holds for another. The code moves values and never
+  looks inside.
+- That the solver's contract says what the hew one does.
 
-The hash costs 2.7 times. The layout costs nothing with the cheap hash and 28%
-with the strong one. These keys are small and dense, and a cheap hash keeps
-neighbours together. But over 105 regular key sets, the entries looked at to
-find a key, chained:
-
-| | mean | worst |
-|---|---|---|
-| low bits, as `lru` | 5,931 | 16,385 |
-| k-nucleotide's | 4,838 | 16,385 |
-| best cheap one found | 3.8 | 65 |
-| the strong one | 1.5 | 1.5 |
-
-Rust makes the same choice. The same counting takes 12.0 s with its default
-hash, 3.4 s with Fx and 50 s with `BTreeMap`.
-
-**The seed is for hostile keys.** With a fixed hash, 40,000 chosen keys take
-2.0 s to insert, and it grows as the square; a B-tree takes 5 ms. hew is meant
-to serve networks. A seed picked at start-up means the keys cannot be chosen
-in advance. No program can see it, because no order can be seen. It is not a
-cryptographic defence and is not claimed as one. The figures here are without
-it; it adds one operation.
-
-The prover must not see inside the hash. With its arithmetic visible the proof
-did not finish in 8 minutes; hidden, it takes 6 s. It also means the hash can
-be changed later without touching a proof.
-
-**k-nucleotide and lru keep their own tables.** They know their keys. The map
-is for programs that do not.
+The fuzzers test the last two. They are not proofs.
 
 ## Steps
 
 Each is pushed when the suite passes.
 
 1. **Benchmark.** The rig in `benchmarks/map/`, recorded by `record.py`.
-2. **The core**, `std/map.hew`: the proved table, plus values and `keys`.
-   Its broken versions go in the suite.
+2. **The two cores** in `std/`, proved, with values. `ordered` first, since it
+   has the most left to prove. Broken versions go in the suite.
 3. **The language**: types, ownership, interpreter, prover. One program
    accepted and one refused for each operation, false programs in
-   `tests/unsound/`, `fuzz.py` taught maps. This one re-proves everything.
-4. **The backend**: the core compiled for each V, `fuzzc.py` taught maps, with
-   a hash that puts every key in one row as one of its settings.
-5. **One lookup, not three.** `if has(m, k) { m[k] .. }` then `keep` walks the
-   row three times: 17.6 s on k-nucleotide against 10.8 s when done once. The
-   backend remembers the last key's place.
-6. **Guide, grammar, library, DESIGN §4 and §14.**
+   `tests/unsound/`, `fuzz.py` taught both. This one re-proves everything.
+4. **The backend**: the cores compiled for each V, and `fuzzc.py` taught both,
+   with every key forced into one row as one of its settings.
+5. **One lookup, not three.** `if has(m, k) { m[k] .. }` then `keep` searches
+   three times: 17.6 s on k-nucleotide against 10.8 s done once, on the strong
+   hash. The backend remembers the last key's place.
+6. **k-nucleotide onto `map`**, then guide, grammar, library, DESIGN §4 and §14.
 
-It stops and comes back to Simon if the corpus takes more solver steps than
-its budget, or if step 2 needs anything trusted that is not listed above.
-
-## Not yet shown
-
-- **`keys` is not proved.** Its order needs a proved sort. `vacid/heap.hew`
-  has one, recorded at about 270 ns a key for 4,000,000, against 54 to 79 for the C
-  radix sort timed here. The plan is a merge sort, with that to fall back on.
-- **Values were not in the proved core**, only keys. They follow slot numbers,
-  so little is expected of it.
-- Growth stops the program while it re-files every entry. Not measured alone.
+It stops and comes back to Simon if the `ordered` core will not prove, if the
+corpus takes more solver steps than its budget, or if anything must be trusted
+that is not listed above.
 
 ## Rejected, for DESIGN §14
 
 | | why |
 |---|---|
-| A map in trusted C | The proved one is close, and the trusted set only shrinks |
-| Generics, to write it in `std/` | A caller's proof would still cost 60 times more |
-| A B-tree | 7 to 8 times slower to look up; hostile keys are the seed's job |
-| The compiler choosing between two | Two cores to prove, and no figure here asks for it |
-| Looping over a map directly | Shows an order, which would fix the structure and the seed |
+| One type, its structure hidden | The two differ sevenfold in speed and in what they can answer. That is the author's choice to make |
+| Trusted C | The proved one is close, and the trusted set only shrinks |
+| Generics, to write them in `std/` | A caller's proof would still cost 60 times more |
+| A B-tree | No faster than sorted blocks, twice the memory, harder to prove |
+| One fixed hash | See the table above |
