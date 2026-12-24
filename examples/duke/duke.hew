@@ -1,0 +1,305 @@
+// Duke Nukem 3D, as far as it goes: a map to walk round.
+//
+//     (cat DUKE3D.GRP duke.glsl; printf 'E1L1.MAP\0\0\0\0\0\0\0\0') | ./duke
+//
+// `duke.py` does the piping. The last four bytes are how many frames to run
+// for, walking by itself, before writing out when each was shown, in
+// milliseconds; 0 is to play. Escape leaves.
+
+use io { Byte, write }
+use bytes { inside, le32 }
+use screen { Screen, Corner, Event, screen, open, close, show, event, now }
+use map { Map, Level, map_open }
+use load { Kit, Opened, Backdrop, slurp, kit, dress, eye, backdrop, told, Size }
+use atlas { Found, named, four }
+use fixed { Deg, Sines, clip, low, high }
+use sight { Eye, look }
+use props { props }
+use scene { Pass, world, passes_ok, paint_all }
+use player { Player, Wish, Cue, step, born }
+
+type Held = {
+    ahead: bool, back: bool, left: bool, right: bool, anti: bool, clock: bool,
+    jump: bool, crouch: bool, run: bool, up: bool, down: bool, quit: bool,
+    turned: i64, looked: i64,          // the mouse, not yet used
+    since: u32                         // ticks a turning key has been down
+}
+where turned >= -65536, turned <= 65536, looked >= -65536, looked <= 65536, since <= 100
+
+fn nobody() -> Held
+    uses { }
+{
+    Held { ahead: false, back: false, left: false, right: false, anti: false, clock: false,
+           jump: false, crouch: false, run: false, up: false, down: false, quit: false,
+           turned: 0, looked: 0, since: 0 }
+}
+
+fn pressed(h: Held, key: i32, on: bool) -> Held
+    uses { }
+{
+    let r = h;
+    if key == 26 || key == 82 { r.ahead = on };
+    if key == 22 || key == 81 { r.back = on };
+    if key == 4 { r.left = on };
+    if key == 7 { r.right = on };
+    if key == 80 { r.anti = on };
+    if key == 79 { r.clock = on };
+    if key == 44 { r.jump = on };
+    if key == 224 || key == 6 { r.crouch = on };
+    if key == 225 { r.run = on };
+    if key == 75 { r.up = on };
+    if key == 78 { r.down = on };
+    if key == 41 { r.quit = true };
+    r
+}
+
+fn heard(h: Held, e: Event) -> Held
+    uses { }
+{
+    let r = h;
+    if e.kind == 1 || e.kind == 2 { r = pressed(h, e.code, e.kind == 1) };
+    if e.kind == 3 {
+        r.turned = clip(h.turned + e.code, 65536);
+        r.looked = clip(h.looked - e.by, 65536)
+    };
+    if e.kind == 6 { r.quit = true };
+    r
+}
+
+// Everything that has happened since last time, up to a thousand things.
+fn listen(s: &mut Screen, h: Held) -> Held
+    ensures s.programs == old(s.programs), s.width == old(s.width), s.height == old(s.height)
+    uses    { screen.screen, clock.deadline }
+{
+    let r = h;
+    let left: u32 = 1000;
+    while left > 0
+        invariant s.programs == old(s.programs), s.width == old(s.width),
+                  s.height == old(s.height)
+        decreases left
+    {
+        let e = event(s);
+        left = if e.kind == 0 { 0 } else { left - 1 };
+        r = heard(r, e)
+    };
+    r
+}
+
+fn both(a: bool, b: bool, by: i64) -> i64
+    requires by >= 0, by <= 80
+    ensures  result >= 0 - by, result <= by
+    uses     { }
+{
+    if a == b { 0 } else { if a { by } else { 0 - by } }
+}
+
+fn bit(on: bool, n: u32) -> u32
+    requires n <= 16384
+    ensures  result <= n
+    uses     { }
+{
+    if on { n } else { 0 }
+}
+
+// As the original turns keys into speeds: turning starts gently.
+fn wish(h: Held) -> Wish
+    uses { }
+{
+    let pace: i64 = if h.run { 80 } else { 40 };
+    let swing: i64 = if h.since < 4 { 5 } else { if h.run { 30 } else { 15 } };
+    let turn = both(h.clock, h.anti, swing) + h.turned / 4;
+    Wish { ahead: both(h.ahead, h.back, pace), aside: both(h.left, h.right, pace),
+           turn: clip(turn, 127), look: clip(h.looked / 2, 127),
+           keys: bit(h.jump, 1) + bit(h.crouch, 2) + bit(h.run, 32) + bit(h.up, 8192)
+               + bit(h.down, 16384),
+           aiming: true }
+}
+
+fn used(h: Held) -> Held
+    uses { }
+{
+    let r = h;
+    r.turned = h.turned % 4;
+    r.looked = h.looked % 2;
+    r.since = if h.clock != h.anti { if h.since < 100 { h.since + 1 } else { h.since } } else { 0 };
+    r
+}
+
+// What it does when nobody is playing.
+fn by_itself(n: u32) -> Held
+    uses { }
+{
+    let r = nobody();
+    r.ahead = true;
+    r.run = n / 64 % 2 == 0;
+    r.clock = n / 32 % 4 == 1;
+    r.anti = n / 32 % 4 == 3;
+    r.jump = n / 16 % 8 == 5;
+    r.since = 4;
+    r
+}
+
+// Between two ticks, `part` of 33 of the way.
+fn between(a: i64, b: i64, part: i64) -> i64
+    requires part >= 0, part <= 33, a >= -16777216, a <= 16777216, b >= -16777216, b <= 16777216
+    ensures  result >= -50331648, result <= 50331648
+    uses     { }
+{
+    a + (b - a) * part / 33
+}
+
+fn eyes(k: Kit, m: Map, was: Player, p: Player, part: i64, s: Room) -> Eye
+    requires part >= 0, part <= 33, p.sector < len(m.sectors)
+    ensures  result.sector < len(m.sectors)
+    uses     { }
+{
+    let turn = (Wide(p.angle) + 3072 - Wide(was.angle)) % 2048 - 1024;
+    let angle = Deg((Wide(was.angle) + turn * part / 33 + 4096) % 2048);
+    eye(k.sines, between(was.x, p.x, part), between(was.y, p.y, part),
+        between(was.z, p.z, part) + between(was.sink, p.sink, part), p.sector, angle,
+        between(was.horizon, p.horizon, part) + between(was.tilt, p.tilt, part), s.w, s.h)
+}
+
+type Wide = i64 where this >= 0, this <= 4294967295
+type Room = { w: Size, h: Size }
+
+fn frame(s: &mut Screen, k: Kit, m: Map, e: Eye, b: Backdrop) -> bool
+    requires s.programs == 2, e.sector < len(m.sectors)
+    ensures  s.programs == 2, s.width == old(s.width), s.height == old(s.height)
+    uses     { screen.screen, clock.deadline }
+{
+    let cs: list<Corner> = [];
+    let ps: list<Pass> = [];
+    let vs = look(m, e);
+    world(cs, ps, m, e, k.atlas, k.remaps, 0, vs, b.h);
+    props(cs, ps, m, m.sprites, e, k.atlas, k.remaps, k.sines, 0, vs);
+    paint_all(s, cs, ps, told(k, e, b, 0));
+    show(s)
+}
+
+type Game = { was: Player, now: Player, held: Held, ticks: u32 }
+
+// As many ticks as are owed. Behind by more than eight, it lets them go.
+fn catch_up(k: Kit, m: Map, g: Game, owed: u32, alone: bool) -> Game
+    requires g.now.sector < len(m.sectors)
+    ensures  result.now.sector < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let r = g;
+    let n: u32 = 0;
+    let due = if owed > g.ticks { owed - g.ticks } else { 0 };
+    while n < due && n < 8
+        invariant n <= 8, r.now.sector < len(m.sectors)
+        decreases 8 - n
+    {
+        n = n + 1;
+        r = turn(k, m, r, alone)
+    };
+    Game { was: r.was, now: r.now, held: r.held, ticks: owed }
+}
+
+fn turn(k: Kit, m: Map, g: Game, alone: bool) -> Game
+    requires g.now.sector < len(m.sectors)
+    ensures  result.now.sector < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let cs: list<Cue> = [];
+    let h = if alone { by_itself(g.ticks) } else { g.held };
+    let p = step(m, k.atlas, k.sines, k.arcs, g.now, wish(h), cs);
+    let ticks = if g.ticks < 4294967295 { g.ticks + 1 } else { 0 };
+    if p.sector < len(m.sectors) && !p.dead {
+        Game { was: g.now, now: p, held: used(g.held), ticks: ticks }
+    } else {
+        let q = born(m);
+        Game { was: q, now: q, held: used(g.held), ticks: ticks }
+    }
+}
+
+type Stamp = { at: u32 }
+
+// The game. A frame is drawn whenever the display will take one, and the
+// world goes on thirty times a second regardless.
+fn play(s: &mut Screen, k: Kit, m: Map, frames: u32) -> list<Stamp>
+    requires s.programs == 2, s.width >= 16, s.height >= 16
+    ensures  s.programs == 2
+    uses     { screen.screen, clock.deadline }
+{
+    let b = backdrop(m);
+    let q = born(m);
+    let g = Game { was: q, now: q, held: nobody(), ticks: 0 };
+    let out: list<Stamp> = [];
+    let left = if frames == 0 { 4294967295 } else { frames };
+    let start = now(s);
+    while left > 0 && !g.held.quit
+        invariant s.programs == 2, s.width >= 16, s.height >= 16,
+                  s.width == old(s.width), s.height == old(s.height),
+                  g.now.sector < len(m.sectors)
+        decreases if g.held.quit { 0 } else { left }
+    {
+        left = left - 1;
+        g.held = listen(s, g.held);
+        let t = now(s);
+        let gone = if t > start { t - start } else { 0 };
+        g = catch_up(k, m, g, gone / 33, frames != 0);
+        frame(s, k, m, eyes(k, m, g.was, g.now, Wide(gone % 33),
+                            Room { w: Size(s.width), h: Size(s.height) }), b);
+        if frames != 0 && len(out) < 1000000 {
+            let at = now(s);
+            out = append(out, Stamp { at: at })
+        }
+    };
+    out
+}
+
+fn stamped(ts: list<Stamp>) -> list<Byte>
+    uses { clock.deadline }
+{
+    let out: list<Byte> = [];
+    let i: u32 = 0;
+    while i < len(ts) && i < 1000000
+        invariant i <= len(ts), i <= 1000000, len(out) == 4 * i
+        decreases len(ts) - i
+    {
+        let v = ts[i].at;
+        out = append(out, Byte { b: Eighth(v % 256) });
+        out = append(out, Byte { b: Eighth(v / 256 % 256) });
+        out = append(out, Byte { b: Eighth(v / 65536 % 256) });
+        out = append(out, Byte { b: Eighth(v / 16777216) });
+        i = i + 1
+    };
+    out
+}
+
+type Eighth = u8 where this <= 255
+
+fn main() -> u8
+    uses { io.read, io.write, screen.screen, clock.deadline }
+{
+    let xs = slurp();
+    match kit(xs) {
+        Short => 1,
+        Ready(k) => if len(xs) < 16 { 3 } else {
+            let tail = len(xs) - 16;
+            let f = named(xs, k.grp, four(xs, tail), four(xs, tail + 4));
+            if !f.ok { 3 } else {
+                match map_open(xs, f.at, f.size) {
+                    Refused(why, which) => 2,
+                    Loaded(m) => started(xs, k, m, le32(xs, tail + 12)),
+                }
+            }
+        },
+    }
+}
+
+fn started(xs: list<Byte>, k: Kit, m: Map, frames: u32) -> u8
+    requires len(xs) >= 1, len(xs) <= 16777216, k.shaders.ok, k.shaders.e <= len(xs)
+    uses     { io.write, screen.screen, clock.deadline }
+{
+    let s = open(1280, 800, true);
+    dress(s, xs, k);
+    let ts = play(s, k, m, frames);
+    close(s);
+    let out = stamped(ts);
+    write(out, 0, len(out));
+    0
+}
