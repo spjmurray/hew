@@ -10,7 +10,7 @@
 // how long each of the three recordings is, 0 for one there is not. NAME, such
 // as E1L1.MAP, is filled out to twelve bytes, and a number is four.
 
-use pics { FLOORSLIME, ORDERING, S_BONUSMUSIC, S_BONUS_SPEECH1, S_ENDSEQVOL3SND5, S_NITEVISION_ONOFF, S_PIPEBOMB_EXPLODE, S_SHOTGUN_COCK, S_SQUISHED }
+use pics { FLOORSLIME, ORDERING, S_FLY_BY, S_ENDSEQVOL3SND4, S_BONUSMUSIC, S_BONUS_SPEECH1, S_ENDSEQVOL3SND5, S_NITEVISION_ONOFF, S_PIPEBOMB_EXPLODE, S_SHOTGUN_COCK, S_SQUISHED }
 use io { Byte, write }
 use bytes { inside, le32, read_all, put_le32 }
 use ints { Wide }
@@ -46,12 +46,12 @@ use chart { Chart, looked, zoomed, wandered, over, lines, pinned }
 use shoulder { Lean }
 use ink { strokes, dots, plan }
 use overlay { Room, overlay }
-use menu { Menu, Press, Did, Deed, menu, to, shut, step, pages }
+use menu { Menu, Press, Did, Deed, menu, to, shut, step, pages, text }
 use tape { Tin, Tape, blank, wound, ticks, did }
 use tally { Score, Sheet, scored, fight, blows, cry, rung, knock, cocks }
 use monitor { Tube, tube, tuned }
 use film { Reel, Sheet as Still, unseen, hues, frame as unwound }
-use cinema { on_file, due, noise, besides, shows }
+use cinema { on_file, due, noise, besides, hushes, shows }
 use front { Scene, Pic, Which, Clock, between, comes, dim, dark, is_over, next, cut_short, bangs, scenery, in_play, on_the_wall, on_show, greeting }
 use window { Part, moved, eyes, watched, above, cast_of }
 
@@ -305,7 +305,8 @@ type Game = {
 // go on next, `tape` the one that is on, `row` how far through it is, and `dead`
 // how many ticks its player has been.
 type Front = { s: Scene, at: i64, out: bool, early: bool, bangs: u32, menu: Menu, turn: u32, soon: i32, after: u32,
-               shelf: list<Tin>, which: u32, tape: Tape, row: u32, dead: u32 }
+               shelf: list<Tin>, which: u32, tape: Tape, row: u32, dead: u32,
+               fresh: bool }             // a film nobody has seen any of: it starts when it is first shown
     where at >= 0, at <= 4294967295, turn <= 16, len(shelf) == 3, which <= 2
 
 fn frame(s: &mut Screen, w: &mut World, b: Book, xs: list<Byte>, c: Con, k: Kit, g: Game, part: Part, top: list<Mark>) -> Lean
@@ -502,9 +503,9 @@ fn ended(w: &mut World, g: Game, clock: Clock) -> Game
     let r = g;
     hush_all(w);
     if w.me.last && g.episode == 0 { goes_to(w, g, Fight, clock) } else {
-        if w.me.last && g.episode <= 2 {
+        if w.me.last {
             r.begun = true;
-            goes_to(w, r, Film(Which(g.episode)), clock)
+            goes_to(w, r, Film(Which(if g.episode == 3 { 7 } else { g.episode })), clock)
         } else { adds_up(w, g, clock) }
     }
 }
@@ -532,6 +533,7 @@ fn which(s: Scene) -> Which
 fn heard_with(w: &mut World, n: Which, i: i64) -> bool
     uses { clock.deadline }
 {
+    if hushes(n, i) { hush_all(w); true } else { true };
     if noise(n, i) < 450 { sound(w, Pos(noise(n, i)), NONE()) } else { true };
     if besides(n, i) < 450 { sound(w, Pos(besides(n, i)), NONE()) } else { true }
 }
@@ -544,6 +546,7 @@ fn projected(s: &mut Screen, px: &mut Still, w: &mut World, g: Game, k: Kit, xs:
     uses     { screen.screen, clock.deadline }
 {
     let r = g;
+    if g.front.fresh { r.front.fresh = false; r.front.at = clock };
     let n = which(g.front.s);
     let f = on_file(xs, k.grp, n);
     let hit = len(g.held.presses) > 0;
@@ -555,7 +558,7 @@ fn projected(s: &mut Screen, px: &mut Still, w: &mut World, g: Game, k: Kit, xs:
             r.front.bangs = if hit { 6 } else { 0 };
             true
         } else {
-            r.front.bangs = unwinds(w, px, xs, f, n, g.front.bangs, due(n, since(g.front, clock)));
+            r.front.bangs = unwinds(w, px, xs, f, n, g.front.bangs, due(n, since(r.front, clock)));
             true
         }
     };
@@ -597,7 +600,33 @@ fn after_it(w: &mut World, g: Game, n: Which, hit: bool, clock: Clock) -> Game
         goes_to(w, r, Waits(Pic(3293)), clock)
     } else { if n == 2 {
         if t < 200 { r } else { hush_all(w); goes_to(w, r, Film(Which(3)), clock) }
-    } else { speeches(w, r, hit, clock) } } }
+    } else { if n == 3 { speeches(w, r, hit, clock) } else {
+    if n == 10 { if hit { adds_up(w, r, clock) } else { r } } else {
+        let cut = g.front.bangs == 6;
+        if n <= 6 { if n == 6 || cut { starts_off(w, r) } else { goes_to(w, r, Film(Which(n + 1)), clock) } } else {
+            if n == 9 || cut { thanks(w, r, Waits(Pic(0)), clock) } else { goes_to(w, r, Film(Which(n + 1)), clock) }
+        }
+    } } } } }
+}
+
+// The fourth episode has been told of, and can be played.
+fn starts_off(w: &mut World, g: Game) -> Game
+    uses { clock.deadline }
+{
+    let r = g;
+    hush_all(w);
+    r.front.s = InPlay;
+    r.begun = true;
+    r
+}
+
+// The last things there are to see, with a word from the player.
+fn thanks(w: &mut World, g: Game, s: Scene, clock: Clock) -> Game
+    uses { clock.deadline }
+{
+    hush_all(w);
+    sound(w, Pos(S_ENDSEQVOL3SND4()), NONE());
+    goes_to(w, g, s, clock)
 }
 
 // Five things are said, each when the last is over, and then it is quiet for a
@@ -608,7 +637,10 @@ fn speeches(w: &mut World, g: Game, hit: bool, clock: Clock) -> Game
     let r = g;
     let i = g.front.bangs;
     let quiet = i == 0 || i <= 5 && sounding(w, Pos(S_ENDSEQVOL3SND5()) + Pos(i) - 1) == 0;
-    if hit || i > 5 && since(g.front, clock) >= 120 { adds_up(w, r, clock) } else {
+    // the first edition waits to be told, and then says who made it
+    if hit || i > 5 && g.front.menu.atomic && since(g.front, clock) >= 120 {
+        if g.front.menu.atomic { adds_up(w, r, clock) } else { thanks(w, r, Film(Which(10)), clock) }
+    } else {
         if quiet {
             r.front.bangs = i + 1;
             r.front.at = clock;
@@ -659,9 +691,9 @@ fn paused(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, clock: Clock)
             if g.front.out { r } else { r.front.bangs = struck(w, g.front.bangs, blows(t)); r }
         },
         Waits(p) => if !gone { r } else {
-            if p >= 3290 { adds_up(w, r, clock) } else {
+            if p >= 3290 { adds_up(w, r, clock) } else { if p == 0 { goes_to(w, r, Film(Which(10)), clock) } else {
                 if p < ORDERING() + 3 { goes_to(w, r, Waits(Pic(p + 1)), clock) } else { finished(w, r, b, k, xs) }
-            }
+            } }
         },
         Scored => counting(w, r, b, k, xs, clock),
         Film(n) => r,
@@ -743,7 +775,7 @@ fn interlude(ms: &mut list<Mark>, w: World, xs: list<Byte>, c: Con, k: Kit, g: G
     match g.front.s {
         Realms => true, Titled => true, Wall => true, Showing => true, InPlay => true,
         Fight => fight(ms, t),
-        Waits(p) => add(ms, 0, 0, p, 0, 0, 90),
+        Waits(p) => if p == 0 { text(ms, k.atlas, xs, c.volumes, k.shaders.e, words, 4) } else { add(ms, 0, 0, p, 0, 0, 90) },
         Scored => scored(ms, k.atlas, xs, c.volumes,
                          Sheet { from: k.shaders.e, end: words, title: c.stages[stage(g.episode, g.level)].title, second: g.episode == 1 },
                          score(w, c, g), t, g.front.out),
@@ -904,9 +936,9 @@ fn posing(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, clock: Clock)
     };
     let named = match g.front.s { Realms => false, Titled => true, Wall => false, Showing => false, InPlay => false,
                                   Fight => false, Waits(p) => false, Scored => false, Film(n) => false };
-    if named && t < 1000 && bangs(t) > g.front.bangs {
-        r.front.bangs = bangs(t);
-        sound(w, Pos(S_PIPEBOMB_EXPLODE()), NONE())
+    if named && t < 1000 && bangs(t, b.atomic) > g.front.bangs {
+        r.front.bangs = bangs(t, b.atomic);
+        sound(w, Pos(if r.front.bangs == 3 { S_FLY_BY() } else { S_PIPEBOMB_EXPLODE() }), NONE())
     } else { true };
     if is_over(g.front.s, t) {
         r.front.s = next(g.front.s);
@@ -968,6 +1000,17 @@ fn answering(w: &mut World, g: Game, clock: Clock) -> Game
     r
 }
 
+// A new game. The fourth episode has films before it: they come with choosing
+// it, and not with starting its first level again.
+fn opened(f: Front, told: bool) -> Front
+    uses { }
+{
+    let r = f;
+    r.s = if told { Film(Which(4)) } else { InPlay };
+    if told { r.fresh = true; r.out = false; r.bangs = 0 };
+    r
+}
+
 // The first level, once the menu's last word on it has been heard.
 fn commence(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>) -> Game
     requires filed(k.grp, len(xs))
@@ -978,8 +1021,8 @@ fn commence(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>) -> Game
         w.skill = g.front.soon;
         r.back = Back(0);
         r.front.soon = 0;
-        r.front.s = InPlay;
         r.front.menu = shut(g.front.menu);
+        r.front = opened(r.front, b.atomic && g.front.menu.episode == 3);
         hush_all(w);
         r.episode = Episode(g.front.menu.episode);
         enter(w, r, b, k, xs, Number(1), false)
@@ -1099,7 +1142,7 @@ fn says(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, word: u32) -> G
     if word == 2 {
         let e = if k.full { t.hundreds } else { t.tens };
         let n = if k.full { t.tens * 10 + t.ones } else { t.ones };
-        if e >= 1 && e <= volumes(k.full) && n >= 1 && n <= last(Episode(e - 1)) {
+        if e >= 1 && e <= volumes(k.full, b.atomic) && n >= 1 && n <= last(Episode(e - 1)) {
             let r = g;
             r.episode = Episode(e - 1);
             hush_all(w);
@@ -1162,7 +1205,7 @@ fn picture(s: &mut Screen, w: &mut World, b: Book, xs: list<Byte>, c: Con, k: Ki
     uses     { screen.screen, clock.deadline }
 {
     let ms: list<Mark> = [];
-    scenery(ms, g.front.s, since(g.front, clock), g.front.menu.up || k.full);
+    scenery(ms, g.front.s, since(g.front, clock), g.front.menu.up || k.full, b.atomic);
     interlude(ms, w, xs, c, k, g, clock, words);
     if g.front.menu.up { pages(ms, g.front.menu, k.atlas, k.sines, xs, c.volumes, k.shaders.e, words, Tics(clock % 1048576)) } else { true };
     if in_play(g.front.s) || on_show(g.front.s) { frame(s, w, b, xs, c, k, g, part, ms) } else {
@@ -1184,7 +1227,9 @@ fn struck_up(a: &mut Amp, fs: list<Byte>, d: Disc, c: Con, s: Scene, episode: Ep
     uses     { clock.deadline }
 {
     // nothing goes on between levels
-    if between(s) { a.on = false; false } else { tune(a, fs, d.g, d.sf, if in_play(s) { c.songs[stage(episode, level)] } else { c.theme }) }
+    let n = which(s);
+    if film_on(s) && n >= 4 && n <= 6 { tune(a, fs, d.g, d.sf, c.songs[stage(Episode(1), Number(1))]) } else {
+    if between(s) { a.on = false; false } else { tune(a, fs, d.g, d.sf, if in_play(s) { c.songs[stage(episode, level)] } else { c.theme }) } }
 }
 
 // The game. A frame is drawn whenever the display will take one, and the
@@ -1300,8 +1345,8 @@ fn started(xs: list<Byte>, fs: list<Byte>, k: Kit, m: Map, at: Place, skill: u32
     let g = Game { was: w.p, before: w.m, sky: backdrop(m), episode: at.episode, level: at.level, back: Back(0), held: nobody(), typing: idle(),
                    glass: glass(),
                    ticks: 0, over: false, begun: true,
-                   front: Front { s: if skill % 16 == 0 { opening(k.full) } else { InPlay }, at: 0, out: false, early: false, bangs: 0, menu: menu(k.full), turn: 0,
-                                  soon: 0, after: 0, shelf: shelf, which: 0, tape: blank(), row: 0, dead: 0 },
+                   front: Front { s: if skill % 16 == 0 { opening(k.full) } else { InPlay }, at: 0, out: false, early: false, bangs: 0, menu: menu(k.full, b.atomic), turn: 0,
+                                  soon: 0, after: 0, shelf: shelf, which: 0, tape: blank(), row: 0, dead: 0, fresh: false },
                    tube: tube() };
     let gg = grp_open(fs);
     let d = Disc { g: gg, sf: sf2_open(fs, if gg.end <= len(fs) { gg.end } else { 0 }) };

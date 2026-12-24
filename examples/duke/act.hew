@@ -21,7 +21,7 @@ use clip { Bulk, pushmove }
 use player { Fast, Player, tick, rise }
 use small { I32, U32, Pos, sh, sc, big, lg, mag, signed, slot, circle, far, grid, with, only }
 use world { grip, World, Book, Mind, Made, rand, chance, sound, heard, say, badguy, among, sense,
-            sized, tag_bits, kind_of, shut, locked, limit, floor_at, place, go, starry, once, hush }
+            sized, tag_bits, kind_of, shut, locked, limit, floor_at, place, go, starry, once, hush, gravity }
 use seen { cansee }
 use stir { way, turning, guts, flash }
 use scan { Ray, ray, shot, hits, faced, neartag }
@@ -681,7 +681,7 @@ fn resized(w: &mut World, b: Book, i: u32, x: i32, y: i32) -> bool
 {
     let s = w.o.ss[i];
     let h = w.hs[i].h;
-    w.o.ss[i].x_repeat = nearer(s.x_repeat, if x == 0 { 4 } else { lg(x) });
+    w.o.ss[i].x_repeat = nearer(s.x_repeat, if x == 0 && !b.atomic { 4 } else { lg(x) });
     let tall: i64 = if s.pic < 6144 { b.atlas[s.pic].h } else { 0 };
     let r = Pos(s.y_repeat % 256);
     if s.pic == APLAYER() && r < 36 || y < r || area_of(r, tall + 8) * 4 < lg(h.floor) - h.ceil {
@@ -721,8 +721,8 @@ fn falls(w: &mut World, b: Book, i: u32) -> bool
     w.o.ss[i].x_off = 0;
     w.o.ss[i].y_off = 0;
     if n >= len(w.m.sectors) { false } else {
-        let pull: i64 = if starred(w, n, true) { 0 } else {
-            if starred(w, n, false) || w.m.sectors[n].lotag == 2 { 29 } else { 176 } };
+        let fast: i64 = if starred(w, n, true) { 0 } else {
+            if starred(w, n, false) || w.m.sectors[n].lotag == 2 { gravity(b) / 6 } else { gravity(b) } };
         let count_ = w.hs[i].h.sound;
         if count_ == 0 || has(w.m.sectors[n].floor_stat, 2) {
             sense(w, b, i);
@@ -732,7 +732,7 @@ fn falls(w: &mut World, b: Book, i: u32) -> bool
         let s = w.o.ss[i];
         let floor = lg(w.hs[i].h.floor) - 256;
         if s.z < floor {
-            let v = lg(sh(lg(s.z_vel) + pull));
+            let v = lg(sh(lg(s.z_vel) + fast));
             w.o.ss[i].z = big(lg(s.z) + v);
             w.o.ss[i].z_vel = if v > 6144 { 6144 } else { sh(v) };
             true

@@ -56,8 +56,8 @@ fn worked(out: &mut list<Byte>, k: Kit, xs: list<Byte>, words: u32, at: u32, n: 
     uses     { clock.deadline }
 {
     let home: u32 = if going { 50 } else { 0 };
-    let m = to(menu(k.full), home);
     let c = con_open(xs, k.grp);
+    let m = to(menu(k.full, len(c.limits) == 30), home);
     let i: u32 = 0;
     while i < n
         invariant words <= at, len(xs) <= 67108864, at <= len(xs), n <= 100000, n * 16 <= len(xs) - at, i <= n
@@ -84,7 +84,7 @@ fn worked(out: &mut list<Byte>, k: Kit, xs: list<Byte>, words: u32, at: u32, n: 
     true
 }
 
-fn titled(out: &mut list<Byte>) -> bool
+fn titled(out: &mut list<Byte>, atomic: bool) -> bool
     uses { clock.deadline }
 {
     let i: u32 = 0;
@@ -94,8 +94,8 @@ fn titled(out: &mut list<Byte>) -> bool
     {
         let ms: list<Mark> = [];
         let c = Clock(Pos(i) + 20);
-        scenery(ms, Titled, c, false);
-        put(out, Pos(bangs(c)));
+        scenery(ms, Titled, c, false, atomic);
+        put(out, Pos(bangs(c, atomic)));
         shown(out, ms);
         i = i + 1
     };
@@ -114,7 +114,8 @@ fn main() -> u8
             if n > 100000 || n * 16 > tail || tail - n * 16 < k.shaders.e { 3 } else {
                 let out: list<Byte> = [];
                 worked(out, k, xs, k.shaders.e, tail - n * 16, n, le32(xs, tail) != 0);
-                titled(out);
+                let c = con_open(xs, k.grp);
+                titled(out, len(c.limits) == 30);
                 write(out, 0, len(out));
                 0
             }

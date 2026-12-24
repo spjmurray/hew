@@ -2,6 +2,9 @@
 
     menucheck.py MENUCHECK REFGAME GRP [PRESSES]
 
+With the whole game, FULL=1 tells the original so, and ATOMIC=1 that it is the
+later edition.
+
 Both are given the same presses, at random, from the first menu and from the one
 with a game going on. After each: what was heard, which page and line, what
 came of it, and every picture on the screen with where and how. What this
@@ -15,7 +18,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-GREY = {0: (83, 99), 50: (83, 99, 115), 100: (120,)}
+GREY = {0: (83, 99), 50: (83, 99, 115), 100: (140 if os.environ.get("ATOMIC") else 120,)}
 LINES = (0, 50, 100, 110)
 
 
@@ -84,11 +87,12 @@ def main():
     v, at, seen, told = struct.unpack(f"<{len(v) // 4}i", v), 0, {}, 0
     while at < len(v):
         clock, k = v[at:at + 2]
-        told += v[at + 2:at + 2 + k].count(14)
+        noises = v[at + 2:at + 2 + k]
         at += 2 + k
         ms = [v[at + 1 + 8 * i:at + 9 + 8 * i] for i in range(v[at])]
         at += 1 + 8 * v[at]
-        if any(m[4] == 2493 for m in ms):
+        if any(m[4] == 2493 for m in ms):         # what a film before it made is not the title's
+            told += noises.count(14) + noises.count(244)
             seen[clock] = told, set(ms)
     at = same = 0
     for clock in range(980):

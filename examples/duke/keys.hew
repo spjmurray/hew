@@ -10,7 +10,7 @@ use player { Wish, Tick, rise }
 use things { Status, first, after }
 use small { I32, U32, Pos, sh, big, lg, signed, slot }
 use world { faces, World, Book, Made, say, heard, limit, make, no_scream, no_jet, unheard }
-use gear { Kind, kind, arm, pocket }
+use gear { Kind, kind, arm, pocket, has_shots }
 use you { health }
 
 type Choice = u32 where this <= 7
@@ -86,6 +86,54 @@ fn cycled(w: World, on: bool) -> i64
     if got { Pos(k) } else { -1 }
 }
 
+// The same in the Atomic Edition, where the shrinker is one of two things: the
+// next with anything in it, and which of the two it is to be from now on.
+type Round = { to: i64, swollen: bool } where to >= -1, to <= 11
+
+fn round(w: World, on: bool) -> Round
+    uses { clock.deadline }
+{
+    let big_one = w.me.swollen;
+    let k: Kind = kind(w.me.weapon);
+    let r = Round { to: -1, swollen: big_one };
+    let i: u32 = 0;
+    while r.to < 0 && i < 10 && k != 10 && (k != 11 || big_one)
+        invariant i <= 10
+        decreases if r.to < 0 { 10 - i } else { 0 }
+    {
+        k = Kind(if k == 11 { if on { 7 } else { 5 } } else {
+                 if on { if k >= 9 { 0 } else { k + 1 } } else { if k == 0 { 9 } else { k - 1 } } });
+        if k == 6 && big_one { k = Kind(11) };
+        if has_shots(w, k) { r.to = Pos(k); true } else {
+            if k == 11 && has_shots(w, Kind(6)) { r = Round { to: 6, swollen: false }; true } else {
+                if k == 6 && w.arms[6].got && w.arms[11].shots > 0 { r = Round { to: 11, swollen: true } };
+                true
+            }
+        };
+        i = i + 1
+    };
+    r
+}
+
+// Asked for the shrinker, with it or the expander in hand: the other. With
+// neither: whichever it was last, if there is anything in it.
+fn other(w: &mut World) -> i64
+    ensures result == 6 || result == 11
+    uses    { }
+{
+    let now = w.me.weapon;
+    if now == 6 { w.me.swollen = true; 11 } else {
+    if now == 11 { w.me.swollen = false; 6 } else {
+        if w.arms[11].shots > 0 {
+            if w.arms[6].shots == 0 { w.me.swollen = true };
+            if w.me.swollen { 11 } else { 6 }
+        } else {
+            if w.arms[6].shots > 0 { w.me.swollen = false };
+            6
+        }
+    } }
+}
+
 // A pipe bomb already thrown, for which the trigger will do.
 fn thrown(w: World) -> bool
     uses { clock.deadline }
@@ -130,22 +178,30 @@ fn chosen(w: &mut World, k: Kind, trigger: bool) -> bool
     }
 }
 
-fn chooses(w: &mut World, j: i64) -> bool
+// Which weapon a key means, or -1, and whether that is the trigger for a pipe
+// bomb already thrown.
+type Pick = { k: i64, trigger: bool }
+
+fn picked(w: &mut World, j: i64) -> Pick
     requires j >= 0, j <= 14
     uses     { clock.deadline }
 {
     let on = j == 11;
-    let c = if j == 10 || on { if w.me.weapon > 9 { -1 } else { cycled(w, on) } } else { j };
+    let next = j == 10 || on;
+    let r = round(w, on);
+    if next && w.atomic { w.me.swollen = r.swollen };
+    let c = if next { if w.atomic { r.to } else { if w.me.weapon > 9 { -1 } else { cycled(w, on) } } } else { j };
     // With nothing to change to the original takes out the foot, then takes
     // the step it was going by for the number of a weapon: 1 is the pistol.
     // With the trigger in hand, or the expander, it takes that step at once.
     let k = if c >= 0 { c } else {
-        if w.me.weapon <= 9 { arm(w, Kind(0)) } else { true };
+        if w.me.weapon <= 9 || w.atomic && w.me.weapon == 11 && w.me.swollen { arm(w, Kind(0)) } else { true };
         if on { 1 } else { -1 }
     };
+    if k == 6 && w.atomic { k = other(w) };
     let trigger = if k == 5 && w.arms[5].shots == 0 { thrown(w) } else { false };
     if trigger { w.arms[5].got = true };
-    if k < 0 || k > 11 { false } else { chosen(w, if trigger { Kind(10) } else { kind(k) }, trigger) }
+    Pick { k: if k > 11 { -1 } else { k }, trigger: trigger }
 }
 
 fn puts_away(w: &mut World) -> bool
@@ -176,9 +232,12 @@ fn arms_up(w: &mut World, keys: u32) -> bool
     if j < 0 && w.me.kick > 0 { w.me.want = -1 };
     if !free_handed(w) { false } else {
         let ready = w.me.raised == 0 || w.me.holstered && w.me.raised == -9;
+        // with it put away any key brings it out, but not before what the key
+        // means has been settled
+        let p = if ready && j >= 0 { picked(w, j) } else { Pick { k: -1, trigger: false } };
         let out = ready && w.me.holstered;
         if out { w.me.raised = -9 };
-        if ready && !out && j >= 0 { chooses(w, j) } else { true };
+        if !out && p.k >= 0 { chosen(w, if p.trigger { Kind(10) } else { kind(p.k) }, p.trigger) } else { false };
         if out || has(keys, 524288) { puts_away(w) } else { true }
     }
 }

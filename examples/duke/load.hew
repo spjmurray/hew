@@ -132,11 +132,11 @@ fact stage(episode: Episode, level: Number) -> u32
 }
 
 // How many episodes there are.
-fn volumes(full: bool) -> u32
-    ensures result <= 3
+fn volumes(full: bool, atomic: bool) -> u32
+    ensures result <= 4
     uses    { }
 {
-    if full { 3 } else { 1 }
+    if full { if atomic { 4 } else { 3 } } else { 1 }
 }
 
 // How many levels there are. An episode after the first has more.

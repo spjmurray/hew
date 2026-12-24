@@ -13,7 +13,7 @@ use map { Map, Sector, Wall, Sprite, NONE, sector_ok, wall_ok }
 use fixed { Deg, clip, has }
 use space { sector_at }
 use things { Things, Status, first, after, remove, things }
-use con { Con, Noise }
+use con { Con, Noise, Cell }
 use load { Kit, Number }
 use player { Player, Tick, born }
 use small { Pos, I32, U32, with, only, signed, sh, lg, big, far }
@@ -84,13 +84,13 @@ fn corners() -> list<Corner2>
 }
 
 fn litter() -> list<Slot>
-    ensures len(result) == 64
+    ensures len(result) == 1024
     uses    { clock.deadline }
 {
     let xs: list<Slot> = [];
-    while len(xs) < 64
-        invariant len(xs) <= 64
-        decreases 64 - len(xs)
+    while len(xs) < 1024
+        invariant len(xs) <= 1024
+        decreases 1024 - len(xs)
     {
         xs = append(xs, Slot { n: NONE() })
     };
@@ -134,7 +134,7 @@ fn fresh(armour: i32) -> Me
     Me { old_x: 0, old_y: 0, old_z: 0, old_angle: 0, using: false, hold: 0, warped: 0, warm_x: 0, warm_y: 0,
          wade: NONE(), prints: 0, print_pal: 0, print_shade: 0, weapon: 1, last_weapon: -1, raised: 6,
          kick: 5, holstered: false, want: -1, held: false, hold_bomb: 0, bombs_out: false, club: 0,
-         empty: 0, full: 0, access: 0, reaching: 0, reach_wall: NONE(), reach_thing: NONE(),
+         empty: 0, full: 0, swollen: false, access: 0, reaching: 0, reach_wall: NONE(), reach_thing: NONE(),
          shield: armour, steroids: 0, holo: 0, jet_fuel: 0, heat: 0, first_aid: 0, scuba_air: 0,
          boots: 0, icon: 0, jet: 0, scuba: false, heat_on: false, decoy: NONE(), air: 390, crack: 0,
          knuckles: 1, kicked: 0, kneed: 0, stamping: NONE(), pressed: 0, button: 0, last_health: 0,
@@ -145,11 +145,36 @@ fn fresh(armour: i32) -> Me
          firing: false, rider: NONE(), floor: 0, ceil: 0, bridged: false }
 }
 
+// The rules' numbers, in the order the first edition has them. The Atomic
+// Edition has four more among them, which go to the end: how fast things fall,
+// how many shots the expander holds, how much is left lying about, and how
+// trip bombs' beams are seen. Without them they are what the first was made
+// with.
+fn settled(ls: list<Cell>) -> list<Cell>
+    ensures len(result) == 30
+    uses    { clock.deadline }
+{
+    let later = len(ls) == 30;
+    let out: list<Cell> = [];
+    while len(out) < 26
+        invariant len(out) <= 26
+        decreases 26 - len(out)
+    {
+        let k = len(out);
+        let i = if !later || k < 7 { k } else { if k < 23 { k + 1 } else { k + 2 } };
+        out = append(out, Cell { n: if i < len(ls) { ls[i].n } else { 0 } })
+    };
+    out = append(out, Cell { n: if later { ls[7].n } else { 176 } });
+    out = append(out, Cell { n: if later { ls[24].n } else { 0 } });
+    out = append(out, Cell { n: if later { ls[28].n } else { 64 } });
+    append(out, Cell { n: if later { ls[29].n } else { 0 } })
+}
+
 fn book(k: Kit, c: Con) -> Book
-    uses { }
+    uses { clock.deadline }
 {
     Book { atlas: k.atlas, sines: k.sines, arcs: k.arcs, code: c.code, rules: c.actors,
-           limits: c.limits, stages: c.stages }
+           limits: settled(c.limits), stages: c.stages, atomic: len(c.limits) == 30 }
 }
 
 // What is brought from the level before. It is less than one might think, and
@@ -211,7 +236,7 @@ fn begin(b: Book, at: Map, number: Number, skill: i32, peace: bool, full: bool, 
     let quiet: list<Heard> = [];
     let mute: list<Noise> = [];
     let absent: list<File> = [];
-    let w = World { full: full, m: m, o: things(m), hs: minds(), p: born(m), you: 0, seed: 17,
+    let w = World { full: full, atomic: b.atomic, beams: limit(b, 29), m: m, o: things(m), hs: minds(), p: born(m), you: 0, seed: 17,
                     skill: skill, peace: peace, cyclers: none, movers: still, corners: corners(), used: 0,
                     litter: litter(), dropped: 0, kills: 0, dead: 0, secrets: 0, noise: quiet, ears: ears(b.arcs, mute, absent, false), exit_x: 0,
                     exit_y: 0, me: brought(b, k), arms: k.arms, powers: Powers { god: false, clip: false, cash: false, monsters: 0 }, drives: drives(), driving: 0,

@@ -19,7 +19,7 @@ fn kind(n: i64) -> Kind
 fn most(b: Book, k: Kind) -> i32
     uses { }
 {
-    if k > 9 { 0 } else { limit(b, 13 + k) }
+    if k == 11 { limit(b, 27) } else { if k > 9 { 0 } else { limit(b, 13 + k) } }
 }
 
 fn has_shots(w: World, k: Kind) -> bool

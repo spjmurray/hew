@@ -417,7 +417,9 @@ fn finished(w: World, i: u32, v: View, t: Sprite) -> Sprite
         let r = t;
         if p == LASERLINE() {
             if s.sector < len(w.m.sectors) { if w.m.sectors[s.sector].lotag == 2 { r.pal = 8 } };
-            if k <= 4095 { r.z = big(lg(w.o.ss[k].z) - 768) }
+            if k <= 4095 { r.z = big(lg(w.o.ss[k].z) - 768) };
+            // which only the goggles show
+            if w.beams == 2 && !w.me.heat_on { r.y_repeat = 0 }
         };
         dim(r, -127)
     } else {
@@ -448,7 +450,7 @@ fn finished(w: World, i: u32, v: View, t: Sprite) -> Sprite
         r
     } else {
     if p == SHOTGUNSHELL() { shell(t, h.a) } else {
-    if p == FRAMEEFFECT1() || p == FRAMEEFFECT1_13() { framed(w, s, t) } else {
+    if p == FRAMEEFFECT1() || p == FRAMEEFFECT1_13() && !w.atomic { framed(w, s, t) } else {
     if p == CAMERA1() || p == RAT() { turned(t, p, eighth(t.angle, v.angle), 4, 8) } else { t } } } } } } } } }
 }
 

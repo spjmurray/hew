@@ -24,8 +24,8 @@ use player { Player }
 
 // What does not change while it is played.
 type Book = { atlas: Atlas, sines: Sines, arcs: Arcs, code: list<Cell>, rules: list<Cell>,
-              limits: list<Cell>, stages: list<Stage> }
-    where len(rules) == 6144, len(stages) == 44
+              limits: list<Cell>, stages: list<Stage>, atomic: bool }
+    where len(rules) == 6144, len(stages) == 44, len(limits) == 30
 
 // What a thing has on its mind: the original's `hittype`. `a` to `f` are its
 // `temp_data`, which mean whatever its sort of thing wants them to.
@@ -60,7 +60,7 @@ type Me = {
     prints: i32, print_pal: u32, print_shade: i32,
     weapon: i32, last_weapon: i32, raised: i32, kick: i32, holstered: bool, want: i32,
     held: bool, hold_bomb: i32, bombs_out: bool, club: i32,
-    empty: i32, full: i32,
+    empty: i32, full: i32, swollen: bool,       // `subweapon`: the expander, not the shrinker
     access: u32, reaching: i32, reach_wall: u32, reach_thing: u32,
     shield: i32, steroids: i32, holo: i32, jet_fuel: i32, heat: i32, first_aid: i32,
     scuba_air: i32, boots: i32, icon: i32,
@@ -100,6 +100,8 @@ type Arm = { got: bool, shots: i32 }
 // a number for a sector is good for as long as the level lasts.
 type World = {
     full: bool,                                 // all of the game, not the shareware
+    atomic: bool,                               // and the later edition of it
+    beams: i32,                                 // how trip bombs' are seen: the rules' last number
     m: Map, o: Things, hs: list<Head>,
     p: Player, you: u32,
     seed: u32, skill: i32, peace: bool,
@@ -117,7 +119,7 @@ type World = {
     luck: u32, quake: i32, ticks: u32           // one number for all this tick, and how many so far
 }
 where len(arms) == 12, under >= -2147483648, under <= 2147483647, len(drives) == 64, driving <= 63, len(m.sectors) == 1024, len(m.walls) == 8192, len(hs) == 4096,
-      len(corners) == 2048, len(litter) == 64, dropped <= 63, you <= 4095,
+      len(corners) == 2048, len(litter) == 1024, dropped <= 1023, you <= 4095,
       kills <= 65535,
       used <= 2048, len(cyclers) <= 256, len(movers) <= 512, len(noise) <= 512
 
@@ -400,16 +402,18 @@ fn place(w: &mut World, i: u32, x: i32, y: i32, z: i32) -> bool
     }
 }
 
-fn drop_litter(w: &mut World, i: u32) -> bool
+fn drop_litter(w: &mut World, b: Book, i: u32) -> bool
     requires i <= 4095
     uses     { }
 {
-    let k = w.dropped;
+    let room = U32(high(clip(limit(b, 28), 1024), 0));
+    if room == 0 { w.o.ss[i].x_repeat = 0; w.o.ss[i].y_repeat = 0; true } else {
+    let k = w.dropped % room;
     let old_one = w.litter[k].n;
     if old_one <= 4095 { w.o.ss[old_one].x_repeat = 0 };
     w.litter[k].n = i;
-    w.dropped = (k + 1) % 64;
-    true
+    w.dropped = (k + 1) % room;
+    true }
 }
 
 fn badguy(pic: u32) -> bool
@@ -549,8 +553,8 @@ fn makeitfall(w: &mut World, b: Book, i: u32) -> bool
     if s.sector >= len(w.m.sectors) { false } else {
         let c = w.m.sectors[s.sector];
         // both by the ceiling's palette, as in the original
-        let pull: i64 = if starry(c.floor_stat, c.floor_pic, c.ceil_pal) { 0 } else {
-            if starry(c.ceil_stat, c.ceil_pic, c.ceil_pal) || c.lotag == 2 { 29 } else { 176 } };
+        let falls: i64 = if starry(c.floor_stat, c.floor_pic, c.ceil_pal) { 0 } else {
+            if starry(c.ceil_stat, c.ceil_pic, c.ceil_pal) || c.lotag == 2 { gravity(b) / 6 } else { gravity(b) } };
         let e = if s.status == 1 || s.status == 10 || s.status == 2 || s.status == 6 {
             squeeze(w, b, i, 127) } else { sector_ends(w, i) };
         feel(w, i, e);
@@ -558,7 +562,7 @@ fn makeitfall(w: &mut World, b: Book, i: u32) -> bool
         let v: i64 = s.z_vel;
         if z < lg(e.floor) - 256 {
             v = if c.lotag == 2 && v > 3122 { 3144 } else { v };
-            v = if v < 6144 { v + pull } else { 6144 };
+            v = if v < 6144 { v + falls } else { 6144 };
             z = z + v
         };
         let down = z >= lg(e.floor) - 256;
@@ -751,6 +755,14 @@ fn turns_to(w: &mut World, a: i64) -> bool
     w.p.angle = c;
     w.me.laps = sh(clip(a, 1048576) - c);
     true
+}
+
+// How fast things fall.
+fn gravity(b: Book) -> i64
+    ensures result >= 0, result <= 32767
+    uses    { }
+{
+    high(clip(limit(b, 26), 32767), 0)
 }
 
 // How much of its speed the player keeps.

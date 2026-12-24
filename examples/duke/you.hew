@@ -24,7 +24,7 @@ use player { Player, Wish, Cue, Ground, Fall, Feet, Fast, Seed, Tick, tick, rise
 use small { I32, U32, Pos, sh, sc, big, lg, mag, signed, slot, circle, far, grid, with, only }
 use world { faces, turns_to, grip, World, Book, Made, rand, chance, sound, heard, say, badguy,
             sized, tag_bits, kind_of, shut, locked, limit, place, starry, make, shift, gone,
-            makeitfall, tagged, once, hush, no_scream, no_jet, hush_all }
+            makeitfall, tagged, once, hush, no_scream, no_jet, hush_all, gravity }
 use stir { way, turning, guts, flash, quickkill, apart3 }
 use scan { Shot, shot, ray, hits, faced, walled, neartag, how_far, Tag }
 use spawn { spawn }
@@ -422,7 +422,7 @@ fn falls(w: &mut World, b: Book, g: Ground, k: Wish) -> bool
             p.sector = n;
             p.seed = Seed(w.seed);
             p.health = clip(health(w), 65536);
-            let f = upright(w.m, b.sines, p, g, k, cs);
+            let f = upright(w.m, b.sines, p, g, k, gravity(b), cs);
             fallen(w, f);
             heard_all(w, cs);
             if f.falling == 0 { no_scream(w) } else { true };
@@ -543,7 +543,7 @@ fn walks(w: &mut World, b: Book, n: Low, g: Ground, k: Wish, f: Fall, z: i64) ->
                       quick: m.jet == 0 && m.steroids > 0 && m.steroids < 400,
                       kicking: m.weapon == 0 && m.kick > 10,
                       warm_x: conveyed(m.warm_x), warm_y: conveyed(m.warm_y),
-                      grip: grip(b), turned: if m.turned { 128 } else { 0 } };
+                      grip: grip(b), turned: if m.turned { 128 } else { 0 }, pull: gravity(b) };
     let v = walk(w.m, b.sines, p, g, k, f, feet, Seed(w.seed), Deg(p.bob), cs);
     w.p.vx = v.vx;
     w.p.vy = v.vy;
@@ -1445,7 +1445,11 @@ fn empties(w: &mut World) -> bool
 {
     if w.me.empty > 0 {
         w.me.empty = w.me.empty - 1;
-        if w.me.empty == 0 { arm(w, kind(w.me.full)); true } else { false }
+        if w.me.empty == 0 {
+            if w.me.full == 11 { w.me.swollen = true } else { if w.me.full == 6 { w.me.swollen = false } };
+            arm(w, kind(w.me.full));
+            true
+        } else { false }
     } else { false }
 }
 

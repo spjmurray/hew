@@ -19,12 +19,14 @@ use atlas { Atlas }
 use fixed { Sines, sine }
 use con { Quote }
 use small { Pos, circle }
+use pics { PLUTOPAKSPRITE }
 use hud { Mark, add, words, written, letters, wide, letter, capital }
 
 // `at` is the line pointed to; `first` and `fifty` are where that was when
-// pages 0 and 50 were left, and `episode` the last chosen, from 0.
-type Menu = { up: bool, page: u32, at: u32, first: u32, fifty: u32, full: bool, episode: u32 }
-    where at <= 6, first <= 6, fifty <= 6, episode <= 2
+// pages 0 and 50 were left, and `episode` the last chosen, from 0. `atomic` is
+// the later edition of the full game, with a fourth.
+type Menu = { up: bool, page: u32, at: u32, first: u32, fifty: u32, full: bool, atomic: bool, episode: u32 }
+    where at <= 6, first <= 6, fifty <= 6, episode <= 3
 
 // One thing done: `way` is 1 up, 2 right, 3 down, 4 left; `yes` is return,
 // space or the left button; `no` escape or the right; `key` a place on the
@@ -38,10 +40,10 @@ type Did = { m: Menu, heard: u32, twice: bool, deed: Deed }
 type Deed = | Nothing | Begin(Hard) | Leave | Title | Shut
 type Hard = u32 where this >= 1, this <= 4
 
-fn menu(full: bool) -> Menu
+fn menu(full: bool, atomic: bool) -> Menu
     uses { }
 {
-    Menu { up: false, page: 0, at: 0, first: 0, fifty: 0, full: full, episode: 0 }
+    Menu { up: false, page: 0, at: 0, first: 0, fifty: 0, full: full, atomic: full && atomic, episode: 0 }
 }
 
 fn to(m: Menu, page: u32) -> Menu
@@ -65,14 +67,15 @@ fn shut(m: Menu) -> Menu
 }
 
 // How many lines there are to choose from.
-fact lines(page: u32, full: bool) -> u32
+// The last of the episodes is a map of one's own.
+fact lines(page: u32, full: bool, atomic: bool) -> u32
 {
-    if page == 0 { 6 } else { if page == 50 { 7 } else { if page == 100 && !full { 3 } else { if page == 100 || page == 110 { 4 } else { 0 } } } }
+    if page == 0 { 6 } else { if page == 50 { 7 } else { if page == 100 && !full { 3 } else { if page == 100 && atomic { 5 } else { if page == 100 || page == 110 { 4 } else { 0 } } } } }
 }
 
 // The line a key goes to, or 9.
-fn goes_to(page: u32, key: u32, full: bool) -> u32
-    ensures result == 9 || result < lines(page, full)
+fn goes_to(page: u32, key: u32, full: bool, atomic: bool) -> u32
+    ensures result == 9 || result < lines(page, full, atomic)
     uses    { }
 {
     if page == 0 {
@@ -82,9 +85,10 @@ fn goes_to(page: u32, key: u32, full: bool) -> u32
         if key == 17 { 0 } else { if key == 22 { 1 } else { if key == 15 { 2 } else { if key == 18 { 3 } else {
         if key == 11 { 4 } else { if key == 24 { 5 } else { if key == 20 { 6 } else { 9 } } } } } } }
     } else {
-        let last = page == 100 && full;
-        if last && key == 24 { 3 } else {
-        if key >= 30 && key - 30 < lines(page, full) && !(last && key == 33) { key - 30 } else { 9 } }
+        let own = page == 100 && full;
+        let last: u32 = if atomic { 4 } else { 3 };
+        if own && key == 24 { last } else {
+        if key >= 30 && key - 30 < lines(page, full, atomic) && !(own && key == 30 + last) { key - 30 } else { 9 } }
     } }
 }
 
@@ -103,27 +107,28 @@ fn step(m: Menu, p: Press, going: bool) -> Did
     if k == 500 || k == 501 || k == 1500 { answered(m, p) } else {
     let last: u32 = if m.full { 401 } else { 403 };
     if k >= 400 && k <= last { leafed(m, p, 400, last, home) } else {
+    if k >= 990 && k <= 992 && m.atomic { shown_on(m, p) } else {
     if k >= 990 && k <= 997 { leafed(m, p, 990, 997, 0) } else {
     if p.yes { chosen(m) } else {
     if p.no {
         if k == 0 || k == 50 { did(shut(m), S_EXITMENUSOUND(), Shut) } else {
             did(to(m, if k == 110 || k == 20000 { 100 } else { home }), S_EXITMENUSOUND(), Nothing)
         }
-    } else { pointed(m, p) } } } } }
+    } else { pointed(m, p) } } } } } }
 }
 
 fn pointed(m: Menu, p: Press) -> Did
     uses { }
 {
     let r = m;
-    let n = lines(m.page, m.full);
+    let n = lines(m.page, m.full, m.atomic);
     if p.way == 1 || p.way == 3 {
         if n > 0 {
             r.at = if p.way == 1 { if m.at == 0 { n - 1 } else { m.at - 1 } } else { if m.at + 1 >= n { 0 } else { m.at + 1 } }
         };
         did(if p.way == 1 && m.page == 20000 { to(m, 100) } else { r }, S_KICK_HIT(), Nothing)
     } else {
-        let t = goes_to(m.page, p.key, m.full);
+        let t = goes_to(m.page, p.key, m.full, m.atomic);
         if t < n { r.at = t; did(r, S_PISTOL_BODYHIT(), Nothing) } else { did(m, 450, Nothing) }
     }
 }
@@ -144,8 +149,9 @@ fn chosen(m: Menu) -> Did
         did(if a == 0 { to(r, 1500) } else { if a == 4 { to(r, 400) } else {
             if a == 5 { to(r, 501) } else { if a == 6 { to(r, 500) } else { r } } } }, S_PISTOL_BODYHIT(), Nothing)
     } else { if k == 100 {
-        if a <= 2 && (a == 0 || m.full) { r.episode = a };
-        did(if m.full && a >= 3 { r } else { to(r, if a == 0 || m.full { 110 } else { 20000 }) }, S_PISTOL_BODYHIT(), Nothing)
+        let own: u32 = if m.atomic { 4 } else { 3 };
+        if a < own && (a == 0 || m.full) { r.episode = a };
+        did(if m.full && a >= own { r } else { to(r, if a == 0 || m.full { 110 } else { 20000 }) }, S_PISTOL_BODYHIT(), Nothing)
     } else { if k == 110 {
         did(r, if a == 0 { S_JIBBED_ACTOR6() } else { if a == 1 { S_BONUS_SPEECH1() } else {
                if a == 2 { S_DUKE_GETWEAPON2() } else { S_JIBBED_ACTOR5() } } },
@@ -168,6 +174,18 @@ fn answered(m: Menu, p: Press) -> Did
         did(if up { shut(m) } else { m }, if p.way == 1 || p.way == 3 { S_KICK_HIT() } else { 450 },
             if up { Shut } else { Nothing })
     } }
+}
+
+// The credits of the Atomic Edition are three pictures, and taking one is as
+// good as turning it. Going back from them makes no sound.
+fn shown_on(m: Menu, p: Press) -> Did
+    requires m.page >= 990, m.page <= 992
+    uses     { }
+{
+    let d = leafed(m, Press { way: if p.yes { 2 } else { p.way }, yes: false, no: p.no, key: p.key }, 990, 992, 0);
+    d.twice = false;
+    if p.no { d.heard = 450 };
+    d
 }
 
 // Pages to turn.
@@ -307,11 +325,14 @@ fn pages(ms: &mut list<Mark>, m: Menu, a: Atlas, t: Sines, xs: list<Byte>, names
     let glow = 4 - down(sine(t, circle(Pos(clock % 128) * 16)));
     let spin = clock / 8 % 7;
     if k == 0 || k == 50 { add(ms, 160, if k == 0 { 28 } else { 32 }, INGAMEDUKETHREEDEE(), 0, 0, 10) } else { true };
-    if k == 100 || k == 110 || k >= 990 && k <= 997 { add(ms, 160, 19, MENUBAR(), 16, 0, 10) } else { true };
+    if m.atomic && (k == 0 || k == 50) { add(ms, 260, 36, PLUTOPAKSPRITE() + 2, 4 - glow, 0, 10) } else { true };
+    let pictured = m.atomic && k >= 990 && k <= 992;
+    if pictured { add(ms, 160, 100, PLUTOPAKSPRITE() + 3 + k - 990, 0, 0, 74) } else { true };
+    if k == 100 || k == 110 || !pictured && k >= 990 && k <= 997 { add(ms, 160, 19, MENUBAR(), 16, 0, 10) } else { true };
     if k >= 400 && k <= 403 {
         add(ms, 0, 0, if !m.full { ORDERING() + k - 400 } else { if k == 400 { TEXTSTORY() } else { F1HELP() } }, 0, 0, 90)
     } else { true };
-    if lines(k, m.full) > 0 {
+    if lines(k, m.full, m.atomic) > 0 {
         let from_top: i64 = if k == 100 { 60 } else { if k == 110 { 70 } else { 67 } };
         let apart: i64 = if k == 100 { 20 } else { if k == 110 { 19 } else { 16 } };
         let y = from_top + Pos(m.at) * apart - 4;
@@ -322,7 +343,7 @@ fn pages(ms: &mut list<Mark>, m: Menu, a: Atlas, t: Sines, xs: list<Byte>, names
         add(ms, (if k == 20000 { 326 } else { 186 }) - wide(a, BIGFNTCURSOR()) - 4,
             if k == 20000 { 186 } else { 120 }, SPINNINGNUKEICON() + spin, glow, 0, 10)
     } else { true };
-    text(ms, a, xs, names, from, end, if m.full && (k == 0 || k == 50 || k == 100 || k == 997) { k + 1000 } else { k })
+    if pictured { true } else { text(ms, a, xs, names, from, end, if m.atomic && k == 100 { 2100 } else { if m.full && (k == 0 || k == 50 || k == 100 || k == 997) { k + 1000 } else { k } }) }
 }
 
 // Eighths of a sine, down to the whole one below.

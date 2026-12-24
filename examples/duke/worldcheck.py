@@ -9,7 +9,8 @@ the recordings the game came with, and HARD=1 with it does so at the hardest ski
 get up again. DUMP=t makes either write the whole world after
 tick t. MONSTERS=BOSS1,BOSS3 puts those in the maps in place of the ones that
 are there: the shareware has the rules of most of the later ones. Prints, for each map, how many ticks were the same, and what was
-different first. LEVELS=0,3,11 plays only those, where 11 is E2L1."""
+different first. LEVELS=0,3,11 plays only those, where 11 is E2L1.
+ARMS=1 has the player forever changing between the shrinker and what is either side of it."""
 
 import os
 import random
@@ -54,6 +55,8 @@ def ticks(level, n, wild=False):
             bits |= held
             if r.random() < .03:
                 bits |= r.randrange(1, 13) << 8
+            if os.environ.get("ARMS") and r.random() < .15:
+                bits = bits & ~3840 | r.choice((7, 7, 7, 6, 11, 12)) << 8
             for b in (12, 15, 16, 19, 20, 22, 24, 25, 27, 28, 30):
                 if r.random() < .004:
                     bits |= 1 << b

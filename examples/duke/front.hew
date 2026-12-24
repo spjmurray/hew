@@ -2,7 +2,7 @@
 // recordings that play behind the menus, and the wall there is if there are
 // none. Clocks are 120ths of a second.
 
-use pics { BETASCREEN, BETAVERSION, BIGHOLE, DREALMS, DUKENUKEM, THREEDEE, S_BOS1_WALK, S_CHAINGUN_FIRE,
+use pics { PLUTOPAKSPRITE, BETASCREEN, BETAVERSION, BIGHOLE, DREALMS, DUKENUKEM, THREEDEE, S_BOS1_WALK, S_CHAINGUN_FIRE,
            S_DUKE_GRUNT, S_DUKE_LAND_HURT, S_KICK_HIT, S_LASERTRIP_EXPLODE, S_NITEVISION_ONOFF,
            S_PIPEBOMB_BOUNCE, S_PIPEBOMB_EXPLODE, S_PISTOL_BODYHIT, S_PISTOL_FIRE, S_PISTOL_RICOCHET,
            S_RPG_EXPLODE, S_RPG_SHOOT, S_SELECT_WEAPON, S_SHOTGUN_FIRE, S_SQUISHED }
@@ -16,8 +16,9 @@ type Scene = | Realms | Titled | Wall | Showing | InPlay | Fight | Waits(Pic) | 
 type Pic = u32 where this <= 6143
 
 // The films: 0 is the makers', before anything else, 1 is what the second
-// episode ends with, and 2 and then 3 what the third does.
-type Which = u32 where this <= 3
+// episode ends with, and 2 and then 3 what the third does. 4 to 6 come before
+// the fourth and 7 to 9 after it, and 10 is who made it all.
+type Which = u32 where this <= 10
 
 type Clock = i64 where this >= 0, this <= 4294967295
 
@@ -89,11 +90,12 @@ fn cut_short(s: Scene, clock: Clock) -> Clock
 }
 
 // How many times the title has gone off by now.
-fn bangs(clock: Clock) -> u32
-    ensures result <= 2
+fn bangs(clock: Clock, atomic: bool) -> u32
+    ensures result <= 4
     uses    { }
 {
-    if clock > FADE() + 220 { 2 } else { if clock > FADE() + 120 { 1 } else { 0 } }
+    if atomic && clock >= FADE() + 395 { 4 } else { if atomic && clock >= FADE() + 280 { 3 } else {
+    if clock > FADE() + 220 { 2 } else { if clock > FADE() + 120 { 1 } else { 0 } } } }
 }
 
 fn grown(ms: &mut list<Mark>, y: i64, pic: u32, size: i64) -> bool
@@ -119,7 +121,7 @@ fn shareware(ms: &mut list<Mark>, quiet: bool) -> bool
     if quiet { true } else { add(ms, 270, 9, BETAVERSION(), 0, 0, 26) }
 }
 
-fn scenery(ms: &mut list<Mark>, s: Scene, clock: Clock, quiet: bool) -> bool
+fn scenery(ms: &mut list<Mark>, s: Scene, clock: Clock, quiet: bool, atomic: bool) -> bool
     uses { clock.deadline }
 {
     match s {
@@ -128,7 +130,8 @@ fn scenery(ms: &mut list<Mark>, s: Scene, clock: Clock, quiet: bool) -> bool
             let t = clock - FADE();
             add(ms, 0, 0, BETASCREEN(), 0, 0, 90);
             if t > 120 { grown(ms, 104, DUKENUKEM(), least(t - 120, 60) * 1024) } else { true };
-            if t > 220 { grown(ms, 129, THREEDEE(), least(t - 220, 30) * 2048) } else { true }
+            if t > 220 { grown(ms, 129, THREEDEE(), least(t - 220, 30) * 2048) } else { true };
+            if atomic && t >= 280 { grown(ms, 151, PLUTOPAKSPRITE() + 1, if t < 395 { (410 - t) * 4096 } else { 61440 }) } else { true }
         },
         Wall => {
             let i: i64 = 0;
@@ -158,13 +161,14 @@ fn between(s: Scene) -> bool
     }
 }
 
-// Whether it comes and goes a 64th at a time, not seven.
-fn slowly(s: Scene) -> bool
-    uses { }
+// How many 64ths at a time it comes and goes by.
+fn pace(s: Scene) -> i64
+    ensures result == 1 || result == 3 || result == 7
+    uses    { }
 {
     match s {
-        Realms => false, Titled => false, Wall => false, Showing => false, InPlay => false,
-        Fight => true, Waits(p) => p >= 3290, Scored => true, Film(n) => false,
+        Realms => 7, Titled => 7, Wall => 7, Showing => 7, InPlay => 7,
+        Fight => 1, Waits(p) => if p >= 3290 { 1 } else { if p == 0 { 3 } else { 7 } }, Scored => 1, Film(n) => 7,
     }
 }
 
@@ -173,7 +177,8 @@ fn comes(s: Scene) -> i64
     ensures result >= 20, result <= 128
     uses    { }
 {
-    if slowly(s) { 128 } else { 20 }
+    let by = pace(s);
+    if by == 1 { 128 } else { if by == 3 { 44 } else { 20 } }
 }
 
 // How dark one of these is: `out` once it is on its way out, which how the
@@ -182,8 +187,7 @@ fn dim(s: Scene, clock: Clock, out: bool) -> i64
     ensures result >= 0, result <= 63
     uses    { }
 {
-    let slow = slowly(s);
-    let k = if slow { if clock >= 128 { 63 } else { clock / 2 } } else { if clock >= 20 { 63 } else { clock / 2 * 7 } };
+    let k = if clock >= comes(s) { 63 } else { least(clock / 2 * pace(s), 63) };
     let counted = match s {
         Realms => false, Titled => false, Wall => false, Showing => false, InPlay => false,
         Fight => false, Waits(p) => false, Scored => true, Film(n) => false,

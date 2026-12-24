@@ -1,7 +1,7 @@
 # Duke Nukem 3D, in hew
 
-The shareware episode, all six levels, and the full game's two more if you
-have them: read, drawn, heard and played by programs that are proved before
+The shareware episode, all six levels, the full game's two more, and the
+Atomic Edition's fourth, if you have them: read, drawn, heard and played by programs that are proved before
 they are compiled. It never touches a float
 until the graphics card does, and it cannot be made to read outside a file by
 any file.
@@ -37,7 +37,10 @@ left alone), `showmap`, `view` (over the shoulder), `coords`, `rate`, `debug`,
 original lists there, its cache, this has not got.
 `weapons` gives what the game being played has: the devastator, laser trip
 bombs, the freezer and the expander are there when the `GRP` is the full
-game's, which is told by its having a second episode. D steps to the right here as
+game's, which is told by its having a second episode. The Atomic Edition is told
+by its scripts, which have four more settings: how hard things fall, how much the
+expander holds, how much litter is left lying, and what a trip bomb's beam looks
+like. With it the shrinker's key goes to and fro between that and the expander. D steps to the right here as
 well, so N has to be the very next key, and the player stands still until the
 word is done with. At the hardest skill there are none.
 
@@ -85,8 +88,9 @@ unit, by a script that says what it compares:
 | `OVER=1`, `UP=1`, `UP=2` with `HUDS=1` or `POSES=1` | the same as those, from over the shoulder or with the map up |
 | `CHEATS=clip@50,stuff@90 worldcheck.py` | the same, with words typed before those ticks |
 | `MONSTERS=BOSS1,BOSS3 worldcheck.py` | the same, with those, or `REACTOR`, `DUCK` and the like, in place of the monsters that are there |
+| `ARMS=1 worldcheck.py` | the same, forever changing between the shrinker and what is either side of it |
 | `FULL=1`, `SEED=3 worldcheck.py` | the same, as if it were the full game; and another player |
-| `menucheck.py` | the title, and thousands of presses in the menus: every picture, page and sound |
+| `menucheck.py` | the title, and thousands of presses in the menus: every picture, page and sound. `FULL=1` and `ATOMIC=1` for the other editions |
 | `tallycheck.py` | what is up between levels, against the released `dobonus` itself |
 | `filmcheck.py` | films, every picture, when it is due and what is heard with it, against the released `ANIMLIB.C` and `playanm` |
 | `framecheck.py`, and with `PLAN=1` or `LEAN=512` | the picture, the floors of the map, and the picture on its side, pixel by pixel |
@@ -102,13 +106,15 @@ says otherwise. That is also the count of what was found, there and in hew.
 ## What is not here
 
 - Options, saving and loading, which the menus show in grey; other players.
-- The full game has not been tried with its own `GRP`. Its episodes, menus,
-  weapons and monsters, the bosses among them, do what the original's do tick
-  by tick, but with the shareware's, which has their rules and not their maps
-  or pictures; its first six levels stood in for the rest, and made-up films
-  for the ones it starts and ends with.
+- Mirrors, which show nothing.
+- Neither the full game nor the Atomic Edition has been tried with its own
+  `GRP`. Their episodes, menus, weapons and monsters, the bosses among them, do
+  what the original's do tick by tick, but with the shareware's, which has their
+  rules and not their maps or pictures; its first six levels stood in for the
+  rest, made-up films for the ones they start and end with, and made-up settings
+  for the ones the later scripts have. What only the later scripts say, the new
+  monsters among it, has not been seen.
 - The tongue, which nothing in the game puts out.
-- What the Atomic Edition changed.
 
 ## Things that cost time
 

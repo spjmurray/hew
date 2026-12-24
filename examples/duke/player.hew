@@ -53,7 +53,7 @@ fn CENTRE() -> u32 ensures result >= 1 uses { } { 262144 }
 
 fn EYE() -> i64 ensures result == 9728 uses { } { 9728 }          // PHEIGHT, 38 << 8
 fn GRIP() -> i64 ensures result == 52224 uses { } { 52224 }       // what it is until a script says otherwise
-fn PULL() -> i64 ensures result == 176 uses { } { 176 }           // gc
+fn PULL() -> i64 ensures result == 176 uses { } { 176 }           // and this
 
 type Dice = { seed: Seed, n: u32 } where n <= 65535
 
@@ -106,13 +106,13 @@ type Ground = {
 }
 
 // What the feet are doing that is not up to the keys.
-type Feet = { stop: bool, quick: bool, kicking: bool, warm_x: i64, warm_y: i64, grip: i64, turned: i64 }
-    where turned >= 0, turned <= 2047, grip >= 8192, grip <= 65536, warm_x >= -23040, warm_x <= 23040, warm_y >= -23040, warm_y <= 23040
+type Feet = { stop: bool, quick: bool, kicking: bool, warm_x: i64, warm_y: i64, grip: i64, turned: i64, pull: i64 }
+    where turned >= 0, turned <= 2047, pull >= 0, pull <= 32767, grip >= 8192, grip <= 65536, warm_x >= -23040, warm_x <= 23040, warm_y >= -23040, warm_y <= 23040
 
 fn free() -> Feet
     uses { }
 {
-    Feet { stop: false, quick: false, kicking: false, warm_x: 0, warm_y: 0, grip: GRIP(), turned: 0 }
+    Feet { stop: false, quick: false, kicking: false, warm_x: 0, warm_y: 0, grip: GRIP(), turned: 0, pull: PULL() }
 }
 
 fn ground(m: Map, o: Things, a: Atlas, t: Sines, p: Player) -> Ground
@@ -202,11 +202,11 @@ fn swim(t: Sines, p: Player, g: Ground, w: Wish) -> Fall
 }
 
 // In the air.
-fn drop(m: Map, p: Player, g: Ground, f: Fall, high_: i64, out: &mut list<Cue>) -> Fall
-    requires p.sector < len(m.sectors), high_ >= 0, high_ <= 16384
+fn drop(m: Map, p: Player, g: Ground, f: Fall, high_: i64, pull: i64, out: &mut list<Cue>) -> Fall
+    requires p.sector < len(m.sectors), high_ >= 0, high_ <= 16384, pull >= 0, pull <= 32767
     uses     { }
 {
-    let vz = tick(low(f.vz + PULL() + 80, 6144));
+    let vz = tick(low(f.vz + pull + 80, 6144));
     let far = if vz > 2400 && f.falling < 255 { f.falling + 1 } else { f.falling };
     if far == 38 && f.falling == 37 { cue(out, 245) } else { false };
     let lands = f.z + vz >= g.floor - high_ && m.sectors[p.sector].lotag != 1;
@@ -270,8 +270,8 @@ fn leap(t: Sines, g: Ground, w: Wish, f: Fall) -> Fall
     }
 }
 
-fn upright(m: Map, t: Sines, p: Player, g: Ground, w: Wish, out: &mut list<Cue>) -> Fall
-    requires p.sector < len(m.sectors)
+fn upright(m: Map, t: Sines, p: Player, g: Ground, w: Wish, pull: i64, out: &mut list<Cue>) -> Fall
+    requires p.sector < len(m.sectors), pull >= 0, pull <= 32767
     uses     { }
 {
     let f = still(p);
@@ -288,7 +288,7 @@ fn upright(m: Map, t: Sines, p: Player, g: Ground, w: Wish, out: &mut list<Cue>)
             Fall { z: rise(g.floor - high_), vz: f.vz, grounded: true, jump: f.jump,
                    jumped: f.jumped, falling: f.falling, landed: f.landed, halted: false,
                    hurt: 0, sway: f.sway, sink: f.sink, dead: false, seed: f.seed }
-        } else { drop(m, p, g, f, high_, out) }
+        } else { drop(m, p, g, f, high_, pull, out) }
     } else { stand(p, g, w, f, high_) };
     f = leap(t, g, w, f);
     let z = f.z + f.vz;
@@ -461,7 +461,7 @@ fn step(m: Map, o: Things, a: Atlas, t: Sines, r: Arcs, p: Player, w: Wish, out:
     let tilt = tilted(m, t, p, g, w);
     let speed = low(rough_length(Near(p.x - p.was_x), Near(p.y - p.was_y)), 65536);
     let bob = Deg((p.bob + (if p.grounded { clip(speed, 65536) / 2 } else { 0 })) % 2048);
-    let f = if g.kind == 2 { swim(t, p, g, w) } else { upright(m, t, p, g, w, out) };
+    let f = if g.kind == 2 { swim(t, p, g, w) } else { upright(m, t, p, g, w, PULL(), out) };
     let b = scald(m, p, g, f, out);
     let v = walk(m, t, p, g, w, f, free(), b.seed, bob, out);
     let foot: i64 = if g.kind == 1 || g.bridged { 1024 } else { 5120 };

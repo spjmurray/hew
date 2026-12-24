@@ -159,7 +159,7 @@ fn dress(w: &mut World, b: Book, i: u32, j: u32) -> bool
     if a_mask(p) { w.o.ss[i].stat = with(only(s.stat, 60), 1); to(w, i, Status(0)) } else {
     if a_person(p) { person(w, i) } else {
     if a_barrel(p) { barrel(w, b, i, j) } else {
-    if a_jib(p) { jib(w, i, j) } else {
+    if a_jib(p) { jib(w, b, i, j) } else {
     if a_burst(p) { burst(w, i, j) } else {
         high_ones(w, b, i, j)
     } } } } } } } } }
@@ -332,7 +332,7 @@ fn lower(w: &mut World, i: u32, dz: i64) -> bool
     true
 }
 
-fn jib(w: &mut World, i: u32, j: u32) -> bool
+fn jib(w: &mut World, b: Book, i: u32, j: u32) -> bool
     requires i <= 4095, j == NONE() || j <= 4095
     uses     { clock.deadline }
 {
@@ -340,7 +340,7 @@ fn jib(w: &mut World, i: u32, j: u32) -> bool
     let p = s.pic;
     if p == BLOODPOOL() || p == PUKE() { pool(w, i, j) } else {
     if p == FOOTPRINTS() || p == FOOTPRINTS2() || p == FOOTPRINTS3() || p == FOOTPRINTS4() {
-        footprint(w, i, j)
+        footprint(w, b, i, j)
     } else {
         if p == FECES() { if j != NONE() { sized(w, i, 1, 1) } else { true } } else { true };
         if p == BLOOD() {
@@ -355,7 +355,7 @@ fn jib(w: &mut World, i: u32, j: u32) -> bool
             sized(w, i, x, y);
             lower(w, i, -4096);
             if j <= 4095 { if w.o.ss[j].pal == 6 { w.o.ss[i].pal = 6 } };
-            drop_litter(w, i)
+            drop_litter(w, b, i)
         } else { true };
         to(w, i, Status(5))
     } }
@@ -384,7 +384,7 @@ fn pool(w: &mut World, i: u32, j: u32) -> bool
     }
 }
 
-fn footprint(w: &mut World, i: u32, j: u32) -> bool
+fn footprint(w: &mut World, b: Book, i: u32, j: u32) -> bool
     requires i <= 4095, j == NONE() || j <= 4095
     uses     { clock.deadline }
 {
@@ -400,7 +400,7 @@ fn footprint(w: &mut World, i: u32, j: u32) -> bool
         if s.sector < len(w.m.sectors) { w.o.ss[i].z = w.m.sectors[s.sector].floor_z };
         let t = tag_of(w.m, s.sector);
         if t != 1 && t != 2 { sized(w, i, 32, 32) } else { true };
-        drop_litter(w, i);
+        drop_litter(w, b, i);
         to(w, i, Status(5))
     }
 }
@@ -958,6 +958,7 @@ fn high_ones(w: &mut World, b: Book, i: u32, j: u32) -> bool
     if p == APLAYER() { gone(w, i) } else {
     if p == WATERSPLASH2() { splash(w, i, j) } else {
     if p == TRANSPORTERSTAR() || p == TRANSPORTERBEAM() { beam(w, b, i, j) } else {
+    if p == FRAMEEFFECT1_13() && b.atomic { true } else {
     if p == FRAMEEFFECT1() || p == FRAMEEFFECT1_13() {
         if j <= 4095 {
             let f = w.o.ss[j];
@@ -967,8 +968,12 @@ fn high_ones(w: &mut World, b: Book, i: u32, j: u32) -> bool
         to(w, i, Status(5))
     } else {
     if p == LASERLINE() {
-        sized(w, i, 32, 6);
-        w.o.ss[i].stat = 16;
+        let seen = limit(b, 29);
+        if seen >= 0 && seen <= 2 {
+            sized(w, i, 32, 6);
+            w.o.ss[i].stat = if seen == 1 { 18 } else { 16 };
+            0
+        } else { sized(w, i, 0, 0); 0 };
         if j <= 4095 { w.o.ss[i].angle = sh(lg(w.hs[j].h.f) + 512) };
         to(w, i, Status(5))
     } else {
@@ -986,7 +991,7 @@ fn high_ones(w: &mut World, b: Book, i: u32, j: u32) -> bool
     } else {
     if p == RECON() || p == REACTOR() || p == REACTOR2() || p == HEAVYHBOMB() { heavy(w, b, i, j) } else {
         higher(w, b, i, j)
-    } } } } } } } } }
+    } } } } } } } } } }
 }
 
 fn tripbomb(w: &mut World, b: Book, i: u32) -> bool
@@ -1120,7 +1125,7 @@ fn higher(w: &mut World, b: Book, i: u32, j: u32) -> bool
     if p == BULLETHOLE() {
         sized(w, i, 3, 3);
         w.o.ss[i].stat = with(16, only(rand(w), 12));
-        drop_litter(w, i);
+        drop_litter(w, b, i);
         to(w, i, Status(5))
     } else {
     if p == MONEY() || p == MAIL() || p == PAPER() {
@@ -1212,7 +1217,7 @@ fn ooze(w: &mut World, b: Book, i: u32, j: u32) -> bool
     w.o.ss[i].shade = -12;
     if j <= 4095 {
         if w.o.ss[j].pic == NUKEBARREL() { w.o.ss[i].pal = 8 };
-        drop_litter(w, i)
+        drop_litter(w, b, i)
     } else { true };
     to(w, i, Status(1));
     sense(w, b, i);

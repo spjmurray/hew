@@ -159,21 +159,37 @@ fn added(rows: &mut list<Byte>, from: u32, new: list<Byte>, most: u32) -> bool
     i > 0
 }
 
+// One player, with the monsters in, on one of the game's own maps.
+fn alone(xs: list<Byte>, t: Tin) -> bool
+    requires inside(t.at, t.size, len(xs)), len(xs) <= 1000000000
+    uses     { }
+{
+    if t.size < 679 { false } else {
+        le16(xs, t.at + 10) == 1 && le16(xs, t.at + 12) == 0 && byte(xs, t.at + 546) == 0
+    }
+}
+
 fn wound(xs: list<Byte>, t: Tin) -> Tape
     requires inside(t.at, t.size, len(xs)), len(xs) <= 1000000000
     uses     { clock.deadline }
 {
     let end = t.at + t.size;
     if t.size < 28 { blank() } else {
+        // The later edition's say which made them, and have the players' names
+        // and a map's.
+        let later = byte(xs, t.at + 4) == 116 || byte(xs, t.at + 4) == 117;
+        if later && (t.size < 679 || !alone(xs, t)) { blank() } else {
         let ticks = le32(xs, t.at);
-        let episode = byte(xs, t.at + 4);
-        let level = byte(xs, t.at + 5);
-        let skill = byte(xs, t.at + 6);
+        let q: u32 = if later { t.at + 5 } else { t.at + 4 };
+        let from: u32 = if later { t.at + 675 } else { t.at + 24 };
+        let episode = byte(xs, q);
+        let level = byte(xs, q + 1);
+        let skill = byte(xs, q + 2);
         if ticks < 1 || ticks > 50000 || episode > 3 || level > 10 || skill < 1 || skill > 4 { blank() } else {
             let rows: list<Byte> = [];
-            rolled(rows, xs, t.at + 24, end, ticks * 10);
+            rolled(rows, xs, from, end, ticks * 10);
             Tape { ok: len(rows) == ticks * 10, episode: episode, level: level + 1, skill: Hard(Pos(skill)), rows: rows }
-        }
+        } }
     }
 }
 

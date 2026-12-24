@@ -576,6 +576,13 @@ fact S_SHOTGUN_COCK() -> u32 { 169 }
 fact S_BONUS_SPEECH1() -> u32 { 195 }
 fact S_BONUSMUSIC() -> u32 { 249 }
 fact S_FLY_BY() -> u32 { 244 }
+fact S_ENDSEQVOL3SND4() -> u32 { 288 }
+fact S_INTRO4_1() -> u32 { 363 }
+fact S_BOSS4_DEADSPEECH() -> u32 { 370 }
+fact S_VOL4ENDSND1() -> u32 { 384 }
+fact S_INTRO4_B() -> u32 { 392 }
+fact S_BIGBANG() -> u32 { 393 }
+fact PLUTOPAKSPRITE() -> u32 { 2501 }
 fact S_BOSSTALKTODUKE() -> u32 { 230 }
 fact S_DUKETALKTOBOSS() -> u32 { 56 }
 fact S_DUKE_LAND_HURT() -> u32 { 200 }

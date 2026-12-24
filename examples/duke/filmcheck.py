@@ -66,11 +66,11 @@ def timed(theirs):
     from hewrun import Interp
     path = os.path.join(HERE, "cinema.hew")
     it, same, total = Interp(hewc.program(path)[0], path), 0, 0
-    for n in range(4):
+    for n in range(11):
         out = subprocess.run([theirs, "-", str(n), "200"], capture_output=True, text=True).stdout
         for row in filter(None, out.split("\n")):
             clock, i, *heard = map(int, row.split())
-            mine = [k for k in (it.call("noise", [n, i]), it.call("besides", [n, i])) if k < 450]
+            mine = [-1] * it.call("hushes", [n, i]) + [k for k in (it.call("noise", [n, i]), it.call("besides", [n, i])) if k < 450]
             same += it.call("due", [n, clock]) == i and it.call("due", [n, clock - 1]) == i - 1 and mine == heard
             total += 1
     print(f"{same} of {total} on time, with the same noises")

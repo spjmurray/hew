@@ -3985,7 +3985,8 @@ with tempfile.TemporaryDirectory() as _t:
             ("mixer.hew", "let n = if left < 32768 { left } else { 32768 };", "let n = left;", "chunk"),
             ("mixer.hew", "sort == 1 && n >= 2", "sort == 1", "block"),
             ("menu.hew", "ours && e > i + 4", "ours", "text"),
-            ("menu.hew", "if a <= 2 && (a == 0 || m.full)", "if a == 0 || m.full", "chosen"),
+            ("menu.hew", "if a < own && (a == 0 || m.full)", "if a == 0 || m.full", "chosen"),
+            ("world.hew", "if room == 0 { w.o.ss[i].x_repeat = 0; w.o.ss[i].y_repeat = 0; true } else {", "if false { true } else {", "drop_litter"),
             ("tally.hew", "n / 1560 % 60", "n / 1560", "timed"),
             ("film.hew", "while i < n && d + i < 64000", "while i < n", "painted"),
             ("film.hew", "if d + n > 64000 { 64000 } else { d + n }", "d + n", "along"),
@@ -4017,6 +4018,28 @@ case("duke: rows are stood on end", [d.fields["b"] for d in _got] == [0, 3, 1, 4
 case("duke: a leaning picture covers the window",
      [_it.call("covers", [320, 200, _c, _s]) for _c, _s in ((16384, 0), (0, 16384), (11585, 11585))] == [324, 204, 370],
      f"{[_it.call('covers', [320, 200, _c, _s]) for _c, _s in ((16384, 0), (0, 16384), (11585, 11585))]}")
+
+# What the later edition changed. Whether it plays the same is `worldcheck.py`'s
+# to say. Its scripts have four more settings among the 26, and are known by it.
+_p = os.path.join(DUKE, "level.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_first = list(range(100, 126))
+_later = _first[:7] + [211] + _first[7:23] + [37] + _first[23:] + [9, 2]
+for _label, _has, _want in (("the first edition's", _first, _first + [176, 0, 64, 0]),
+                            ("the later one's", _later, _first + [211, 37, 9, 2])):
+    _got = [d.fields["n"] for d in _it.call("settled", [[hewrun.Record("Cell", {"n": _n}) for _n in _has]])]
+    case(f"duke: {_label} settings are each in their place", _got == _want, f"{_got}")
+_p = os.path.join(DUKE, "menu.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_got = [[_it.call("goes_to", [100, _k, _full, _new]) for _k in (30, 31, 32, 33, 34, 24)]
+        for _full, _new in ((True, False), (True, True))]
+case("duke: the later edition has a fourth episode to choose",
+     _got == [[0, 1, 2, 9, 9, 3], [0, 1, 2, 3, 9, 4]], f"{_got}")
+_p = os.path.join(DUKE, "front.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_fade = _it.call("FADE", [])
+_got = [[_it.call("bangs", [_fade + _k, _new]) for _k in (120, 121, 221, 279, 280, 395)] for _new in (False, True)]
+case("duke: and more to its title", _got == [[0, 1, 2, 2, 2, 2], [0, 1, 2, 2, 3, 4]], f"{_got}")
 
 # How a level was done: to the second, and never by the hour. What it looks
 # like is `tallycheck.py`'s to say, which needs the original.
@@ -4071,6 +4094,17 @@ with tempfile.TemporaryDirectory() as _t:
     case("duke: a recording is unpacked as it was packed",
          _out.returncode == 0 and _out.stdout == struct.pack("<3I", 1, 11, 3) + b"".join(
              struct.pack("<4iI", x, y, t, l, k) for t, l, x, y, k in _want), f"{_out.returncode} {len(_out.stdout)}")
+    # The later edition's, whose head has the players' names and a map's in it.
+    def _later(ver=116, players=1, calm=0, board=b""):
+        _h = struct.pack("<I6BHH16x", 3000, ver, 1, 10, 3, 0, 0, players, calm)
+        return _h.ljust(546, b"\0") + board.ljust(128, b"\0") + b"\1" + _said
+    _new = subprocess.run([_exe], input=_later(), capture_output=True)
+    case("duke: and so is one of the later edition's",
+         _new.returncode == 0 and _new.stdout == _out.stdout, f"{_new.returncode} {len(_new.stdout)}")
+    for _label, _bad in (("two players", _later(players=2)), ("the monsters off", _later(calm=1)),
+                         ("somebody's own map", _later(board=b"MINE.MAP")), ("a later version yet", _later(ver=118))):
+        _got = subprocess.run([_exe], input=_bad, capture_output=True)
+        case(f"duke: but not with {_label}", _got.returncode == 2, f"{_got.returncode}")
     _codes = set()
     for _k in range(60):
         _b = bytearray(_tape)

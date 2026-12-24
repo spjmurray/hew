@@ -32,7 +32,7 @@ use machine { operate, activate, masters, fields, busy }
 use small { flipped, I32, U32, Pos, sh, sc, uc, big, lg, mag, signed, slot, circle, far, grid, with, only }
 use world { stood_in, faces, turns_to, World, Book, Mind, Made, rand, chance, heard, badguy, among, sense,
             sized, tag_bits, kind_of, limit, floor_at, place, starry, make, shift, go, drop_litter,
-            makeitfall, numbered, sounding, once }
+            makeitfall, numbered, sounding, once, gravity }
 use seen { cansee }
 use stir { way, turning, floor_under, guts, flash, scrap, many, from_player, apart, apart3 }
 use scan { hits, faced }
@@ -98,7 +98,7 @@ fn settles2(w: &mut World, b: Book, i: u32) -> bool
     if p == BLOODPOOL() || p == PUKE() { pools(w, b, i) } else {
     if p == BLOODSPLAT1() || p == BLOODSPLAT2() || p == BLOODSPLAT3() || p == BLOODSPLAT4() { runs(w, i) } else {
     if p == WATERSPLASH2() { splashes(w, i) } else {
-    if p == FRAMEEFFECT1() || p == FRAMEEFFECT1_13() { trails(w, i) } else {
+    if p == FRAMEEFFECT1() || p == FRAMEEFFECT1_13() { if p == FRAMEEFFECT1() || !b.atomic { trails(w, i) } else { true } } else {
     if p == FIRELASER() { if s.extra != 999 { w.o.ss[i].extra = 999; true } else { remove(w.o, i) } } else {
     if p == MONEY() || p == MAIL() || p == PAPER() { floats(w, b, i) } else {
     if p == MONEY() + 1 || p == MAIL() + 1 || p == PAPER() + 1 { lies(w, i) } else {
@@ -201,24 +201,24 @@ fn floats(w: &mut World, b: Book, i: u32) -> bool
     let c = circle(n);
     if c > 512 && c < 1596 && w.o.ss[i].z_vel < (if tag_at(w, i) == 2 { 64 } else { 144 }) {
         let k = Pos(rand(w) % 8);
-        w.o.ss[i].z_vel = sh(lg(w.o.ss[i].z_vel) + 5 + k)
+        w.o.ss[i].z_vel = sh(lg(w.o.ss[i].z_vel) + gravity(b) / 32 + k)
     };
     shift(w, b, i);
     if rand(w) % 4 == 0 { let s = w.o.ss[i]; place(w, i, s.x, s.y, s.z) } else { true };
     let s = w.o.ss[i];
     if s.sector >= len(w.m.sectors) { remove(w.o, i) } else {
         let l = floor_under(w.m, s.sector, s.x, s.y);
-        if s.z > l { alights(w, i, l) } else { true }
+        if s.z > l { alights(w, b, i, l) } else { true }
     }
 }
 
-fn alights(w: &mut World, i: u32, l: i64) -> bool
+fn alights(w: &mut World, b: Book, i: u32, l: i64) -> bool
     requires i <= 4095
     uses     { clock.deadline }
 {
     let p = w.o.ss[i].pic;
     w.o.ss[i].z = big(l);
-    drop_litter(w, i);
+    drop_litter(w, b, i);
     w.o.ss[i].pic = (p % 65536) + 1;
     let j = first(w.o.stats, 5);
     let left: u32 = 4096;
@@ -304,7 +304,7 @@ fn gib_flies(w: &mut World, b: Book, i: u32) -> bool
         if !wet { w.hs[i].h.b = 0; w.hs[i].h.a = spun(h.a, if mine { 6 } else { 2 }) }
     };
     if s.z_vel < 6144 {
-        w.o.ss[i].z_vel = if wet { if s.z_vel < 1024 { sh(lg(s.z_vel) + 48) } else { 1024 } } else { sh(lg(s.z_vel) + 126) }
+        w.o.ss[i].z_vel = if wet { if s.z_vel < 1024 { sh(lg(s.z_vel) + 48) } else { 1024 } } else { sh(lg(s.z_vel) + gravity(b) - 50) }
     };
     drifts(w, b, i)
 }
@@ -348,7 +348,7 @@ fn scraps(w: &mut World, b: Book, i: u32) -> bool
                 w.hs[i].h.b = 0;
                 w.hs[i].h.a = spun(h.a, if s.pic < SCRAP6() + 8 { 6 } else { 2 })
             };
-            if s.z_vel < 4096 { w.o.ss[i].z_vel = sh(lg(s.z_vel) + 126) };
+            if s.z_vel < 4096 { w.o.ss[i].z_vel = sh(lg(s.z_vel) + gravity(b) - 50) };
             drifts(w, b, i)
         } else {
             if s.pic == SCRAP1() && s.y_vel > 0 { unpacks(w, b, i) } else { true };
@@ -379,7 +379,7 @@ fn pools(w: &mut World, b: Book, i: u32) -> bool
     let n = w.o.ss[i].sector;
     let sloped = if n < len(w.m.sectors) { has(w.m.sectors[n].floor_stat, 2) } else { true };
     if w.hs[i].h.a == 0 && sloped { remove(w.o, i) } else {
-        if w.hs[i].h.a == 0 { w.hs[i].h.a = 1; drop_litter(w, i) } else { true };
+        if w.hs[i].h.a == 0 { w.hs[i].h.a = 1; drop_litter(w, b, i) } else { true };
         makeitfall(w, b, i);
         let x = from_player(w, i);
         w.o.ss[i].z = big(lg(w.hs[i].h.floor) - 256);
@@ -442,10 +442,10 @@ fn shells(w: &mut World, b: Book, i: u32, n: u32) -> bool
             let wet = c.lotag == 2;
             tumbles(w, i, if wet { 8 } else { 3 });
             if wet {
-                w.o.ss[i].z_vel = sh(lg(s.z_vel) + (if s.z_vel < 128 { 13 } else { -64 }));
+                w.o.ss[i].z_vel = sh(lg(s.z_vel) + (if s.z_vel < 128 { gravity(b) / 13 } else { -64 }));
                 slows(w, i, 4)
             } else {
-                if s.z_vel < 512 { w.o.ss[i].z_vel = sh(lg(s.z_vel) + 58) };
+                if s.z_vel < 512 { w.o.ss[i].z_vel = sh(lg(s.z_vel) + gravity(b) / 3) };
                 if s.x_vel > 0 { slows(w, i, 1) } else { remove(w.o, i) }
             }
         }
@@ -969,7 +969,7 @@ fn bomb(w: &mut World, b: Book, i: u32, n: u32) -> bool
 {
     let s = w.o.ss[i];
     if s.pic != HEAVYHBOMB() {
-        let j = spawn(w, b, i, FRAMEEFFECT1_13());
+        let j = spawn(w, b, i, if b.atomic { FRAMEEFFECT1() } else { FRAMEEFFECT1_13() });
         if j <= 4095 { w.hs[j].h.a = 3 }
     };
     if has(s.stat, 32768) { hides(w, b, i) } else {

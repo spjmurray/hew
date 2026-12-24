@@ -25,7 +25,7 @@ use small { I32, U32, Pos, sh, sc, uc, big, lg, mag, signed, slot, circle, far, 
             distance }
 use world { stood_in, faces, turns_to, World, Book, Mind, Made, rand, chance, sound, heard, badguy, sense,
             tag_bits, limit, place, put_at, sized, starry, make, shift, dart, makeitfall, sounding,
-            once, hush_all, how_heard, rehum }
+            once, hush_all, how_heard, rehum, gravity }
 use machine { shaded }
 use seen { cansee }
 use stir { way, guts, flash, scrap, from_player, apart, apart3 }
@@ -349,7 +349,7 @@ fn streaks(w: &mut World, b: Book, i: u32) -> bool
     if w.o.ss[i].sector >= len(w.m.sectors) { remove(w.o, i) } else {
         let h = lands(w, i, got);
         if s.pic == FIRELASER() { beam(w, b, i) } else {
-            if s.pic == SPIT() && s.z_vel < 6144 { w.o.ss[i].z_vel = sh(lg(s.z_vel) + 64) };
+            if s.pic == SPIT() && s.z_vel < 6144 { w.o.ss[i].z_vel = sh(lg(s.z_vel) + gravity(b) - 112) };
             true
         };
         if h != 0 { ends(w, b, i, h, from) } else { flown(w, b, i) }
@@ -957,11 +957,11 @@ fn crashes(w: &mut World, b: Book, i: u32, n: u32) -> bool
     let s = w.o.ss[i];
     if n >= len(w.m.sectors) || s.sector >= len(w.m.sectors) { false } else {
         let c = w.m.sectors[s.sector];
-        let pull: i64 = if starry(c.floor_stat, c.floor_pic, c.ceil_pal) { 0 } else {
-            if starry(c.ceil_stat, c.ceil_pic, c.ceil_pal) { 29 } else { 176 } };
+        let falls: i64 = if starry(c.floor_stat, c.floor_pic, c.ceil_pal) { 0 } else {
+            if starry(c.ceil_stat, c.ceil_pic, c.ceil_pal) { gravity(b) / 6 } else { gravity(b) } };
         let floor = lg(w.m.sectors[n].floor_z);
         if s.z < floor - 256 {
-            let v = low(lg(sh(lg(s.z_vel) + pull)), 6144);
+            let v = low(lg(sh(lg(s.z_vel) + falls)), 6144);
             w.o.ss[i].z_vel = sh(v);
             w.o.ss[i].z = big(lg(s.z) + v)
         };
