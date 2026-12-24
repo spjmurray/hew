@@ -1,0 +1,13 @@
+// Released twice. A name bound here was never followed, so this was accepted.
+linear type Socket = { fd: u32 } discharged_by close
+
+fn open(n: u32) -> Socket { Socket { fd: n } }
+fn close(s: Socket) -> u32 { s.fd }
+
+fn lies(n: u32) -> u32
+    requires n <= 9
+{
+    let s = open(n);
+    let a = close(s);
+    a + close(s)
+}

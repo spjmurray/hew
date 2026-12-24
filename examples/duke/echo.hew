@@ -1,0 +1,147 @@
+// Two things that remember: a delay that answers from the other side, and a
+// limiter that sees what is coming.
+
+use dsp { Q24, Frame, Biquad, Stereo, stereo, filter2, clamp, scale, sum2,
+          gained, magnitude }
+
+fn silence(n: u32) -> list<Frame>
+    ensures len(result) == n
+    uses    { clock.deadline }
+{
+    let xs: list<Frame> = [];
+    while len(xs) < n
+        invariant len(xs) <= n
+        decreases n - len(xs)
+    {
+        xs = append(xs, Frame { l: Q24(0), r: Q24(0) })
+    };
+    xs
+}
+
+// ── the delay ─────────────────────────────────────────────────────────
+
+// Four repeats, each `fb` of the last, darkened and swapped side to side.
+type Echo = { ring: list<Frame>, at: u32, dark: Stereo }
+    where len(ring) == 65536,
+          at < 65536
+
+fn echo() -> Echo
+    uses { clock.deadline }
+{
+    Echo { ring: silence(65536), at: 0, dark: stereo() }
+}
+
+fn tap(e: Echo, back: u32) -> Frame
+    requires back <= 65536
+    uses     { }
+{
+    e.ring[(e.at + 65536 - back) % 65536]
+}
+
+fn repeat(e: &mut Echo, f: Frame, every: u32, fb: Q24, wet: Q24, c: Biquad) -> Frame
+    requires every >= 1,
+             every <= 16384
+    uses     { }
+{
+    let a = tap(e, every);
+    let b = gained(tap(e, every * 2), fb);
+    let g2 = scale(fb, fb);
+    let d = gained(tap(e, every * 3), g2);
+    let h = gained(tap(e, every * 4), scale(g2, fb));
+    let at = e.at;
+    e.ring[at].l = f.l;
+    e.ring[at].r = f.r;
+    e.at = (at + 1) % 65536;
+    let y = gained(filter2(c, e.dark, sum2(sum2(a, b), sum2(d, h))), wet);
+    sum2(f, Frame { l: y.r, r: y.l })
+}
+
+// ── the limiter ───────────────────────────────────────────────────────
+
+// The gain wanted for each sample is the least any of the last 128 needs,
+// and the gain given is the mean of the last 128 wanted. So by the time a
+// peak comes out, every one of the gains averaged was low enough for it:
+// it is turned down before it arrives and never clipped. 127 frames late.
+type Need = { g: i64 } where g >= 0, g <= 16777216
+
+type Limiter = { late: list<Frame>, needs: list<Need>, wants: list<Need>,
+                 sum: i64, at: u32 }
+    where len(late) == 128,
+          len(needs) == 128,
+          len(wants) == 128,
+          sum >= 0,
+          sum <= 2147483648,
+          at < 128
+
+fn level(n: u32) -> list<Need>
+    ensures len(result) == n
+    uses    { clock.deadline }
+{
+    let xs: list<Need> = [];
+    while len(xs) < n
+        invariant len(xs) <= n
+        decreases n - len(xs)
+    {
+        xs = append(xs, Need { g: 16777216 })
+    };
+    xs
+}
+
+fn limiter() -> Limiter
+    uses { clock.deadline }
+{
+    Limiter { late: silence(128), needs: level(128), wants: level(128),
+              sum: 2147483648, at: 0 }
+}
+
+fn least(xs: list<Need>) -> i64
+    ensures result >= 0, result <= 16777216
+    uses    { clock.deadline }
+{
+    let m: i64 = 16777216;
+    let i: u32 = 0;
+    while i < len(xs)
+        invariant m >= 0, m <= 16777216
+        decreases if i < len(xs) { len(xs) - i } else { 0 }
+    {
+        m = min(m, xs[i].g);
+        i = i + 1
+    };
+    m
+}
+
+fn needed(f: Frame, ceiling: i64) -> i64
+    requires ceiling >= 0, ceiling <= 16777216
+    ensures  result >= 0, result <= 16777216
+    uses     { }
+{
+    let m = magnitude(f);
+    if m <= ceiling { 16777216 } else {
+        let g = ceiling * 16777216 / (if m < 1 { 1 } else { m });
+        if g < 0 { 0 } else { if g > 16777216 { 16777216 } else { g } }
+    }
+}
+
+fn within_sum(v: i64) -> i64
+    ensures result >= 0, result <= 2147483648
+    uses    { }
+{
+    if v < 0 { 0 } else { if v > 2147483648 { 2147483648 } else { v } }
+}
+
+fn limit(m: &mut Limiter, f: Frame, ceiling: i64) -> Frame
+    requires ceiling >= 0, ceiling <= 16777216
+    uses     { clock.deadline }
+{
+    let i = m.at;
+    m.late[i].l = f.l;
+    m.late[i].r = f.r;
+    let x = m.late[(i + 1) % 128];
+    m.needs[i].g = needed(f, ceiling);
+    let g = least(m.needs);
+    let gone = m.wants[i].g;
+    m.wants[i].g = g;
+    m.sum = within_sum(m.sum + g - gone);
+    m.at = (i + 1) % 128;
+    gained(x, clamp(m.sum / 128))
+}

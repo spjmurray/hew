@@ -1,0 +1,197 @@
+// Which sectors can be seen, and through which columns of the picture.
+//
+// A sector is seen through a window: a run of columns. Every way out of it
+// that faces the eye makes a window onto the next sector, never wider than
+// the one it was seen through. The original walks the same graph, but marks
+// off columns as walls fill them; here that is left to the depth buffer, and
+// a sector behind a pillar costs time and not correctness.
+
+use map { Map, Sector, Wall, NONE, sector_ok, wall_ok }
+use fixed { Turn, Near, Deg, clip, low, high, has, times, area }
+
+// Where the eye is. `horizon` is the row it looks level along.
+type Eye = { x: i64, y: i64, z: i64, sector: u32, angle: Deg, cos: Turn, sin: Turn,
+             width: i64, height: i64, horizon: i64 }
+    where x >= -131072, x <= 131072, y >= -131072, y <= 131072,
+          z >= -16777216, z <= 16777216,
+          width >= 16, width <= 4096, height >= 16, height <= 4096,
+          horizon >= -65536, horizon <= 65536
+
+type Visit = { sector: u32, lo: i64, hi: i64 }
+    where lo >= 0, lo <= 4096, hi >= 0, hi <= 4096
+
+// A place as the eye sees it, in 16384ths.
+type Seen = { across: i64, ahead: i64 }
+    where across >= -8589934592, across <= 8589934592,
+          ahead >= -8589934592, ahead <= 8589934592
+
+fn seen(e: Eye, x: Near, y: Near) -> Seen
+    uses { }
+{
+    let a = times(y, e.cos);
+    let b = times(x, e.sin);
+    let c = times(x, e.cos);
+    let d = times(y, e.sin);
+    Seen { across: a - b, ahead: c + d }
+}
+
+fn from_eye(v: i32, eye: i64) -> Near
+    requires v >= -131072, v <= 131072, eye >= -131072, eye <= 131072
+    uses     { }
+{
+    let w: i64 = v;
+    Near(w - eye)
+}
+
+// The column something ahead is in, and one either side in case.
+fn column(e: Eye, p: Seen, spare: i64) -> i64
+    requires p.ahead > 0, spare >= -1, spare <= 1
+    ensures  result >= 0, result <= 4096
+    uses     { }
+{
+    let half = e.width / 2;
+    let a = clip(p.across, 8589934592);
+    let c = clip(across(a, half) / p.ahead, 8192);
+    high(0, low(half + c + spare, e.width - 1))
+}
+
+fn across(a: i64, half: i64) -> i64
+    requires a >= -8589934592, a <= 8589934592, half >= 0, half <= 2048
+    ensures  result >= -17592186044416, result <= 17592186044416
+    uses     { }
+{
+    a * half
+}
+
+type Span = { ok: bool, lo: i64, hi: i64 }
+    where lo >= 0, lo <= 4096, hi >= 0, hi <= 4096
+
+// What of the window a wall takes up, if it faces the eye. An end behind the
+// eye, or off to the side, takes the window's own edge.
+fn span(e: Eye, x1: Near, y1: Near, x2: Near, y2: Near, v: Visit) -> Span
+    uses { }
+{
+    let none = Span { ok: false, lo: 0, hi: 0 };
+    let p = seen(e, x1, y1);
+    let q = seen(e, x2, y2);
+    let turn = area(x1, y2) - area(x2, y1);
+    if turn <= 0 || p.ahead <= 0 && q.ahead <= 0 { none } else {
+        let lo = if p.ahead > 0 && p.across >= 0 - p.ahead { column(e, p, -1) } else { 0 };
+        let hi = if q.ahead > 0 && q.across <= q.ahead { column(e, q, 1) } else { e.width - 1 };
+        let off = p.ahead > 0 && p.across > p.ahead || q.ahead > 0 && q.across < 0 - q.ahead;
+        let l = high(lo, v.lo);
+        let h = low(hi, v.hi);
+        if off || l > h { none } else { Span { ok: true, lo: l, hi: h } }
+    }
+}
+
+// Standing on a line, or as good as: which side is it on? Ask both. The
+// original's own measure, about six units.
+fn touching(x1: Near, y1: Near, x2: Near, y2: Near) -> bool
+    uses { }
+{
+    let turn = area(x1, y2) - area(x2, y1);
+    if turn >= 262144 || turn <= -262144 { false } else {
+        let dx = clip(x2 - x1, 262144);
+        let dy = clip(y2 - y1, 262144);
+        let t = Near(turn);
+        area(t, t) / 32 <= area(Near(dx), Near(dx)) + area(Near(dy), Near(dy))
+    }
+}
+
+// Shut as a door is: nothing between the two but a line. Under one sky
+// nothing is shut, because the sky above both is not.
+fn shut(a: Sector, b: Sector) -> bool
+    uses { }
+{
+    !has(a.ceil_stat, 2) && !has(a.floor_stat, 2) && !has(b.ceil_stat, 2)
+        && !has(b.floor_stat, 2)
+        && !(has(a.ceil_stat, 1) && has(b.ceil_stat, 1))
+        && !(has(a.floor_stat, 1) && has(b.floor_stat, 1))
+        && (a.ceil_z >= b.floor_z || b.ceil_z >= a.floor_z)
+}
+
+fn known(vs: list<Visit>, s: u32, w: Span) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    let hit = false;
+    while !hit && i < len(vs)
+        invariant true
+        decreases if !hit && i < len(vs) { len(vs) - i } else { 0 }
+    {
+        hit = vs[i].sector == s && vs[i].lo <= w.lo && vs[i].hi >= w.hi;
+        i = i + 1
+    };
+    hit
+}
+
+// What wall `i` shows of the sector behind it.
+fn through(m: Map, e: Eye, i: u32, v: Visit) -> Span
+    requires i < len(m.walls), v.sector < len(m.sectors)
+    uses     { }
+{
+    let none = Span { ok: false, lo: 0, hi: 0 };
+    let w = m.walls[i];
+    if w.next_sector == NONE() || has(w.stat, 32) { none } else {
+        if shut(m.sectors[v.sector], m.sectors[w.next_sector]) { none } else {
+            let x1 = from_eye(w.x, e.x);
+            let y1 = from_eye(w.y, e.y);
+            let x2 = from_eye(m.walls[w.point2].x, e.x);
+            let y2 = from_eye(m.walls[w.point2].y, e.y);
+            if touching(x1, y1, x2, y2) { Span { ok: true, lo: v.lo, hi: v.hi } } else {
+                span(e, x1, y1, x2, y2, v)
+            }
+        }
+    }
+}
+
+// Every sector in sight with the window it is seen through, nearest first
+// but not in order. The same one twice, through two windows, is two.
+fn look(m: Map, e: Eye) -> list<Visit>
+    requires e.sector < len(m.sectors)
+    ensures  len(result) <= 4096,
+             all i in 0 .. len(result) :: result[i].sector < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let vs: list<Visit> = [Visit { sector: e.sector, lo: 0, hi: e.width - 1 }];
+    let at: u32 = 0;
+    while at < len(vs)
+        invariant at <= len(vs), len(vs) <= 4096, len(m.sectors) <= 1024,
+                  all i in 0 .. len(vs) :: vs[i].sector < len(m.sectors)
+        decreases 4096 - at
+    {
+        out_of(m, e, vs, at);
+        at = at + 1
+    };
+    vs
+}
+
+fn out_of(m: Map, e: Eye, vs: &mut list<Visit>, at: u32) -> bool
+    requires at < len(vs), len(vs) <= 4096,
+             all i in 0 .. len(vs) :: vs[i].sector < len(m.sectors)
+    ensures  len(vs) >= old(len(vs)), len(vs) <= 4096,
+             all i in 0 .. len(vs) :: vs[i].sector < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let v = vs[at];
+    let s = m.sectors[v.sector];
+    let was = len(vs);
+    let i: u32 = 0;
+    while i < s.walls
+        invariant i <= s.walls, len(vs) >= was, len(vs) <= 4096,
+                  sector_ok(s, len(m.walls)), v.sector < len(m.sectors),
+                  all j in 0 .. len(vs) :: vs[j].sector < len(m.sectors)
+        decreases s.walls - i
+    {
+        let w = through(m, e, s.wall + i, v);
+        let next = m.walls[s.wall + i].next_sector;
+        if w.ok && next < len(m.sectors) && len(vs) < 4096 {
+            if !known(vs, next, w) {
+                vs = append(vs, Visit { sector: next, lo: w.lo, hi: w.hi })
+            }
+        };
+        i = i + 1
+    };
+    true
+}

@@ -1,0 +1,81 @@
+// One tick of the world, everything in the order the original has it.
+
+use ears { swivel }
+use map { NONE }
+use things { first, after }
+use player { Wish }
+use world { World, Book, Heard, rand, listener, rehum }
+use machine { drives }
+use effects { effectors }
+use keys { keys }
+use you { think, senses, lives }
+use fly { sleeps, flies, carries, drops, wades, hums, screens, breathes }
+use stand { settles, acts, stands }
+
+type List = u32 where this <= 15
+
+// Which of the lists, and what the things on it do.
+fn moves(w: &mut World, b: Book, k: List, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    if k == 13 { wades(w, i) } else { if k == 2 { sleeps(w, i) } else { if k == 4 { flies(w, b, i) } else {
+    if k == 9 { carries(w, b, i) } else { if k == 10 { lives(w, b, i) } else { if k == 12 { drops(w, b, i) } else {
+    if k == 5 { settles(w, b, i) } else { if k == 1 { acts(w, b, i) } else { if k == 6 { stands(w, b, i) } else {
+    if k == 11 { hums(w, b, i) } else { true } } } } } } } } } }
+}
+
+fn all_of(w: &mut World, b: Book, k: List) -> bool
+    uses { clock.deadline }
+{
+    let i = first(w.o.stats, k);
+    let left: u32 = 4096;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let next = after(w.o.stats, i);
+        moves(w, b, k, i);
+        i = next
+    };
+    true
+}
+
+// Everything heard from where it is now.
+fn turned_about(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    if !w.ears.on { false } else {
+        let l = listener(w);
+        swivel(w.ears, w.m, w.o, l);
+        rehum(w)
+    }
+}
+
+fn tick(w: &mut World, b: Book, k: Wish) -> bool
+    uses { clock.deadline }
+{
+    let quiet: list<Heard> = [];
+    w.noise = quiet;
+    if w.quake > 0 { w.quake = w.quake - 1 };
+    w.ticks = w.ticks % 1073741824 + 1;
+    let r = rand(w);
+    w.luck = r;
+    all_of(w, b, List(13));
+    keys(w, b, k);
+    think(w, b, k);
+    senses(w, b, k);
+    all_of(w, b, List(2));
+    all_of(w, b, List(4));
+    all_of(w, b, List(9));
+    all_of(w, b, List(10));
+    all_of(w, b, List(12));
+    all_of(w, b, List(5));
+    all_of(w, b, List(1));
+    effectors(w, b);
+    all_of(w, b, List(6));
+    drives(w);
+    all_of(w, b, List(11));
+    if w.ticks % 2 == 0 { screens(w); breathes(w, b); turned_about(w) } else { true }
+}

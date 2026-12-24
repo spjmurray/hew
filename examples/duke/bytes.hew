@@ -1,0 +1,110 @@
+// Little-endian numbers out of bytes nobody has vouched for.
+//
+// BUILD wrote its files by dumping C structs from a 386, so everything is
+// little-endian and unaligned, and signed fields are two's complement.
+
+use io { Byte }
+
+type Short = i32 where this >= -32768, this <= 32767
+// u32 does not widen into a signed type; crossing is a construction.
+type Wide  = i64 where this >= 0, this <= 4294967295
+type Long  = i32 where this >= -2147483648, this <= 2147483647
+
+// Do `size` bytes from `at` lie inside `n`? Written as a subtraction the
+// first conjunct makes safe: `at + size <= n` is the comparison that wraps.
+fact inside(at: u32, size: u32, n: u32) -> bool
+{
+    at <= n && size <= n - at
+}
+
+fn le16(xs: list<Byte>, at: u32) -> u32
+    requires inside(at, 2, len(xs))
+    ensures  result <= 65535
+    uses     { }
+{
+    let a: u32 = xs[at].b;
+    let b: u32 = xs[at + 1].b;
+    b * 256 + a
+}
+
+fn le32(xs: list<Byte>, at: u32) -> u32
+    requires inside(at, 4, len(xs))
+    uses     { }
+{
+    let a: u32 = xs[at].b;
+    let b: u32 = xs[at + 1].b;
+    let c: u32 = xs[at + 2].b;
+    let d: u32 = xs[at + 3].b;
+    d * 16777216 + c * 65536 + b * 256 + a
+}
+
+fn short(xs: list<Byte>, at: u32) -> i32
+    requires inside(at, 2, len(xs))
+    ensures  result >= -32768,
+             result <= 32767
+    uses     { }
+{
+    let u: i64 = Wide(le16(xs, at));
+    Short(if u >= 32768 { u - 65536 } else { u })
+}
+
+fn long(xs: list<Byte>, at: u32) -> i32
+    requires inside(at, 4, len(xs))
+    uses     { }
+{
+    let u: i64 = Wide(le32(xs, at));
+    Long(if u >= 2147483648 { u - 4294967296 } else { u })
+}
+
+fn char(xs: list<Byte>, at: u32) -> i32
+    requires at < len(xs)
+    ensures  result >= -128,
+             result <= 127
+    uses     { }
+{
+    let u: i64 = Wide(xs[at].b);
+    Short(if u >= 128 { u - 256 } else { u })
+}
+
+fn byte(xs: list<Byte>, at: u32) -> u32
+    requires at < len(xs)
+    ensures  result <= 255
+    uses     { }
+{
+    xs[at].b
+}
+
+fn tag4(xs: list<Byte>, at: u32, a: u8, b: u8, c: u8, d: u8) -> bool
+    requires inside(at, 4, len(xs))
+    uses     { }
+{
+    xs[at].b == a && xs[at + 1].b == b && xs[at + 2].b == c && xs[at + 3].b == d
+}
+
+// One step of a checksum, for comparing a run of bytes with the reference
+// without printing it. A polynomial, so that order counts.
+type Sum = u64 where this < 1000000007
+
+fn mix(h: Sum, b: u8) -> Sum
+    uses { }
+{
+    let w: u64 = b;
+    Sum((h * 257 + w + 1) % 1000000007)
+}
+
+fn checksum(xs: list<Byte>, at: u32, size: u32) -> Sum
+    requires inside(at, size, len(xs))
+    uses     { clock.deadline }
+{
+    let h: Sum = Sum(0);
+    let i: u32 = 0;
+    while i < size
+        invariant i <= size,
+                  inside(at, size, len(xs))
+        decreases size - i
+    {
+        h = mix(h, xs[at + i].b);
+        i = i + 1
+    };
+    h
+}

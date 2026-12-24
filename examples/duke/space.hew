@@ -1,0 +1,211 @@
+// Where things are: which sector a place is in, how high its floor is, and
+// whether a line comes near a box. The original's own arithmetic, in 64 bits
+// where it used 32, so a product that wrapped there does not here.
+
+use map { Map, Sector, Wall, Sprite, NONE, sector_ok, wall_ok }
+use fixed { Turn, Near, clip, low, high, has, rough_length, area }
+
+// A place on the grid, and one that a move may reach past the edge of it.
+type Grid = i64 where this >= -131072, this <= 131072
+type Far  = i64 where this >= -1048576, this <= 1048576
+
+fn cross(a: Far, b: Far) -> i64
+    ensures result >= -1099511627776, result <= 1099511627776
+    uses    { }
+{
+    a * b
+}
+
+// A shift right, which rounds down where a division rounds to nothing.
+fn halve(v: i64, by: i64) -> i64
+    requires by >= 1, by <= 1073741824, v >= -4611686018427387904
+    ensures  v >= 0 ==> result >= 0 && result <= v,
+             v < 0 ==> result < 0 && result >= v
+    uses     { }
+{
+    if v >= 0 { v / by } else { 0 - (0 - v - 1) / by - 1 }
+}
+
+// Is a place inside a sector? Counts the walls crossed going left.
+fn within_sector(m: Map, s: u32, x: Far, y: Far) -> bool
+    requires s < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let c = m.sectors[s];
+    let odd = false;
+    let i: u32 = 0;
+    while i < c.walls
+        invariant i <= c.walls, sector_ok(c, len(m.walls))
+        decreases c.walls - i
+    {
+        let w = m.walls[c.wall + i];
+        let n = m.walls[w.point2];
+        if crossed(Grid(w.x), Grid(w.y), Grid(n.x), Grid(n.y), x, y) { odd = !odd };
+        i = i + 1
+    };
+    odd
+}
+
+fn crossed(ax: Grid, ay: Grid, bx: Grid, by: Grid, x: Far, y: Far) -> bool
+    uses { }
+{
+    let y1 = clip(ay - y, 1048576);
+    let y2 = clip(by - y, 1048576);
+    if (y1 < 0) == (y2 < 0) { false } else {
+        let x1 = clip(ax - x, 1048576);
+        let x2 = clip(bx - x, 1048576);
+        if (x1 < 0) == (x2 < 0) { x1 < 0 } else {
+            (cross(Far(x1), Far(y2)) - cross(Far(x2), Far(y1)) < 0) != (y2 < 0)
+        }
+    }
+}
+
+// The sector a place is in, asking the one it was in and its neighbours
+// first: they are nearly always right, and where sectors overlap only they
+// are. NONE if it is nowhere.
+fn sector_at(m: Map, was: u32, x: Far, y: Far) -> u32
+    ensures result == NONE() || result < len(m.sectors)
+    uses    { clock.deadline }
+{
+    if was < len(m.sectors) {
+        if within_sector(m, was, x, y) { was } else {
+            let n = beside_it(m, was, x, y);
+            if n == NONE() { anywhere(m, x, y) } else { n }
+        }
+    } else { anywhere(m, x, y) }
+}
+
+fn beside_it(m: Map, was: u32, x: Far, y: Far) -> u32
+    requires was < len(m.sectors)
+    ensures  result == NONE() || result < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let c = m.sectors[was];
+    let i: u32 = 0;
+    let got = NONE();
+    while got == NONE() && i < c.walls
+        invariant i <= c.walls, sector_ok(c, len(m.walls)),
+                  got == NONE() || got < len(m.sectors)
+        decreases if got == NONE() { c.walls - i } else { 0 }
+    {
+        let n = m.walls[c.wall + i].next_sector;
+        if n < len(m.sectors) {
+            if within_sector(m, n, x, y) { got = n }
+        };
+        i = i + 1
+    };
+    got
+}
+
+fn anywhere(m: Map, x: Far, y: Far) -> u32
+    ensures result == NONE() || result < len(m.sectors)
+    uses    { clock.deadline }
+{
+    let i = len(m.sectors);
+    let got = NONE();
+    while got == NONE() && i > 0
+        invariant i <= len(m.sectors), got == NONE() || got < len(m.sectors)
+        decreases if got == NONE() { i } else { 0 }
+    {
+        i = i - 1;
+        if within_sector(m, i, x, y) { got = i }
+    };
+    got
+}
+
+// ── heights ───────────────────────────────────────────────────────────
+
+type High = i64 where this >= -2147483648, this <= 2147483647
+
+type Heights = { ceil: High, floor: High }
+
+fn heights(m: Map, s: u32, x: Far, y: Far) -> Heights
+    requires s < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let c = m.sectors[s];
+    if !has(c.ceil_stat, 2) && !has(c.floor_stat, 2) {
+        Heights { ceil: High(c.ceil_z), floor: High(c.floor_z) }
+    } else {
+        let w = m.walls[c.wall];
+        let n = m.walls[w.point2];
+        let dx = Far(apart(Grid(n.x), Grid(w.x)));
+        let dy = Far(apart(Grid(n.y), Grid(w.y)));
+        let long = rough_length(Near(dx), Near(dy)) * 32;
+        let off = clip(halve(cross(dx, Far(clip(y - Grid(w.y), 1048576)))
+                      - cross(dy, Far(clip(x - Grid(w.x), 1048576))), 8), 549755813888);
+        Heights { ceil: if has(c.ceil_stat, 2) { tipped(High(c.ceil_z), c.ceil_slope, off, long) } else { High(c.ceil_z) },
+                  floor: if has(c.floor_stat, 2) { tipped(High(c.floor_z), c.floor_slope, off, long) } else { High(c.floor_z) } }
+    }
+}
+
+fn apart(a: Grid, b: Grid) -> i64
+    ensures result == a - b
+    uses    { }
+{
+    a - b
+}
+
+fn tipped(z: High, by: i32, off: i64, long: i64) -> High
+    requires off >= -549755813888, off <= 549755813888, long >= 0
+    uses     { }
+{
+    if long == 0 { z } else {
+        High(clip(z + clip(hein(clip(by, 32768), off) / long, 2147483647), 2147483647))
+    }
+}
+
+fn hein(a: i64, b: i64) -> i64
+    requires a >= -32768, a <= 32768, b >= -549755813888, b <= 549755813888
+    ensures  result >= -18014398509481984, result <= 18014398509481984
+    uses     { }
+{
+    a * b
+}
+
+// ── a line and a box ──────────────────────────────────────────────────
+
+// Does a line pass through the square `r` either side of a place? 0 no, 1
+// yes and the place is in front of it, 2 yes and it is behind.
+fn meets(x: Far, y: Far, x1: Far, y1: Far, x2: Far, y2: Far, r: i64) -> u32
+    requires r >= 0, r <= 262144
+    uses     { }
+{
+    let ax = clip(x1 + r - x, 1048576);
+    let bx = clip(x2 + r - x, 1048576);
+    let ay = clip(y1 + r - y, 1048576);
+    let by = clip(y2 + r - y, 1048576);
+    let d = r * 2;
+    if ax < 0 && bx < 0 || ax >= d && bx >= d || ay < 0 && by < 0 || ay >= d && by >= d { 0 } else {
+        let dx = Far(clip(bx - ax, 1048576));
+        let dy = Far(clip(by - ay, 1048576));
+        let near_y = Far(clip(0 - ay, 1048576));
+        let far_y = Far(clip(d - ay, 1048576));
+        let near_x = Far(clip(0 - ax, 1048576));
+        let far_x = Far(clip(d - ax, 1048576));
+        if cross(dx, Far(clip(r - ay, 1048576))) >= cross(dy, Far(clip(r - ax, 1048576))) {
+            let a = if dx > 0 { cross(dx, near_y) } else { cross(dx, far_y) };
+            let b = if dy > 0 { cross(dy, far_x) } else { cross(dy, near_x) };
+            if a < b { 1 } else { 0 }
+        } else {
+            let a = if dx > 0 { cross(dx, far_y) } else { cross(dx, near_y) };
+            let b = if dy > 0 { cross(dy, near_x) } else { cross(dy, far_x) };
+            if a >= b { 2 } else { 0 }
+        }
+    }
+}
+
+// Can `x`, `y` pass from one sector to the next, or is the step too high or
+// the way too low? `head` and `foot` are how much room it wants above and
+// below `z`.
+fn blocked(m: Map, from: u32, to: u32, x: Far, y: Far, z: High, head: i64, foot: i64) -> bool
+    requires from < len(m.sectors), to < len(m.sectors),
+             head >= -1048576, head <= 1048576, foot >= -1048576, foot <= 1048576
+    uses     { clock.deadline }
+{
+    let a = heights(m, from, x, y);
+    let b = heights(m, to, x, y);
+    let n = m.sectors[to];
+    b.floor < a.floor - 256 && !has(n.floor_stat, 1) && z >= b.floor - (foot - 1)
+        || b.ceil > a.ceil + 256 && !has(n.ceil_stat, 1) && z <= b.ceil + (head - 1)
+}

@@ -1,0 +1,107 @@
+// The GRP archive: "KenSilverman", a count, sixteen bytes a file, then the
+// files end to end. Offsets are not stored; they are the running total of
+// sizes the archive claims, which is where a hostile one points outside.
+
+use io { Byte }
+use bytes { inside, le32, tag4 }
+
+type Entry = { name: u32, at: u32, size: u32 }
+
+type Grp = { ok: bool, files: list<Entry>, end: u32 }
+
+fact MAX_FILES() -> u32 { 65536 }
+
+// Every file of it, and its name, is inside the `n` bytes it came in.
+fact filed(g: Grp, n: u32) -> bool
+{
+    (all i in 0 .. len(g.files) :: inside(g.files[i].at, g.files[i].size, n))
+        && (all i in 0 .. len(g.files) :: inside(g.files[i].name, 12, n))
+}
+
+// Every entry of an accepted archive lies inside it, whatever it said.
+fn grp_open(xs: list<Byte>) -> Grp
+    ensures all i in 0 .. len(result.files) ::
+                inside(result.files[i].at, result.files[i].size, len(xs)),
+            all i in 0 .. len(result.files) ::
+                inside(result.files[i].name, 12, len(xs)),
+            len(result.files) <= MAX_FILES()
+    uses    { clock.deadline }
+{
+    let none: list<Entry> = [];
+    let bad = Grp { ok: false, files: none, end: 0 };
+    if len(xs) < 16 { bad } else {
+    if !tag4(xs, 0, 75, 101, 110, 83)                             // "KenS"
+       || !tag4(xs, 4, 105, 108, 118, 101)                        // "ilve"
+       || !tag4(xs, 8, 114, 109, 97, 110) { bad } else {          // "rman"
+        let n = le32(xs, 12);
+        if n > MAX_FILES() { bad } else {
+        if len(xs) - 16 < n * 16 { bad } else {
+            let g = entries(xs, n);
+            if len(g.files) == n { g } else { bad }
+        } }
+    } }
+}
+
+fn entries(xs: list<Byte>, n: u32) -> Grp
+    requires n <= MAX_FILES(),
+             len(xs) >= 16,
+             n * 16 <= len(xs) - 16
+    ensures  all i in 0 .. len(result.files) ::
+                 inside(result.files[i].at, result.files[i].size, len(xs)),
+             all i in 0 .. len(result.files) ::
+                 inside(result.files[i].name, 12, len(xs)),
+             len(result.files) <= n
+    uses     { clock.deadline }
+{
+    let files: list<Entry> = [];
+    let at: u32 = 16 + n * 16;
+    let go = true;
+    while go && len(files) < n
+        invariant len(files) <= n,
+                  n <= 65536,
+                  len(xs) >= 16,
+                  n * 16 <= len(xs) - 16,
+                  at <= len(xs),
+                  all i in 0 .. len(files) ::
+                      inside(files[i].at, files[i].size, len(xs)),
+                  all i in 0 .. len(files) ::
+                      inside(files[i].name, 12, len(xs))
+        decreases if go { n - len(files) } else { 0 }
+    {
+        let head = 16 + len(files) * 16;
+        let size = le32(xs, head + 12);
+        if size > len(xs) - at { go = false } else {
+            files = append(files, Entry { name: head, at: at, size: size });
+            at = at + size;
+            go = true
+        }
+    };
+    Grp { ok: go, files: files, end: at }
+}
+
+// What a file is, by its name. No function values (law 14), so this is a
+// sum and whoever acts on it is a `match`.
+type Kind = | Art | Map | Midi | Voice | Palette | Other
+
+fn kind(xs: list<Byte>, name: u32) -> Kind
+    requires inside(name, 12, len(xs))
+    uses     { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < 8 && xs[name + i].b != 46 && xs[name + i].b != 0
+        invariant i <= 8,
+                  inside(name, 12, len(xs))
+        decreases 8 - i
+    {
+        i = i + 1
+    };
+    let dot = name + i;
+    if tag4(xs, dot, 46, 65, 82, 84) { Art } else {               // ".ART"
+    if tag4(xs, dot, 46, 77, 65, 80) { Map } else {               // ".MAP"
+    if tag4(xs, dot, 46, 77, 73, 68) { Midi } else {              // ".MID"
+    if tag4(xs, dot, 46, 86, 79, 67) { Voice } else {             // ".VOC"
+    if tag4(xs, name, 80, 65, 76, 69)                             // "PALE"
+       && tag4(xs, name + 4, 84, 84, 69, 46)                      // "TTE."
+       && tag4(xs, name + 8, 68, 65, 84, 0) { Palette }           // "DAT"
+    else { Other } } } } }
+}

@@ -1,0 +1,321 @@
+// The menus: which is up, what a key does to it, and the pictures it is made
+// of. What they say is `menu.txt`, a page to a `#`: a line is how far down it
+// goes, how it is written (` ` small, `+` big, `-` big and not to be had)
+// and the words.
+//
+// Pages have the original's numbers: 0 is the first, 50 the same with a game
+// going on, 100 the episodes, 110 how hard, 400 on how to order, 500 and 501
+// whether to leave, 990 on who made it, 1500 whether to give up a game, 20000
+// what the shareware has not got.
+
+use pics { BIGALPHANUM, BIGPERIOD, BIGCOMMA, BIGAPPOS, INGAMEDUKETHREEDEE, MENUBAR,
+           ORDERING, SPINNINGNUKEICON, BIGFNTCURSOR, S_KICK_HIT, S_PISTOL_BODYHIT, S_EXITMENUSOUND,
+           S_JIBBED_ACTOR6, S_BONUS_SPEECH1, S_DUKE_GETWEAPON2, S_JIBBED_ACTOR5 }
+use io { Byte }
+use atlas { Atlas }
+use fixed { Sines, sine }
+use con { Quote }
+use small { Pos, circle }
+use hud { Mark, add, words, wide, letter }
+
+// `at` is the line pointed to; `first` and `fifty` are where that was when
+// pages 0 and 50 were left.
+type Menu = { up: bool, page: u32, at: u32, first: u32, fifty: u32 }
+    where at <= 6, first <= 6, fifty <= 6
+
+// One thing done: `way` is 1 up, 2 right, 3 down, 4 left; `yes` is return,
+// space or the left button; `no` escape or the right; `key` a place on the
+// keyboard.
+type Press = { way: u32, yes: bool, no: bool, key: u32 }
+
+// What came of it. `heard` is a sound, or 450 for none, and `twice` that it
+// was made twice.
+type Did = { m: Menu, heard: u32, twice: bool, deed: Deed }
+
+type Deed = | Nothing | Begin(Hard) | Leave | Title | Shut
+type Hard = u32 where this >= 1, this <= 4
+
+fn menu() -> Menu
+    uses { }
+{
+    Menu { up: false, page: 0, at: 0, first: 0, fifty: 0 }
+}
+
+fn to(m: Menu, page: u32) -> Menu
+    ensures result.up, result.page == page
+    uses    { }
+{
+    let r = m;
+    r.up = true;
+    r.page = page;
+    r.at = if page == 0 { m.first } else { if page == 50 { m.fifty } else { if page == 110 { 1 } else { 0 } } };
+    r
+}
+
+fn shut(m: Menu) -> Menu
+    ensures !result.up
+    uses    { }
+{
+    let r = m;
+    r.up = false;
+    r
+}
+
+// How many lines there are to choose from.
+fact lines(page: u32) -> u32
+{
+    if page == 0 { 6 } else { if page == 50 { 7 } else { if page == 100 { 3 } else { if page == 110 { 4 } else { 0 } } } }
+}
+
+// The line a key goes to, or 9.
+fn goes_to(page: u32, key: u32) -> u32
+    ensures result == 9 || result < lines(page)
+    uses    { }
+{
+    if page == 0 {
+        if key == 17 { 0 } else { if key == 18 { 1 } else { if key == 15 { 2 } else { if key == 11 { 3 } else {
+        if key == 6 { 4 } else { if key == 20 { 5 } else { 9 } } } } } }
+    } else { if page == 50 {
+        if key == 17 { 0 } else { if key == 22 { 1 } else { if key == 15 { 2 } else { if key == 18 { 3 } else {
+        if key == 11 { 4 } else { if key == 24 { 5 } else { if key == 20 { 6 } else { 9 } } } } } } }
+    } else {
+        if key >= 30 && key - 30 < lines(page) { key - 30 } else { 9 }
+    } }
+}
+
+fn did(m: Menu, heard: u32, deed: Deed) -> Did
+    uses { }
+{
+    Did { m: m, heard: heard, twice: false, deed: deed }
+}
+
+// What a press does. `going` is that there is a game behind the menu.
+fn step(m: Menu, p: Press, going: bool) -> Did
+    uses { }
+{
+    let k = m.page;
+    let home: u32 = if going { 50 } else { 0 };
+    if k == 500 || k == 501 || k == 1500 { answered(m, p) } else {
+    if k >= 400 && k <= 403 { leafed(m, p, 400, 403, home) } else {
+    if k >= 990 && k <= 997 { leafed(m, p, 990, 997, 0) } else {
+    if p.yes { chosen(m) } else {
+    if p.no {
+        if k == 0 || k == 50 { did(shut(m), S_EXITMENUSOUND(), Shut) } else {
+            did(to(m, if k == 110 || k == 20000 { 100 } else { home }), S_EXITMENUSOUND(), Nothing)
+        }
+    } else { pointed(m, p) } } } } }
+}
+
+fn pointed(m: Menu, p: Press) -> Did
+    uses { }
+{
+    let r = m;
+    let n = lines(m.page);
+    if p.way == 1 || p.way == 3 {
+        if n > 0 {
+            r.at = if p.way == 1 { if m.at == 0 { n - 1 } else { m.at - 1 } } else { if m.at + 1 >= n { 0 } else { m.at + 1 } }
+        };
+        did(if p.way == 1 && m.page == 20000 { to(m, 100) } else { r }, S_KICK_HIT(), Nothing)
+    } else {
+        let t = goes_to(m.page, p.key);
+        if t < n { r.at = t; did(r, S_PISTOL_BODYHIT(), Nothing) } else { did(m, 450, Nothing) }
+    }
+}
+
+// The line pointed to, taken.
+fn chosen(m: Menu) -> Did
+    uses { }
+{
+    let r = m;
+    let k = m.page;
+    let a = m.at;
+    if k == 0 {
+        r.first = a;
+        did(if a == 0 { to(r, 100) } else { if a == 3 { to(r, 400) } else {
+            if a == 4 { to(r, 990) } else { if a == 5 { to(r, 500) } else { r } } } }, S_PISTOL_BODYHIT(), Nothing)
+    } else { if k == 50 {
+        if a >= 1 { r.fifty = a };
+        did(if a == 0 { to(r, 1500) } else { if a == 4 { to(r, 400) } else {
+            if a == 5 { to(r, 501) } else { if a == 6 { to(r, 500) } else { r } } } }, S_PISTOL_BODYHIT(), Nothing)
+    } else { if k == 100 {
+        did(to(r, if a == 0 { 110 } else { 20000 }), S_PISTOL_BODYHIT(), Nothing)
+    } else { if k == 110 {
+        did(r, if a == 0 { S_JIBBED_ACTOR6() } else { if a == 1 { S_BONUS_SPEECH1() } else {
+               if a == 2 { S_DUKE_GETWEAPON2() } else { S_JIBBED_ACTOR5() } } },
+            Begin(Hard(if a <= 3 { a + 1 } else { 4 })))
+    } else { did(to(r, 100), S_PISTOL_BODYHIT(), Nothing) } } } }
+}
+
+// Yes or no, or neither yet. The original points to a line though there are
+// none, and going up from there reads as no, except to giving up a game.
+fn answered(m: Menu, p: Press) -> Did
+    uses { }
+{
+    let k = m.page;
+    if p.yes || p.key == 28 {
+        if k == 1500 { did(to(m, 100), 450, Nothing) } else { did(m, 450, if k == 500 { Leave } else { Title }) }
+    } else { if p.no || p.key == 17 {
+        did(shut(m), if p.no || k == 1500 { S_EXITMENUSOUND() } else { 450 }, Shut)
+    } else {
+        let up = p.way == 1 && k != 1500;
+        did(if up { shut(m) } else { m }, if p.way == 1 || p.way == 3 { S_KICK_HIT() } else { 450 },
+            if up { Shut } else { Nothing })
+    } }
+}
+
+// Pages to turn.
+fn leafed(m: Menu, p: Press, from: u32, last: u32, home: u32) -> Did
+    requires from < last, last <= 1000, m.page >= from, m.page <= last
+    uses     { }
+{
+    let back = p.way == 1 || p.way == 4 || p.key == 75;
+    let on = p.way == 2 || p.way == 3 || p.key == 78;
+    if p.no { did(to(m, home), S_EXITMENUSOUND(), Nothing) } else {
+        if back || on {
+            let r = m;
+            r.page = if back { if m.page == from { last } else { m.page - 1 } }
+                     else { if m.page == last { from } else { m.page + 1 } };
+            Did { m: r, heard: S_KICK_HIT(), twice: p.way == 1 || p.way == 3, deed: Nothing }
+        } else { did(m, if p.yes { S_PISTOL_BODYHIT() } else { 450 }, Nothing) }
+    }
+}
+
+// ── what is on the screen ─────────────────────────────────────────────
+
+// Which picture a big letter is, or 0 for what is only a gap.
+fn big_letter(c: u32) -> u32
+    uses { }
+{
+    if c >= 65 && c <= 90 { BIGALPHANUM() + c - 65 } else {
+    if c == 46 { BIGPERIOD() } else { if c == 44 { BIGCOMMA() } else { if c == 39 { BIGAPPOS() } else { 0 } } } }
+}
+
+fn big_words(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, q: Quote, y: i64, pal: u32) -> bool
+    requires q.at <= 16777216, y >= 0, y <= 999
+    uses     { clock.deadline }
+{
+    let n = if q.n < 32 { q.n } else { 32 };
+    let across: i64 = 0;
+    let i: u32 = 0;
+    while i < n
+        invariant i <= n, n <= 32, across >= 0 - Pos(i), across <= Pos(i) * 65536, q.at <= 16777216
+        decreases n - i
+    {
+        let p = big_letter(letter(xs, q.at + i));
+        across = across + (if p == 0 { 5 } else { wide(a, p) - 1 });
+        i = i + 1
+    };
+    let x = 155 - (across + across % 2) / 2;
+    i = 0;
+    while i < n
+        invariant i <= n, n <= 32, x >= -1048576, x <= 200 + Pos(i) * 65536, q.at <= 16777216
+        decreases n - i
+    {
+        let p = big_letter(letter(xs, q.at + i));
+        if p != 0 { add(ms, x, y - 12, p, 0, pal, 26) } else { true };
+        x = x + (if p == 0 { 5 } else { wide(a, p) });
+        i = i + 1
+    };
+    true
+}
+
+type Digit = u32 where this <= 9
+
+fn figure(xs: list<Byte>, i: u32) -> Digit
+    uses { }
+{
+    let c = letter(xs, i);
+    if c >= 48 && c <= 57 { Digit(c - 48) } else { Digit(0) }
+}
+
+// A number at the start of what is between here and there.
+fn numbered(xs: list<Byte>, at: u32, end: u32) -> u32
+    requires at <= end, end <= 16777216
+    ensures  result <= 99999
+    uses     { clock.deadline }
+{
+    let n: u32 = 0;
+    let i = at;
+    while i < end && i - at < 5
+        invariant i >= at, i <= end, i - at <= 5, end <= 16777216,
+                  i - at == 0 ==> n == 0, i - at == 1 ==> n <= 9, i - at == 2 ==> n <= 99,
+                  i - at == 3 ==> n <= 999, i - at == 4 ==> n <= 9999, n <= 99999
+        decreases end - i
+    {
+        n = n * 10 + figure(xs, i);
+        i = i + 1
+    };
+    n
+}
+
+// Everything `menu.txt`, which is between `from` and `end`, has for a page.
+fn text(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, from: u32, end: u32, page: u32) -> bool
+    requires from <= end, end <= 16777216
+    uses     { clock.deadline }
+{
+    let ours = false;
+    let i = from;
+    while i < end
+        invariant i <= end, end <= 16777216
+        decreases end - i
+    {
+        let e = i;
+        while e < end && letter(xs, e) != 10
+            invariant e >= i, e <= end, i <= end, end <= 16777216
+            decreases end - e
+        {
+            e = e + 1
+        };
+        if letter(xs, i) == 35 && e > i { ours = e > i + 1 && numbered(xs, i + 1, e) == page } else {
+            if ours && e > i + 4 { line(ms, a, xs, i, e) } else { true };
+        };
+        i = if e < end { e + 1 } else { e }
+    };
+    true
+}
+
+fn line(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, i: u32, e: u32) -> bool
+    requires i <= 16777216, e <= 16777216, e > i + 4
+    uses     { clock.deadline }
+{
+    let y = Pos(figure(xs, i) * 100 + figure(xs, i + 1) * 10 + figure(xs, i + 2));
+    let q = Quote { at: i + 4, n: e - i - 4 };
+    let how = letter(xs, i + 3);
+    if how == 32 { words(ms, a, xs, q, y, 26) } else {
+        big_words(ms, a, xs, q, y, if how == 45 { 1 } else { 0 })
+    }
+}
+
+// `clock` is 120ths of a second.
+fn pages(ms: &mut list<Mark>, m: Menu, a: Atlas, t: Sines, xs: list<Byte>, from: u32, end: u32, clock: u32) -> bool
+    requires from <= end, end <= 16777216
+    uses     { clock.deadline }
+{
+    let k = m.page;
+    let glow = 4 - down(sine(t, circle(Pos(clock % 128) * 16)));
+    let spin = clock / 8 % 7;
+    if k == 0 || k == 50 { add(ms, 160, if k == 0 { 28 } else { 32 }, INGAMEDUKETHREEDEE(), 0, 0, 10) } else { true };
+    if k == 100 || k == 110 || k >= 990 && k <= 997 { add(ms, 160, 19, MENUBAR(), 16, 0, 10) } else { true };
+    if k >= 400 && k <= 403 { add(ms, 0, 0, ORDERING() + k - 400, 0, 0, 90) } else { true };
+    if lines(k) > 0 {
+        let from_top: i64 = if k == 100 { 60 } else { if k == 110 { 70 } else { 67 } };
+        let apart: i64 = if k == 100 { 20 } else { if k == 110 { 19 } else { 16 } };
+        let y = from_top + Pos(m.at) * apart - 4;
+        add(ms, 270, y, SPINNINGNUKEICON() + 6 - (6 + clock / 8 % 7) % 7, glow, 0, 10);
+        add(ms, 50, y, SPINNINGNUKEICON() + spin, glow, 0, 10)
+    } else { true };
+    if k == 500 || k == 501 || k == 1500 || k == 20000 {
+        add(ms, (if k == 20000 { 326 } else { 186 }) - wide(a, BIGFNTCURSOR()) - 4,
+            if k == 20000 { 186 } else { 120 }, SPINNINGNUKEICON() + spin, glow, 0, 10)
+    } else { true };
+    text(ms, a, xs, from, end, k)
+}
+
+// Eighths of a sine, down to the whole one below.
+fn down(v: i64) -> i64
+    requires v >= -16384, v <= 16384
+    ensures  result >= -8, result <= 8
+    uses     { }
+{
+    (v + 16384) / 2048 - 8
+}

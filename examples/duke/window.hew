@@ -1,0 +1,212 @@
+// The world as it is seen from one moment to the next: between two ticks
+// everything that moves is somewhere on its way.
+
+use fixed { Deg, Sines, clip, low, high, has }
+use map { Map, Sector, Sprite, NONE }
+use space { Far, High, sector_at, heights, halve }
+use atlas { Atlas }
+use sight { Eye, Visit }
+use load { Kit, Size, eye }
+use player { Player }
+use pose { View, pose }
+use stir { moved_to }
+use small { Pos, lg, big, slot, circle, far }
+use world { World, Book }
+
+// How far on it is, out of 65536.
+type Part = i64 where this >= 0, this <= 65536
+
+fn on_the_way(a: i64, b: i64, part: Part) -> i64
+    requires a >= -4294967296, a <= 4294967296, b >= -4294967296, b <= 4294967296
+    ensures  a <= b ==> result >= a && result <= b, a >= b ==> result <= a && result >= b
+    uses     { }
+{
+    a + (b - a) * part / 65536
+}
+
+// Floors, ceilings and walls. What has jumped, has jumped.
+fn moved(was: Map, now: Map, part: Part) -> Map
+    ensures len(result.sectors) == len(now.sectors), len(result.walls) == len(now.walls)
+    uses    { clock.deadline }
+{
+    let m = now;
+    if len(was.sectors) != len(now.sectors) || len(was.walls) != len(now.walls) || part >= 65536 { m } else {
+        floors(m, was, part);
+        walls(m, was, part);
+        m
+    }
+}
+
+fn floors(m: &mut Map, was: Map, part: Part) -> bool
+    requires len(was.sectors) == len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { clock.deadline }
+{
+    let n = len(m.sectors);
+    let k = len(m.walls);
+    let i: u32 = 0;
+    while i < n
+        invariant n == len(m.sectors), n == len(was.sectors), k == len(m.walls)
+        decreases n - i
+    {
+        let a = was.sectors[i];
+        let b = m.sectors[i];
+        if a.floor_z != b.floor_z { m.sectors[i].floor_z = big(step(lg(a.floor_z), lg(b.floor_z), 16384, part)) };
+        if a.ceil_z != b.ceil_z { m.sectors[i].ceil_z = big(step(lg(a.ceil_z), lg(b.ceil_z), 16384, part)) };
+        i = i + 1
+    };
+    true
+}
+
+fn walls(m: &mut Map, was: Map, part: Part) -> bool
+    requires len(was.walls) == len(m.walls)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { clock.deadline }
+{
+    let n = len(m.walls);
+    let k = len(m.sectors);
+    let i: u32 = 0;
+    while i < n
+        invariant n == len(m.walls), n == len(was.walls), k == len(m.sectors)
+        decreases n - i
+    {
+        let a = was.walls[i];
+        let b = m.walls[i];
+        if a.x != b.x || a.y != b.y {
+            moved_to(m, i, step(lg(a.x), lg(b.x), 2048, part), step(lg(a.y), lg(b.y), 2048, part))
+        } else { true };
+        i = i + 1
+    };
+    true
+}
+
+fn step(a: i64, b: i64, most: i64, part: Part) -> i64
+    requires a >= -2147483648, a <= 2147483647, b >= -2147483648, b <= 2147483647
+    uses     { }
+{
+    if b - a > most || a - b > most { b } else { on_the_way(a, b, part) }
+}
+
+// ── the eye ───────────────────────────────────────────────────────────
+
+type Shot = { x: i64, y: i64, z: i64, sector: u32, angle: i64, level: i64, part: i64 }
+    where x >= -262144, x <= 262144, y >= -262144, y <= 262144, z >= -67108864, z <= 67108864,
+          angle >= -4194304, angle <= 4194304, level >= -4294967296, level <= 4294967296,
+          part >= 0, part <= 65536
+
+fn own_eyes(w: World, was: Player, part: Part) -> Shot
+    uses { }
+{
+    let p = w.p;
+    let m = w.me;
+    let turn = Pos(circle(Pos(p.angle) + 1024 - lg(m.old_angle))) - 1024;
+    Shot { x: clip(on_the_way(lg(m.old_x), p.x, part), 262144),
+           y: clip(on_the_way(lg(m.old_y), p.y, part), 262144),
+           z: clip(on_the_way(lg(m.old_z), p.z, part) + on_the_way(was.sink, p.sink, part), 67108864),
+           sector: p.sector,
+           angle: clip(on_the_way(0, turn, part) + lg(m.old_angle) + lg(m.glance), 4194304),
+           level: on_the_way(was.horizon, p.horizon, part) + on_the_way(was.tilt, p.tilt, part), part: part }
+}
+
+// Through a camera nothing is in between.
+fn through(w: World, s: Shot) -> Shot
+    uses { }
+{
+    let c = w.me.camera;
+    if c > 4095 { s } else {
+        let o = w.o.ss[c];
+        Shot { x: clip(w.p.x, 262144), y: clip(w.p.y, 262144), z: clip(w.p.z, 67108864), sector: o.sector,
+               angle: clip(Pos(w.p.angle) + lg(w.me.glance), 4194304), level: 100 + lg(o.shade), part: 65536 }
+    }
+}
+
+// An earthquake shakes whoever has their feet on the ground.
+fn shaken(w: World, s: Shot) -> Shot
+    uses { }
+{
+    let q = w.quake;
+    if q <= 0 || !w.p.grounded { s } else {
+        let r = s;
+        r.z = clip(s.z + (if q % 2 == 1 { -256 } else { 256 }), 67108864);
+        r.angle = clip(s.angle + (if q / 2 % 2 == 1 { 0 } else { 8 }), 4194304);
+        r
+    }
+}
+
+// Never in a floor or a ceiling.
+fn between_them(m: Map, z: i64, sector: u32, x: i64, y: i64) -> i64
+    uses { clock.deadline }
+{
+    if sector >= len(m.sectors) { z } else {
+        let h = heights(m, sector, far(x), far(y));
+        let top = h.ceil + 1024;
+        let foot = h.floor - 1024;
+        let a = if z < top { top } else { z };
+        if a > foot { foot } else { a }
+    }
+}
+
+fn eyes(w: World, m: Map, k: Kit, was: Player, part: Part, wide: Size, tall: Size) -> Eye
+    requires len(m.sectors) >= 1
+    ensures  result.sector < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let s = shaken(w, if w.me.camera == NONE() { own_eyes(w, was, part) } else { through(w, own_eyes(w, was, part)) });
+    let n = sector_at(m, s.sector, far(s.x), far(s.y));
+    let at = if n < len(m.sectors) { n } else { if s.sector < len(m.sectors) { s.sector } else { 0 } };
+    let low_down = if w.you <= 4095 { w.o.ss[w.you].pal == 1 } else { false };
+    let z = between_them(m, s.z - (if low_down { 4608 } else { 0 }), at, s.x, s.y);
+    let level = low(high(clip(s.level, 1048576), -99), 299);
+    eye(k.sines, s.x, s.y, z, at, circle(s.angle), level, wide, tall)
+}
+
+// ── what stands about ─────────────────────────────────────────────────
+
+type Lit = { yes: bool }
+
+fn lit(n: u32, vs: list<Visit>) -> list<Lit>
+    ensures len(result) == n
+    uses    { clock.deadline }
+{
+    let out: list<Lit> = [];
+    while len(out) < n
+        invariant len(out) <= n
+        decreases n - len(out)
+    {
+        out = append(out, Lit { yes: false })
+    };
+    let i: u32 = 0;
+    while i < len(vs)
+        invariant len(out) == n
+        decreases len(vs) - i
+    {
+        if vs[i].sector < n { out[vs[i].sector].yes = true };
+        i = i + 1
+    };
+    out
+}
+
+// Everything in a sector that is in sight, dressed as it should look.
+fn cast_of(w: &mut World, b: Book, v: View, vs: list<Visit>) -> list<Sprite>
+    uses { clock.deadline }
+{
+    let on = lit(1024, vs);
+    let out: list<Sprite> = [];
+    let i: u32 = 0;
+    while i < 4096
+        invariant i <= 4096, len(on) == 1024, len(out) <= 2 * i
+        decreases 4096 - i
+    {
+        let s = w.o.ss[i];
+        if s.status < 1024 && s.sector < 1024 && !has(s.stat, 32768) && s.x_repeat != 0 && s.y_repeat != 0 {
+            if on[s.sector].yes {
+                let p = pose(w, b, v, i);
+                w.hs[i].h.looks = p.looks;
+                if p.dark { out = append(out, p.shadow) };
+                out = append(out, p.t)
+            }
+        };
+        i = i + 1
+    };
+    out
+}

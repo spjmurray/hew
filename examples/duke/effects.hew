@@ -1,0 +1,1515 @@
+// The effectors: things in a level that move it about, or light it, a tick at
+// a time. The original's `moveeffectors`, for those the shareware has. Their
+// numbers are the original's.
+
+use pics { APLAYER, BLOODPOOL, BLOODSPLAT1, BOLT1, BULLETHOLE, CRANE, EXPLOSION2, FOOTPRINTS,
+            FOOTPRINTS2, FOOTPRINTS3, FOOTPRINTS4, JIBS6, LASERLINE, LOCATORS, PUKE, RPG,
+            SECTOREFFECTOR, SIDEBOLT1, S_EARTHQUAKE, S_SQUISHED, TRIPBOMB }
+use map { Map, Wall, NONE, sector_ok }
+use fixed { Deg, Near, Sines, clip, low, high, sine, cosine, has, rough_length }
+use things { Things, first, after, remove }
+use space { halve, sector_at, meets }
+use player { rise }
+use small { I32, U32, Pos, sh, sc, uc, big, lg, mag, distance, signed, slot, circle, far, grid,
+            with, only }
+use world { faces, turns_to, World, Book, Mind, rand, chance, sound, heard, place, put_at, among,
+            badguy, a_switch, shift, part, makeitfall, kind_of, tag_bits, shut, call, floor_at,
+            ceil_at, hush, sounding }
+use seen { cansee }
+use stir { way, turning, apart, from_player, guts_flung, quickkill, scrap, carried, rotated, drag }
+use machine { CEILING, moving, activate, activate_sector, fields, shaded, walls_shaded, wall_lit }
+use spawn { spawn }
+use fire { shoot }
+
+fn effectors(w: &mut World, b: Book) -> bool
+    uses { clock.deadline }
+{
+    w.me.warm_x = 0;
+    w.me.warm_y = 0;
+    let i = first(w.o.stats, 3);
+    let left: u32 = 4096;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let next = after(w.o.stats, i);
+        let n = w.o.ss[i].sector;
+        if n < 1024 { effect(w, b, i, n) } else { true };
+        i = next
+    };
+    waves(w)
+}
+
+fn effect(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let k = w.o.ss[i].lotag;
+    if k == 0 { turn(w, b, i, n) } else {
+    if k == 1 { pivot(w, i) } else {
+    if k == 2 { quake(w, b, i, n) } else {
+    if k == 3 { flicker(w, i, n) } else {
+    if k == 4 { strobe(w, i, n) } else {
+    if k == 8 || k == 9 { dim(w, i, n, k) } else {
+    if k == 10 { closer(w, b, i, n) } else {
+    if k == 11 { hinge(w, b, i, n) } else {
+    if k == 12 { lamp(w, i, n) } else {
+    if k == 13 { blown(w, b, i, n) } else {
+    if k == 14 { train(w, b, i, n) } else {
+    if k == 15 { sliding(w, b, i, n) } else { more(w, b, i, n, k) } } } } } } } } } } } }
+}
+
+fn more(w: &mut World, b: Book, i: u32, n: u32, k: i32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    if k == 6 || k == 30 { tram(w, b, i, n) } else {
+    if k == 20 { extend(w, b, i, n) } else {
+    if k == 21 || k == 24 || k == 34 { belt(w, b, i, n) } else {
+    if k == 25 { piston(w, i, n) } else {
+    if k == 28 || k == 29 { wave(w, b, i, n) } else {
+    if k == 31 { drop_floor(w, i, n) } else {
+    if k == 32 { drop_ceiling(w, i, n) } else {
+    if k == 33 { if w.quake > 0 { if rand(w) % 8 == 0 { scrap(w, b, i) } else { false } } else { false } } else {
+    if k == 36 { gun(w, b, i, n) } else {
+    if k == 128 { shatter(w, i) } else {
+    if k == 130 { blaze(w, b, i, n, 80, 64, 8) } else {
+    if k == 131 { blaze(w, b, i, n, 40, 32, 4) } else { false } } } } } } } } } } } }
+}
+
+// ── helpers ───────────────────────────────────────────────────────────
+
+// The corners of a sector, turned and put where its effector is: `ms`.
+fn reshape(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let v = sh(s.x_vel);
+    let a = circle(s.angle);
+    let x = big(lg(s.x) + part(v, cosine(b.sines, a)));
+    let y = big(lg(s.y) + part(v, sine(b.sines, a)));
+    w.o.ss[i].x = x;
+    w.o.ss[i].y = y;
+    if s.sector >= len(w.m.sectors) { false } else {
+        let h = w.hs[i].h;
+        outline(w, b, s.sector, x, y, h.b, h.c)
+    }
+}
+
+fn outline(w: &mut World, b: Book, n: u32, x: i32, y: i32, from: i32, a: i32) -> bool
+    requires n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let c = w.m.sectors[n];
+    let k: u32 = 0;
+    let at = if from >= 0 && from < 2048 { U32(from) } else { 2048 };
+    while k < c.walls && at + k < 2048
+        invariant k <= c.walls, sector_ok(c, 8192), at <= 2048
+        decreases c.walls - k
+    {
+        let p = w.corners[at + k];
+        let r = rotated(b.sines, 0, 0, p.x, p.y, a);
+        drag(w.m, c.wall + k, r.x + x, r.y + y);
+        k = k + 1
+    };
+    true
+}
+
+fn stay(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    place(w, i, s.x, s.y, s.z)
+}
+
+fn reshaped(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    reshape(w, b, i);
+    stay(w, i)
+}
+
+fn alive(w: World) -> bool
+    uses { }
+{
+    w.o.ss[w.you].extra > 0
+}
+
+fn aboard(w: World, n: u32) -> bool
+    uses { }
+{
+    w.p.sector == n && w.p.grounded
+}
+
+// Flat things lit by the sector they are in.
+fn relit(w: &mut World, n: u32) -> bool
+    requires n <= 1023
+    uses     { clock.deadline }
+{
+    let c = w.m.sectors[n];
+    let v = if has(c.ceil_stat, 1) { c.ceil_shade } else { c.floor_shade };
+    let j = first(w.o.sects, n);
+    let left: u32 = 4096;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        if has(w.o.ss[j].stat, 16) { w.o.ss[j].shade = v };
+        j = after(w.o.sects, j)
+    };
+    true
+}
+
+fn palled(m: &mut Map, n: u32, ceil: u32, floor: u32) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    m.sectors[n].ceil_pal = ceil;
+    m.sectors[n].floor_pal = floor;
+    true
+}
+
+fn shades(m: &mut Map, n: u32, ceil: i32, floor: i32) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    m.sectors[n].ceil_shade = ceil;
+    m.sectors[n].floor_shade = floor;
+    true
+}
+
+fn walls_palled(m: &mut Map, n: u32, v: u32, every: bool) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { clock.deadline }
+{
+    let c = m.sectors[n];
+    let k: u32 = 0;
+    while k < c.walls
+        invariant k <= c.walls, sector_ok(c, len(m.walls)),
+                  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+        decreases c.walls - k
+    {
+        if every || m.walls[c.wall + k].hitag != 1 { m.walls[c.wall + k].pal = v };
+        k = k + 1
+    };
+    true
+}
+
+// ── 0: turning about a pivot ──────────────────────────────────────────
+
+fn turn(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let j = slot(w.o.ss[i].owner);
+    if j > 4095 { false } else {
+        if w.o.ss[j].lotag == -1 { remove(w.o, i) } else {
+            if w.m.sectors[n].lotag == 30 { turn_bridge(w, b, i, j, n) } else {
+                let going = w.hs[j].h.a;
+                if going == 0 { true } else {
+                    if going == 2 { remove(w.o, i) } else { swept_round(w, b, i, j, n) }
+                }
+            }
+        }
+    }
+}
+
+fn swept_round(w: &mut World, b: Book, i: u32, j: u32, n: u32) -> bool
+    requires i <= 4095, j <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    if w.hs[i].h.d == 0 { w.hs[i].h.d = big(apart(w, i, j)) };
+    let c = w.o.ss[j];
+    let z = w.o.ss[i].z;
+    w.o.ss[i].x_vel = sh(w.hs[i].h.d);
+    put_at(w.o, i, c.x, c.y, z);
+    let q = halve(w.m.sectors[n].extra, 8);
+    spun(w, b, i, j, n, if c.angle > 1024 { 0 - q } else { q }, 0)
+}
+
+fn spun(w: &mut World, b: Book, i: u32, j: u32, n: u32, a: i64, dz: i64) -> bool
+    requires i <= 4095, j <= 4095, n <= 1023, a >= -4294967296, a <= 4294967296,
+             dz >= -512, dz <= 512
+    uses     { clock.deadline }
+{
+    w.o.ss[i].angle = sh(lg(w.o.ss[i].angle) + a);
+    w.hs[i].h.c = big(lg(w.hs[i].h.c) + a);
+    if a != 0 && has(w.m.sectors[n].floor_stat, 64) {
+        let c = w.o.ss[j];
+        if aboard(w, n) { spun_player(w, b, c.x, c.y, a, dz) } else { true };
+        spun_things(w, b, n, c.x, c.y, a, dz)
+    } else { true };
+    reshape(w, b, i)
+}
+
+fn spun_player(w: &mut World, b: Book, x: i32, y: i32, a: i64, dz: i64) -> bool
+    requires a >= -4294967296, a <= 4294967296, dz >= -512, dz <= 512
+    uses     { }
+{
+    w.p.angle = circle(w.p.angle + a);
+    w.me.laps = 0;
+    w.p.z = rise(w.p.z + dz);
+    let to = rotated(b.sines, x, y, big(w.p.x), big(w.p.y), a);
+    let dx = clip(to.x - w.p.x, 1048576);
+    let dy = clip(to.y - w.p.y, 1048576);
+    carried(w, dx, dy);
+    if !alive(w) {
+        let you = w.you;
+        w.o.ss[you].x = big(to.x);
+        w.o.ss[you].y = big(to.y)
+    };
+    true
+}
+
+fn spun_things(w: &mut World, b: Book, n: u32, x: i32, y: i32, a: i64, dz: i64) -> bool
+    requires n <= 1023, a >= -4294967296, a <= 4294967296, dz >= -512, dz <= 512
+    uses     { clock.deadline }
+{
+    let j = first(w.o.sects, n);
+    let left: u32 = 4096;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        spin(w.o, b, j, x, y, a, dz);
+        j = after(w.o.sects, j)
+    };
+    true
+}
+
+fn spin(o: &mut Things, b: Book, j: u32, x: i32, y: i32, a: i64, dz: i64) -> bool
+    requires j <= 4095, a >= -4294967296, a <= 4294967296, dz >= -512, dz <= 512
+    uses     { }
+{
+    let s = o.ss[j];
+    if s.status != 3 && s.status != 4 && s.pic != LASERLINE() && !(s.pic == APLAYER() && s.owner >= 0) {
+        let to = rotated(b.sines, x, y, s.x, s.y, a);
+        o.ss[j].angle = signed(circle(lg(s.angle) + a));
+        put_at(o, j, big(to.x), big(to.y), big(lg(s.z) + dz))
+    } else { true }
+}
+
+// A bridge that turns a quarter and changes its height on the way.
+fn turn_bridge(w: &mut World, b: Book, i: u32, j: u32, n: u32) -> bool
+    requires i <= 4095, j <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let q = halve(halve(w.m.sectors[n].extra, 8), 4);
+    let s = w.o.ss[i];
+    let t = w.hs[i].h.turn;
+    let up = s.extra == 1;
+    if !up && s.extra != 3 { spun(w, b, i, j, n, 0, 0) } else {
+        let still = if up { t >= 256 } else { t <= 0 };
+        if still { w.hs[i].h.turn = if up { 256 } else { 0 } } else {
+            let v = if up { lg(t) + 4 } else { lg(t) - 4 };
+            w.hs[i].h.turn = big(v);
+            if if up { v >= 256 } else { v <= 0 } { call(w, n, i) } else { 0 };
+        };
+        let dz = eased(w.m, n, if up { s.z } else { w.hs[i].h.d });
+        let back = up == (s.clip != 0);
+        spun(w, b, i, j, n, if still { 0 } else { if back { q } else { 0 - q } }, dz)
+    }
+}
+
+// Move a floor two feet nearer to somewhere. What it moved by, near enough.
+fn eased(m: &mut Map, n: u32, to: i32) -> i64
+    requires n < len(m.sectors)
+    ensures  result >= -512, result <= 512, len(m.sectors) == old(len(m.sectors)),
+             len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    let z = m.sectors[n].floor_z;
+    if z > to { floor_at(m, n, big(high(lg(z) - 512, to))); -512 } else {
+        if z < to { floor_at(m, n, big(low(lg(z) + 512, to))); 512 } else { 0 }
+    }
+}
+
+fn pivot(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    if w.o.ss[i].owner == -1 { w.o.ss[i].owner = signed(i) };
+    true
+}
+
+// ── 2: a floor that breaks ────────────────────────────────────────────
+
+fn quake(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let h = w.hs[i].h;
+    if h.e > 0 && h.a == 0 {
+        if h.e < w.o.ss[i].hitag { w.hs[i].h.e = h.e + 1 } else { w.hs[i].h.a = 1 }
+    };
+    let t = lg(w.hs[i].h.a);
+    if t <= 0 { true } else {
+        w.hs[i].h.a = big(t + 1);
+        w.o.ss[i].x_vel = 3;
+        if t + 1 > 96 {
+            w.hs[i].h.a = -1;
+            w.hs[i].h.e = -1;
+            remove(w.o, i)
+        } else {
+            if (t + 1) % 32 == 8 { w.quake = 48; let you = w.you; heard(w, S_EARTHQUAKE(), you) } else { true };
+            tilt(w.m, n, h.f);
+            quaking(w, b, i, n)
+        }
+    }
+}
+
+fn tilt(m: &mut Map, n: u32, to: i32) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    let v = lg(m.sectors[n].floor_slope);
+    m.sectors[n].floor_slope = if mag(v - to) < 8 { sh(to) } else { sh(if to > v { v + 16 } else { v - 16 }) };
+    true
+}
+
+type Push = { x: i64, y: i64 }
+    where x >= -32768, x <= 32768, y >= -32768, y <= 32768
+
+// How far an effector goes this tick.
+fn stride(w: World, b: Book, i: u32) -> Push
+    requires i <= 4095
+    uses     { }
+{
+    let v = sh(w.o.ss[i].x_vel);
+    let a = circle(w.o.ss[i].angle);
+    Push { x: part(v, cosine(b.sines, a)), y: part(v, sine(b.sines, a)) }
+}
+
+fn quaking(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let d = stride(w, b, i);
+    if aboard(w, n) { carried(w, d.x, d.y) } else { true };
+    let j = first(w.o.sects, n);
+    let left: u32 = 4096;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let next = after(w.o.sects, j);
+        let s = w.o.ss[j];
+        if s.pic != SECTOREFFECTOR() { place(w, j, big(lg(s.x) + d.x), big(lg(s.y) + d.y), s.z) } else { true };
+        j = next
+    };
+    reshaped(w, b, i)
+}
+
+// ── 3, 4, 8, 9, 12: lights ────────────────────────────────────────────
+
+fn struck(w: World, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    let k = lg(w.o.ss[i].hitag) + 1;
+    if k == 0 { false } else {
+        let r = lg(sh(Pos(w.luck))) / k;
+        (r % 32 + 32) % 32 < 4
+    }
+}
+
+fn flicker(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let h = w.hs[i].h;
+    let s = w.o.ss[i];
+    if h.e == 0 { true } else {
+        let on = struck(w, i) && h.c == 0;
+        let v = if on { big(lg(s.shade) + Pos(w.luck % 16)) } else { h.d };
+        if on { palled(w.m, n, uc(halve(s.owner, 256)), uc(s.owner)) } else { palled(w.m, n, s.pal, s.pal) };
+        w.hs[i].h.a = v;
+        shaded(w.m, n, sc(v), false)
+    }
+}
+
+fn strobe(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let h = w.hs[i].h;
+    let s = w.o.ss[i];
+    let on = struck(w, i);
+    let v = big(lg(s.shade) + Pos(w.luck % 16));
+    let a = if on { v } else { h.d };
+    let c = if on { v } else { h.c };
+    w.hs[i].h.a = a;
+    w.hs[i].h.b = c;
+    if on { palled(w.m, n, uc(halve(s.owner, 256)), uc(s.owner)) } else { palled(w.m, n, s.pal, s.pal) };
+    shades(w.m, n, sc(c), sc(c));
+    walls_palled(w.m, n, if on { uc(s.owner) } else { s.pal }, true);
+    walls_shaded(w.m, n, sc(a), false);
+    relit(w, n);
+    if h.e != 0 { remove(w.o, i) } else { true }
+}
+
+// Lights that go up and down with a door.
+fn dim(w: &mut World, i: u32, n: u32, k: i32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let h = w.hs[i].h;
+    if h.e != 0 { w.hs[i].h.e = big(lg(h.e) + 1) };
+    if lg(h.e) + 1 > 8 && h.e != 0 { remove(w.o, i) } else {
+        if h.e == 0 && moving(w, CEILING(), n) == NONE() { true } else {
+            let down = shut(w.m.sectors[n].lotag) || h.e != 0;
+            let x = if down == (k == 9) { lg(h.d) } else { 0 - lg(h.d) };
+            let tag = w.o.ss[i].hitag;
+            dimmed(w, k, tag, x)
+        }
+    }
+}
+
+fn dimmed(w: &mut World, k: i32, tag: i32, x: i64) -> bool
+    requires x >= -4294967296, x <= 4294967296
+    uses     { clock.deadline }
+{
+    let j = first(w.o.stats, 3);
+    let left: u32 = 4096;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let s = w.o.ss[j];
+        if s.lotag == k && s.hitag == tag && s.sector < len(w.m.sectors) {
+            let h = w.hs[j].h;
+            dim_walls(w.m, s.sector, x, s.shade, h.c);
+            let c = w.m.sectors[s.sector];
+            shades(w.m, s.sector, between(lg(c.ceil_shade) + x, s.shade, h.b),
+                   between(lg(c.floor_shade) + x, s.shade, h.a))
+        } else { true };
+        j = after(w.o.stats, j)
+    };
+    true
+}
+
+fn between(v: i64, least: i32, most: i32) -> i32
+    uses { }
+{
+    let c = sc(v);
+    if c < least { least } else { if c > most { sc(most) } else { c } }
+}
+
+fn dim_walls(m: &mut Map, n: u32, x: i64, least: i32, most: i32) -> bool
+    requires n < len(m.sectors), x >= -4294967296, x <= 4294967296
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { clock.deadline }
+{
+    let c = m.sectors[n];
+    let k: u32 = 0;
+    while k < c.walls
+        invariant k <= c.walls, sector_ok(c, len(m.walls)),
+                  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+        decreases c.walls - k
+    {
+        dim_wall(m, c.wall + k, x, least, most);
+        k = k + 1
+    };
+    true
+}
+
+fn dim_wall(m: &mut Map, i: u32, x: i64, least: i32, most: i32) -> bool
+    requires i < len(m.walls), x >= -4294967296, x <= 4294967296
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    let q = m.walls[i];
+    if q.hitag == 1 { true } else {
+        let v = between(lg(q.shade) + x, least, most);
+        m.walls[i].shade = v;
+        if q.next_wall < len(m.walls) {
+            if m.walls[q.next_wall].hitag != 1 { m.walls[q.next_wall].shade = v }
+        };
+        true
+    }
+}
+
+fn lamp(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let h = w.hs[i].h;
+    if h.a == 3 || h.d == 1 {
+        palled(w.m, n, 0, 0);
+        plain_walls(w.m, n, sc(h.b), 0);
+        shades(w.m, n, sc(h.c), sc(h.b));
+        w.hs[i].h.a = 0;
+        relit(w, n);
+        if h.d == 1 { remove(w.o, i) } else { true }
+    } else {
+        if h.a == 1 { warming(w, i, n) } else { true }
+    }
+}
+
+fn plain_walls(m: &mut Map, n: u32, v: i32, pal: u32) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { clock.deadline }
+{
+    let c = m.sectors[n];
+    let k: u32 = 0;
+    while k < c.walls
+        invariant k <= c.walls, sector_ok(c, len(m.walls)),
+                  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+        decreases c.walls - k
+    {
+        if m.walls[c.wall + k].hitag != 1 {
+            m.walls[c.wall + k].shade = v;
+            m.walls[c.wall + k].pal = pal
+        };
+        k = k + 1
+    };
+    true
+}
+
+fn warming(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let c = w.m.sectors[n];
+    if c.floor_shade > s.shade {
+        palled(w.m, n, s.pal, s.pal);
+        shades(w.m, n, sc(lg(c.ceil_shade) - 2), sc(lg(c.floor_shade) - 2));
+        warmer(w.m, n, s.pal)
+    } else {
+        w.hs[i].h.a = 2;
+        true
+    };
+    relit(w, n)
+}
+
+fn warmer(m: &mut Map, n: u32, pal: u32) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { clock.deadline }
+{
+    let c = m.sectors[n];
+    let k: u32 = 0;
+    while k < c.walls
+        invariant k <= c.walls, sector_ok(c, len(m.walls)),
+                  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+        decreases c.walls - k
+    {
+        let q = m.walls[c.wall + k];
+        if q.hitag != 1 {
+            m.walls[c.wall + k].pal = pal;
+            m.walls[c.wall + k].shade = sc(lg(q.shade) - 2)
+        };
+        k = k + 1
+    };
+    true
+}
+
+// ── 10, 11, 15, 20: doors and bridges ─────────────────────────────────
+
+fn closer(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let c = w.m.sectors[n];
+    let k = kind_of(c.lotag);
+    if k == 27 || c.floor_z > c.ceil_z && k != 23 || tag_bits(c.lotag) == 32791 {
+        let held = k != 27 && c.lotag != 30 && c.lotag != 31 && c.lotag != 0 && w.o.ss[w.you].sector == n;
+        let t = w.hs[i].h.a;
+        if held { true } else {
+            if t > w.o.ss[i].hitag {
+                let door = c.lotag == 20 || c.lotag == 21 || c.lotag == 22 || c.lotag == 26;
+                if door && moving(w, CEILING(), n) != NONE() { true } else {
+                    activate_sector(w, b, n, i);
+                    w.hs[i].h.a = 0;
+                    true
+                }
+            } else { w.hs[i].h.a = big(lg(t) + 1); true }
+        }
+    } else { w.hs[i].h.a = 0; true }
+}
+
+// Is anybody in the way of a swinging door? 1 a monster, 2 the player.
+fn in_door(w: World, n: u32) -> u32
+    requires n <= 1023
+    uses     { clock.deadline }
+{
+    let c = w.m.sectors[n];
+    let k: u32 = 0;
+    let got: u32 = 0;
+    while k < c.walls && got == 0
+        invariant k <= c.walls, sector_ok(c, 8192)
+        decreases if got == 0 { c.walls - k } else { 0 }
+    {
+        got = if near_wall(w, 1, c.wall + k, 256) { 1 } else { if near_wall(w, 10, c.wall + k, 144) { 2 } else { 0 } };
+        k = k + 1
+    };
+    got
+}
+
+fn near_wall(w: World, list_: u32, q: u32, r: i64) -> bool
+    requires list_ <= 1024, q <= 8191, r >= 0, r <= 1024
+    uses     { clock.deadline }
+{
+    let a = w.m.walls[q];
+    let c = w.m.walls[a.point2];
+    let i = first(w.o.stats, list_);
+    let left: u32 = 4096;
+    let yes = false;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let s = w.o.ss[i];
+        if if list_ == 1 { s.extra > 0 && badguy(s.pic) } else { s.owner >= 0 } {
+            if meets(far(s.x), far(s.y), far(a.x), far(a.y), far(c.x), far(c.y), r) == 1 { yes = true }
+        };
+        i = after(w.o.stats, i)
+    };
+    yes
+}
+
+fn swept(v: i32, by: i32) -> i64
+    ensures result >= -17592186044416, result <= 17592186044416
+    uses    { }
+{
+    clip(sh(halve(v, 8)) * clip(by, 32768), 17592186044416)
+}
+
+fn hinge(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let h = w.hs[i].h;
+    if h.f > 0 { w.hs[i].h.f = h.f - 1; true } else {
+        if h.e == 0 { true } else {
+            let k = in_door(w, n);
+            if k == 1 { true } else {
+                let by = swept(w.o.ss[i].y_vel, h.d);
+                let v = if k == 2 { 0 - by } else { by };
+                if k == 2 { w.hs[i].h.f = 8 };
+                w.hs[i].h.c = big(lg(h.c) + v);
+                w.hs[i].h.e = big(lg(h.e) + v);
+                reshaped(w, b, i);
+                if k == 0 && (lg(h.e) + v <= -511 || lg(h.e) + v >= 512) {
+                    w.hs[i].h.e = 0;
+                    let a = lg(w.hs[i].h.c);
+                    w.hs[i].h.c = big(halve(a, 256) * 256);
+                    reshaped(w, b, i)
+                } else { true }
+            }
+        }
+    }
+}
+
+fn sliding(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let h = w.hs[i].h;
+    if h.e == 0 { true } else {
+        w.o.ss[i].x_vel = 16;
+        let done = h.e == 1 && lg(h.d) >= halve(w.o.ss[i].y_vel, 8) || h.e == 2 && h.d < 1;
+        if done {
+            w.hs[i].h.e = 0;
+            call(w, n, i);
+            true
+        } else {
+            w.hs[i].h.d = big(if h.e == 1 { lg(h.d) + 1 } else { if h.e == 2 { lg(h.d) - 1 } else { lg(h.d) } });
+            reshaped(w, b, i)
+        }
+    }
+}
+
+fn extend(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let h = w.hs[i].h;
+    if h.a == 0 { true } else {
+        let v: i64 = if h.a == 1 { 8 } else { -8 };
+        w.o.ss[i].x_vel = big(v);
+        let d = stride(w, b, i);
+        let t = lg(h.d) + v;
+        w.hs[i].h.d = big(t);
+        if t <= 0 || halve(t, 64) >= halve(w.o.ss[i].y_vel, 64) {
+            w.hs[i].h.a = 0;
+            call(w, n, i);
+            true
+        } else {
+            w.o.ss[i].x = big(lg(w.o.ss[i].x) + d.x);
+            w.o.ss[i].y = big(lg(w.o.ss[i].y) + d.y);
+            ridden(w, b, n, d);
+            nudged(w.m, h.b, d.x, d.y);
+            nudged(w.m, h.c, d.x, d.y);
+            if aboard(w, n) { ferried(w, d) } else { true };
+            panned(w.m, n, halve(d.x, 8), halve(d.y, 8))
+        }
+    }
+}
+
+fn ferried(w: &mut World, d: Push) -> bool
+    uses { clock.deadline }
+{
+    w.p.x = grid(w.p.x + d.x);
+    w.p.y = grid(w.p.y + d.y);
+    w.me.old_x = big(w.p.x);
+    w.me.old_y = big(w.p.y);
+    let you = w.you;
+    let p = w.p;
+    place(w, you, big(p.x), big(p.y), big(p.z + 9728))
+}
+
+fn nudged(m: &mut Map, at: i32, dx: i64, dy: i64) -> bool
+    requires dx >= -32768, dx <= 32768, dy >= -32768, dy <= 32768
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { clock.deadline }
+{
+    if at >= 0 && at < len(m.walls) {
+        let i = U32(at);
+        drag(m, i, lg(m.walls[i].x) + dx, lg(m.walls[i].y) + dy)
+    } else { false }
+}
+
+fn panned(m: &mut Map, n: u32, x: i64, y: i64) -> bool
+    requires n < len(m.sectors), x >= -65536, x <= 65536, y >= -65536, y <= 65536
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    let c = m.sectors[n];
+    put_floor(m, n, uc(Pos(c.floor_x) - x), uc(Pos(c.floor_y) - y));
+    let cx = uc(Pos(c.ceil_x) - x);
+    let cy = uc(Pos(c.ceil_y) - y);
+    m.sectors[n].ceil_x = cx;
+    m.sectors[n].ceil_y = cy;
+    true
+}
+
+fn put_floor(m: &mut Map, n: u32, x: u32, y: u32) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    m.sectors[n].floor_x = x;
+    m.sectors[n].floor_y = y;
+    true
+}
+
+fn ridden(w: &mut World, b: Book, n: u32, d: Push) -> bool
+    requires n <= 1023
+    uses     { clock.deadline }
+{
+    let j = first(w.o.sects, n);
+    let left: u32 = 4096;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let next = after(w.o.sects, j);
+        let s = w.o.ss[j];
+        if s.status != 3 && s.z_vel == 0 {
+            place(w, j, big(lg(s.x) + d.x), big(lg(s.y) + d.y), s.z);
+            settled(w, b, j)
+        } else { true };
+        j = next
+    };
+    true
+}
+
+// Things asleep on a slope come down to it.
+fn settled(w: &mut World, b: Book, j: u32) -> bool
+    requires j <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[j];
+    if s.sector < len(w.m.sectors) && s.status == 2 {
+        if has(w.m.sectors[s.sector].floor_stat, 2) { makeitfall(w, b, j) } else { true }
+    } else { true }
+}
+
+// ── 13: a wall blown in ───────────────────────────────────────────────
+
+fn blown(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let h = w.hs[i].h;
+    let s = w.o.ss[i];
+    if h.c == 0 { true } else {
+        let j = lg(sh(s.y_vel)) * 32 + 1;
+        let c = w.m.sectors[n];
+        let floor = nearer(c.floor_z, h.b, j);
+        let ceil = nearer(c.ceil_z, h.a, j);
+        if s.angle == 512 {
+            if s.owner != 0 { ceil_at(w.m, n, ceil) } else { floor_at(w.m, n, floor) }
+        } else {
+            floor_at(w.m, n, floor);
+            ceil_at(w.m, n, h.a)
+        };
+        if h.d == 1 {
+            w.hs[i].h.d = 2;
+            opened(w, i, n)
+        } else { true };
+        w.hs[i].h.c = big(lg(h.c) + 1);
+        if h.c >= 256 { remove(w.o, i) } else {
+            if h.c == 3 && s.angle != 512 { scraps(w, b, i, 7) } else { true }
+        }
+    }
+}
+
+fn nearer(v: i32, to: i32, step: i64) -> i32
+    requires step >= -4294967296, step <= 4294967296
+    uses     { }
+{
+    let d = lg(to) - v;
+    if mag(d) >= step { big(if d > 0 { lg(v) + step } else { if d < 0 { lg(v) - step } else { lg(v) } }) } else { to }
+}
+
+fn scraps(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let k: u32 = 0;
+    while k < n
+        invariant k <= n
+        decreases n - k
+    {
+        scrap(w, b, i);
+        k = k + 1
+    };
+    true
+}
+
+// The sky shows through.
+fn opened(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let c = w.m.sectors[n];
+    let s = w.o.ss[i];
+    w.m.sectors[n].ceil_stat = if c.ceil_stat % 2 == 1 { c.ceil_stat - 1 } else { with(c.ceil_stat, 1) };
+    if s.angle == 512 {
+        lit_all(w.m, n, s.shade);
+        w.m.sectors[n].floor_shade = s.shade;
+        let k = w.sky;
+        if k < len(w.m.sectors) {
+            let q = w.m.sectors[k];
+            w.m.sectors[n].ceil_pic = q.ceil_pic;
+            w.m.sectors[n].ceil_shade = q.ceil_shade
+        }
+    };
+    true
+}
+
+fn lit_all(m: &mut Map, n: u32, v: i32) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { clock.deadline }
+{
+    walls_shaded(m, n, v, true)
+}
+
+// ── 6, 14, 30: trains ─────────────────────────────────────────────────
+
+fn locator(w: World, k: i32, n: i32) -> u32
+    ensures result == NONE() || result <= 4095
+    uses    { clock.deadline }
+{
+    let i = first(w.o.stats, 7);
+    let left: u32 = 4096;
+    let got = NONE();
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095, got == NONE() || got <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        if w.o.ss[i].lotag == k && (n == -1 || signed(w.o.ss[i].sector) == n) {
+            got = i;
+            i = NONE()
+        } else { i = after(w.o.stats, i) }
+    };
+    got
+}
+
+fn cramped(w: World, n: u32) -> bool
+    requires n <= 1023
+    uses     { }
+{
+    lg(w.m.sectors[n].floor_z) - w.m.sectors[n].ceil_z < 27648
+}
+
+// The player, run over: put in the way of it, and killed.
+fn run_down(w: &mut World, b: Book, i: u32, n: u32, after_: bool) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    if !alive(w) { false } else {
+        let k = sector_at(w.m, w.p.sector, far(w.p.x), far(w.p.y));
+        if k == NONE() || k == n && w.p.sector != n {
+            let s = w.o.ss[i];
+            w.p.x = grid(s.x);
+            w.p.y = grid(s.y);
+            if after_ { w.me.old_x = s.x; w.me.old_y = s.y };
+            w.p.sector = n;
+            let you = w.you;
+            place(w, you, s.x, s.y, s.z);
+            quickkill(w, b)
+        } else { false }
+    }
+}
+
+fn run_over(w: &mut World, b: Book, i: u32, n: u32, bits: u32, by: u32) -> bool
+    requires i <= 4095, n <= 1023, bits <= 100, by <= 4095
+    uses     { clock.deadline }
+{
+    let o = slot(w.o.ss[i].owner);
+    let at = if o <= 4095 { w.o.ss[o].sector } else { 1024 };
+    let j = first(w.o.sects, if at <= 1023 { at } else { 1024 });
+    let left: u32 = 4096;
+    while j != NONE() && left > 0 && at <= 1023
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let next = after(w.o.sects, j);
+        let s = w.o.ss[j];
+        if s.status == 1 && badguy(s.pic) && s.extra >= 0 {
+            if sector_at(w.m, s.sector, far(s.x), far(s.y)) == n {
+                guts_flung(w, b, j, JIBS6(), bits);
+                heard(w, S_SQUISHED(), by);
+                remove(w.o, j)
+            } else { true }
+        } else { true };
+        j = next
+    };
+    true
+}
+
+fn train(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let h = w.hs[i].h;
+    let o = slot(w.o.ss[i].owner);
+    let at = if o <= 4095 { o } else { locator(w, h.d, h.a) };
+    w.o.ss[i].owner = signed(at);
+    if at > 4095 { false } else {
+        let to = if apart(w, at, i) < 1024 { next_stop(w, i) } else { at };
+        if to > 4095 || w.o.ss[i].x_vel == 0 { true } else { rolling(w, b, i, n, to) }
+    }
+}
+
+fn next_stop(w: &mut World, i: u32) -> u32
+    requires i <= 4095
+    ensures  result == NONE() || result <= 4095
+    uses     { clock.deadline }
+{
+    let h = w.hs[i].h;
+    let a = locator(w, big(lg(h.d) + 1), h.a);
+    w.hs[i].h.d = if a == NONE() { 0 } else { big(lg(h.d) + 1) };
+    let to = if a == NONE() { locator(w, 0, h.a) } else { a };
+    w.o.ss[i].owner = signed(to);
+    to
+}
+
+fn rolling(w: &mut World, b: Book, i: u32, n: u32, to: u32) -> bool
+    requires i <= 4095, n <= 1023, to <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let x = way(b, lg(w.o.ss[to].x) - s.x, lg(w.o.ss[to].y) - s.y);
+    let q = halve(turning(s.angle, Pos(x)), 8);
+    w.hs[i].h.c = big(lg(w.hs[i].h.c) + q);
+    w.o.ss[i].angle = sh(lg(s.angle) + q);
+    whistle(w, b, i, n);
+    if s.x_vel <= 64 && !has(w.m.sectors[n].floor_stat, 1) && !has(w.m.sectors[n].ceil_stat, 1) {
+        let k = lg(w.hs[i].h.last_x);
+        hush(w, k)
+    } else { true };
+    if cramped(w, n) && s.x_vel >= 192 { run_down(w, b, i, n, false) } else { true };
+    let d = stride(w, b, i);
+    let c = if w.p.sector < len(w.m.sectors) { w.m.sectors[w.p.sector].lotag } else { 0 };
+    if c != 2 && w.o.ss[w.you].sector == n { railed(w, b, i, q, d) } else { true };
+    freight(w, b, i, n, q, d);
+    reshaped(w, b, i);
+    if cramped(w, n) {
+        if s.x_vel >= 192 { run_down(w, b, i, n, true) } else { true };
+        run_over(w, b, i, n, 72, i)
+    } else { true }
+}
+
+// A train with no roof has guns, and a sound of its own if it has both.
+fn whistle(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let c = w.m.sectors[n];
+    let s = w.o.ss[i];
+    if s.x_vel != c.extra { true } else {
+        if !has(c.floor_stat, 1) && !has(c.ceil_stat, 1) {
+            let n = w.hs[i].h.last_x;
+            if sounding(w, n) == 0 { sound(w, n, i) } else { true }
+        } else {
+            if !w.peace && c.floor_pal == 0 && has(c.floor_stat, 1) {
+                if chance(w, 8) && from_player(w, i) < 20480 {
+                    w.o.ss[i].angle = signed(way(b, s.x - w.p.x, s.y - w.p.y));
+                    shoot(w, b, i, RPG());
+                    w.o.ss[i].angle = s.angle;
+                    true
+                } else { true }
+            } else { true }
+        }
+    }
+}
+
+fn railed(w: &mut World, b: Book, i: u32, q: i64, d: Push) -> bool
+    requires i <= 4095, q >= -4096, q <= 4096
+    uses     { }
+{
+    let s = w.o.ss[i];
+    let to = rotated(b.sines, s.x, s.y, big(w.p.x), big(w.p.y), q);
+    // the turn is not told to the walk, only the going along
+    w.p.x = grid(to.x);
+    w.p.y = grid(to.y);
+    carried(w, d.x, d.y);
+    let faced_ = faces(w);
+    turns_to(w, faced_ + q);
+    if !alive(w) {
+        let you = w.you;
+        w.o.ss[you].x = big(w.p.x);
+        w.o.ss[you].y = big(w.p.y)
+    };
+    true
+}
+
+fn freight(w: &mut World, b: Book, i: u32, n: u32, q: i64, d: Push) -> bool
+    requires i <= 4095, n <= 1023, q >= -4096, q <= 4096
+    uses     { clock.deadline }
+{
+    let e = w.o.ss[i];
+    let j = first(w.o.sects, n);
+    let left: u32 = 4096;
+    let wet = w.m.sectors[n].lotag == 2;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        if !wet { hauled(w.o, b, j, e.x, e.y, q, d) } else { true };
+        j = after(w.o.sects, j)
+    };
+    true
+}
+
+fn hauled(o: &mut Things, b: Book, j: u32, x: i32, y: i32, q: i64, d: Push) -> bool
+    requires j <= 4095, q >= -4096, q <= 4096
+    uses     { }
+{
+    let s = o.ss[j];
+    if s.status != 10 && s.pic != SECTOREFFECTOR() && s.pic != LOCATORS() {
+        let to = rotated(b.sines, x, y, s.x, s.y, q);
+        o.ss[j].angle = sh(lg(s.angle) + q);
+        put_at(o, j, big(to.x + d.x), big(to.y + d.y), s.z)
+    } else { true }
+}
+
+// One that goes between two places when it is told.
+fn tram(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let o = slot(w.o.ss[i].owner);
+    if o > 4095 {
+        let d: i32 = if w.hs[i].h.d == 0 { 1 } else { 0 };
+        w.hs[i].h.d = d;
+        w.o.ss[i].owner = signed(locator(w, d, w.hs[i].h.a));
+        true
+    } else {
+        starting(w, b, i, o);
+        stopping(w, b, i, o, n)
+    };
+    if w.o.ss[i].x_vel != 0 { trundled(w, b, i, n) } else { true }
+}
+
+fn starting(w: &mut World, b: Book, i: u32, o: u32) -> bool
+    requires i <= 4095, o <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let h = w.hs[i].h;
+    if h.e != 1 { true } else {
+        if apart(w, o, i) < 1920 { w.hs[i].h.e = 2; true } else {
+            if s.x_vel == 0 { activate(w, b, big(lg(s.hitag) + (if h.d == 0 { 1 } else { 0 })), false) } else { true };
+            if s.x_vel < 256 { w.o.ss[i].x_vel = s.x_vel + 16 };
+            true
+        }
+    }
+}
+
+fn stopping(w: &mut World, b: Book, i: u32, o: u32, n: u32) -> bool
+    requires i <= 4095, o <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let h = w.hs[i].h;
+    if h.e != 2 { true } else {
+        let l = apart(w, o, i) - 1;
+        let v = if l <= 128 { 0 } else { s.x_vel };
+        if v > 0 { w.o.ss[i].x_vel = v - 16; true } else {
+            w.o.ss[i].x_vel = 0;
+            activate(w, b, big(lg(s.hitag) + sh(h.d)), false);
+            w.o.ss[i].owner = -1;
+            w.o.ss[i].angle = sh(lg(s.angle) + 1024);
+            w.hs[i].h.e = 0;
+            fields(w, i, s.hitag)
+        }
+    }
+}
+
+fn trundled(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let d = stride(w, b, i);
+    if cramped(w, n) { run_down(w, b, i, n, false) } else { true };
+    if w.o.ss[w.you].sector == n { carried(w, d.x, d.y) } else { true };
+    let j = first(w.o.sects, n);
+    let left: u32 = 4096;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let s = w.o.ss[j];
+        if s.pic != SECTOREFFECTOR() && s.pic != LOCATORS() {
+            w.hs[j].h.was_x = s.x;
+            w.hs[j].h.was_y = s.y;
+            w.o.ss[j].x = big(lg(s.x) + d.x);
+            w.o.ss[j].y = big(lg(s.y) + d.y)
+        };
+        j = after(w.o.sects, j)
+    };
+    reshaped(w, b, i);
+    if cramped(w, n) {
+        run_down(w, b, i, n, true);
+        run_over(w, b, i, n, 24, i)
+    } else { true }
+}
+
+// ── 24, 34: conveyor belts ────────────────────────────────────────────
+
+fn stain(p: u32) -> bool
+    uses { }
+{
+    p == BLOODPOOL() || p == PUKE() || p == FOOTPRINTS() || p == FOOTPRINTS2() || p == FOOTPRINTS3()
+        || p == FOOTPRINTS4() || p == BULLETHOLE() || among(p, BLOODSPLAT1(), BLOODSPLAT1() + 3)
+}
+
+fn belt(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    if w.hs[i].h.e != 0 { true } else {
+        let v = sh(w.o.ss[i].y_vel);
+        let a = circle(w.o.ss[i].angle);
+        let x = clip(halve(part(v, cosine(b.sines, a)), 16), 2048);
+        let y = clip(halve(part(v, sine(b.sines, a)), 16), 2048);
+        let j = first(w.o.sects, n);
+        let left: u32 = 4096;
+        while j != NONE() && left > 0
+            invariant j == NONE() || j <= 4095, x >= -2048, x <= 2048, y >= -2048, y <= 2048
+            decreases if j != NONE() { left } else { 0 }
+        {
+            left = left - 1;
+            let next = after(w.o.sects, j);
+            if w.o.ss[j].z_vel >= 0 { borne(w, b, j, x, y) } else { true };
+            j = next
+        };
+        if aboard(w, n) && mag(w.p.z - w.under) < 12032 {
+            w.me.warm_x = big(lg(w.me.warm_x) + x * 8);
+            w.me.warm_y = big(lg(w.me.warm_y) + y * 8)
+        };
+        w.m.sectors[n].floor_x = uc(Pos(w.m.sectors[n].floor_x) + halve(v, 128));
+        true
+    }
+}
+
+fn borne(w: &mut World, b: Book, j: u32, x: i64, y: i64) -> bool
+    requires j <= 4095, x >= -2048, x <= 2048, y >= -2048, y <= 2048
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[j];
+    if s.status == 5 && stain(s.pic) {
+        w.o.ss[j].x_repeat = 0;
+        w.o.ss[j].y_repeat = 0;
+        true
+    } else {
+        if s.status == 5 && s.pic == LASERLINE()
+            || !(s.status == 0 || s.status == 1 || s.status == 5 || s.status == 6)
+            || s.status >= 5 && s.pic == TRIPBOMB() || among(s.pic, BOLT1(), BOLT1() + 3)
+            || among(s.pic, SIDEBOLT1(), SIDEBOLT1() + 3) || a_switch(s.pic)
+            || among(s.pic, CRANE(), CRANE() + 3) { true } else {
+            if s.z > lg(w.hs[j].h.floor) - 4096 {
+                w.hs[j].h.was_x = s.x;
+                w.hs[j].h.was_y = s.y;
+                place(w, j, big(lg(s.x) + halve(x, 4)), big(lg(s.y) + halve(y, 4)), s.z)
+            } else { true }
+        }
+    }
+}
+
+// ── 25, 28, 29, 31, 32: floors and ceilings ───────────────────────────
+
+fn piston(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { }
+{
+    let h = w.hs[i].h;
+    let c = w.m.sectors[n];
+    let v = lg(w.o.ss[i].y_vel) * 16;
+    if h.e == 0 { true } else {
+        if c.floor_z <= c.ceil_z { w.o.ss[i].shade = 0 } else { if c.ceil_z <= h.d { w.o.ss[i].shade = 1 } };
+        ceil_at(w.m, n, big(if w.o.ss[i].shade != 0 { low(lg(c.ceil_z) + v, c.floor_z) }
+                            else { high(lg(c.ceil_z) - v, h.d) }))
+    }
+}
+
+fn wave(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { }
+{
+    let s = w.o.ss[i];
+    let t = sh(lg(s.hitag) + 64);
+    w.o.ss[i].hitag = t;
+    let k = clip(s.y_vel, 32768);
+    floor_at(w.m, n, big(lg(s.z) + halve(k * sine(b.sines, circle(t)), 4096)))
+}
+
+// The slopes between floors that rise and fall like waves.
+fn waves(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    let i = first(w.o.stats, 3);
+    let left: u32 = 4096;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let n = w.o.ss[i].sector;
+        if w.o.ss[i].lotag == 29 && n < len(w.m.sectors) { sloped(w.m, n) } else { true };
+        i = after(w.o.stats, i)
+    };
+    true
+}
+
+fn sloped(m: &mut Map, n: u32) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { clock.deadline }
+{
+    let c = m.sectors[n];
+    if c.walls != 4 { true } else {
+        let q = m.walls[c.wall + 2];
+        if q.next_sector < len(m.sectors) {
+            let z = m.sectors[q.next_sector].floor_z;
+            leant(m, n, q, z)
+        } else { false }
+    }
+}
+
+// Slope a floor so that it meets a height at a place: `alignflorslope`.
+fn leant(m: &mut Map, n: u32, to: Wall, z: i32) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { clock.deadline }
+{
+    let c = m.sectors[n];
+    let a = m.walls[c.wall];
+    let e = m.walls[a.point2];
+    let dx = clip(lg(e.x) - a.x, 262144);
+    let dy = clip(lg(e.y) - a.y, 262144);
+    let i = crossed_by(clip(lg(to.y) - a.y, 262144), dx) - crossed_by(clip(lg(to.x) - a.x, 262144), dy);
+    if i == 0 { true } else {
+        let k = clip(lg(z) - c.floor_z, 8388608) * 256;
+        let v = sh(k * rough_length(Near(dx), Near(dy)) / i);
+        m.sectors[n].floor_slope = v;
+        let flat = c.floor_stat / 2 % 2 == 0;
+        m.sectors[n].floor_stat = if v == 0 { if flat { c.floor_stat } else { c.floor_stat - 2 } }
+                                  else { with(c.floor_stat, 2) };
+        true
+    }
+}
+
+fn crossed_by(a: i64, c: i64) -> i64
+    requires a >= -262144, a <= 262144, c >= -262144, c <= 262144
+    ensures  result >= -68719476736, result <= 68719476736
+    uses     { }
+{
+    a * c
+}
+
+// A floor that falls away when it is told, and comes back.
+fn drop_floor(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let h = w.hs[i].h;
+    let s = w.o.ss[i];
+    if h.a != 1 { true } else {
+        if h.d > 0 { w.hs[i].h.d = h.d - 1; true } else {
+            let back = h.c == 1;
+            let up = if back { s.angle != 1536 } else { circle(s.angle) == 1536 };
+            let to = lg(if up { s.z } else { h.b });
+            let z = lg(w.m.sectors[n].floor_z);
+            if mag(z - to) < s.y_vel {
+                if back { floor_at(w.m, n, big(to)) } else { true };
+                w.hs[i].h.a = 0;
+                w.hs[i].h.c = if back { 0 } else { 1 };
+                w.hs[i].h.d = s.hitag;
+                call(w, n, i);
+                true
+            } else {
+                // coming down the second way it is asked which way it lies, not where it is
+                let off = if back || up { to - z } else { to - lg(s.z) };
+                let v = if off > 0 { lg(s.y_vel) } else { if off < 0 { 0 - lg(s.y_vel) } else { 0 } };
+                floor_at(w.m, n, big(z + v));
+                heaved(w, n, v)
+            }
+        }
+    }
+}
+
+fn heaved(w: &mut World, n: u32, v: i64) -> bool
+    requires n <= 1023, v >= -4294967296, v <= 4294967296
+    uses     { clock.deadline }
+{
+    let floor = w.m.sectors[n].floor_z;
+    let j = first(w.o.sects, n);
+    let left: u32 = 4096;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let s = w.o.ss[j];
+        if s.pic == APLAYER() && s.owner >= 0 && w.p.grounded { w.p.z = rise(w.p.z + v) };
+        if s.z_vel == 0 && s.status != 3 && s.status != 4 {
+            let z = big(lg(s.z) + v);
+            w.o.ss[j].z = z;
+            w.hs[j].h.was_z = z;
+            w.hs[j].h.floor = floor
+        };
+        j = after(w.o.sects, j)
+    };
+    true
+}
+
+fn drop_ceiling(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let h = w.hs[i].h;
+    let s = w.o.ss[i];
+    if h.a != 1 { true } else {
+        let back = h.c == 1;
+        let up = if back { s.angle != 1536 } else { circle(s.angle) == 1536 };
+        let to = lg(if up { s.z } else { h.b });
+        let z = lg(w.m.sectors[n].ceil_z);
+        if mag(z - to) < lg(s.y_vel) * 2 {
+            w.hs[i].h.a = 0;
+            w.hs[i].h.c = if back { 0 } else { if h.c == 0 { 1 } else { 0 } };
+            call(w, n, i);
+            if back || up { ceil_at(w.m, n, big(to)) } else { true }
+        } else {
+            let off = if back || up { to - z } else { to - lg(s.z) };
+            let v = if off > 0 { lg(s.y_vel) } else { if off < 0 { 0 - lg(s.y_vel) } else { 0 } };
+            ceil_at(w.m, n, big(z + v))
+        }
+    }
+}
+
+// ── 36, 128, 130, 131: guns, glass and fire ───────────────────────────
+
+fn gun(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let t = w.hs[i].h.a;
+    if t == 0 { true } else {
+        let what = w.m.sectors[n].extra;
+        if t == 1 { shoot(w, b, i, U32(tag_bits(what))) } else { true };
+        w.hs[i].h.a = if t == 130 { 1 } else { big(lg(t) + 1) };
+        true
+    }
+}
+
+// Glass going, a picture at a time.
+fn shatter(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    let h = w.hs[i].h;
+    if h.c < 0 || h.c >= 8192 { remove(w.o, i) } else {
+        let k = U32(h.c);
+        let more_ = h.a < h.b;
+        let far_ = w.m.walls[k].next_wall;
+        cracked(w.m, k, more_);
+        if far_ < len(w.m.walls) { cracked(w.m, far_, more_) } else { true };
+        if more_ { w.hs[i].h.a = big(lg(h.a) + 1); true } else { remove(w.o, i) }
+    }
+}
+
+fn cracked(m: &mut Map, k: u32, more_: bool) -> bool
+    requires k < len(m.walls)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    let q = m.walls[k];
+    let on = with(only(q.stat, 223), 16);
+    m.walls[k].stat = if more_ { on } else { only(on, 174) };
+    m.walls[k].over_pic = q.over_pic % 65535 + 1;
+    true
+}
+
+// Something burning, with explosions here and there.
+fn blaze(w: &mut World, b: Book, i: u32, n: u32, most: i32, odds: u32, sizes: u32) -> bool
+    requires i <= 4095, n <= 1023, odds <= 255, sizes >= 1, sizes <= 16
+    uses     { clock.deadline }
+{
+    let t = w.hs[i].h.a;
+    if t > most { remove(w.o, i) } else {
+        w.hs[i].h.a = big(lg(t) + 1);
+        let c = w.m.sectors[n];
+        let tall = high(lg(c.floor_z) - c.ceil_z, 1);
+        if chance(w, odds) {
+            let k = spawn(w, b, i, EXPLOSION2());
+            if k > 4095 { false } else {
+                let r = 2 + rand(w) % sizes;
+                w.o.ss[k].x_repeat = r;
+                w.o.ss[k].y_repeat = r;
+                let up = Pos(rand(w)) % tall;
+                w.o.ss[k].z = big(lg(c.floor_z) - up);
+                let a = Pos(rand(w) % 511);
+                w.o.ss[k].angle = sh(lg(w.o.ss[k].angle) + 256 - a);
+                w.o.ss[k].x_vel = I32(Pos(rand(w) % 128));
+                shift(w, b, k)
+            }
+        } else { true }
+    }
+}

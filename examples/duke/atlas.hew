@@ -1,0 +1,249 @@
+// Every tile in the archive, by number, as a texture mapper wants it.
+
+use io { Byte }
+use bytes { inside, le16, le32, byte, Wide }
+use grp { Grp, Kind, kind }
+use art { Tile, art_open }
+use fixed { Sines, sines }
+
+// `at` is where its columns are. `wide` and `tall` are the powers of two a
+// floor wraps it at, the largest that fit; `over` is what a wall wraps its
+// height at, the smallest that covers. A wall therefore reads past the foot
+// of a tile whose height is no power of two, into its next column, as the
+// original does. The maps know, and do not ask for it.
+type Skin = { at: i64, w: i64, h: i64, wide: i64, tall: i64, over: i64,
+              x_off: i64, y_off: i64, anim: u32 }
+    where at >= 0, at <= 16777216, w >= 0, w <= 32768, h >= 0, h <= 32768,
+          wide >= 1, wide <= 32768, tall >= 1, tall <= 32768,
+          over >= 1, over <= 32768,
+          x_off >= -128, x_off <= 127, y_off >= -128, y_off <= 127
+
+type Atlas = list<Skin> where len(this) == 6144
+
+fn below(n: i64) -> i64
+    requires n <= 32768
+    ensures  result >= 1, result <= 32768
+    uses     { clock.deadline }
+{
+    let p: i64 = 1;
+    while p < 32768 && p * 2 <= n
+        invariant p >= 1, p <= 32768
+        decreases 32768 - p
+    {
+        p = if p <= 16384 { p * 2 } else { 32768 }
+    };
+    p
+}
+
+fn above(n: i64) -> i64
+    requires n <= 32768
+    ensures  result >= 1, result <= 32768
+    uses     { clock.deadline }
+{
+    let p = below(n);
+    if p < n && p <= 16384 { p * 2 } else { p }
+}
+
+type Eight = i64 where this >= 0, this <= 255
+
+fn signed8(b: u32) -> i64
+    ensures result >= -128, result <= 127
+    uses    { }
+{
+    let v: i64 = Eight(b % 256);
+    if v >= 128 { v - 256 } else { v }
+}
+
+fn skin(t: Tile) -> Skin
+    requires t.at <= 16777216
+    uses     { clock.deadline }
+{
+    let w: i64 = Wide(t.w);
+    let h: i64 = Wide(t.h);
+    if w > 32768 || h > 32768 { blank() } else {
+        Skin { at: Wide(t.at), w: w, h: h, wide: below(w), tall: below(h),
+               over: above(h), x_off: signed8(t.anim / 256),
+               y_off: signed8(t.anim / 65536), anim: t.anim }
+    }
+}
+
+fn blank() -> Skin
+    uses { }
+{
+    Skin { at: 0, w: 0, h: 0, wide: 1, tall: 1, over: 1, x_off: 0, y_off: 0, anim: 0 }
+}
+
+type Seat = { s: Skin }
+
+fn atlas(xs: list<Byte>, g: Grp) -> Atlas
+    requires len(xs) <= 16777216,
+             all i in 0 .. len(g.files) ::
+                 inside(g.files[i].at, g.files[i].size, len(xs)),
+             all i in 0 .. len(g.files) ::
+                 inside(g.files[i].name, 12, len(xs))
+    uses     { clock.deadline }
+{
+    let out: list<Seat> = [];
+    while len(out) < 6144
+        invariant len(out) <= 6144
+        decreases 6144 - len(out)
+    {
+        out = append(out, Seat { s: blank() })
+    };
+    let i: u32 = 0;
+    while i < len(g.files)
+        invariant len(out) == 6144
+        decreases len(g.files) - i
+    {
+        match kind(xs, g.files[i].name) {
+            Art => fill(out, xs, g.files[i].at, g.files[i].size),
+            _ => false,
+        };
+        i = i + 1
+    };
+    seated(out)
+}
+
+fn seated(xs: list<Seat>) -> Atlas
+    requires len(xs) == 6144
+    uses     { clock.deadline }
+{
+    let out: list<Skin> = [];
+    while len(out) < 6144
+        invariant len(out) <= 6144, len(xs) == 6144
+        decreases 6144 - len(out)
+    {
+        out = append(out, xs[len(out)].s)
+    };
+    Atlas(out)
+}
+
+fn fill(out: &mut list<Seat>, xs: list<Byte>, at: u32, size: u32) -> bool
+    requires len(out) == 6144, len(xs) <= 16777216, inside(at, size, len(xs))
+    ensures  len(out) == 6144
+    uses     { clock.deadline }
+{
+    let a = art_open(xs, at, size);
+    let i: u32 = 0;
+    while i < len(a.tiles)
+        invariant len(out) == 6144, len(xs) <= 16777216,
+                  all j in 0 .. len(a.tiles) ::
+                      inside(a.tiles[j].at, a.tiles[j].size, len(xs))
+        decreases len(a.tiles) - i
+    {
+        let n = a.tiles[i].num;
+        if n < 6144 { out[n].s = skin(a.tiles[i]) };
+        i = i + 1
+    };
+    a.ok
+}
+
+// Which frame of its animation a tile is on, at 120 ticks a second.
+fn moving(a: Atlas, n: u32, clock: u32) -> u32
+    requires n < 6144
+    ensures  result < 6144
+    uses     { clock.deadline }
+{
+    let anim = a[n].anim;
+    let last = anim % 64;
+    let how = anim / 64 % 4;
+    if last == 0 || how == 0 { n } else {
+        let t = slowed(clock, anim / 16777216 % 16);
+        let k = if how == 1 { t % (last * 2) } else { t % (last + 1) };
+        let off = if how == 1 && k >= last { last * 2 - k } else { k };
+        if how == 3 { if off <= n { n - off } else { n } } else {
+            if n + off < 6144 { n + off } else { n }
+        }
+    }
+}
+
+fn slowed(clock: u32, by: u32) -> u32
+    uses { clock.deadline }
+{
+    let t = clock;
+    let i = by;
+    while i > 0
+        invariant true
+        decreases i
+    {
+        t = t / 2;
+        i = i - 1
+    };
+    t
+}
+
+// ── the other tables ──────────────────────────────────────────────────
+
+// The first eight letters of a file's name, as one number.
+type Letter = u64 where this <= 255
+
+fn four(xs: list<Byte>, at: u32) -> u64
+    requires inside(at, 4, len(xs))
+    ensures  result <= 4294967295
+    uses     { }
+{
+    let a: u64 = Letter(xs[at].b);
+    let b: u64 = Letter(xs[at + 1].b);
+    let c: u64 = Letter(xs[at + 2].b);
+    let d: u64 = Letter(xs[at + 3].b);
+    a * 16777216 + b * 65536 + c * 256 + d
+}
+
+type Found = { ok: bool, at: u32, size: u32 }
+
+fn named(xs: list<Byte>, g: Grp, a: u64, b: u64) -> Found
+    requires all i in 0 .. len(g.files) ::
+                 inside(g.files[i].at, g.files[i].size, len(xs)),
+             all i in 0 .. len(g.files) ::
+                 inside(g.files[i].name, 12, len(xs))
+    ensures  result.ok ==> inside(result.at, result.size, len(xs))
+    uses     { clock.deadline }
+{
+    let r = Found { ok: false, at: 0, size: 0 };
+    let i: u32 = 0;
+    while !r.ok && i < len(g.files)
+        invariant r.ok ==> inside(r.at, r.size, len(xs))
+        decreases if !r.ok && i < len(g.files) { len(g.files) - i } else { 0 }
+    {
+        let n = g.files[i].name;
+        if four(xs, n) == a && four(xs, n + 4) == b {
+            r = Found { ok: true, at: g.files[i].at, size: g.files[i].size }
+        };
+        i = i + 1
+    };
+    r
+}
+
+// LOOKUP.DAT: a count, then that many of a palette's number and which
+// colour stands for each of the 256. 0 is no remap.
+type Remap = { at: i64 } where at >= 0, at <= 16777216
+type Remaps = list<Remap> where len(this) == 256
+
+fn remaps(xs: list<Byte>, at: u32, size: u32) -> Remaps
+    requires inside(at, size, len(xs)), len(xs) <= 16777216
+    uses     { clock.deadline }
+{
+    let out: list<Remap> = [];
+    while len(out) < 256
+        invariant len(out) <= 256
+        decreases 256 - len(out)
+    {
+        out = append(out, Remap { at: 0 })
+    };
+    if size > 0 {
+        let n = byte(xs, at);
+        let i: u32 = 0;
+        while i < n
+            invariant n <= 255, len(out) == 256, size > 0,
+                      inside(at, size, len(xs)), len(xs) <= 16777216
+            decreases n - i
+        {
+            if i * 257 + 258 <= size {
+                let p = at + 1 + i * 257;
+                out[byte(xs, p)].at = Wide(p + 1)
+            };
+            i = i + 1
+        }
+    };
+    Remaps(out)
+}

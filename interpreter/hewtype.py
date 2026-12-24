@@ -269,6 +269,22 @@ def refined(t, types):
     return d
 
 
+def common(a, b, types):
+    """What a choice between an `a` and a `b` is: a type that both are, or
+       None if there is not one. A refinement only one of them carries is
+       dropped, because nobody checked it of the other."""
+    if a is None or b is None:
+        return b if a is None else a
+    for x, y in ((a, b), (b, a)):
+        if x is INT_LIT and refined(y, types) is not None:
+            return underlying(y, types)
+    if a is INT_LIT:
+        return b if assignable(a, b, types) else None
+    if assignable(b, a, types):
+        return a
+    return b if assignable(a, b, types) else None
+
+
 def unify_num(a, b):
     """The type of an arithmetic result: the wider of the two, with a
        literal taking the other's width."""
@@ -373,6 +389,7 @@ class TypeChecker:
     and the type checker does not get to invent a second answer."""
 
     def __init__(self, c):
+        self.found = {}                  # id of an expression -> its type
         self.c = c                      # the Checker: types, fns, effects
         self.errs: list[tuple] = []
         # The type a value is expected to have, when one is known — a
@@ -485,6 +502,14 @@ class TypeChecker:
 
     # ── expressions
     def infer(self, n, env, r):
+        """The type, and a note of it: ownership asks later what each
+           expression in a body was found to be."""
+        t = self.infer_(n, env, r)
+        if n is not None:
+            self.found[id(n)] = t
+        return t
+
+    def infer_(self, n, env, r):
         from hewast import (Lit, Name, Bin, Un, Call, FieldGet, Index,
                             RecordLit, Quant, Let, Try, Raise, Match, If,
                             Block, While, Assign, Return, Within)
@@ -536,12 +561,11 @@ class TypeChecker:
             b = self.infer(n.els, env, r) if n.els is not None else None
             if n.els is None:
                 return a
-            if a is not None and b is not None \
-                    and not assignable(b, a, self.c.types) \
-                    and not assignable(a, b, self.c.types):
+            t = common(a, b, self.c.types)
+            if t is None and a is not None and b is not None:
                 self.err(ln, f"{r.where()}: the branches of `if` have types "
                              f"{a} and {b}, which do not agree")
-            return a if b is None or a is not INT_LIT else b
+            return t
 
         if isinstance(n, FieldGet):
             o = strip(self.infer(n.obj, env, r))
@@ -590,6 +614,7 @@ class TypeChecker:
             return self.infer(n.inner, env, r)
 
         if isinstance(n, Raise):
+            self.infer_raise(n, env, r, ln)
             return None                     # a raise has no value
 
         if isinstance(n, Match):
@@ -666,7 +691,7 @@ class TypeChecker:
                     at = self.infer(body, e2, r)
                     if t is None:
                         t = at
-            env[s.name] = t
+            env[s.name] = self.found[id(s)] = t
             return t
         if isinstance(s, While):
             # a loop's locals are assigned, not bound: they already exist
@@ -765,6 +790,24 @@ class TypeChecker:
                          f"refinement can survive")
         return Named(n.ty)
 
+    def infer_raise(self, n, env, r, ln):
+        """What it carries is what the row says, each once, as a record's
+           fields are. That the row has it at all is checked with the row."""
+        fn = self.c.fns.get(r.owner)
+        fv = next((f for f in fn.fails if f.name == n.variant), None) \
+            if fn is not None else None
+        got = [(k, self.infer(v, env, r)) for k, v in n.payload]
+        if fv is None:
+            return
+        want = {f.name: resolve(f.ty, self.c.types, "", []) for f in fv.payload}
+        if sorted(k for k, _ in got) != sorted(want):
+            self.err(ln, f"{r.where()}: {n.variant} is raised with "
+                         f"{[k for k, _ in got]}, and carries "
+                         f"{sorted(want)}")
+            return
+        for k, t in got:
+            self.want(t, want[k], ln, r, f"{n.variant}.{k}")
+
     def infer_quant(self, n, env, r, ln):
         from hewast import Range
         if n.over_type:
@@ -820,12 +863,12 @@ class TypeChecker:
                     and slot.startswith("_") and slot[1:].isdigit() else i
                 e2[nm] = payload[idx] if idx < len(payload) else None
             t = self.infer(body, e2, r)
-            if out is None:
-                out = t
-            elif t is not None and not assignable(t, out, self.c.types) \
-                    and not assignable(out, t, self.c.types):
+            both = common(out, t, self.c.types)
+            if both is None and t is not None:
                 self.err(ln, f"{r.where()}: match arms have types {out} and "
                              f"{t}, which do not agree")
+            else:
+                out = both
         return out
 
     def infer_assign(self, n, env, r, ln):

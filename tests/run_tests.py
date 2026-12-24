@@ -754,8 +754,9 @@ fn serves(n: u32) -> u32 uses { clock.deadline }
   let ok = close(s); i }
 """
 d = parse(src, "<r3>")
-case("R3  the created-resource cases pass the checker",
-     Checker(d, "<r3>").check() == [])
+_e = Checker(d, "<r3>").check()
+case("R3  one a function creates and loses is refused, and only that",
+     len(_e) == 1 and "leaks returns without consuming" in _e[0], f"{_e}")
 it = Interp(d, "<r3>")
 k, v = call(it, "leaks", [7])
 case("R3  a linear value a function CREATES is must-consume checked",
@@ -1309,6 +1310,142 @@ for label, src in [
     errs = Checker(parse(src, "<bw>"), "<bw>").check()
     case(f"rejected: {label}", bool(errs), "accepted")
 
+# What a raise carries was never looked at, so it could be anything or
+# nothing, and whoever caught it bound a name to what was not there.
+for label, ty, sent, says in [
+    ("nothing where something is owed", "u32", "", "carries ['at']"),
+    ("a field by another name", "u32", "{ to: 1 }", "carries ['at']"),
+    ("a field twice", "u32", "{ at: 1, at: 2 }", "carries ['at']"),
+    ("a field of another type", "u32", "{ at: true }", "expected u32"),
+    ("a name that is nowhere", "u32", "{ at: nosuch }", "not in scope"),
+    ("a number never shown to be small", "Low", "{ at: 200 }", "expected Low"),
+    ("just what it says", "u32", "{ at: n }", None),
+    ("a number shown to be small", "Low", "{ at: Low(3) }", None),
+]:
+    errs = Checker(parse(
+        "type Low = u32 where this <= 9\n"
+        f"fn g(n: u32) -> u32 fails {{ Bad {{ at: {ty} }} when true }} "
+        f"{{ raise Bad {sent} }}", "<rz>"), "<rz>").check()
+    case(f"{'rejected' if says else 'accepted'}: raising with {label}",
+         any(says in e for e in errs) if says else errs == [], f"{errs}")
+
+# Every value has one receiver, wherever it was made. Only parameters were
+# followed once, so each of these was accepted; and what each says is part of
+# it, since a program may be refused for something else.
+_Q = _P + ("fn open(n: u32) -> Socket { Socket { fd: n } }\n"
+           "fn peek(s: &Socket) -> u32 { s.fd }\n"
+           "fn may(n: u32) -> u32 fails { No when n > 3 } "
+           "{ if n > 3 { raise No } else { n } }\n"
+           "fn both(s: Socket, n: u32) -> u32 { close(s) + 0 * n }\n"
+           "type Conn = { s: Socket, id: u32 }\n"
+           "type Got = | None | Some(Socket)\n"
+           "type Bag = { xs: list<Socket> }\n")
+for label, src, says in [
+    ("a field read is not the whole consumed",
+     "fn f(s: Socket) -> u32 { s.fd }", "without consuming"),
+    ("a field passed on is not either",
+     "fn f(s: Socket) -> u32 { may2(s.fd) }\nfn may2(n: u32) -> u32 { n }",
+     "without consuming"),
+    ("a local never consumed", "fn f() -> u32 { let s = open(1); 2 }",
+     "without consuming"),
+    ("a local that is a record holding one",
+     "fn f() -> u32 { let k = Conn { s: open(1), id: 2 }; k.id }",
+     "without consuming"),
+    ("a local consumed twice",
+     "fn f() -> u32 { let s = open(1); let n = close(s); n + close(s) }",
+     "was moved"),
+    ("a local consumed on one branch only",
+     "fn f(c: bool) -> u32 { let s = open(1); if c { close(s) } else { 0 } }",
+     "on at least one path"),
+    ("one consumed only if the left of `&&` holds",
+     "fn f(c: bool) -> bool { let s = open(1); c && close(s) == 1 }",
+     "on at least one path"),
+    ("one left in an inner block",
+     "fn f() -> u32 { let n = { let s = open(1); s.fd }; n }",
+     "without consuming"),
+    ("one made and dropped", "fn f() -> u32 { open(1); 2 }", "drops it"),
+    ("one made and only looked at", "fn f() -> u32 { peek(open(1)) }",
+     "drops it"),
+    ("one made for a field of it", "fn f() -> u32 { open(1).fd }", "drops it"),
+    ("one written over",
+     "fn f() -> u32 { let s = open(1); s = open(2); close(s) }",
+     "writes over"),
+    ("one lent, written over",
+     "fn f(s: &mut Socket) -> u32 { s = open(2); 1 }", "writes over"),
+    ("one lent, inside a record, moved out",
+     "fn f(k: &mut Conn) -> u32 { close(k.s) }", "only lent"),
+    ("used under its old name after being bound to another",
+     "fn f() -> u32 { let s = open(1); let t = s; close(t) + s.fd }",
+     "was moved"),
+    ("made in a loop and left there",
+     "fn f(n: u32) -> u32 uses { clock.deadline } { let i = 0; while i < n "
+     "invariant i <= n decreases n - i { let s = open(i); i = i + 1 }; i }",
+     "without consuming"),
+    ("a sum that holds one, never matched",
+     "fn f(g: Got) -> u32 { 1 }", "without consuming"),
+    ("a piece of a sum, bound and left",
+     "fn f(g: Got) -> u32 { match g { None => 0, Some(s) => s.fd } }",
+     "without consuming"),
+    ("a sum taken apart by an arm that names nothing",
+     "fn f() -> u32 { match Some(open(1)) { _ => 0 } }", "does not name"),
+    ("a list that holds one, dropped",
+     "fn f() -> u32 { let xs = [open(1)]; len(xs) }", "without consuming"),
+    ("one copied out of a list",
+     "fn f(b: &Bag) -> u32 requires len(b.xs) > 0 { close(b.xs[0]) }",
+     "out of the middle"),
+    ("lent and given in one call",
+     "fn g(a: &Socket, b: Socket) -> u32 { close(b) + a.fd }\n"
+     "fn f(s: Socket) -> u32 { g(s, s) }", "the same place"),
+    ("raised with one inside",
+     "fn f(s: Socket) -> u32 fails { Bad { s: Socket } when true } "
+     "{ raise Bad { s: s } }", "raises Bad"),
+    ("an error caught while one is held",
+     "fn f(n: u32) -> u32 { let r = { let s = open(1); let m = may(n); "
+     "close(s) + m } else { No => 0 }; r }", "still holding"),
+    ("an error caught before the call that would have consumed it",
+     "fn f(n: u32) -> u32 { let r = both(open(1), may(n)) else "
+     "{ No => 0 }; r }", "still holding"),
+    ("a deadline caught while one is held",
+     "fn f(n: u32) -> u32 uses { clock.deadline } { within n "
+     "{ let s = open(1); let m = peek(s); close(s) + 0 * m } else { 0 } }",
+     "still holding"),
+]:
+    errs = Checker(parse(_Q + src, "<bw>"), "<bw>").check()
+    case(f"rejected: {label}", any(says in e for e in errs), f"{errs}")
+
+for label, src in [
+    ("a local consumed", "fn f() -> u32 { let s = open(1); close(s) }"),
+    ("one consumed where it is made", "fn f() -> u32 { close(open(1)) }"),
+    ("a field read, and then the whole consumed",
+     "fn f() -> u32 { let s = open(1); let n = s.fd; close(s) + 0 * n }"),
+    ("lent, and then consumed",
+     "fn f() -> u32 { let s = open(1); let n = peek(s); close(s) + 0 * n }"),
+    ("consumed, and the name used again for another",
+     "fn f() -> u32 { let s = open(1); close(s); s = open(2); close(s) }"),
+    ("consumed in the loop that makes it",
+     "fn f(n: u32) -> u32 uses { clock.deadline } { let i = 0; while i < n "
+     "invariant i <= n decreases n - i { let s = open(i); close(s); "
+     "i = i + 1 }; i }"),
+    ("a sum taken apart, each arm answering for its own",
+     "fn f(g: Got) -> u32 { match g { None => 0, Some(s) => close(s) } }"),
+    ("taken out of a record, and the rest of it read",
+     "fn f(k: Conn) -> u32 { let s = k.s; close(s) + 0 * k.id }"),
+    ("handed on inside a sum", "fn f() -> Got { Some(open(1)) }"),
+    ("an error caught, once it is somebody else's",
+     "fn g(s: Socket, n: u32) -> u32 fails { No when n > 3 } "
+     "{ let m = may(n); close(s) + 0 * m }\n"
+     "fn f(n: u32) -> u32 { let s = open(1); let r = g(s, n) else "
+     "{ No => 0 }; r }"),
+    ("a deadline caught, with nothing held where one can fall",
+     "fn f(n: u32) -> u32 uses { clock.deadline } { within n "
+     "{ let s = open(1); close(s) } else { 0 } }"),
+    ("an error on the way out of the function, which releases it",
+     "fn f(n: u32) -> u32 fails { No when n > 3 } { let s = open(1); "
+     "let m = may(n); close(s) + 0 * m }"),
+]:
+    errs = Checker(parse(_Q + src, "<bw>"), "<bw>").check()
+    case(f"accepted: {label}", errs == [], f"{errs}")
+
 for label, src in [
     ("consumed exactly once", _P + "fn f(s: Socket) -> u32 { close(s) }"),
     ("the discharge itself, which owes nobody anything further", _P),
@@ -1545,11 +1682,21 @@ fn sum_to(n: u32) -> u32
         "copy_operand": lambda: [_box(1)],
         "copy_binding": lambda: [_box(1)], "scope": lambda: [True],
         "missing_when_payload": lambda: [200],
+        "merged_type": lambda: [False, [Record("Cell", {"v": 0})] * 2, []],
         "element_bounds": lambda: [[Record("Cell", {"v": 0})], 4294967295],
     }
     _dir = os.path.join(ROOT, "tests", "unsound")
+    # These are not the prover's to refuse: the checker does, before it.
+    LOST = {"lost_local": "without consuming", "spent_local": "was moved"}
     case("every false program is run",
-         {f[:-4] for f in os.listdir(_dir)} == set(UNSOUND))
+         {f[:-4] for f in os.listdir(_dir)} == set(UNSOUND) | set(LOST))
+    for _n, _says in LOST.items():
+        _d = parse(open(os.path.join(_dir, _n + ".hew"),
+                        encoding="utf-8").read(), _n)
+        _e = Checker(_d, _n).check()
+        case(f"{_n}: is refused", len(_e) == 1 and _says in _e[0], f"{_e}")
+        _r = call(Interp(_d, _n), "lies", [3])
+        case(f"{_n}: traps when run", _r[0] == "error", f"{_r}")
     for _n, _args in sorted(UNSOUND.items()):
         _d = parse(open(os.path.join(_dir, _n + ".hew"),
                         encoding="utf-8").read(), _n)
@@ -1562,6 +1709,55 @@ fn sum_to(n: u32) -> u32
                   for o in hewvc.verify(_c, {"lies"}, _how)]
             case(f"{_n}: is refuted, in {_how[0].__name__.lower()}",
                  any(k == "REFUTED" for _, k in _o), f"{_o}")
+
+    # However many processes share the work, the verdicts are the same.
+    _c = Checker(parse(open(os.path.join(ROOT, "examples", "cidr.hew"),
+                            encoding="utf-8").read(), "cidr"), "cidr")
+    _c.check()
+    _one, _many = [[(o.kind, o.owner, o.line, o.result.kind, o.result.digest)
+                    for o in hewvc.verify(_c, workers=_n)] for _n in (1, 3)]
+    case("shared among processes, the proofs are the same ones",
+         _one == _many and len(_one) > 10, f"{len(_one)} and {len(_many)}")
+
+    # What a callee promises of what it was lent is known when that is put
+    # back, which is a write and owes the `where` of what it goes into.
+    _LENT = ("type C = {{ v: u32 }}\n"
+             "type Two = {{ xs: list<C> }} where len(xs) == 2\n"
+             "fn put(xs: &mut list<C>) -> bool\n{}    uses {{ }}\n"
+             "{{ {} true }}\n"
+             "fn f(t: &mut Two) -> bool uses {{ }} {{ put(t.xs) }}\n")
+    for _says, _does, _want in (
+            ("    ensures len(xs) == old(len(xs))\n", "", "PROVED"),
+            ("", "xs = [C { v: 1 }];", "REFUTED")):
+        _c = Checker(parse(_LENT.format(_says, _does), "<lent>"), "<lent>")
+        assert _c.check() == [], _c.errors
+        _ks = {o.result.kind for o in hewvc.verify(_c, {"f"})}
+        case(f"lent back: {'promised' if _says else 'not promised'}, "
+             f"so {_want}", _want in _ks and (
+                 _want != "PROVED" or _ks == {"PROVED"}), f"{_ks}")
+
+    # Two arms come to a type both of them are.
+    _ARMS = ("type Low = u32 where this <= 9\n"
+             "type R = {{ v: u32 }}\n"
+             "type Two = list<R> where len(this) == 2\n"
+             "type Way = | Here | There\n"
+             "fn low(n: Low) -> u32 uses {{ }} {{ n }}\n"
+             "fn two(xs: Two) -> u32 uses {{ }} {{ xs[1].v }}\n"
+             "fn f(c: bool, w: Way, k: Low, n: u32, xs: Two, ys: list<R>) "
+             "-> u32\n    uses {{ }} {{ {} }}\n")
+    for _t, _good in (
+            ("two(if c { xs } else { xs })", True),
+            ("two(if c { xs } else { ys })", False),
+            ("two(if c { ys } else { xs })", False),
+            ("low(if c { k } else { k })", True),
+            ("low(if c { k } else { n })", False),
+            ("low(if c { k } else { 99 })", False),
+            ("low(match w { Here => k, There => 99, })", False),
+            ("low(match w { Here => k, There => k, })", True),
+            ("if c { k } else { 99 }", True)):
+        _c = Checker(parse(_ARMS.format(_t), "<arms>"), "<arms>")
+        case(f"arms: {_t} is {'taken' if _good else 'refused'}",
+             (_c.check() == []) == _good, f"{_c.errors}")
 
     # What a list's elements are known to be. Each claim is the whole of an
     # `ensures`; `b` holds u32s, `s` i32s, `t` a u8 and a record of u32,
@@ -2048,6 +2244,141 @@ case("two libraries exporting the same name are both usable",
 case("...disambiguated canonically, and only where they clash",
      "alpha$fits" in _n and "beta$fits" in _n and "Budget" in _n, f"{_n}")
 
+# A clash renames the declaration, and only what refers to it. A local of
+# the same name is the local: renaming it too put a name in the body that
+# nothing declared, so whether a module checked depended on who else was
+# in the program.
+SHADOW = ("type Box = { size: u32 } where size <= 9\n"
+          "type Opt = | No | Yes(u32)\n"
+          "fn size() -> u32 uses { } { 9 }\n"
+          "fact small(size: u32) -> bool { size < 5 }\n"
+          "fn by_let() -> u32 uses { } { let size = 4; size }\n"
+          "fn by_arm(o: Opt) -> u32 uses { }\n"
+          "{ match o { No => 0, Yes(size) => size } }\n"
+          "fn by_all(b: list<Box>) -> bool\n"
+          "    requires all size in b :: size.size <= 3\n"
+          "    uses { clock.deadline } { true }\n"
+          "fn by_call() -> u32 uses { } { let size = size(); size }\n")
+d2 = _mod({"lib.hew": SHADOW, "app.hew":
+           "use lib { small, by_let, by_call, by_arm, by_all, Opt }\n"
+           "fn size() -> u32 uses { } { 1 }\n"
+           "fn go() -> u32 uses { }\n"
+           "{ if small(3) { by_let() + by_call() + size() } else { 0 } }\n"})
+_s = hewmod.load(os.path.join(d2, "app.hew"))
+case("a local is not renamed with the declaration it shadows",
+     Checker(_s, "app").check() == [], f"{Checker(_s, 'app').check()}")
+case("...and the call still reaches the declaration",
+     call(Interp(_s, "app"), "by_call", []) == ("ok", 9)
+     and call(Interp(_s, "app"), "go", []) == ("ok", 14),
+     f"{call(Interp(_s), 'go', [])}")
+shutil.rmtree(d2, ignore_errors=True)
+
+# A constructor belongs to its type, so two modules may each have an
+# `Other`. They were left bare, and whichever was declared last was both.
+VARS = {"a.hew": "type K = | Art(u32) | Other\n"
+                 "fn ka(n: u32) -> K uses { } { if n < 1 { Other } else { Art(n) } }\n"
+                 "fn va(k: K) -> u32 uses { } { match k { Art(n) => n, Other => 10 } }\n",
+        "b.hew": "type R = | Other(u32) | Lead\n"
+                 "fn rb() -> R uses { } { Other(7) }\n"
+                 "fn vb(r: R) -> u32 uses { } { match r { Other(n) => n, Lead => 20 } }\n"}
+d2 = _mod({**VARS, "app.hew":
+           "use a { ka, va }\nuse b { R, rb, vb }\n"
+           "fn go() -> u32 uses { }\n"
+           "{ va(ka(0)) + vb(rb()) + vb(Other(1)) + vb(Lead) }\n"})
+_v = hewmod.load(os.path.join(d2, "app.hew"))
+case("two modules may have a constructor of the same name",
+     Checker(_v, "app").check() == []
+     and call(Interp(_v, "app"), "go", []) == ("ok", 38),
+     f"{Checker(_v, 'app').check()}")
+shutil.rmtree(d2, ignore_errors=True)
+d2 = _mod({**VARS, "app.hew":
+           "use a { K, ka, va }\nuse b { R, rb, vb }\n"
+           "fn go() -> u32 uses { } { va(Other) }\n"})
+try:
+    hewmod.load(os.path.join(d2, "app.hew")); _why = "loaded"
+except hewmod.ModuleError as e:
+    _why = str(e)
+case("...but one that could be either is refused",
+     "constructor of two" in _why, _why)
+shutil.rmtree(d2, ignore_errors=True)
+d2 = _mod({**VARS, "app.hew":
+           "use a { ka, va }\nuse b { rb, vb }\n"
+           "fn go() -> u32 uses { } { vb(Other(1)) }\n"})
+_v = hewmod.load(os.path.join(d2, "app.hew"))
+case("...and one whose type was not imported is nobody's",
+     Checker(_v, "app").check() != [])
+shutil.rmtree(d2, ignore_errors=True)
+
+# `Short(x)` builds a refined integer in one module and is a sum's in the
+# next. The second captured the first.
+VARS = {"a.hew": "type Short = i32 where this >= -9, this <= 9\n"
+                 "fn sa(n: bool) -> i32 uses { } { Short(if n { 3 } else { 4 }) }\n",
+        "b.hew": "type R = | Short | Long(u32)\n"
+                 "fn rb(n: u32) -> R uses { } { if n < 1 { Short } else { Long(n) } }\n"
+                 "fn vb(r: R) -> i32 uses { } { match r { Short => 20, Long(n) => 30 } }\n"}
+d2 = _mod({**VARS, "app.hew":
+           "use a { sa }\nuse b { R, rb, vb }\n"
+           "fn go() -> i32 uses { }\n"
+           "{ sa(true) + vb(rb(0)) + vb(Short) }\n"})
+_v = hewmod.load(os.path.join(d2, "app.hew"))
+case("a constructor does not capture another module's type",
+     Checker(_v, "app").check() == []
+     and call(Interp(_v, "app"), "go", []) == ("ok", 43),
+     f"{Checker(_v, 'app').check()}")
+shutil.rmtree(d2, ignore_errors=True)
+d2 = _mod({**VARS, "app.hew":
+           "use a { Short, sa }\nuse b { R, rb, vb }\n"
+           "fn go() -> i32 uses { } { vb(Short) }\n"})
+try:
+    hewmod.load(os.path.join(d2, "app.hew")); _why = "loaded"
+except hewmod.ModuleError as e:
+    _why = str(e)
+case("...and a name that could be either is refused",
+     "both a constructor" in _why, _why)
+shutil.rmtree(d2, ignore_errors=True)
+
+# A name somebody else declares is nobody's until it is imported. It used to
+# reach whichever declaration had kept its bare name: `deep` found c's `far`,
+# until the root had a `far` of its own and `deep` called that instead.
+VARS = {"c.hew": "fn far() -> u32 uses { } { 3 }\n",
+        "b.hew": "use c { far }\nfn deep() -> u32 uses { } { far() }\n"}
+APP = "use b { deep }\nfn far() -> u32 uses { } { 4 }\n" \
+      "fn go() -> u32 uses { } { deep() }\n"
+d2 = _mod({**VARS, "app.hew": APP})
+_v = hewmod.load(os.path.join(d2, "app.hew"))
+case("an import is the importer's, whatever the root declares",
+     Checker(_v, "app").check() == []
+     and call(Interp(_v, "app"), "go", []) == ("ok", 3))
+shutil.rmtree(d2, ignore_errors=True)
+for _what, _b in (("function", "use c { near }\nfn deep() -> u32 uses { } { far() }\n"),
+                  ("type", "use c { near }\nfn deep() -> u32 uses { } { let t: Tiny = near(); t }\n")):
+    d2 = _mod({"c.hew": VARS["c.hew"] + "type Tiny = u32 where this <= 9\n"
+                        "fn near() -> Tiny uses { } { Tiny(1) }\n",
+               "b.hew": _b, "app.hew": APP})
+    try:
+        hewmod.load(os.path.join(d2, "app.hew")); _why = "loaded"
+    except hewmod.ModuleError as e:
+        _why = str(e)
+    case(f"...and a {_what} not imported is refused",
+         "and not imported" in _why, _why)
+    shutil.rmtree(d2, ignore_errors=True)
+
+# What a constructor holds is renamed with everything else.
+VARS = {"a.hew": "type P = { n: u32 }\nfn pa() -> u32 uses { } { P { n: 1 }.n }\n",
+        "b.hew": "type P = { n: u32, k: u32 }\ntype O = | One(P) | None\n"
+                 "fn ob() -> O uses { } { One(P { n: 2, k: 3 }) }\n"
+                 "fn vb(o: O) -> u32 uses { }\n"
+                 "{ match o { One(p) => p.n + p.k, None => 0 } }\n"}
+d2 = _mod({**VARS, "app.hew":
+           "use a { pa }\nuse b { ob, vb }\n"
+           "fn go() -> u32 uses { } { pa() + vb(ob()) }\n"})
+_v = hewmod.load(os.path.join(d2, "app.hew"))
+case("a constructor's payload follows a type two modules both name",
+     Checker(_v, "app").check() == []
+     and call(Interp(_v, "app"), "go", []) == ("ok", 6),
+     f"{Checker(_v, 'app').check()}")
+shutil.rmtree(d2, ignore_errors=True)
+
 # THE property: a dependency adding a declaration must not break a
 # consumer. With a wildcard import it would, which is the argument
 # against wildcards — the variance law says additions are safe.
@@ -2114,6 +2445,7 @@ for _label, _want, _body in (
 
 # ── the C backend: what it accepts, what it refuses, and that it agrees
 import resource                                                      # noqa: E402
+import struct                                                        # noqa: E402
 import subprocess                                                    # noqa: E402
 import tempfile                                                      # noqa: E402
 import fuzzc                                                         # noqa: E402
@@ -2721,6 +3053,398 @@ with tempfile.TemporaryDirectory() as _t:
     _wrong, _tangled = _sorts(_x)
     case("heap: the comparison catches wrong items that are in order",
          bool(_wrong) and not _tangled, f"{_wrong} {_tangled}")
+
+# The Duke Nukem 3D asset readers. No game data is in this repository, so
+# the archive is made here, one of each thing; ref.py reads it with none of
+# the same code, and the two have to print the same.
+DUKE = os.path.join(ROOT, "examples", "duke")
+REPORT = os.path.join(DUKE, "report.hew")
+
+
+def _grp(files):
+    return (b"KenSilverman" + struct.pack("<I", len(files))
+            + b"".join(struct.pack("<12sI", n, len(b)) for n, b in files)
+            + b"".join(b for _, b in files))
+
+
+def _level(point2=0, wall_x=-512, walls=3, sector=0, start=0, version=7):
+    """One triangle, with a sprite where E1L6 has one: off the map."""
+    return (struct.pack("<iiiihH", version, 64, -64, -8192, 512, start)
+            + struct.pack("<H", 1)
+            + struct.pack("<HHiiHHHhb3BHhb3BBxhhh", 0, 3, -9000, 9000, 1, 64,
+                          89, -300, -5, 1, 2, 3, 181, 300, 7, 4, 5, 6, 239,
+                          -1, 32767, -1)
+            + struct.pack("<H", walls)
+            + b"".join(struct.pack("<iiHhhHHHb5Bhhh", x, y, p, -1, -1, 1, 2, 3,
+                                   -1, 5, 6, 7, 8, 9, -2, 10, -1)
+                       for x, y, p in ((wall_x, 0, 1), (512, 0, 2),
+                                       (0, 131072, point2)))
+            + struct.pack("<H", 1)
+            + struct.pack("<iiiHHbBBxBBbbH6hhhh", 536868862, -7, 8, 32768, 1405,
+                          -3, 4, 32, 40, 41, -1, 1, sector, 0, 2047, -1, 1, 2,
+                          -3, 4, 5, -1))
+
+
+def _tiles(last=2, w=(3, 0, 2)):
+    return (struct.pack("<4i", 1, 2816, 0, last)
+            + struct.pack("<3h3h3I", *w, 5, 9, 4, 0, 1, 0x80000001)
+            + bytes(range(100, 123)))
+
+
+_colours = (bytes(i % 64 for i in range(768)) + struct.pack("<H", 2)
+            + bytes(range(256)) * 2 + bytes(65536))
+_whole = [(b"E1L1.MAP", _level()), (b"TILES000.ART", _tiles()),
+          (b"PALETTE.DAT", _colours), (b"A.MID", b"MThd"), (b"NONE.VOC", b"")]
+with tempfile.TemporaryDirectory() as _t:
+    _rd, _rc = hewc.program(REPORT)
+    _obs = hewvc.verify(_rc)
+    _bad = [(o.owner, o.kind, o.result.kind) for o in _obs
+            if o.result.kind != "PROVED"]
+    case("duke: every obligation is proved", not _bad, f"{_bad}")
+    case("duke: and there are enough of them", len(_obs) >= 700,
+         f"{len(_obs)} obligations")
+    _spent = sum(max(o.result.cost, 0) for o in _obs)
+    case("duke: and cheaply", _spent < 6_000_000, f"{_spent} steps")
+    _b, _g = os.path.join(_t, "report"), os.path.join(_t, "x.grp")
+    compiled(_rd, _rc, REPORT, "main", _b)
+
+    def _report(blob):
+        r = subprocess.run([_b], input=blob, capture_output=True)
+        return r.returncode, r.stdout.decode()
+    with open(_g, "wb") as _f:
+        _f.write(_grp(_whole))
+    _want = subprocess.run([sys.executable, os.path.join(DUKE, "ref.py"), _g],
+                           capture_output=True, text=True).stdout
+    _got = _report(_grp(_whole))
+    case("duke: a report is what the reference reads",
+         _got == (0, _want) and _want.count("\n") == 271, f"{_got[0]}")
+
+    # Files that lie, each about one thing.
+    _all = _grp(_whole)
+    for _label, _blob, _says in [
+            ("not a GRP", b"PWAD" + _all[4:], (1, "")),
+            ("cut short", _all[:-1], (1, "")),
+            ("more files than it holds",
+             _all[:12] + b"\xff\xff\xff\xff" + _all[16:], (1, "")),
+            ("a size that wraps",
+             _all[:28] + b"\xf0\xff\xff\xff" + _all[32:], (1, ""))]:
+        case(f"duke: refused, {_label}", _report(_blob) == _says,
+             f"{_report(_blob)[0]}")
+    for _label, _name, _body, _says in [
+            ("a version it does not know", b"M.MAP", _level(version=6), "E 0 2 6"),
+            ("more walls than there are", b"M.MAP", _level(walls=4), "E 0 3 0"),
+            ("more walls than the engine holds", b"M.MAP", _level(walls=8193),
+             "E 0 3 0"),
+            ("a start in no sector", b"M.MAP", _level(start=1), "E 0 4 1"),
+            ("a wall leading nowhere", b"M.MAP", _level(point2=3), "E 0 6 2"),
+            ("a wall off the grid", b"M.MAP", _level(wall_x=-131073), "E 0 6 0"),
+            ("a sprite in no sector", b"M.MAP", _level(sector=1), "E 0 7 0"),
+            ("a tile past the end", b"T.ART", _tiles(w=(3, 1, 2)), "X 0"),
+            ("a negative width", b"T.ART", _tiles(w=(3, -1, 2)), "X 0"),
+            ("more tiles than the engine holds", b"T.ART", _tiles(last=6144),
+             "X 0"),
+            ("a palette cut short", b"PALETTE.DAT", _colours[:-1], "X 0")]:
+        _got = _report(_grp([(_name, _body)]))
+        case(f"duke: refused, {_label}",
+             _got[0] == 2 and _says in _got[1].splitlines(), f"{_got}")
+
+    # Without its check the read is refuted, not merely untested.
+    for _file, _old, _new, _fn in [
+            ("grp.hew", "size > len(xs) - at", "size > len(xs)", "entries"),
+            ("art.hew", "t.size > stop - p", "t.size > stop", "tiles"),
+            ("map.hew", "go = wall_ok(v, sectors, n)", "go = true", "walls")]:
+        _dir = os.path.join(_t, _fn)
+        shutil.copytree(DUKE, _dir)
+        _src = open(os.path.join(_dir, _file), encoding="utf-8").read()
+        with open(os.path.join(_dir, _file), "w", encoding="utf-8") as _f:
+            _f.write(_src.replace(_old, _new))
+        _kinds = {o.result.kind for o in hewvc.verify(
+            hewc.program(os.path.join(_dir, _file))[1], {_fn})}
+        case(f"duke: `{_fn}` without its check is refuted",
+             _src.count(_old) == 1 and "REFUTED" in _kinds, f"{_kinds}")
+
+# The live synthesiser. FluidSynth and scipy are what it is really held
+# against, by synthcheck.py, songcheck.py, dspcheck.py and stripcheck.py,
+# which need both and a font; here a font of one square wave, recorded in
+# stereo, says whether what those found is still so.
+def _chunk(tag, b):
+    return tag + struct.pack("<I", len(b)) + b + b"\0" * (len(b) % 2)
+
+
+def _font(mods=b"", gens=b""):
+    n = 100                                     # 441 Hz, right half as loud
+    wave = [v * k for k in (2, 1) for v in ([4000] * 50 + [-4000] * 50) * 3 + [0] * 46]
+    zone = struct.pack("<Hh", 54, 1) + gens
+    shdr = b"".join(struct.pack("<20s5IBbHH", b"s", k * 346, k * 346 + 300,
+                                k * 346 + n, k * 346 + 2 * n, 44100, 60, 0, 0, 1)
+                    for k in (0, 1, 2))
+    igen = b"".join(zone + struct.pack("<HhHh", 17, p, 53, k)
+                    for k, p in ((0, -500), (1, 500)))
+    each = len(igen) // 8
+    pdta = b"".join([
+        _chunk(b"phdr", b"".join(struct.pack("<20s3H3I", b"p", 0, 0, z, 0, 0, 0)
+                                 for z in (0, 1))),
+        _chunk(b"pbag", struct.pack("<4H", 0, 0, 1, 0)),
+        _chunk(b"pmod", b"\0" * 10),
+        _chunk(b"pgen", struct.pack("<HhHh", 41, 0, 0, 0)),
+        _chunk(b"inst", b"".join(struct.pack("<20sH", b"i", z) for z in (0, 2))),
+        _chunk(b"ibag", struct.pack("<6H", 0, 0, each, len(mods) // 10,
+                                    2 * each, 2 * len(mods) // 10)),
+        _chunk(b"imod", mods * 2 + b"\0" * 10),
+        _chunk(b"igen", igen + b"\0" * 4), _chunk(b"shdr", shdr)])
+    return _chunk(b"RIFF", b"sfbk" + _chunk(b"LIST", b"sdta" + _chunk(
+        b"smpl", struct.pack(f"<{len(wave)}h", *wave)))
+        + _chunk(b"LIST", b"pdta" + pdta))
+
+
+def _song(*events):
+    """(ticks, bytes); 480 ticks are half a second."""
+    e = b"".join(bytes([t >> 7 | 128, t & 127]) + b for t, b in events)
+    e += b"\0\xff\x2f\0"
+    return (b"MThd" + struct.pack(">IHHH", 6, 0, 1, 480) + b"MTrk"
+            + struct.pack(">I", len(e)) + e)
+
+
+with tempfile.TemporaryDirectory() as _t:
+    _mp = os.path.join(DUKE, "music.hew")
+    _md, _mc = hewc.program(_mp)
+    _obs = hewvc.verify(_mc)
+    _bad = [(o.owner, o.kind, o.result.kind) for o in _obs
+            if o.result.kind != "PROVED"]
+    case("duke: every obligation of the player is proved", not _bad, f"{_bad}")
+    case("duke: and there are enough of those", len(_obs) >= 4000,
+         f"{len(_obs)} obligations")
+    _spent = sum(max(o.result.cost, 0) for o in _obs)
+    case("duke: and cheaply too", _spent < 40_000_000, f"{_spent} steps")
+    _x = os.path.join(DUKE, "dry.hew")
+    _dd, _dc = hewc.program(_x)
+    _bad = [o.owner for o in hewvc.verify(_dc, {
+        d.name for d in hewast.parse(open(_x, encoding="utf-8").read(), _x)
+        if hasattr(d, "name")}) if o.result.kind != "PROVED"]
+    case("duke: the synthesiser alone is proved", not _bad, f"{_bad}")
+    _dry = os.path.join(_t, "dry")
+    compiled(_dd, _dc, _x, "main", _dry)
+
+    def _play(song, font=_font()):
+        r = subprocess.run([_dry], capture_output=True, input=b"HSY1"
+                           + struct.pack("<I", len(song)) + song + font)
+        v = struct.unpack(f"<{len(r.stdout) // 4}i", r.stdout)
+        return v[::2], v[1::2]
+
+    def _loud(v, a, b):
+        """Root mean square between two times, over full scale."""
+        w = v[int(a * 44100):int(b * 44100)]
+        return (sum(q * q for q in w) / len(w)) ** .5 / 2 ** 24
+
+    def _hz(v, a, b):
+        w = v[int(a * 44100):int(b * 44100)]
+        return sum(p < 0 <= q for p, q in zip(w, w[1:])) / (b - a)
+    _on, _off = b"\x90\x3c\x7f", b"\x80\x3c\0"
+    _l, _r = _play(_song((0, _on), (960, _off)))
+    _a, _b = _loud(_l, .2, .8), _loud(_r, .2, .8)
+    case("duke: both sides of a stereo sample sound", 1.9 < _a / _b < 2.1,
+         f"{_a} {_b}")
+    case("duke: at the pitch it was recorded", abs(_hz(_l, .2, .8) - 441) < 4,
+         f"{_hz(_l, .2, .8)}")
+    case("duke: and it ends", _loud(_l, 1.1, 1.2) == 0 if len(_l) > 53000
+         else len(_l) < 53000)
+    _l, _r = _play(_song((0, _on), (480, b"\xb0\x07\x32"),
+                         (480, b"\xe0\0\x60"), (480, _off)))
+    _a, _b = _loud(_l, .2, .45), _loud(_l, .6, .95)
+    case("duke: the volume moves under a held note", 3.9 < _a / _b < 4.1,
+         f"{_a / _b}")
+    case("duke: and so does the pitch", abs(_hz(_l, 1.05, 1.45) - 467) < 4,
+         f"{_hz(_l, 1.05, 1.45)}")
+    _soft = b"\x90\x3c\x40"
+    _a = _loud(_play(_song((0, _soft), (960, _off)))[0], .2, .8)
+    _b = _loud(_play(_song((0, _soft), (960, _off)), _font(
+        struct.pack("<HHhHH", 1282, 48, 0, 0, 0)))[0], .2, .8)
+    case("duke: a font may say that velocity does not matter",
+         3.8 < _b / _a < 4.2, f"{_b / _a}")
+    # Fonts that lie. It says so or it plays; it does not go anywhere else.
+    _f, _r = _font(), random.Random(3)
+    _codes = set()
+    for _ in range(60):
+        _x = bytearray(_f)
+        for _ in range(3):
+            _x[_r.randrange(12, len(_x))] = _r.choice((0, 1, 127, 128, 255))
+        _s = _song((0, _on), (96, _off))
+        _codes.add(subprocess.run([_dry], capture_output=True, timeout=30, input=b"HSY1"
+                                  + struct.pack("<I", len(_s)) + _s + bytes(_x)).returncode)
+    case("duke: a damaged font is refused or played", _codes <= {0, 1, 2, 3},
+         f"{_codes}")
+    # Without its check the read is refuted.
+    for _file, _old, _new, _fn in [
+            ("song.hew", " && vs[i].v.p.stop <= sf.smpl_b / 2", "", "sing"),
+            ("song.hew", "if stop - p < need { over(stop) } else",
+             "if false { over(stop) } else", "read_event"),
+            ("voice.hew", "if a1 - a2 < 268435456 && a1 + a2 > -268435456",
+             "if a1 - a2 < 268435456", "low_pass")]:
+        _dir = os.path.join(_t, _fn)
+        shutil.copytree(DUKE, _dir)
+        _src = open(os.path.join(_dir, _file), encoding="utf-8").read()
+        with open(os.path.join(_dir, _file), "w", encoding="utf-8") as _f:
+            _f.write(_src.replace(_old, _new))
+        _kinds = {o.result.kind for o in hewvc.verify(
+            hewc.program(os.path.join(_dir, _file))[1], {_fn})}
+        case(f"duke: `{_fn}` without its check is refuted",
+             _src.count(_old) == 1 and "REFUTED" in _kinds, f"{_kinds}")
+
+# What `std/screen` and `std/sound` promise is all a program has to go on, so
+# what matters is that a program is held to it. None of this opens a window or
+# makes a noise.
+_shown = """use io { Byte }
+use screen { Screen, Word, Corner, screen, open, close, program, view, corners, clear, draw, show }
+fn main() -> u8
+    uses { screen.screen }
+{
+    let s = open(320, 200, false);
+    let xs = [Byte { b: 1 }, Byte { b: 2 }];
+    program(s, xs, 0, 1, 2);
+    program(s, xs, 0, 1, 2);
+    let z = Corner { a0: 0, a1: 0, a2: 0, a3: 0, b0: 0, b1: 0, b2: 0, b3: 0,
+                     c0: 0, c1: 0, c2: 0, c3: 0, d0: 0, d1: 0, d2: 0, d3: 0 };
+    corners(s, [z, z, z]);
+    clear(s);
+    draw(s, 0, 3, 0);
+    show(s);
+    close(s);
+    0
+}
+"""
+_heard = """use io { Byte }
+use sound { Speaker, sound, speaker, silence, ahead, queue }
+fn main() -> u8
+    uses { sound.sound }
+{
+    let p = speaker(44100);
+    let z = Byte { b: 0 };
+    if ahead(p) < 100 { queue(p, [z, z, z, z]) } else { true };
+    silence(p);
+    0
+}
+"""
+
+
+def _held(src, d):
+    """What the checker says, and what does not prove."""
+    p = os.path.join(d, "it.hew")
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(src)
+    decls, checker = hewc.program(p)
+    if checker.errors:
+        return checker.errors[0]
+    bad = [f"{o.kind} {o.note}" for o in hewvc.verify(checker)
+           if o.result.kind != "PROVED"]
+    return bad[0] if bad else "C" if "hew_s" in hewc.emit(decls, checker, p, "main") else ""
+
+
+with tempfile.TemporaryDirectory() as _t:
+    case("std: a program that draws is proved, and compiled", _held(_shown, _t) == "C",
+         _held(_shown, _t))
+    case("std: and one that plays", _held(_heard, _t) == "C", _held(_heard, _t))
+    for _label, _src, _old, _new, _says in [
+            ("drawing more corners than were given", _shown, "0, 3, 0)", "0, 6, 0)", "call"),
+            ("drawing part of a triangle", _shown, "0, 3, 0)", "0, 2, 0)", "call"),
+            ("drawing before both programs are there", _shown,
+             "    program(s, xs, 0, 1, 2);\n    let", "    let", "call"),
+            ("a shader outside what was read", _shown,
+             "program(s, xs, 0, 1, 2);\n    program(s, xs, 0, 1, 2)",
+             "program(s, xs, 0, 1, 2);\n    program(s, xs, 0, 1, 3)", "call"),
+            ("showing a picture after closing", _shown, "    show(s);\n    close(s);",
+             "    close(s);\n    show(s);", "was moved"),
+            ("a window left open", _shown, "    show(s);\n    close(s);", "    show(s);", "without consuming"),
+            ("half a frame", _heard, "[z, z, z, z]", "[z, z]", "call"),
+            ("a rate no speaker has", _heard, "44100", "4410", "call"),
+            ("a speaker left on", _heard, "    silence(p);\n", "", "without consuming")]:
+        _got = _held(_src.replace(_old, _new), _t)
+        case(f"std: refused, {_label}",
+             _src.count(_old) == 1 and _got not in ("C", "") and _says in _got, _got)
+
+# The game. All of it is proved before it is compiled, which takes some
+# minutes; here is that it still hangs together, and proofs of the parts that
+# read what a file says or keep something within bounds. Whether it is the
+# same game is `worldcheck.py`'s to say, which needs the original.
+with tempfile.TemporaryDirectory() as _t:
+    for _main in ("duke", "worldcheck", "menucheck", "tapecheck"):
+        _gd, _gc = hewc.program(os.path.join(DUKE, _main + ".hew"))
+        case(f"duke: `{_main}` is well formed", not _gc.errors, f"{_gc.errors[:1]}")
+    for _file, _least in (("small", 100), ("seen", 150), ("ears", 450), ("mixer", 550),
+                          ("overlay", 150), ("things", 100), ("menu", 240), ("front", 50),
+                          ("tape", 250)):
+        _x = os.path.join(DUKE, _file + ".hew")
+        _own = {d.name for d in hewast.parse(open(_x, encoding="utf-8").read(), _x)
+                if hasattr(d, "name")}
+        _obs = hewvc.verify(hewc.program(_x)[1], _own)
+        _bad = [(o.owner, o.kind) for o in _obs if o.result.kind != "PROVED"]
+        case(f"duke: `{_file}` is proved", not _bad and len(_obs) >= _least,
+             f"{len(_obs)} {_bad[:3]}")
+    for _file, _old, _new, _fn in [
+            ("ears.hew", "len(e.voices) > 15 || ", "", "starts"),
+            ("mixer.hew", "let n = if left < 32768 { left } else { 32768 };", "let n = left;", "chunk"),
+            ("mixer.hew", "sort == 1 && n >= 2", "sort == 1", "block"),
+            ("menu.hew", "ours && e > i + 4", "ours", "text"),
+            ("menu.hew", "if m.at == 0 { n - 1 } else { m.at - 1 }", "m.at - 1", "pointed")]:
+        _dir = os.path.join(_t, _fn)
+        shutil.copytree(DUKE, _dir)
+        _src = open(os.path.join(_dir, _file), encoding="utf-8").read()
+        with open(os.path.join(_dir, _file), "w", encoding="utf-8") as _f:
+            _f.write(_src.replace(_old, _new))
+        _kinds = {o.result.kind for o in hewvc.verify(
+            hewc.program(os.path.join(_dir, _file))[1], {_fn})}
+        case(f"duke: `{_fn}` without its check is refuted",
+             _src.count(_old) == 1 and "REFUTED" in _kinds, f"{_kinds}")
+
+# A recording is unpacked as it was packed, and a damaged one is refused or
+# read, and does no more harm than that.
+def _packed(b):
+    """One block, as the original packs it: codes for the longest it has seen."""
+    seen, codes, at = {bytes([i]): i for i in range(256)}, [], 0
+    while at < len(b):
+        n = 1
+        while at + n < len(b) and b[at:at + n + 1] in seen:
+            n += 1
+        codes.append(seen[b[at:at + n]])
+        seen[b[at:at + n + 1]] = 256 + len(codes) - 1
+        at += n
+    bits, wide, v, now = 0, 9, 0, 256
+    for c in codes:
+        v |= c << bits
+        bits += wide
+        now += 1
+        wide += now >= 1 << wide
+    b = struct.pack("<HH", len(b), now) + v.to_bytes(bits // 8 + 3, "little")
+    return struct.pack("<H", len(b)) + b
+
+
+with tempfile.TemporaryDirectory() as _t:
+    _exe = os.path.join(_t, "tapecheck")
+    hewc.build(os.path.join(DUKE, "tapecheck.hew"), "main", _exe)
+    _r = random.Random(3)
+    _want, _said = [], b""
+    for _i in range(3000):
+        _want.append((0 if _i < 900 else _r.randrange(-9, 9), _i // 40 % 5, _i % 700, -(_i // 7), _r.choice((0, 0, 4, 1 << 29))))
+    _raw = [struct.pack("<bbhhI", *w) for w in _want]
+    for _from in range(0, 3000, 2520):
+        _last, _d = bytes(10), b""
+        for _x in _raw[_from:_from + 2520]:
+            _d += bytes(a - b & 255 for a, b in zip(_x, _last))
+            _last = _x
+        for _k in range(0, len(_d), 16380):
+            _said += _packed(_d[_k:_k + 16380])
+    _tape = struct.pack("<I4B16x", 3000, 0, 2, 3, 1) + _said
+    _out = subprocess.run([_exe], input=_tape, capture_output=True)
+    case("duke: a recording is unpacked as it was packed",
+         _out.returncode == 0 and _out.stdout == struct.pack("<2I", 3, 3) + b"".join(
+             struct.pack("<4iI", x, y, t, l, k) for t, l, x, y, k in _want), f"{_out.returncode} {len(_out.stdout)}")
+    _codes = set()
+    for _k in range(60):
+        _b = bytearray(_tape)
+        for _ in range(_r.randrange(1, 9)):
+            _b[_r.randrange(len(_b))] = _r.randrange(256)
+        _codes.add(subprocess.run([_exe], input=bytes(_b[:_r.randrange(len(_b))] if _k % 3 == 0 else _b),
+                                  capture_output=True).returncode)
+    case("duke: a damaged one is refused or read", _codes <= {0, 2} and 2 in _codes, f"{_codes}")
 
 _tally, _bad = fuzzc.fuzz(30, "suite")
 case("compiled and interpreted programs agree",

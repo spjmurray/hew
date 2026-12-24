@@ -1,0 +1,138 @@
+// Duke's music, live.
+//
+//     (cat DUKE3D.GRP font.sf2; printf 'GRABBAG.MID\0') | ./music | aplay -f cd
+//
+// The archive says where the font begins, and the last twelve bytes are the
+// name of the song. It goes round until whoever is listening goes away.
+
+use io { Byte, read, write }
+use bytes { inside }
+use grp { Entry, Grp, grp_open }
+use midi { Sf2, fits, sf2_open }
+use dsp { Q24 }
+use font { readable }
+use song { Player, Opened, open_song, inside_all }
+use band { rig, strike, trim }
+
+fn slurp() -> list<Byte>
+    uses { io.read, clock.deadline }
+{
+    let buf: list<Byte> = [];
+    let go = true;
+    while go && len(buf) <= 4294967295 - 1048576
+        invariant true
+        decreases if go { 4294967295 - len(buf) } else { 0 }
+    {
+        go = read(buf, 1048576) > 0
+    };
+    buf
+}
+
+// ── which song ────────────────────────────────────────────────────────
+
+fn same_name(xs: list<Byte>, a: u32, b: u32) -> bool
+    requires inside(a, 12, len(xs)), inside(b, 12, len(xs))
+    uses     { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < 12 && xs[a + i].b == xs[b + i].b
+        invariant i <= 12, inside(a, 12, len(xs)), inside(b, 12, len(xs))
+        decreases 12 - i
+    {
+        i = i + 1
+    };
+    i == 12
+}
+
+type Where = { ok: bool, at: u32, size: u32 }
+
+fn find(xs: list<Byte>, g: Grp, name: u32) -> Where
+    requires inside(name, 12, len(xs)),
+             all i in 0 .. len(g.files) ::
+                 inside(g.files[i].at, g.files[i].size, len(xs)),
+             all i in 0 .. len(g.files) ::
+                 inside(g.files[i].name, 12, len(xs))
+    ensures  result.ok ==> fits(xs, result.at, result.size)
+    uses     { clock.deadline }
+{
+    let r = Where { ok: false, at: 0, size: 0 };
+    let i: u32 = 0;
+    while !r.ok && i < len(g.files)
+        invariant r.ok ==> fits(xs, r.at, r.size)
+        decreases if !r.ok && i < len(g.files) { len(g.files) - i } else { 0 }
+    {
+        if same_name(xs, g.files[i].name, name) {
+            r = Where { ok: true, at: g.files[i].at, size: g.files[i].size }
+        };
+        i = i + 1
+    };
+    r
+}
+
+type Letter = u64 where this <= 255
+
+fn first_eight(xs: list<Byte>, at: u32) -> u64
+    requires inside(at, 12, len(xs))
+    uses     { }
+{
+    let hi = four(xs, at);
+    let lo = four(xs, at + 4);
+    hi * 4294967296 + lo
+}
+
+fn four(xs: list<Byte>, at: u32) -> u64
+    requires at <= len(xs), len(xs) - at >= 4
+    ensures  result <= 4294967295
+    uses     { }
+{
+    let a: u64 = Letter(xs[at].b);
+    let b: u64 = Letter(xs[at + 1].b);
+    let c: u64 = Letter(xs[at + 2].b);
+    let d: u64 = Letter(xs[at + 3].b);
+    a * 16777216 + b * 65536 + c * 256 + d
+}
+
+// ── playing ───────────────────────────────────────────────────────────
+
+fn perform(xs: list<Byte>, sf: Sf2, first: Player, up: Q24) -> bool
+    requires readable(xs, sf), inside_all(first, len(xs))
+    uses     { io.write, clock.deadline }
+{
+    let player = first;
+    let r = rig();
+    let go = true;
+    // twenty-four hours, which is one way of saying for ever
+    let left: u32 = 59535000;
+    while go && left > 0
+        invariant readable(xs, sf), inside_all(player, len(xs)),
+                  inside_all(first, len(xs))
+        decreases left
+    {
+        left = left - 1;
+        let out: list<Byte> = [];
+        strike(xs, sf, r, player, first, up, out);
+        go = write(out, 0, len(out))
+    };
+    true
+}
+
+fn main() -> u8
+    uses { io.read, io.write, clock.deadline }
+{
+    let xs = slurp();
+    let g = grp_open(xs);
+    if !g.ok || len(xs) < 12 || g.end > len(xs) { 1 } else {
+        let name = len(xs) - 12;
+        let w = find(xs, g, name);
+        let sf = sf2_open(xs, g.end);
+        if !w.ok || !sf.ok || !readable(xs, sf) { 2 } else {
+            match open_song(xs, w.at, w.size) {
+                NotMusic => 3,
+                Playing(p) => {
+                    perform(xs, sf, p, trim(first_eight(xs, name)));
+                    0
+                },
+            }
+        }
+    }
+}

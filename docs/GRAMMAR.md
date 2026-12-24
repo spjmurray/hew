@@ -185,7 +185,7 @@ static rules in `DESIGN.md`:
 | error rows | a call's failures are declared or handled, at **every** call |
 | specifications | an allow-list of total, pure constructs; may call a `fact`, never a `fn` |
 | termination | every back-edge — loop or recursive call — names a measure |
-| imports | every imported name exists, and no two bind the same local name |
+| imports | every imported name exists, no two bind the same local name, and what another module declares is not used without importing it |
 | interruptibility | anything reaching a back-edge declares `clock.deadline` |
 | linearity | a linear value is consumed exactly once, on every path |
 | cycles | no cycle through a specification |

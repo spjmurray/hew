@@ -1,0 +1,74 @@
+// The game's rules, compiled, for `concheck.py` to lay beside the original's.
+//
+//     ./concheck < DUKE3D.GRP
+//
+// Out come 32-bit numbers: the fault and where it was, how many cells, the
+// cells, where each picture's rules start, and five for each sound.
+
+use io { Byte, write }
+use grp { grp_open }
+use load { slurp }
+use con { Con, Cell, con_open }
+
+type Eighth = u8 where this <= 255
+type Word = u32 where this <= 4294967295
+
+fn put(out: &mut list<Byte>, v: i64) -> bool
+    requires v >= -2147483648, v <= 4294967295
+    uses     { }
+{
+    if len(out) > 4000000000 { false } else {
+        let u = Word(if v < 0 { v + 4294967296 } else { v });
+        out = append(out, Byte { b: Eighth(u % 256) });
+        out = append(out, Byte { b: Eighth(u / 256 % 256) });
+        out = append(out, Byte { b: Eighth(u / 65536 % 256) });
+        out = append(out, Byte { b: Eighth(u / 16777216 % 256) });
+        true
+    }
+}
+
+type Wide = i64 where this >= -2147483648, this <= 4294967295
+
+fn cells(out: &mut list<Byte>, xs: list<Cell>, n: u32) -> bool
+    requires n <= len(xs)
+    uses     { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < n
+        invariant i <= n, n <= len(xs)
+        decreases n - i
+    {
+        put(out, Wide(xs[i].n));
+        i = i + 1
+    };
+    true
+}
+
+fn main() -> u8
+    uses { io.read, io.write, clock.deadline }
+{
+    let xs = slurp();
+    let g = grp_open(xs);
+    let c = con_open(xs, g);
+    let out: list<Byte> = [];
+    put(out, Wide(c.fault));
+    put(out, Wide(c.whence));
+    put(out, Wide(c.ptr));
+    cells(out, c.code, c.ptr);
+    cells(out, c.actors, 6144);
+    let i: u32 = 0;
+    while i < 450
+        invariant i <= 450, len(c.noises) == 450
+        decreases 450 - i
+    {
+        let n = c.noises[i];
+        put(out, Wide(n.low));
+        put(out, Wide(n.high));
+        put(out, Wide(n.priority));
+        put(out, Wide(n.how));
+        put(out, Wide(n.volume));
+        i = i + 1
+    };
+    write(out, 0, len(out));
+    0
+}

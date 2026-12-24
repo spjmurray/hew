@@ -1,0 +1,37 @@
+// A loudspeaker: sixteen-bit stereo, queued up and played at its own pace.
+// Like `screen`, these functions have no body and their contracts are the
+// promise. The C is `sound.c`.
+//
+// A machine with nothing to play through still takes what it is given, at the
+// same pace, so a program need not ask. Anything else that goes wrong ends
+// the process. The interpreter supplies no implementation.
+
+use io { Byte }
+
+effect sound {
+    sound() -> bool
+}
+
+linear type Speaker = { rate: u32 }
+    discharged_by silence
+    where rate >= 8000, rate <= 192000
+
+fn speaker(rate: u32) -> Speaker
+    requires rate >= 8000, rate <= 192000
+    ensures  result.rate == rate
+    uses     { sound.sound }
+
+fn silence(s: Speaker) -> bool
+    uses { sound.sound }
+
+// Frames queued and not yet taken to be played.
+fn ahead(s: &mut Speaker) -> u32
+    ensures s.rate == old(s.rate)
+    uses    { sound.sound }
+
+// Two bytes for the left, low first, and two for the right, to follow what is
+// queued already.
+fn queue(s: &mut Speaker, xs: list<Byte>) -> bool
+    requires len(xs) % 4 == 0
+    ensures  s.rate == old(s.rate)
+    uses     { sound.sound }

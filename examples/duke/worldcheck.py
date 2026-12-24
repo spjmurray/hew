@@ -1,0 +1,293 @@
+"""A level played by the hew engine and by the original, side by side.
+
+    worldcheck.py WORLDCHECK REFGAME GRP [TICKS] [SKILL] [PEACE]
+
+The original is `refgame`: it takes a level, a skill, whether there are no
+monsters, and five numbers a tick, and writes a line for the state before the
+first tick and after each. WILD=1 plays everything the keys can do; DEMO=file plays one of
+the recordings the game came with, and HARD=1 with it does so at the hardest skill, where the dead
+get up again. DUMP=t makes either write the whole world after
+tick t. Prints, for each map, how many ticks were the same, and what was
+different first."""
+
+import os
+import random
+import struct
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LINE = 24
+SECTOR = ("ceil_z floor_z ceil_stat floor_stat ceil_pic ceil_slope ceil_shade ceil_pal ceil_x ceil_y "
+          "floor_pic floor_slope floor_shade floor_pal floor_x floor_y lotag hitag extra").split()
+WALL = ("x y stat pic over_pic shade pal x_repeat y_repeat x_pan y_pan lotag hitag extra").split()
+THING = ("status x y z stat pic shade pal clip x_repeat y_repeat x_off y_off sector angle owner x_vel "
+         "y_vel z_vel lotag hitag extra moved turn keep sleep a b c d e f").split()
+FIELD = {0: "x", 1: "y", 2: "z", 3: "sector", 4: "angle", 5: "horizon", 6: "tilt", 7: "vx", 8: "vy",
+         9: "vz", 10: "sink", 11: "health", 12: "grounded", 13: "weapon", 14: "kick",
+         15: "access", 16: "seed", 17: "sectors", 18: "walls",
+         19: "things", 20: "shots", 21: "shield", 22: "a flash", 23: "dead"}
+
+
+def ticks(level, n, wild=False):
+    """A player who wanders, uses things, and sometimes shoots; or a wild one
+       who does everything the keys can do."""
+    r = random.Random(level)
+    out, turn, left = [], 0, 0
+    ahead = aside = held = look = 0
+    for _ in range(n):
+        if left == 0:
+            left = r.randrange(5, 60)
+            turn = r.choice((0, 0, 0, 8, -8, 24, -24))
+            ahead = r.choice((0, 40, 80, 80, 80, -40))
+            aside = r.choice((0, 0, 0, 40, -40))
+            if wild:
+                held = sum(1 << b for b, p in ((0, .15), (1, .15), (2, .4), (3, .05), (4, .05), (5, .5), (6, .03),
+                                               (7, .03), (13, .03), (14, .03), (18, .05), (23, .3)) if r.random() < p)
+                look = r.choice((0, 0, 0, 5, -5))
+        left -= 1
+        bits = (1 << 29 if r.random() < .08 else 0) | (1 if r.random() < .03 else 0)
+        if wild:
+            bits |= held
+            if r.random() < .03:
+                bits |= r.randrange(1, 13) << 8
+            for b in (12, 15, 16, 19, 20, 22, 24, 25, 27, 28, 30):
+                if r.random() < .004:
+                    bits |= 1 << b
+        out.append((ahead, aside, turn, look, bits))
+    return b"".join(struct.pack("<5i", *t) for t in out)
+
+
+def unpacked(b):
+    """One block of the 1996 packing: whole-width codes, nine bits and up."""
+    size, top = struct.unpack_from("<HH", b)
+    n, at, wide, now = int.from_bytes(b, "little"), 32, 9, 256
+    last, back, out = list(range(256)) + [0] * 65536, [0] * 65792, bytearray()
+    while now < top:
+        d = n >> at & (1 << wide) - 1
+        at += wide
+        back[now], text = d, []
+        while d >= 256:
+            text.append(last[d])
+            d = back[d]
+        out.append(d)
+        out += bytes(reversed(text))
+        last[now - 1] = last[now] = d
+        now += 1
+        if now >= 1 << wide:
+            wide += 1
+    assert len(out) == size, "not a 1996 recording"
+    return out
+
+
+def recording(path):
+    """A shareware DEMOn.DMO: its level, its skill, and its input."""
+    d = open(path, "rb").read()
+    n, level, skill, at, rows = *struct.unpack_from("<I", d), d[5], d[6], 24, []
+    while len(rows) < n:
+        last = bytes(10)
+        block = min(2520, n - len(rows))
+        while block > 0:
+            size = struct.unpack_from("<H", d, at)[0]
+            got = unpacked(d[at + 2:at + 2 + size])
+            at += 2 + size
+            for k in range(0, len(got), 10):
+                last = bytes(a + b & 255 for a, b in zip(last, got[k:k + 10]))
+                rows.append(last)
+                block -= 1
+    rows = [struct.unpack("<bbhhI", r) for r in rows]
+    return level, skill, b"".join(struct.pack("<4iI", x, y, t, l, k) for t, l, x, y, k in rows)
+
+
+def ours(prog, grp, level, skill, peace, play, dump):
+    n = len(play) // 20
+    tail = b"E1L%d.MAP" % (level + 1) + struct.pack("<4i", skill, peace, dump, n)
+    p = subprocess.run([prog], input=grp + play + tail, capture_output=True, timeout=300)
+    return p.returncode, p.stdout
+
+
+def theirs(prog, path, level, skill, peace, play, dump):
+    env = dict(os.environ)
+    env.pop("DUMP", None)
+    env.pop("SND", None)
+    env.pop("POSE", None)
+    env.pop("HUD", None)
+    env.pop("PCM", None)
+    if dump == -5:
+        env["PCM"] = "1"
+    if dump == -4:
+        env["HUD"] = "1"
+    if dump == -3:
+        env["POSE"] = "1"
+    if dump == -2:
+        env["SND"] = "1"
+    if dump >= 0:
+        env["DUMP"] = str(dump)
+    p = subprocess.run([prog, path, str(level), str(skill), str(peace)], input=play,
+                       capture_output=True, timeout=300, env=env)
+    return p.stdout
+
+
+def ints(b):
+    return struct.unpack(f"<{len(b) // 4}i", b[:len(b) // 4 * 4])
+
+
+def named(at, ns, nw):
+    if at < 2:
+        return "size", at, 0
+    at -= 2
+    for what, n, fields in (("sector", ns, SECTOR), ("wall", nw, WALL), ("thing", 4096, THING)):
+        if at < n * len(fields):
+            return what, at // len(fields), fields[at % len(fields)]
+        at -= n * len(fields)
+    return "end", at, 0
+
+
+def cues(b):
+    out, i, b = [], 0, ints(b)
+    while i < len(b):
+        out.append([(n, by if by < 4096 else -1) for n, by in zip(b[i + 1:i + 1 + 2 * b[i]:2], b[i + 2:i + 2 + 2 * b[i]:2])])
+        i += 1 + 2 * b[i]
+    return out
+
+
+POSE = "x y z stat pic shade pal x_repeat y_repeat angle x_off y_off".split()
+
+
+def poses(b):
+    out, i, b = {}, 0, ints(b)
+    while i < len(b):
+        n = 3 + 12 * b[i + 2]
+        out[b[i:i + 2]] = b[i + 3:i + n]
+        i += n
+    return out
+
+
+def huds(b):
+    out, i, b = [], 0, ints(b)
+    while i < len(b):
+        out.append([b[i + 1 + 8 * k:i + 9 + 8 * k] for k in range(b[i])])
+        i += 1 + 8 * b[i]
+    return out
+
+
+def tapes(b, wide):
+    """A line for the state before, then for each tick a line and its sound."""
+    out, at = [(ints(b[:LINE * 4]), b"")], LINE * 4
+    while at + LINE * 4 + 4 <= len(b):
+        row = ints(b[at:at + LINE * 4])
+        at += LINE * 4
+        n = struct.unpack_from("<i", b, at)[0]
+        at += 4
+        size = n * (4 if wide else 2)
+        out.append((row, struct.unpack(f"<{n}{'i' if wide else 'h'}", b[at:at + size])))
+        at += size
+    return out
+
+
+def explain(a, b, show):
+    a, b = ints(a), ints(b)
+    if len(a) != len(b):
+        print(f"      sizes {len(a)} and {len(b)}")
+    ns, nw = b[0], b[1]
+    base = 2 + ns * len(SECTOR) + nw * len(WALL)
+    wrong = [i for i in range(min(len(a), len(b))) if a[i] != b[i]]
+    kinds = {}
+    for i in wrong:
+        what, n, f = named(i, ns, nw)
+        kinds.setdefault((what, f), []).append((n, a[i], b[i]))
+    print(f"      {len(b) - len(wrong)} of {len(b)} numbers the same")
+    for (what, f), v in sorted(kinds.items(), key=lambda k: -len(k[1]))[:show]:
+        more = ""
+        if what == "thing":
+            more = " pictures " + str(sorted({b[base + n * 32 + 5] for n, _, _ in v})[:8])
+        print(f"      {what}.{f}: {len(v)}, as {v[0][0]}: {v[0][1]} not {v[0][2]}{more}")
+
+
+def main():
+    prog, ref, path = sys.argv[1:4]
+    n = int(sys.argv[4]) if len(sys.argv) > 4 else 0
+    skill = int(sys.argv[5]) if len(sys.argv) > 5 else 2
+    peace = int(sys.argv[6]) if len(sys.argv) > 6 else 1
+    show = int(os.environ.get("SHOW", 12))
+    levels = [int(x) for x in os.environ.get("LEVELS", "0,1,2,3,4,5").split(",")]
+    grp = open(path, "rb").read() + open(os.path.join(HERE, "duke.glsl"), "rb").read()
+    good = total = 0
+    plays = [(x, skill, peace, ticks(x, n, bool(os.environ.get("WILD")))) for x in levels]
+    if os.environ.get("DEMO"):
+        level, skill, play = recording(os.environ["DEMO"])
+        plays = [(level, 4 if os.environ.get("HARD") else skill, 2, play)]
+    for level, skill, peace, play in plays:
+        if os.environ.get("HUDS"):
+            a = huds(ours(prog, grp, level, skill, peace, play, -4)[1])
+            b = huds(theirs(ref, path, level, skill, peace, play, -4))
+            wrong = [t for t in range(min(len(a), len(b))) if a[t] != b[t]]
+            same = len(b) - len(wrong)
+            good, total = good + same, total + len(b)
+            print(f"E1L{level + 1}: {same} of {len(b)} screens the same, {sum(map(len, b))} pictures")
+            for t in wrong[:show]:
+                u, v = [m for m in a[t] if m not in b[t]], [m for m in b[t] if m not in a[t]]
+                print(f"      {t}: {u} not {v}")
+            continue
+        if os.environ.get("POSES"):
+            a = poses(ours(prog, grp, level, skill, peace, play, -3)[1])
+            b = poses(theirs(ref, path, level, skill, peace, play, -3))
+            same = sum(a.get(k) == v for k, v in b.items())
+            good, total = good + same, total + len(b)
+            print(f"E1L{level + 1}: {same} of {len(b)} looks the same")
+            why = {}
+            for k, v in b.items():
+                u = a.get(k, ())
+                if u != v:
+                    f = [("shadow " if n >= 12 else "") + POSE[n % 12] for n in range(min(len(u), len(v))) if u[n] != v[n]]
+                    why.setdefault(", ".join(f) or f"{len(u) // 12} drawn not {len(v) // 12}", []).append((k, u, v))
+            for f, v in sorted(why.items(), key=lambda q: -len(q[1]))[:show]:
+                print(f"      {f}: {len(v)}, as {v[0]}")
+            continue
+        if os.environ.get("SOUNDS"):
+            a = cues(ours(prog, grp, level, skill, peace, play, -2)[1])
+            b = cues(theirs(ref, path, level, skill, peace, play, -2))
+            wrong = [t for t in range(1, min(len(a), len(b))) if a[t] != b[t]]
+            same = len(b) - 1 - len(wrong)
+            good, total = good + same, total + len(b) - 1
+            print(f"E1L{level + 1}: {sum(map(len, b[1:]))} sounds, {same} of {len(b) - 1} ticks the same")
+            for t in wrong[:show]:
+                print(f"      {t}: {a[t]} not {b[t]}")
+            continue
+        if os.environ.get("TAPE"):
+            a = tapes(ours(prog, grp, level, skill, peace, play, -5)[1], True)
+            b = tapes(theirs(ref, path, level, skill, peace, play, -5), False)
+            m = min(len(a), len(b))
+            heard = [t for t in range(m) if a[t][1] != b[t][1]]
+            state = next((t for t in range(m) if any(a[t][0][k] != b[t][0][k] for k in FIELD)), None)
+            same = sum(x == y for t in range(m) for x, y in zip(a[t][1], b[t][1]))
+            loud = sum(1 for t in range(m) if any(b[t][1]))
+            good, total = good + same, total + sum(len(t[1]) for t in b)
+            print(f"E1L{level + 1}: {same} of {sum(len(t[1]) for t in b)} samples the same, {len(heard)} of {len(b)} "
+                  f"ticks not, {loud} with sound in them" + ("" if state is None else f"; the world differs at {state}"))
+            for t in heard[:show]:
+                k = next((k for k in range(min(len(a[t][1]), len(b[t][1]))) if a[t][1][k] != b[t][1][k]), -1)
+                print(f"      {t}: from {k}, {a[t][1][k:k + 8]} not {b[t][1][k:k + 8]}")
+            continue
+        a = ours(prog, grp, level, skill, peace, play, -1)
+        b = theirs(ref, path, level, skill, peace, play, -1)
+        x, y = ints(a[1]), ints(b)
+        rows = min(len(x), len(y)) // LINE
+        first = next((t for t in range(rows)
+                      if any(x[t * LINE + k] != y[t * LINE + k] for k in FIELD)), rows)
+        good, total = good + first, total + len(y) // LINE
+        if first == len(y) // LINE:
+            print(f"E1L{level + 1}: all {first} the same")
+            continue
+        why = [f"{FIELD[k]} {x[first * LINE + k]} not {y[first * LINE + k]}" for k in FIELD
+               if first < rows and x[first * LINE + k] != y[first * LINE + k]]
+        print(f"E1L{level + 1}: {first} of {len(y) // LINE} the same, code {a[0]}, then "
+              + ", ".join(why[:6]))
+        if show and first < rows:
+            explain(ours(prog, grp, level, skill, peace, play, first)[1],
+                    theirs(ref, path, level, skill, peace, play, first), show)
+    print(f"{good} of {total} ticks")
+
+
+if __name__ == "__main__":
+    main()

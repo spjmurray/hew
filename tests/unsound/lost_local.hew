@@ -1,0 +1,12 @@
+// What a function makes or is handed back is its own to release, as what it
+// was given is. Only its parameters were ever followed, so this was accepted.
+linear type Socket = { fd: u32 } discharged_by close
+
+fn open(n: u32) -> Socket { Socket { fd: n } }
+fn close(s: Socket) -> u32 { s.fd }
+
+fn lies(n: u32) -> u32
+{
+    let s = open(n);
+    s.fd
+}

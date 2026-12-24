@@ -1,0 +1,214 @@
+// The things in a level: 4096 places for them, and which are where. The
+// original keeps two sets of lists through them, by sector and by what sort
+// of thing they are, and goes round each newest first. What it does depends
+// on the order, so these are those lists.
+
+use map { Map, Sprite, NONE }
+
+type Link = { n: u32 }
+
+// Which list a place is on: 0 to 1023, or 1024 for places with nothing in.
+type Links = { head: list<Link>, next: list<Link>, prev: list<Link> }
+    where len(head) == 1025, len(next) == 4096, len(prev) == 4096
+
+type Which = u32 where this <= 1024
+type Status = i32 where this >= 0, this <= 1024
+
+type Things = { ss: list<Sprite>, sects: Links, stats: Links } where len(ss) == 4096
+
+fn valid(n: u32) -> u32
+    ensures result == NONE() || result <= 4095
+    uses    { }
+{
+    if n <= 4095 { n } else { NONE() }
+}
+
+fn first(l: Links, k: u32) -> u32
+    requires k <= 1024
+    ensures result == NONE() || result <= 4095
+    uses    { }
+{
+    valid(l.head[k].n)
+}
+
+fn after(l: Links, i: u32) -> u32
+    requires i <= 4095
+    ensures result == NONE() || result <= 4095
+    uses    { }
+{
+    valid(l.next[i].n)
+}
+
+fn join(l: &mut Links, i: u32, k: u32) -> bool
+    requires i <= 4095, k <= 1024
+    uses { }
+{
+    let h = first(l, k);
+    l.prev[i].n = NONE();
+    l.next[i].n = h;
+    if h != NONE() { l.prev[h].n = i };
+    l.head[k].n = i;
+    true
+}
+
+fn leave(l: &mut Links, i: u32, k: u32) -> bool
+    requires i <= 4095, k <= 1024
+    uses { }
+{
+    let a = valid(l.prev[i].n);
+    let b = after(l, i);
+    if first(l, k) == i { l.head[k].n = b };
+    if a != NONE() { l.next[a].n = b };
+    if b != NONE() { l.prev[b].n = a };
+    true
+}
+
+// In a list, or in the one for places with nothing in if there is no such
+// list.
+fn listed(n: i64) -> u32
+    ensures result <= 1024
+    uses { }
+{
+    Which(if n >= 0 && n <= 1024 { n } else { 1024 })
+}
+
+type Wide = i64 where this >= 0, this <= 4294967295
+
+fn to_sector(o: &mut Things, i: u32, sector: u32) -> bool
+    requires i <= 4095
+    uses { }
+{
+    if sector > 1023 { false } else {
+        leave(o.sects, i, listed(Wide(o.ss[i].sector)));
+        join(o.sects, i, sector);
+        o.ss[i].sector = sector;
+        true
+    }
+}
+
+fn to_status(o: &mut Things, i: u32, status: Status) -> bool
+    requires i <= 4095
+    uses { }
+{
+    leave(o.stats, i, listed(o.ss[i].status));
+    join(o.stats, i, listed(status));
+    o.ss[i].status = status;
+    true
+}
+
+// A place for something new, or NONE when there is none left.
+fn insert(o: &mut Things, sector: u32, status: Status) -> u32
+    ensures result == NONE() || result <= 4095
+    uses    { }
+{
+    let i = first(o.stats, 1024);
+    if i == NONE() || sector > 1023 { NONE() } else {
+        leave(o.stats, i, 1024);
+        join(o.stats, i, listed(status));
+        leave(o.sects, i, 1024);
+        join(o.sects, i, sector);
+        o.ss[i].sector = sector;
+        o.ss[i].status = status;
+        i
+    }
+}
+
+fn remove(o: &mut Things, i: u32) -> bool
+    requires i <= 4095
+    uses { }
+{
+    if o.ss[i].status == 1024 { false } else {
+        leave(o.stats, i, listed(o.ss[i].status));
+        join(o.stats, i, 1024);
+        leave(o.sects, i, listed(Wide(o.ss[i].sector)));
+        join(o.sects, i, 1024);
+        o.ss[i].status = 1024;
+        o.ss[i].sector = 1024;
+        true
+    }
+}
+
+fn nothing() -> Sprite
+    uses { }
+{
+    Sprite { x: 0, y: 0, z: 0, stat: 0, pic: 0, shade: 0, pal: 0, clip: 0, x_repeat: 0,
+             y_repeat: 0, x_off: 0, y_off: 0, sector: 1024, status: 1024, angle: 0, owner: 0,
+             x_vel: 0, y_vel: 0, z_vel: 0, lotag: 0, hitag: 0, extra: 0 }
+}
+
+// Every place on the one list, in order.
+fn unused(heads: u32) -> Links
+    requires heads == 1025
+    uses     { clock.deadline }
+{
+    let head: list<Link> = [];
+    while len(head) < heads
+        invariant len(head) <= heads, heads == 1025
+        decreases heads - len(head)
+    {
+        head = append(head, Link { n: if len(head) == 1024 { 0 } else { NONE() } })
+    };
+    let next: list<Link> = [];
+    let prev: list<Link> = [];
+    while len(next) < 4096
+        invariant len(next) <= 4096, len(prev) == len(next)
+        decreases 4096 - len(next)
+    {
+        let i = len(next);
+        next = append(next, Link { n: if i == 4095 { NONE() } else { i + 1 } });
+        prev = append(prev, Link { n: if i == 0 { NONE() } else { i - 1 } })
+    };
+    Links { head: head, next: next, prev: prev }
+}
+
+fn things(m: Map) -> Things
+    uses { clock.deadline }
+{
+    let ss: list<Sprite> = [];
+    while len(ss) < 4096
+        invariant len(ss) <= 4096
+        decreases 4096 - len(ss)
+    {
+        ss = append(ss, nothing())
+    };
+    let o = Things { ss: ss, sects: unused(1025), stats: unused(1025) };
+    let i: u32 = 0;
+    while i < len(m.sprites)
+        invariant i <= len(m.sprites)
+        decreases len(m.sprites) - i
+    {
+        let s = m.sprites[i];
+        let n = insert(o, s.sector, Status(if s.status >= 0 && s.status <= 1023 { s.status } else { 0 }));
+        if n != NONE() { dress_up(o, n, s) } else { false };
+        i = i + 1
+    };
+    o
+}
+
+// Everything but which lists it is on.
+fn dress_up(o: &mut Things, i: u32, s: Sprite) -> bool
+    requires i <= 4095
+    uses { }
+{
+    o.ss[i].x = s.x;
+    o.ss[i].y = s.y;
+    o.ss[i].z = s.z;
+    o.ss[i].stat = s.stat;
+    o.ss[i].pic = s.pic;
+    o.ss[i].shade = s.shade;
+    o.ss[i].pal = s.pal;
+    o.ss[i].clip = s.clip;
+    o.ss[i].x_repeat = s.x_repeat;
+    o.ss[i].y_repeat = s.y_repeat;
+    o.ss[i].x_off = s.x_off;
+    o.ss[i].y_off = s.y_off;
+    o.ss[i].angle = s.angle;
+    o.ss[i].owner = s.owner;
+    o.ss[i].x_vel = s.x_vel;
+    o.ss[i].y_vel = s.y_vel;
+    o.ss[i].z_vel = s.z_vel;
+    o.ss[i].lotag = s.lotag;
+    o.ss[i].hitag = s.hitag;
+    o.ss[i].extra = s.extra;
+    true
+}

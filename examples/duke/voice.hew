@@ -1,0 +1,468 @@
+// A sounding note, sixty-four frames at a time.
+//
+// The sample loop does as little as it can: read, interpolate, filter, ramp.
+// Everything that moves more slowly than that — envelopes, vibrato, the
+// cutoff, the channel's controllers — is worked out once a slice, and the
+// gains slide from the last slice's to this one's.
+
+use io { Byte }
+use midi { Sf2, fits, sample_at }
+use dsp { Tables, Frame, Q24, Level, Biquad, Past, past, filter, clamp, mul,
+          gain_of, level_of, scale, add }
+use font { Patch, Shape, held_to, convex }
+
+fact SLICE() -> u32 { 64 }
+
+// What a channel's controllers say. Bend is in cents already.
+type Channel = { prog: u32, volume: u32, expression: u32, pan: u32,
+                 bend: i32, wheel: u32, pedal: bool,
+                 range: u32, param: u32 }
+    where volume <= 127, expression <= 127, pan <= 127, wheel <= 127,
+          bend >= -2400, bend <= 2400, range <= 24
+
+fn channel() -> Channel
+    uses { }
+{
+    Channel { prog: 0, volume: 100, expression: 127, pan: 64, bend: 0,
+              wheel: 0, pedal: false, range: 2, param: 16383 }
+}
+
+// `age` is the end of the slice being worked out, which is where its gains
+// are going: a note that starts at once is at full level by then. `at` is
+// where in the sample, in 2^-32ths of one, from its start. `gone`
+// is how long ago the key came up and `fell` the level it came up at.
+type Voice = {
+    live: bool, down: bool, kept: bool,
+    chan: u32, key: u32, vel: u32, p: Patch,
+    age: u32, gone: u32, fell: Level, sagged: i64,
+    at: u64, left: Q24, right: Q24, fresh: bool,
+    past: Past, tone: Biquad
+}
+where chan <= 15, key <= 127, vel <= 127,
+      age <= 1000000000, gone <= 1000000000,
+      sagged >= 0, sagged <= 65536,
+      at <= 18446744073709551615
+
+fn flat() -> Biquad
+    uses { }
+{
+    Biquad { b0: 268435456, b1: 0, b2: 0, a1: 0, a2: 0 }
+}
+
+type Chan = u32 where this <= 15
+type Seven = u32 where this <= 127
+
+fn start(p: Patch, chan: Chan, key: Seven, vel: Seven) -> Voice
+    uses { }
+{
+    Voice { live: true, down: true, kept: false, chan: chan, key: key,
+            vel: vel, p: p, age: 64, gone: 0, fell: Level(0), sagged: 0, at: 0,
+            left: Q24(0), right: Q24(0), fresh: true, past: past(),
+            tone: flat() }
+}
+
+// ── the slow part ─────────────────────────────────────────────────────
+
+type Wide = i64 where this >= 0, this <= 4294967295
+
+fact limited(v: i64, lo: i64, hi: i64) -> i64
+    ensures lo <= hi ==> result >= lo && result <= hi
+{
+    if v < lo { lo } else { if v > hi { hi } else { v } }
+}
+
+fn as_level(v: i64) -> Level
+    uses { }
+{
+    Level(limited(v, -2097152, 2097152))
+}
+
+// Centibels to a level: 200 log10(2) of them to a doubling.
+fn centibels(cb: i64) -> i64
+    requires cb >= -1000000, cb <= 1000000
+    ensures  result >= -1100000000, result <= 1100000000
+    uses     { }
+{
+    cb * 108854 / 100
+}
+
+fn over(x: i64, y: i64) -> i64
+    requires x >= 0, x <= 1000000000, y >= 1, y <= 2822400
+    ensures  result >= 0, result <= 65536000000000
+    uses     { }
+{
+    let v = x * 65536 / y;
+    limited(v, 0, 65536000000000)
+}
+
+// The volume envelope while the key is down. The attack climbs in
+// amplitude; the decay falls in decibels, 96 of them over its time.
+fn climbing(t: Tables, s: Shape, drop: i32, age: u32) -> Level
+    requires drop >= 0, drop <= 1440, age <= 1000000000
+    uses     { }
+{
+    if age < s.delay { Level(-2097152) } else {
+        let a = age - s.delay;
+        if a < s.attack {
+            level_of(t, limited(over(Wide(a), Wide(s.attack)) * 256, 0, 16777216))
+        } else {
+            let b = a - s.attack;
+            if b < s.hold { Level(0) } else {
+                let d: i64 = drop;
+                let f = over(Wide(b - s.hold), Wide(s.decay)) * 960 / 65536;
+                as_level(0 - centibels(if f > d { d } else { limited(f, 0, 1440) }))
+            }
+        }
+    }
+}
+
+// The modulation envelope, 0 to 65536: it climbs on a convex curve and
+// falls straight.
+fn swinging(t: Tables, s: Shape, sag: i32, age: u32) -> i64
+    requires sag >= 0, sag <= 1000, age <= 1000000000
+    ensures  result >= 0, result <= 65536
+    uses     { }
+{
+    if age < s.delay { 0 } else {
+        let a = age - s.delay;
+        if a < s.attack { convex(t, limited(over(Wide(a), Wide(s.attack)), 0, 65536)) } else {
+            let b = a - s.attack;
+            if b < s.hold { 65536 } else {
+                let g: i64 = sag;
+                let floor = 65536 - g * 65536 / 1000;
+                let v = 65536 - over(Wide(b - s.hold), Wide(s.decay));
+                limited(if v < floor { floor } else { v }, 0, 65536)
+            }
+        }
+    }
+}
+
+// A triangle from -65536 to 65536, starting upwards from nothing, `cents`
+// of 8.176 Hz fast.
+fn wobble(t: Tables, cents: i32, after: u32, age: u32) -> i64
+    requires cents >= -16000, cents <= 4500, age <= 1000000000
+    ensures  result >= -65536, result <= 65536
+    uses     { }
+{
+    if age <= after { 0 } else {
+        let c: i64 = cents;
+        // turns a frame, 2^-32ths: 8.1758 * 2^32 / 44100 is 796254
+        let g: i64 = gain_of(t, Level(c * 65536 / 1200));
+        let per = limited(g / 256 * 796254 / 65536, 0, 16777216);
+        let turn = limited(Wide(age - after) * per / 65536, 0, 256000000000) % 65536;
+        limited(if turn < 16384 { turn * 4 } else {
+                if turn < 49152 { 131072 - turn * 4 } else {
+                    turn * 4 - 262144 } }, -65536, 65536)
+    }
+}
+
+type Move = { cents: i64, open: i64, level: Level }
+    where cents >= -51200000, cents <= 51200000,
+          open >= -200000, open <= 200000
+
+fn share(amount: i32, of: i64) -> i64
+    requires amount >= -16000, amount <= 16000, of >= -65536, of <= 65536
+    ensures  result >= -16000, result <= 16000
+    uses     { }
+{
+    let a: i64 = amount;
+    limited(a * of / 65536, -16000, 16000)
+}
+
+fn envelope(t: Tables, v: Voice) -> Level
+    uses { }
+{
+    if v.down || v.kept { climbing(t, v.p.amp, v.p.drop, v.age) } else {
+        let f: i64 = v.fell;
+        let r = over(Wide(v.gone), Wide(v.p.amp.release)) * 960 / 65536;
+        as_level(f - centibels(limited(r, 0, 1000000)))
+    }
+}
+
+fn swing(t: Tables, v: Voice) -> i64
+    ensures result >= 0, result <= 65536
+    uses    { }
+{
+    if v.down || v.kept { swinging(t, v.p.shape, v.p.sag, v.age) } else {
+        limited(v.sagged - over(Wide(v.gone), Wide(v.p.shape.release)), 0, 65536)
+    }
+}
+
+// Loudness goes as the square of velocity, volume and expression: a
+// SoundFont's default modulators, in its own words "concave".
+fn touch(t: Tables, v: u32) -> i64
+    requires v <= 127
+    ensures  result >= -4194304, result <= 0
+    uses     { }
+{
+    if v < 1 { -4194304 } else {
+        let x: i64 = level_of(t, Wide(v) * 16777216 / 127);
+        limited(x * 2, -4194304, 0)
+    }
+}
+
+fn moves(t: Tables, v: Voice, c: Channel) -> Move
+    uses { }
+{
+    let e = swing(t, v);
+    let l = wobble(t, v.p.lfo, v.p.lfo_after, v.age);
+    let w = wobble(t, v.p.vib, v.p.vib_after, v.age);
+    let wheel: i64 = Wide(c.wheel);
+    let base: i64 = v.p.cents;
+    let bend: i64 = c.bend;
+    let cut: i64 = v.p.cutoff;
+    let cb: i64 = v.p.atten;
+    let level: i64 = envelope(t, v);
+    Move {
+        cents: base + 256 * (bend + share(v.p.bend_env, e)
+                             + share(v.p.bend_lfo, l) + share(v.p.vibrato, w))
+               + wheel * 50 * w / 256 / 127,
+        open: cut + share(v.p.open_env, e) + share(v.p.open_lfo, l),
+        level: as_level(level + centibels(share(v.p.loud_lfo, l))
+                        + limited(touch(t, c.volume) + touch(t, c.expression)
+                                  - cb * 108854 / 25600, -10000000, 0))
+    }
+}
+
+// ── the filter ────────────────────────────────────────────────────────
+
+// Sine of an angle in 2^-16ths of a 1024th of a turn, Q30.
+fn sine(t: Tables, a: u32) -> i64
+    requires a <= 67108863
+    ensures  result >= -1073741824, result <= 1073741824
+    uses     { }
+{
+    let i = a / 65536;
+    let x = t.sines[i].v;
+    let y = t.sines[(i + 1) % 1024].v;
+    let f = Wide(a % 65536);
+    limited(x + slide(y - x, f) / 65536, -1073741824, 1073741824)
+}
+
+fn slide(d: i64, f: i64) -> i64
+    requires d >= -4294967296, d <= 4294967296, f >= 0, f <= 65536
+    ensures  result >= -281474976710656, result <= 281474976710656
+    uses     { }
+{
+    d * f
+}
+
+type Angle = u32 where this <= 33554431
+
+// A two-pole low pass `open` cents above 8.176 Hz, `q` centibels high. If
+// rounding ever put a pole on the circle there would be no filter to build,
+// and the note goes through as it is. The top is 0.45 of the sample rate.
+fn low_pass(t: Tables, open: i64, q: i32) -> Biquad
+    requires open >= 1500, open <= 13500, q >= 0, q <= 960
+    uses     { }
+{
+    // 8.1758 * 1024 / 44100, Q16, times 2^(open/1200)
+    let half: i64 = gain_of(t, Level((open - 7200) * 65536 / 1200));
+    let turn = Angle(limited(half / 256 * 796262 / 65536, 1, 30198989));
+    let s = sine(t, turn);
+    let c = sine(t, turn + 16777216);
+    let h = sine(t, turn / 2);
+    let hump: i64 = q;
+    let height = centibels(hump) - 32768;         // and the 3 dB of no peak
+    let narrow: i64 = gain_of(t, as_level(0 - height - 65536));
+    let trim: i64 = gain_of(t, as_level(0 - height / 2));
+    let alpha = limited(mul(s, narrow) / 67108864, 0, 268435456);
+    let a0 = 268435456 + alpha;
+    let bite = mul(h, h) / 4294967296;            // (1 - cos) / 2, Q28
+    let b = limited(mul(bite, trim) / 16777216, 0, 1073741824);
+    let b0 = limited(b * 268435456 / a0, 0, 536870912);
+    let a1 = limited(0 - c / 2 * 268435456 / a0, -536870911, 536870911);
+    let a2 = limited((268435456 - alpha) * 268435456 / a0, -268435455, 268435455);
+    if a1 - a2 < 268435456 && a1 + a2 > -268435456 {
+        Biquad { b0: Coef(b0), b1: Coef(b0 * 2), b2: Coef(b0),
+                 a1: Coef(a1), a2: Coef(a2) }
+    } else { flat() }
+}
+
+type Coef = i32 where this >= -1073741824, this <= 1073741824
+
+// ── the fast part ─────────────────────────────────────────────────────
+
+// Sixteen bits of sample as Q24, or the nearest one there is.
+fn read(xs: list<Byte>, sf: Sf2, p: Patch, i: i64) -> i64
+    requires fits(xs, sf.smpl, sf.smpl_b), sf.smpl_b >= 2,
+             p.stop <= sf.smpl_b / 2
+    ensures  result >= -16777216, result <= 16777216
+    uses     { }
+{
+    let lo: i64 = Wide(p.start);
+    let hi: i64 = Wide(p.stop);
+    let a = if i < lo { lo } else { if i >= hi { hi - 1 } else { i } };
+    let v: i64 = sample_at(xs, sf, Place(a));
+    v * 512
+}
+
+type Place = u32 where this <= 4294967295
+
+// Four points and how far between the middle two, Q15: a Hermite cubic.
+fn between(a: i64, b: i64, c: i64, d: i64, f: i64) -> Q24
+    requires a >= -16777216, a <= 16777216, b >= -16777216, b <= 16777216,
+             c >= -16777216, c <= 16777216, d >= -16777216, d <= 16777216,
+             f >= 0, f <= 32767
+    uses     { }
+{
+    let k3 = 3 * (b - c) + d - a;
+    let k2 = 2 * a - 5 * b + 4 * c - d;
+    let u: i64 = clamp(k2 + mul(k3, f) / 32768);
+    let w: i64 = clamp(c - a + mul(u, f) / 32768);
+    clamp(b + mul(w, f) / 65536)
+}
+
+type Frac = i64 where this >= 0, this <= 32767
+type Hop = u64 where this <= 1099511627776
+
+// How far to move for each frame, 2^-32ths of a sample, `cents` being 256ths. Above 256 samples a
+// frame there is nothing left to hear.
+fn hop(t: Tables, cents: i64, rate: u32) -> Hop
+    requires cents >= -51200000, cents <= 51200000, rate >= 400, rate <= 192000
+    uses     { }
+{
+    let g: i64 = gain_of(t, as_level(cents * 64 / 300));
+    let r = Wide(rate);
+    Hop(limited(g * r / 441 * 64 / 25, 1, 1099511627776))
+}
+
+type Slice = list<Frame> where len(this) == 1024
+
+fn looping(v: Voice) -> bool
+    ensures result ==> v.p.loops
+    uses    { }
+{
+    v.p.loops && (!v.p.until || v.down || v.kept)
+}
+
+fn wrapped(at: u64, p: Patch) -> u64
+    requires p.loops
+    uses     { }
+{
+    let end: u64 = p.lend - p.start;
+    let long: u64 = p.lend - p.lstart;
+    let stop = end * 4294967296;
+    if at < stop { at } else {
+        let back = long * 4294967296;
+        stop - back + (at - stop) % back
+    }
+}
+
+// A frame of the voice: where it is, what is there, and on to the next.
+fn sounded(xs: list<Byte>, sf: Sf2, v: &mut Voice, by: Hop, round: bool) -> Q24
+    requires fits(xs, sf.smpl, sf.smpl_b), sf.smpl_b >= 2,
+             v.p.stop <= sf.smpl_b / 2,
+             round ==> v.p.loops
+    ensures  v.p == old(v.p)
+    uses     { }
+{
+    let now = if round { wrapped(v.at, v.p) } else { v.at };
+    let whole = Place(now / 4294967296);
+    let f = Frac(now % 4294967296 / 131072);
+    let i = Wide(v.p.start) + Wide(whole);
+    let a = read(xs, sf, v.p, i - 1);
+    let b = read(xs, sf, v.p, i);
+    let end = Wide(v.p.lend);
+    let long = end - Wide(v.p.lstart);
+    let c = read(xs, sf, v.p, if round && i + 1 >= end { i + 1 - long } else { i + 1 });
+    let d = read(xs, sf, v.p, if round && i + 2 >= end { i + 2 - long } else { i + 2 });
+    let hop: u64 = by;
+    v.at = if now > 18446742974197923839 { now } else { now + hop };
+    filter(v.tone, v.past, between(a, b, c, d, f))
+}
+
+// Pan is a quarter turn: 0 hard left, 1000 hard right.
+fn sides(t: Tables, p: i32, chan: u32) -> Frame
+    requires p >= -500, p <= 500, chan <= 127
+    uses     { }
+{
+    let a: i64 = p;
+    let b = Wide(chan) * 1000 / 127 - 500;
+    let at = limited(a + b + 500, 0, 1000);
+    let turn = Angle(limited(at * 16777216 / 1000, 0, 16777216));
+    Frame { l: clamp(sine(t, 16777216 - turn) / 64),
+            r: clamp(sine(t, turn) / 64) }
+}
+
+fn ramp(from: Q24, to: Q24, i: u32) -> Q24
+    requires i <= 64
+    uses     { }
+{
+    let a: i64 = from;
+    let b: i64 = to;
+    clamp(a + slide(b - a, Wide(i)) / 64)
+}
+
+fn finished(v: Voice, l: Level) -> bool
+    uses { }
+{
+    let past_end = !looping(v) && v.at / 4294967296 >= v.p.stop - v.p.start;
+    past_end || !(v.down || v.kept) && l < -1048576
+}
+
+// One slice of a voice into its channel's part of the stems.
+fn speak(xs: list<Byte>, sf: Sf2, t: Tables, v: &mut Voice, c: Channel,
+         stems: &mut Slice) -> bool
+    requires fits(xs, sf.smpl, sf.smpl_b), sf.smpl_b >= 2,
+             v.p.stop <= sf.smpl_b / 2
+    uses     { clock.deadline }
+{
+    let m = moves(t, v, c);
+    let place = sides(t, v.p.pan, c.pan);
+    let g = gain_of(t, m.level);
+    let l1 = scale(place.l, g);
+    let r1 = scale(place.r, g);
+    v.tone = low_pass(t, limited(m.open, 1500, 13500), v.p.resonance);
+    let l0 = v.left;
+    let r0 = v.right;
+    let by = hop(t, m.cents, v.p.rate);
+    let round = looping(v);
+    let from = v.chan * 64;
+    let i: u32 = 0;
+    while i < 64
+        invariant i <= 64, from <= 960,
+                  v.p.stop <= sf.smpl_b / 2,
+                  round ==> v.p.loops,
+                  fits(xs, sf.smpl, sf.smpl_b), sf.smpl_b >= 2
+        decreases 64 - i
+    {
+        let s = sounded(xs, sf, v, by, round);
+        let x = scale(s, ramp(l0, l1, i + 1));
+        let y = scale(s, ramp(r0, r1, i + 1));
+        let j = from + i;
+        stems[j].l = add(stems[j].l, x);
+        stems[j].r = add(stems[j].r, y);
+        i = i + 1
+    };
+    v.left = l1;
+    v.right = r1;
+    let done = finished(v, m.level);
+    pass(v, done)
+}
+
+fn pass(v: &mut Voice, done: bool) -> bool
+    uses { }
+{
+    if done { v.live = false };
+    let held = v.down || v.kept;
+    v.age = min(v.age + 64, 1000000000);
+    if !held { v.gone = min(v.gone + 64, 1000000000) };
+    true
+}
+
+// ── letting go ────────────────────────────────────────────────────────
+
+// Where the envelopes had got to is where the release starts from.
+fn release(t: Tables, v: &mut Voice) -> bool
+    uses { }
+{
+    let l = envelope(t, v);
+    let e = swing(t, v);
+    v.fell = l;
+    v.sagged = e;
+    v.gone = 64;
+    v.down = false;
+    v.kept = false;
+    true
+}

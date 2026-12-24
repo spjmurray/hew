@@ -656,7 +656,9 @@ type Sf2 = {
     inst: u32, inst_b: u32,          // instruments
     ibag: u32, ibag_b: u32,
     igen: u32, igen_b: u32,
-    shdr: u32, shdr_b: u32           // sample headers
+    shdr: u32, shdr_b: u32,          // sample headers
+    pmod: u32, pmod_b: u32,          // modulators, which `region` ignores
+    imod: u32, imod_b: u32
 }
 
 fn no_sf2() -> Sf2
@@ -664,7 +666,8 @@ fn no_sf2() -> Sf2
 {
     Sf2 { ok: false, smpl: 0, smpl_b: 0, phdr: 0, phdr_b: 0,
           pbag: 0, pbag_b: 0, pgen: 0, pgen_b: 0, inst: 0, inst_b: 0,
-          ibag: 0, ibag_b: 0, igen: 0, igen_b: 0, shdr: 0, shdr_b: 0 }
+          ibag: 0, ibag_b: 0, igen: 0, igen_b: 0, shdr: 0, shdr_b: 0,
+          pmod: 0, pmod_b: 0, imod: 0, imod_b: 0 }
 }
 
 // Walk the RIFF chunks of a LIST, recording the ones we need. `at` is
@@ -683,7 +686,7 @@ fn chunks(xs: list<Byte>, at: u32, stop: u32, sf: &mut Sf2) -> bool
         let size = le32(xs, p + 4);
         let body = p + 8;
         if stop - body < size { p = stop } else {
-            // smpl, phdr, pbag, pgen, inst, ibag, igen, shdr
+            // smpl, phdr, pbag, pgen, inst, ibag, igen, shdr, pmod, imod
             if tag4(xs, p, 115, 109, 112, 108) { sf.smpl = body; sf.smpl_b = size }
             else {
             if tag4(xs, p, 112, 104, 100, 114) { sf.phdr = body; sf.phdr_b = size }
@@ -699,7 +702,11 @@ fn chunks(xs: list<Byte>, at: u32, stop: u32, sf: &mut Sf2) -> bool
             if tag4(xs, p, 105, 103, 101, 110) { sf.igen = body; sf.igen_b = size }
             else {
             if tag4(xs, p, 115, 104, 100, 114) { sf.shdr = body; sf.shdr_b = size }
-            else { } } } } } } } };
+            else {
+            if tag4(xs, p, 112, 109, 111, 100) { sf.pmod = body; sf.pmod_b = size }
+            else {
+            if tag4(xs, p, 105, 109, 111, 100) { sf.imod = body; sf.imod_b = size }
+            else { } } } } } } } } } };
             // chunks are word aligned
             let step = if size % 2 == 1 { size + 1 } else { size };
             if stop - body < step { p = stop } else { p = body + step }

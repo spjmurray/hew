@@ -1,0 +1,91 @@
+# Duke Nukem 3D, in hew
+
+The shareware episode, all six levels: read, drawn, heard and played by
+programs that are proved before they are compiled. It never touches a float
+until the graphics card does, and it cannot be made to read outside a file by
+any file.
+
+No game data is here. You need the shareware's `DUKE3D.GRP`.
+
+## Playing it
+
+```sh
+python3 interpreter/hewc.py examples/duke/duke.hew main duke     # some minutes: it proves it first
+python3 examples/duke/duke.py ./duke DUKE3D.GRP                       # the title, and the menus
+python3 examples/duke/duke.py ./duke DUKE3D.GRP E1L1.MAP [SKILL]      # straight in
+```
+
+It wants SDL2 and OpenGL 4.5. `FONT` names the SoundFont the music is played
+on, and without one there is none. W, A, S and D walk, the mouse looks and
+shoots, E opens, space jumps, the number keys choose a weapon, escape brings up the menu;
+`does` in `duke.hew` has the rest. The recordings the game came with play behind
+the menus if they are beside the `GRP`. They were made with
+an earlier version than the source that was released, which goes astray in two of
+them, as this does on the same tick: the player dies, after 659 of 2164 ticks in
+the first. There the source plays on over the body, and this goes on to the next.
+
+## Where things are
+
+| | |
+|---|---|
+| `bytes` `grp` `map` `art` `palette` `atlas` | what is in the archive; `report` prints all of it |
+| `con` | the game's rules, compiled from its own scripts |
+| `sight` `scene` `props` `pose` `window` | what can be seen, as triangles |
+| `hud` `overlay` | what is over the picture |
+| `space` `clip` `scan` `seen` `player` | where things are, moving, and lines of sight |
+| `world` `things` `level` `tick` | a level, and one thirtieth of a second of it |
+| `you` `keys` `gear` | the player |
+| `stand` `fly` `machine` `effects` `act` `spawn` `hurt` `harm` `fire` `stir` | everything else in it |
+| `ears` `mixer` | which sounds are heard, and the noise they make |
+| `midi` `font` `voice` `song` `strip` `room` `echo` `dsp` `band` | the music |
+| `front` `menu`, `menu.txt` | the title, the menus, and what they say |
+| `tape` | the recordings that play behind them |
+| `load` `amp` `duke` | putting it together |
+
+What is trusted is `std/io`, `std/screen` and `std/sound`, and the shaders in
+`duke.glsl`, which can draw the wrong thing but not read the wrong place.
+
+## Whether it is right
+
+Not by eye or ear. Each part is laid beside the original's own code, unit by
+unit, by a script that says what it compares:
+
+| | |
+|---|---|
+| `ref.py` | every file, tile, sector, wall and sprite, by a second reader |
+| `concheck.py` | the rules, against the original's compiler |
+| `movecheck.py` `walkcheck.py` | single moves, and walks |
+| `worldcheck.py` | whole levels a tick at a time: every sector, wall and thing |
+| `HUDS=1`, `POSES=1`, `SOUNDS=1`, `TAPE=1 worldcheck.py` | what is over the picture, how things look, what is asked to sound, and every sample that comes out |
+| `menucheck.py` | the title, and thousands of presses in the menus: every picture, page and sound |
+| `framecheck.py` | the picture, pixel by pixel |
+| `synthcheck.py` `songcheck.py` `dspcheck.py` `stripcheck.py` | the music, against FluidSynth and floating point |
+
+`worldcheck.py` wants the original: its released source, built without a
+screen, to play what it is sent and say what became of it. The suite has what
+needs neither that nor the game.
+
+Where the original is wrong this is wrong in the same way, unless `BUGS.md`
+says otherwise. That is also the count of what was found, there and in hew.
+
+## What is not here
+
+- Options, saving and loading, which the menus show in grey; the screens
+  between levels; the cheats; other players.
+- What only the full game has: the freezer, laser trip bombs, the devastator,
+  and the later monsters.
+- The picture leaning when the player does, or dies. The tick has the angle
+  (`lean`), but `sight` would have to draw wider than the window.
+- What a security camera sees, on the monitor's own screen. Using one works.
+
+## Things that cost time
+
+- One call that writes the world makes the prover forget the world. Bind what
+  you need first, and keep functions that both read and write it short.
+- A proof that comes back UNKNOWN wants the function split, every time.
+- The original's numbers are 16 bits wide where they are kept and 32 where
+  they are worked out, and it depends on both. `small.hew` is those.
+- Order is part of the rules: one more random number drawn, or two things
+  taken in the other order, and everything after is different.
+- `interpreter/hewprove.py` on the one module that changed takes seconds.
+  Compiling the game proves everything and takes minutes.

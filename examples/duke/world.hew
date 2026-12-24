@@ -1,0 +1,889 @@
+// A level being played: the map, the things in it, and what each has on its
+// mind. The routines here are the ones everything else is made of, each the
+// original's to the last bit, with the shorts it kept things in kept short.
+
+use pics { ACCESSSWITCH, ACCESSSWITCH2, ALIENSWITCH, APLAYER, BIGORBIT1, BOSS1, BOSS2, BOSS3,
+            BOSS4, COMMANDER, COMMANDERSTAYPUT, DIPSWITCH, DIPSWITCH2, DIPSWITCH3, DRONE, EGG,
+            FRANKENSTINESWITCH, GREENSLIME, HANDPRINTSWITCH, HANDSWITCH, LIGHTSWITCH,
+            LIGHTSWITCH2, LIZMAN, LIZMANFEEDING, LIZMANJUMP, LIZMANSPITTING, LIZTROOP,
+            LIZTROOPDUCKING, LIZTROOPJETPACK, LIZTROOPJUSTSIT, LIZTROOPONTOILET,
+            LIZTROOPRUNNING, LIZTROOPSHOOT, LIZTROOPSTAYPUT, LOCKSWITCH1, MOONSKY1, MULTISWITCH,
+            MUSICANDSFX, OCTABRAIN, ORGANTIC, PIGCOP, PIGCOPDIVE, PIGCOPSTAYPUT, POWERSWITCH1,
+            POWERSWITCH2, PULLSWITCH, RAT, RECON, ROTATEGUN, SHARK, SLOTDOOR, SPACEDOORSWITCH,
+            SPACELIGHTSWITCH, S_DUKE_JETPACK_IDLE, S_DUKE_JETPACK_ON, TECHSWITCH }
+use ears { Ears, Listener, Silent, all_stop, last_stops, making, marked, owned, placed_sound, plain, stops }
+use small { U32, big, sh, signed, lg, I32, circle, Pos, far, grid }
+use map { Map, Sector, Wall, Sprite, NONE, sector_ok, wall_ok }
+use fixed { Turn, Near, Deg, Sines, Arcs, Across, angle_of, clip, low, high, has, sine, cosine }
+use atlas { Atlas }
+use space { Grid, High, Far, heights, halve, sector_at }
+use things { Things, Links, Status, first, after, insert, remove, to_sector, to_status }
+use clip { Bulk, Hit, Vect, Moved, clipmove, getzrange }
+use con { Cell }
+use player { Player }
+
+// What does not change while it is played.
+type Book = { atlas: Atlas, sines: Sines, arcs: Arcs, code: list<Cell>, rules: list<Cell>,
+              limits: list<Cell> }
+    where len(rules) == 6144
+
+// What a thing has on its mind: the original's `hittype`. `a` to `f` are its
+// `temp_data`, which mean whatever its sort of thing wants them to.
+type Mind = {
+    sound: u32, pic: i32, angle: i32, extra: i32, owner: i32, moved: i32,
+    turn: i32, keep: i32, looks: i32, sleep: i32,
+    floor: i32, ceil: i32, last_x: i32, last_y: i32, was_x: i32, was_y: i32, was_z: i32,
+    a: i32, b: i32, c: i32, d: i32, e: i32, f: i32
+}
+
+// Held one deep, so a whole mind can be put in at once.
+type Head = { h: Mind }
+
+type Cycler = { sector: u32, tag: i32, shade: i32, was: i32, hitag: i32, on: bool }
+type Corner2 = { x: i32, y: i32 }
+type Moving = { wall: u32, tag: i32 }
+type Heard = { n: i32, by: u32 }
+type Slot = { n: u32 }
+
+// Something being moved a little each tick until it gets there: a floor (0), a
+// ceiling (1), or a wall's end across (2) or along (3).
+type Way = { sector: u32, kind: u32, at: u32, goal: i32, speed: i32 }
+
+type Drive = { d: Way }
+
+// What the player carries and is up to, beyond walking about.
+type Me = {
+    old_x: i32, old_y: i32, old_z: i32, old_angle: i32,     // a tick ago
+    using: bool, hold: i32, warped: i32,        // `toggle_key_flag`, `transporter_hold`
+    warm_x: i32, warm_y: i32,                   // how a moving floor pushes
+    wade: u32,                                  // the splash about the feet
+    prints: i32, print_pal: u32, print_shade: i32,
+    weapon: i32, last_weapon: i32, raised: i32, kick: i32, holstered: bool, want: i32,
+    held: bool, hold_bomb: i32, bombs_out: bool, club: i32,
+    empty: i32, full: i32,
+    access: u32, reaching: i32, reach_wall: u32, reach_thing: u32,
+    shield: i32, steroids: i32, holo: i32, jet_fuel: i32, heat: i32, first_aid: i32,
+    scuba_air: i32, boots: i32, icon: i32,
+    jet: i32, scuba: bool, heat_on: bool, decoy: u32, air: i32, crack: i32, knuckles: i32,
+    kicked: i32, kneed: i32, stamping: u32, pressed: i32, button: u32,
+    last_health: i32, relieved: i32, spat: i32, dead: i32, by: u32, camera: u32,
+    lamp: i32,              // ticks a shot still lights the place for
+    flash: i32, red: i32, green: i32, blue: i32, said: i32, said_for: i32, leaving: i32,
+    parting: i32, tips: i32, over: i32,
+    stung: i32, drown: i32, crane: u32, pushing: u32, cued: bool, aiming: bool, about: i32, turned: bool, laps: i32,
+    browsing: i32,          // `hurt_delay`, `extra_extra8`, `on_crane`, keys already seen
+    turning: i32, glance: i32, lean: i32, hang: i32,
+    secret: i32,            // the level a button leads to, if it is not the next
+    paced: i32, tone: u32   // `avel`, `look_ang`, `rotscrnang`, `weapon_sway`, `bobcounter`, `palookup`
+}
+
+type Arm = { got: bool, shots: i32 }
+
+// The map is filled out to its greatest size with sectors that are nowhere, so
+// a number for a sector is good for as long as the level lasts.
+type World = {
+    m: Map, o: Things, hs: list<Head>,
+    p: Player, you: u32,
+    seed: u32, skill: i32, peace: bool,
+    cyclers: list<Cycler>, movers: list<Moving>,
+    corners: list<Corner2>, used: u32,          // where the walls that turn were
+    litter: list<Slot>, dropped: u32,           // the oldest goes when there is no room
+    kills: u32, dead: u32, secrets: u32,   // how many monsters, and how many gone
+    noise: list<Heard>,                         // sounds made this tick
+    ears: Ears,
+    exit_x: i32, exit_y: i32,
+    me: Me, arms: list<Arm>,
+    drives: list<Drive>, driving: u32,
+    sky: u32, under: i64,                       // the first open sector; the floor below the player
+    showing: u32,                               // the screen a camera is on
+    luck: u32, quake: i32, ticks: u32           // one number for all this tick, and how many so far
+}
+where len(arms) == 12, under >= -2147483648, under <= 2147483647, len(drives) == 64, driving <= 63, len(m.sectors) == 1024, len(m.walls) == 8192, len(hs) == 4096,
+      len(corners) == 2048, len(litter) == 64, dropped <= 63, you <= 4095,
+      kills <= 65535,
+      used <= 2048, len(cyclers) <= 256, len(movers) <= 512, len(noise) <= 512
+
+// ── saying and doing ──────────────────────────────────────────────────
+
+fn rand(w: &mut World) -> u32
+    ensures result <= 65535
+    uses    { }
+{
+    let s = U64(w.seed) * 27584621 + 1;
+    w.seed = U32(s % 4294967296);
+    w.seed / 65536
+}
+
+type U64 = u64 where this <= 4294967295
+
+// Say one of the game's lines.
+fn say(w: &mut World, n: i32) -> bool
+    uses { }
+{
+    if w.me.said_for > 0 && (w.me.said == 115 || w.me.said == 116) { false } else {
+        w.me.said = n;
+        w.me.said_for = 100;
+        true
+    }
+}
+
+fn chance(w: &mut World, odds: u32) -> bool
+    requires odds <= 255
+    uses     { }
+{
+    rand(w) / 256 >= 255 - odds
+}
+
+// Where the player's ears are.
+fn listener(w: World) -> Listener
+    uses { }
+{
+    Listener { x: w.me.old_x, y: w.me.old_y, z: w.me.old_z, sector: w.p.sector,
+               angle: Pos(w.p.angle) + w.me.glance, leaving: w.me.leaving }
+}
+
+// What hummed and has stopped may start again.
+fn rehum(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < len(w.ears.silent)
+        invariant true
+        decreases len(w.ears.silent) - i
+    {
+        let k = w.ears.silent[i].by;
+        if k <= 4095 { w.hs[k].h.a = 0 };
+        i = i + 1
+    };
+    let none: list<Silent> = [];
+    w.ears.silent = none;
+    true
+}
+
+// A sound, made by something or by nothing.
+fn sound(w: &mut World, n: i64, by: u32) -> bool
+    uses { clock.deadline }
+{
+    let s = if by <= 4095 { w.o.ss[by] } else { w.o.ss[0] };
+    sound_at(w, n, by, s.x, s.y, s.z)
+}
+
+fn sound_at(w: &mut World, n: i64, by: u32, x: i32, y: i32, z: i32) -> bool
+    uses { clock.deadline }
+{
+    if len(w.noise) < 512 { w.noise = append(w.noise, Heard { n: big(n), by: by }) };
+    if !w.ears.on || n < 0 || n >= 450 { false } else {
+        if by > 4095 { plain(w.ears, w.m, w.o, U32(n)); rehum(w) } else {
+            let l = listener(w);
+            let s = w.o.ss[by];
+            placed_sound(w.ears, w.m, w.o, l, U32(n), by, x, y, z, badguy(s.pic) && s.extra <= 0);
+            rehum(w)
+        }
+    }
+}
+
+// One that is asked for and that nobody can hear.
+fn unheard(w: &mut World, n: u32) -> bool
+    uses { }
+{
+    if len(w.noise) < 512 { w.noise = append(w.noise, Heard { n: signed(n), by: NONE() }) };
+    true
+}
+
+// Unless it is making that one already.
+fn once(w: &mut World, n: i64, by: u32) -> bool
+    uses { clock.deadline }
+{
+    if n >= 0 && n < 450 && making(w.ears, by, U32(n)) { false } else { sound(w, n, by) }
+}
+
+// How many of a sound are being made, by anything.
+fn sounding(w: World, n: i64) -> u32
+    uses { clock.deadline }
+{
+    if n >= 0 && n < 450 { owned(w.ears, U32(n)) } else { 0 }
+}
+
+// The last of a sound to begin stops, whoever is making it.
+fn hush(w: &mut World, n: i64) -> bool
+    uses { clock.deadline }
+{
+    if n < 0 || n >= 450 { false } else {
+        last_stops(w.ears, w.m, w.o, U32(n));
+        rehum(w)
+    }
+}
+
+fn no_jet(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    hush(w, Pos(S_DUKE_JETPACK_IDLE()));
+    hush(w, Pos(S_DUKE_JETPACK_ON()))
+}
+
+// The scream on the way down, by which one it was.
+fn no_scream(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    let h = w.ears.scream;
+    w.ears.scream = 0;
+    if h == 0 { false } else { stops(w.ears, w.m, w.o, h); rehum(w) }
+}
+
+fn hush_all(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    all_stop(w.ears, w.m, w.o);
+    rehum(w)
+}
+
+// One of the game's own, by name.
+fn heard(w: &mut World, n: u32, by: u32) -> bool
+    uses { clock.deadline }
+{
+    sound(w, Pos(n), by)
+}
+
+// ── things ────────────────────────────────────────────────────────────
+
+fn blank_mind() -> Mind
+    uses { }
+{
+    Mind { sound: 0, pic: 0, angle: 0, extra: 0, owner: 0, moved: 0, turn: 0, keep: 0, looks: 0,
+           sleep: 0, floor: 0, ceil: 0, last_x: 0, last_y: 0, was_x: 0, was_y: 0, was_z: 0,
+           a: 0, b: 0, c: 0, d: 0, e: 0, f: 0 }
+}
+
+fn rule_cell(b: Book, pic: u32, k: u32) -> i32
+    requires k <= 3
+    uses     { }
+{
+    if !ruled(b, pic) { 0 } else {
+        let at = clip(b.rules[pic].n, 131072) + k;
+        if at >= 0 && at < len(b.code) { b.code[U32(at)].n } else { 0 }
+    }
+}
+
+fn ruled(b: Book, pic: u32) -> bool
+    ensures result ==> pic < 6144
+    uses    { }
+{
+    if pic < 6144 { b.rules[pic].n >= 0 } else { false }
+}
+
+fn limit(b: Book, k: u32) -> i32
+    uses { }
+{
+    if k < len(b.limits) { b.limits[k].n } else { 0 }
+}
+
+fn unmade(w: World, sector: u32) -> bool
+    uses { }
+{
+    sector >= len(w.m.sectors)
+}
+
+type Made = { pic: u32, shade: i32, x_repeat: u32, y_repeat: u32, angle: i64, x_vel: i64, z_vel: i64,
+              owner: u32, status: Status }
+
+// Fill in a new thing: everything but which lists it is on.
+fn cast(o: &mut Things, b: Book, i: u32, x: i64, y: i64, z: i64, n: Made) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    o.ss[i].x = big(x);
+    o.ss[i].y = big(y);
+    o.ss[i].z = big(z);
+    o.ss[i].stat = 0;
+    o.ss[i].pic = n.pic;
+    o.ss[i].shade = n.shade;
+    o.ss[i].x_repeat = n.x_repeat;
+    o.ss[i].y_repeat = n.y_repeat;
+    o.ss[i].pal = 0;
+    o.ss[i].angle = sh(n.angle);
+    o.ss[i].x_vel = sh(n.x_vel);
+    o.ss[i].z_vel = sh(n.z_vel);
+    o.ss[i].owner = sh(signed(n.owner));
+    o.ss[i].x_off = 0;
+    o.ss[i].y_off = 0;
+    o.ss[i].y_vel = 0;
+    o.ss[i].clip = 0;
+    o.ss[i].lotag = 0;
+    o.ss[i].extra = sh(rule_cell(b, n.pic, 0));
+    o.ss[i].hitag = sh(rule_cell(b, n.pic, 3));
+    true
+}
+
+// Put something new in the level: the original's `EGS`. NONE when full.
+fn make(w: &mut World, b: Book, sector: u32, x: i64, y: i64, z: i64, n: Made) -> u32
+    ensures result == NONE() || result <= 4095
+    uses    { }
+{
+    let i = insert(w.o, sector, n.status);
+    if i == NONE() { i } else {
+        cast(w.o, b, i, x, y, z, n);
+        let from = w.hs[if n.owner <= 4095 { n.owner } else { i }].h;
+        let looked = w.o.ss[if n.owner <= 4095 { n.owner } else { i }].pic;
+        let h = blank_mind();
+        h.pic = sh(Pos(looked));
+        h.keep = -1;
+        h.extra = -1;
+        h.owner = sh(signed(n.owner));
+        h.floor = from.floor;
+        h.ceil = from.ceil;
+        h.was_x = big(x);
+        h.was_y = big(y);
+        h.was_z = big(z);
+        h.b = rule_cell(b, n.pic, 2);
+        h.e = rule_cell(b, n.pic, 1);
+        w.hs[i].h = h;
+        i
+    }
+}
+
+fn put_at(o: &mut Things, i: u32, x: i32, y: i32, z: i32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    o.ss[i].x = x;
+    o.ss[i].y = y;
+    o.ss[i].z = z;
+    true
+}
+
+fn sized(w: &mut World, i: u32, x: u32, y: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    w.o.ss[i].x_repeat = x;
+    w.o.ss[i].y_repeat = y;
+    true
+}
+
+// Nothing to see, and on the list of what does nothing.
+fn gone(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    sized(w, i, 0, 0);
+    to_status(w.o, i, Status(5))
+}
+
+// Put it somewhere, and find what sector that is. False if none.
+fn place(w: &mut World, i: u32, x: i32, y: i32, z: i32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    put_at(w.o, i, x, y, z);
+    let was = w.o.ss[i].sector;
+    let n = sector_at(w.m, if was < len(w.m.sectors) { was } else { NONE() }, far(x), far(y));
+    if n >= len(w.m.sectors) { false } else {
+        if n != was { to_sector(w.o, i, n) } else { true }
+    }
+}
+
+fn drop_litter(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    let k = w.dropped;
+    let old_one = w.litter[k].n;
+    if old_one <= 4095 { w.o.ss[old_one].x_repeat = 0 };
+    w.litter[k].n = i;
+    w.dropped = (k + 1) % 64;
+    true
+}
+
+fn badguy(pic: u32) -> bool
+    uses { }
+{
+    pic == SHARK() || pic == RECON() || pic == DRONE() || pic == LIZTROOPONTOILET()
+        || pic == LIZTROOPJUSTSIT() || pic == LIZTROOPSTAYPUT() || pic == LIZTROOPSHOOT()
+        || pic == LIZTROOPJETPACK() || pic == LIZTROOPDUCKING() || pic == LIZTROOPRUNNING()
+        || pic == LIZTROOP() || pic == OCTABRAIN() || pic == COMMANDER() || pic == COMMANDERSTAYPUT()
+        || pic == PIGCOP() || pic == EGG() || pic == PIGCOPSTAYPUT() || pic == PIGCOPDIVE()
+        || pic == LIZMAN() || pic == LIZMANSPITTING() || pic == LIZMANFEEDING() || pic == LIZMANJUMP()
+        || pic == ORGANTIC() || pic == BOSS1() || pic == BOSS2() || pic == BOSS3() || pic == BOSS4()
+        || pic >= GREENSLIME() && pic <= GREENSLIME() + 7 || pic == RAT() || pic == ROTATEGUN()
+}
+
+fn among(pic: u32, from: u32, to: u32) -> bool
+    uses { }
+{
+    pic >= from && pic <= to
+}
+
+fn a_switch(pic: u32) -> bool
+    uses { }
+{
+    pic == HANDPRINTSWITCH() || pic == HANDPRINTSWITCH() + 1 || pic == ALIENSWITCH()
+        || pic == ALIENSWITCH() + 1 || among(pic, MULTISWITCH(), MULTISWITCH() + 3)
+        || pic == ACCESSSWITCH() || pic == ACCESSSWITCH2() || pic == PULLSWITCH()
+        || pic == PULLSWITCH() + 1 || pic == HANDSWITCH() || pic == HANDSWITCH() + 1
+        || pic == SLOTDOOR() || pic == SLOTDOOR() + 1 || pic == LIGHTSWITCH()
+        || pic == LIGHTSWITCH() + 1 || pic == SPACELIGHTSWITCH() || pic == SPACELIGHTSWITCH() + 1
+        || pic == SPACEDOORSWITCH() || pic == SPACEDOORSWITCH() + 1 || pic == FRANKENSTINESWITCH()
+        || pic == FRANKENSTINESWITCH() + 1 || pic == LIGHTSWITCH2() || pic == LIGHTSWITCH2() + 1
+        || pic == POWERSWITCH1() || pic == POWERSWITCH1() + 1 || pic == LOCKSWITCH1()
+        || pic == LOCKSWITCH1() + 1 || pic == POWERSWITCH2() || pic == POWERSWITCH2() + 1
+        || pic == DIPSWITCH() || pic == DIPSWITCH() + 1 || pic == DIPSWITCH2()
+        || pic == DIPSWITCH2() + 1 || pic == TECHSWITCH() || pic == TECHSWITCH() + 1
+        || pic == DIPSWITCH3() || pic == DIPSWITCH3() + 1
+}
+
+// ── standing and falling ──────────────────────────────────────────────
+
+fn starry(stat: u32, pic: u32, pal: u32) -> bool
+    uses { }
+{
+    has(stat, 1) && pal == 0 && (pic == MOONSKY1() || pic == BIGORBIT1())
+}
+
+type Ends = { ceil: i32, floor: i32, under: Hit }
+
+// The tightest ceiling and floor for something this wide.
+fn squeeze(w: World, b: Book, i: u32, wide: i64) -> Ends
+    requires i <= 4095, wide >= 0, wide <= 1000
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    if s.sector >= len(w.m.sectors) { Ends { ceil: 0, floor: 0, under: Clear } } else {
+        let r = getzrange(w.m, w.o, b.atlas, b.sines, grid(s.x), grid(s.y), High(big(lg(s.z) - 256)),
+                          s.sector, Bulk { wide: wide, head: 0, foot: 0, walls: 1, things: 1 });
+        Ends { ceil: big(r.ceil), floor: big(r.floor), under: r.under }
+    }
+}
+
+fn sector_ends(w: World, i: u32) -> Ends
+    requires i <= 4095
+    uses     { }
+{
+    let n = w.o.ss[i].sector;
+    if n >= len(w.m.sectors) { Ends { ceil: 0, floor: 0, under: Clear } } else {
+        Ends { ceil: w.m.sectors[n].ceil_z, floor: w.m.sectors[n].floor_z, under: Clear }
+    }
+}
+
+fn feel(w: &mut World, i: u32, e: Ends) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    w.hs[i].h.ceil = e.ceil;
+    w.hs[i].h.floor = e.floor;
+    true
+}
+
+// The original's `getglobalz`.
+fn sense(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    if s.status == 10 || s.status == 6 || s.status == 2 || s.status == 1 || s.status == 4 {
+        let e = squeeze(w, b, i, if s.status == 4 { 4 } else { 127 });
+        feel(w, i, e);
+        match e.under {
+            Thing(n) => stood_on(w, b, i, n),
+            Clear => true,
+            Plane(n) => true,
+            Side(n) => true,
+        }
+    } else {
+        feel(w, i, sector_ends(w, i))
+    }
+}
+
+// Something is under it. If that is alive, get off.
+fn stood_on(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    if n > 4095 { false } else {
+        let u = w.o.ss[n];
+        let s = w.o.ss[i];
+        if has(u.stat, 16) || has(u.stat, 32) { false } else {
+            if badguy(u.pic) && u.pal != 1 {
+                if s.status != 4 {
+                    w.hs[i].h.looks = -4;
+                    w.o.ss[i].x_vel = -256;
+                    shift(w, b, i)
+                } else { true }
+            } else {
+                if u.pic == APLAYER() && badguy(s.pic) {
+                    w.hs[i].h.looks = -4;
+                    w.o.ss[i].x_vel = -256;
+                    shift(w, b, i)
+                } else {
+                    if s.status == 4 && u.pic == APLAYER() && s.owner == signed(n) {
+                        feel(w, i, sector_ends(w, i))
+                    } else { true }
+                }
+            }
+        }
+    }
+}
+
+fn makeitfall(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    if s.sector >= len(w.m.sectors) { false } else {
+        let c = w.m.sectors[s.sector];
+        // both by the ceiling's palette, as in the original
+        let pull: i64 = if starry(c.floor_stat, c.floor_pic, c.ceil_pal) { 0 } else {
+            if starry(c.ceil_stat, c.ceil_pic, c.ceil_pal) || c.lotag == 2 { 29 } else { 176 } };
+        let e = if s.status == 1 || s.status == 10 || s.status == 2 || s.status == 6 {
+            squeeze(w, b, i, 127) } else { sector_ends(w, i) };
+        feel(w, i, e);
+        let z: i64 = s.z;
+        let v: i64 = s.z_vel;
+        if z < lg(e.floor) - 256 {
+            v = if c.lotag == 2 && v > 3122 { 3144 } else { v };
+            v = if v < 6144 { v + pull } else { 6144 };
+            z = z + v
+        };
+        let down = z >= lg(e.floor) - 256;
+        w.o.ss[i].z = big(if down { lg(e.floor) - 256 } else { z });
+        w.o.ss[i].z_vel = sh(if down { 0 } else { v });
+        true
+    }
+}
+
+// ── moving ────────────────────────────────────────────────────────────
+
+// What stopped a move, as the original numbers it: 0 for nothing.
+fn numbered(h: Hit) -> i64
+    ensures result >= 0, result <= 65535
+    uses    { }
+{
+    match h {
+        Clear => 0,
+        Plane(n) => 16384 + Pos(n % 16384),
+        Side(n) => 32768 + Pos(n % 16384),
+        Thing(n) => 49152 + Pos(n % 16384),
+    }
+}
+
+fn wide_of(s: Sprite, bad: bool) -> i64
+    ensures result >= 0, result <= 1024
+    uses    { }
+{
+    if bad {
+        if s.x_repeat > 60 { 1024 } else { if s.pic == LIZMAN() { 292 } else { 192 } }
+    } else {
+        if s.status == 4 { 8 } else { Pos(s.clip % 256) * 4 }
+    }
+}
+
+// The original's `movesprite`, a tick's worth. What it answers is what was in
+// the way.
+fn go(w: &mut World, b: Book, i: u32, dx: i64, dy: i64, dz: i64) -> i64
+    requires i <= 4095, dx >= -65536, dx <= 65536, dy >= -65536, dy <= 65536,
+             dz >= -65536, dz <= 65536
+    ensures  result >= 0, result <= 65535
+    uses     { clock.deadline }
+{
+    go_by(w, b, i, dx, dy, dz, Stops { walls: 1, things: 1 })
+}
+
+// What stops it: which of a wall's bits, and which of a thing's.
+type Stops = { walls: u32, things: u32 } where walls >= 1, things >= 1
+
+// The way a shot goes, stopped by what stops shots.
+fn dart(w: &mut World, b: Book, i: u32, dx: i64, dy: i64, dz: i64) -> i64
+    requires i <= 4095, dx >= -65536, dx <= 65536, dy >= -65536, dy <= 65536,
+             dz >= -65536, dz <= 65536
+    ensures  result >= 0, result <= 65535
+    uses     { clock.deadline }
+{
+    go_by(w, b, i, dx, dy, dz, Stops { walls: 64, things: 256 })
+}
+
+fn go_by(w: &mut World, b: Book, i: u32, dx: i64, dy: i64, dz: i64, k: Stops) -> i64
+    requires i <= 4095, dx >= -65536, dx <= 65536, dy >= -65536, dy <= 65536,
+             dz >= -65536, dz <= 65536
+    ensures  result >= 0, result <= 65535
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let bad = badguy(s.pic);
+    if s.sector >= len(w.m.sectors) { 0 } else {
+    if s.status == 5 || bad && s.x_repeat < 4 {
+        let x = big(lg(s.x) + dx);
+        let y = big(lg(s.y) + dy);
+        let z = big(lg(s.z) + dz);
+        if bad { place(w, i, x, y, z) } else { put_at(w.o, i, x, y, z) };
+        0
+    } else { gone_on(w, b, i, dx, dy, dz, k) } }
+}
+
+fn gone_on(w: &mut World, b: Book, i: u32, dx: i64, dy: i64, dz: i64, k: Stops) -> i64
+    requires i <= 4095, dx >= -65536, dx <= 65536, dy >= -65536, dy <= 65536,
+             dz >= -65536, dz <= 65536, w.o.ss[i].sector < len(w.m.sectors)
+    ensures  result >= 0, result <= 65535
+    uses     { clock.deadline }
+{
+        let s = w.o.ss[i];
+        let bad = badguy(s.pic);
+        let r = pushed(w, b, i, dx, dy, bad, k);
+        if bad && barred(w, i, r.sector) { turned_back(w, i, r.sector) } else {
+            let hit = numbered(r.hit);
+            put_at(w.o, i, big(r.x), big(r.y), s.z);
+            if bad && hit >= 32768 && w.hs[i].h.sound == 0 { w.o.ss[i].angle = sh(lg(s.angle) + 768) };
+            settle(w, i, r.sector, dz, hit)
+        }
+}
+
+fn pushed(w: World, b: Book, i: u32, dx: i64, dy: i64, bad: bool, k: Stops) -> Moved
+    requires i <= 4095, dx >= -65536, dx <= 65536, dy >= -65536, dy <= 65536,
+             w.o.ss[i].sector < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let tall = if s.pic < 6144 { b.atlas[s.pic].h } else { 0 };
+    let z = big(lg(s.z) - clip(tall, 65536) * Pos(s.y_repeat % 256) * 2);
+    clipmove(w.m, w.o, b.atlas, b.sines, grid(s.x), grid(s.y), High(z), s.sector,
+             Vect(dx * 8192), Vect(dy * 8192),
+             Bulk { wide: wide_of(s, bad), head: 1024, foot: 1024, walls: k.walls, things: k.things })
+}
+
+// Somewhere it may not go.
+fn barred(w: World, i: u32, sector: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    if sector >= len(w.m.sectors) { true } else {
+        let s = w.o.ss[i];
+        let tag = w.m.sectors[sector].lotag;
+        let keep = w.hs[i].h.keep;
+        keep >= 0 && keep != signed(sector)
+            || s.pic == BOSS2() && s.pal == 0 && tag != 3
+            || (s.pic == BOSS1() || s.pic == BOSS2()) && tag == 1
+            || tag == 1 && (s.pic == LIZMAN() || s.pic == LIZTROOP() && s.z_vel == 0)
+    }
+}
+
+fn turned_back(w: &mut World, i: u32, sector: u32) -> i64
+    requires i <= 4095
+    ensures  result >= 0, result <= 65535
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let wet = if sector < len(w.m.sectors) { w.m.sectors[sector].lotag == 1 } else { false };
+    let k = w.hs[i].h.a % 4;
+    if wet && s.pic == LIZMAN() || (k == 1 || k == -3) && s.pic != COMMANDER() {
+        let r = rand(w);
+        w.o.ss[i].angle = I32(Pos(r % 2048))
+    };
+    place(w, i, s.x, s.y, s.z);
+    16384 + Pos(if sector < len(w.m.sectors) { sector % 16384 } else { 0 })
+}
+
+fn settle(w: &mut World, i: u32, sector: u32, dz: i64, hit: i64) -> i64
+    requires i <= 4095, dz >= -65536, dz <= 65536, hit >= 0, hit <= 65535
+    ensures  result >= 0, result <= 65535
+    uses     { }
+{
+    if sector < len(w.m.sectors) && sector != w.o.ss[i].sector { to_sector(w.o, i, sector) } else { true };
+    let z = lg(w.o.ss[i].z) + halve(dz, 2);
+    if z > w.hs[i].h.ceil && z <= w.hs[i].h.floor {
+        w.o.ss[i].z = big(z);
+        hit
+    } else {
+        if hit == 0 { if sector < 16384 { 16384 + Pos(sector) } else { 16383 } } else { hit }
+    }
+}
+
+fn part(v: i32, s: Turn) -> i64
+    requires v >= -32768, v <= 32767
+    ensures  result >= -32768, result <= 32768
+    uses     { }
+{
+    clip(halve(v * s, 16384), 32768)
+}
+
+// The original's `ssp`: go the way it is facing, as fast as it is going.
+fn shift(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let v = sh(s.x_vel);
+    let a = circle(s.angle);
+    go(w, b, i, part(v, cosine(b.sines, a)), part(v, sine(b.sines, a)), sh(s.z_vel)) == 0
+}
+
+// ── neighbours ────────────────────────────────────────────────────────
+
+// Move a sector's floor or its ceiling, or give it another tag.
+// Which way the player faces, as the original has it: turned about, or by a
+// thing, it can be past a whole turn until the next turn of its own.
+fn faces(w: World) -> i64
+    ensures result >= -1048576, result <= 1048576
+    uses    { }
+{
+    clip(Pos(w.p.angle) + lg(w.me.laps), 1048576)
+}
+
+fn turns_to(w: &mut World, a: i64) -> bool
+    uses { }
+{
+    let c = circle(a);
+    w.p.angle = c;
+    w.me.laps = sh(clip(a, 1048576) - c);
+    true
+}
+
+// How much of its speed the player keeps.
+fn grip(b: Book) -> i64
+    ensures result >= 8192, result <= 65536
+    uses    { }
+{
+    high(clip(limit(b, 6), 65536), 8192)
+}
+
+fn floor_at(m: &mut Map, n: u32, v: i32) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    m.sectors[n].floor_z = v;
+    true
+}
+
+fn ceil_at(m: &mut Map, n: u32, v: i32) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    m.sectors[n].ceil_z = v;
+    true
+}
+
+// Tags are shorts, whose top bit a door keeps for whether it is open.
+fn tag_bits(t: i32) -> u32
+    ensures result <= 65535
+    uses    { }
+{
+    U32((lg(t) % 65536 + 65536) % 65536)
+}
+
+fn kind_of(t: i32) -> u32
+    ensures result <= 255
+    uses    { }
+{
+    tag_bits(t) % 256
+}
+
+fn shut(t: i32) -> bool
+    uses { }
+{
+    tag_bits(t) >= 32768
+}
+
+fn flipped(t: i32) -> i32
+    ensures result >= -32768, result <= 32767
+    uses    { }
+{
+    let u = tag_bits(t);
+    sh(if u >= 32768 { Pos(u) - 32768 } else { Pos(u) + 32768 })
+}
+
+fn locked(t: i32) -> bool
+    uses { }
+{
+    tag_bits(t) / 16384 % 2 == 1
+}
+
+fn tagged(m: &mut Map, n: u32, v: i32) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    m.sectors[n].lotag = v;
+    true
+}
+
+// The next sector over whose floor (or ceiling) is the next one up (or down)
+// from `z`.
+fn next_height(m: Map, s: u32, z: i32, floors: bool, down: bool) -> u32
+    requires s < len(m.sectors)
+    ensures  result == NONE() || result < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let c = m.sectors[s];
+    let best: i64 = if down { 2147483647 } else { -2147483648 };
+    let got = NONE();
+    let i: u32 = 0;
+    while i < c.walls
+        invariant i <= c.walls, sector_ok(c, len(m.walls)), got == NONE() || got < len(m.sectors)
+        decreases c.walls - i
+    {
+        let n = m.walls[c.wall + i].next_sector;
+        if n < len(m.sectors) {
+            let v = if floors { m.sectors[n].floor_z } else { m.sectors[n].ceil_z };
+            if if down { v > z && v < best } else { v < z && v > best } {
+                best = v;
+                got = n
+            }
+        };
+        i = i + 1
+    };
+    got
+}
+
+// The original's `callsound`: what a sector says when it starts or stops.
+fn call(w: &mut World, sector: u32, by: u32) -> i32
+    uses    { clock.deadline }
+{
+    let i = first(w.o.sects, if sector <= 1024 { sector } else { 1024 });
+    let left: u32 = 4096;
+    let said: i32 = -1;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let s = w.o.ss[i];
+        if s.pic == MUSICANDSFX() && s.lotag < 1000 {
+            said = s.lotag;
+            called(w, i, if by == NONE() { i } else { by });
+            i = NONE()
+        } else {
+            i = after(w.o.sects, i)
+        }
+    };
+    said
+}
+
+fn how_heard(w: World, n: i64) -> i32
+    uses { }
+{
+    if n >= 0 && n < len(w.ears.noises) { w.ears.noises[U32(n)].how } else { 0 }
+}
+
+fn called(w: &mut World, i: u32, by: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let how = lg(how_heard(w, s.lotag));
+    if w.hs[i].h.a == 0 && !marked(how, 16) {
+        if s.lotag != 0 {
+            sound(w, s.lotag, by);
+            if s.hitag != 0 && s.lotag != s.hitag && s.hitag < 450 { hush(w, s.hitag) } else { true };
+            w.hs[i].h.f = signed(by)
+        };
+        let tag = if s.sector < len(w.m.sectors) { w.m.sectors[s.sector].lotag } else { 0 };
+        if (tag % 256 + 256) % 256 != 22 { w.hs[i].h.a = 1 }
+    } else {
+        if w.hs[i].h.a != 0 && s.hitag < 450 {
+            if s.hitag != 0 { sound(w, s.hitag, by) } else { true };
+            if marked(how, 1) || s.hitag != 0 && s.hitag != s.lotag { hush(w, s.lotag) } else { true };
+            w.hs[i].h.f = signed(by);
+            w.hs[i].h.a = 0
+        }
+    };
+    true
+}

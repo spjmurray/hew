@@ -1,0 +1,603 @@
+// A level made ready to play: the original's `prelevel`, and the player put
+// in it.
+
+use ears { File, ears }
+use pics { APLAYER, BIGFORCE, CYCLER, DIPSWITCH, DIPSWITCH2, FANSHADOW, FANSPRITE, FEMPIC1,
+            FEMPIC2, FEMPIC3, FLOORPLASMA, FLOORSLIME, FRANKENSTINESWITCH, GPSPEED, HANDSWITCH,
+            HURTRAIL, LIGHTSWITCH, LIGHTSWITCH2, LOCKSWITCH1, MIRROR, POWERSWITCH1,
+            POWERSWITCH2, PULLSWITCH, SCREENBREAK1, SCREENBREAK13, SCREENBREAK14, SCREENBREAK15,
+            SCREENBREAK16, SCREENBREAK17, SCREENBREAK18, SCREENBREAK19, SCREENBREAK5,
+            SCREENBREAK6, SCREENBREAK8, SCREENBREAK9, SECTOREFFECTOR, SLOTDOOR, SPACEDOORSWITCH,
+            SPACELIGHTSWITCH, W_FORCEFIELD, W_TECHWALL1, W_TECHWALL2, W_TECHWALL3, W_TECHWALL4 }
+use map { Map, Sector, Wall, Sprite, NONE, sector_ok, wall_ok }
+use fixed { Deg, clip, has }
+use space { sector_at }
+use things { Things, Status, first, after, remove, things }
+use con { Con, Noise }
+use load { Kit }
+use player { Player, Tick, born }
+use small { Pos, I32, U32, with, only, signed, sh, lg, big, far }
+use world { say, World, Book, Drive, Way, Me, Arm, Head, Mind, Made, Heard, Cycler, Moving, Corner2,
+            Slot, make, among, blank_mind, floor_at, ceil_at, tagged, limit }
+use spawn { wake, tag_with }
+
+// The map, filled out to as many sectors and walls as there can be. The rest
+// are one place, far from anything.
+fn filled(m: Map) -> Map
+    ensures len(result.sectors) == 1024, len(result.walls) == 8192
+    uses    { clock.deadline }
+{
+    let ws = m.walls;
+    while len(ws) < 8192
+        invariant len(ws) <= 8192, len(ws) >= len(m.walls),
+                  all i in 0 .. len(ws) :: wall_ok(ws[i], len(m.sectors), 8192)
+        decreases 8192 - len(ws)
+    {
+        ws = append(ws, Wall { x: 131072, y: 131072, point2: len(ws), next_wall: NONE(),
+                               next_sector: NONE(), stat: 0, pic: 0, over_pic: 0, shade: 0, pal: 0,
+                               x_repeat: 0, y_repeat: 0, x_pan: 0, y_pan: 0, lotag: 0, hitag: 0,
+                               extra: 0 })
+    };
+    let ss = m.sectors;
+    while len(ss) < 1024
+        invariant len(ss) <= 1024, len(ss) >= len(m.sectors),
+                  all i in 0 .. len(ss) :: sector_ok(ss[i], 8192)
+        decreases 1024 - len(ss)
+    {
+        ss = append(ss, Sector { wall: 8189, walls: 3, ceil_z: 0, floor_z: 0, ceil_stat: 0,
+                                 floor_stat: 0, ceil_pic: 0, ceil_slope: 0, ceil_shade: 0,
+                                 ceil_pal: 0, ceil_x: 0, ceil_y: 0, floor_pic: 0, floor_slope: 0,
+                                 floor_shade: 0, floor_pal: 0, floor_x: 0, floor_y: 0,
+                                 visibility: 0, lotag: 0, hitag: 0, extra: 0 })
+    };
+    Map { x: m.x, y: m.y, z: m.z, angle: m.angle, start: m.start, sectors: ss, walls: ws,
+          sprites: m.sprites }
+}
+
+fn minds() -> list<Head>
+    ensures len(result) == 4096
+    uses    { clock.deadline }
+{
+    let xs: list<Head> = [];
+    while len(xs) < 4096
+        invariant len(xs) <= 4096
+        decreases 4096 - len(xs)
+    {
+        let h = Head { h: blank_mind() };
+        xs = append(xs, h)
+    };
+    xs
+}
+
+fn corners() -> list<Corner2>
+    ensures len(result) == 2048
+    uses    { clock.deadline }
+{
+    let xs: list<Corner2> = [];
+    while len(xs) < 2048
+        invariant len(xs) <= 2048
+        decreases 2048 - len(xs)
+    {
+        xs = append(xs, Corner2 { x: 0, y: 0 })
+    };
+    xs
+}
+
+fn litter() -> list<Slot>
+    ensures len(result) == 64
+    uses    { clock.deadline }
+{
+    let xs: list<Slot> = [];
+    while len(xs) < 64
+        invariant len(xs) <= 64
+        decreases 64 - len(xs)
+    {
+        xs = append(xs, Slot { n: NONE() })
+    };
+    xs
+}
+
+fn drives() -> list<Drive>
+    ensures len(result) == 64
+    uses    { clock.deadline }
+{
+    let xs: list<Drive> = [];
+    while len(xs) < 64
+        invariant len(xs) <= 64
+        decreases 64 - len(xs)
+    {
+        let d = Drive { d: Way { sector: 0, kind: 0, at: 0, goal: 0, speed: 0 } };
+        xs = append(xs, d)
+    };
+    xs
+}
+
+// Feet, a pistol with four clips, and something to press.
+fn arms() -> list<Arm>
+    ensures len(result) == 12
+    uses    { clock.deadline }
+{
+    let xs: list<Arm> = [];
+    while len(xs) < 12
+        invariant len(xs) <= 12
+        decreases 12 - len(xs)
+    {
+        let n = len(xs);
+        xs = append(xs, Arm { got: n == 0 || n == 1 || n == 10, shots: if n == 1 { 48 } else { 0 } })
+    };
+    xs
+}
+
+fn fresh(armour: i32) -> Me
+    uses { }
+{
+    Me { old_x: 0, old_y: 0, old_z: 0, old_angle: 0, using: false, hold: 0, warped: 0, warm_x: 0, warm_y: 0,
+         wade: NONE(), prints: 0, print_pal: 0, print_shade: 0, weapon: 1, last_weapon: -1, raised: 6,
+         kick: 5, holstered: false, want: -1, held: false, hold_bomb: 0, bombs_out: false, club: 0,
+         empty: 0, full: 0, access: 0, reaching: 0, reach_wall: NONE(), reach_thing: NONE(),
+         shield: armour, steroids: 0, holo: 0, jet_fuel: 0, heat: 0, first_aid: 0, scuba_air: 0,
+         boots: 0, icon: 0, jet: 0, scuba: false, heat_on: false, decoy: NONE(), air: 390, crack: 0,
+         knuckles: 1, kicked: 0, kneed: 0, stamping: NONE(), pressed: 0, button: 0, last_health: 0,
+         relieved: 0, spat: 0, dead: 0, by: NONE(), camera: NONE(), lamp: 0, flash: 0, red: 0, green: 0,
+         blue: 0, said: 0, said_for: 0, leaving: 0, parting: 0, tips: 0, over: 0, stung: 0, drown: 0,
+         crane: NONE(), pushing: 0, cued: false, aiming: false, about: 0, turned: false, laps: 0,
+         browsing: 0, turning: 0, glance: 0, lean: 0, hang: 0, secret: 0, paced: 0, tone: 0 }
+}
+
+fn book(k: Kit, c: Con) -> Book
+    uses { }
+{
+    Book { atlas: k.atlas, sines: k.sines, arcs: k.arcs, code: c.code, rules: c.actors,
+           limits: c.limits }
+}
+
+// What is brought from the level before. It is less than one might think, and
+// more: steroids part used up are lost, and swimming gear stays on.
+type Kept = { yes: bool, me: Me, arms: list<Arm> } where len(arms) == 12
+
+fn afresh(b: Book) -> Kept
+    uses { clock.deadline }
+{
+    Kept { yes: false, me: fresh(limit(b, 3)), arms: arms() }
+}
+
+fn kept(w: World) -> Kept
+    uses { }
+{
+    Kept { yes: true, me: w.me, arms: w.arms }
+}
+
+fn brought(b: Book, k: Kept) -> Me
+    uses { }
+{
+    let o = k.me;
+    let r = fresh(limit(b, 3));
+    if !k.yes { r } else {
+        let still = o.steroids >= 400;
+        r.shield = o.shield;
+        r.weapon = o.weapon;
+        r.last_weapon = o.last_weapon;
+        r.kick = if o.weapon == 1 { 5 } else { 0 };
+        r.steroids = if still { o.steroids } else { 0 };
+        r.icon = if still { o.icon } else { 0 };
+        r.holo = o.holo;
+        r.jet_fuel = o.jet_fuel;
+        r.heat = o.heat;
+        r.first_aid = o.first_aid;
+        r.scuba_air = o.scuba_air;
+        r.scuba = o.scuba;
+        r.boots = o.boots;
+        r.bombs_out = o.bombs_out;
+        r.flash = o.flash;
+        r.red = o.red;
+        r.green = o.green;
+        r.blue = o.blue;
+        r.full = o.full;
+        r.leaving = o.leaving;
+        r.parting = o.parting;
+        r
+    }
+}
+
+// A level is come into looking off to one side: the odd ones left, the even
+// ones right.
+fn begin(b: Book, at: Map, number: u32, skill: i32, peace: bool, k: Kept) -> World
+    uses { clock.deadline }
+{
+    let m = filled(at);
+    let none: list<Cycler> = [];
+    let still: list<Moving> = [];
+    let quiet: list<Heard> = [];
+    let mute: list<Noise> = [];
+    let absent: list<File> = [];
+    let w = World { m: m, o: things(m), hs: minds(), p: born(m), you: 0, seed: 17,
+                    skill: skill, peace: peace, cyclers: none, movers: still, corners: corners(), used: 0,
+                    litter: litter(), dropped: 0, kills: 0, dead: 0, secrets: 0, noise: quiet, ears: ears(b.arcs, mute, absent, false), exit_x: 0,
+                    exit_y: 0, me: brought(b, k), arms: k.arms, drives: drives(), driving: 0,
+                    sky: NONE(), under: 0, luck: 0, quake: 0, ticks: 0, showing: NONE() };
+    w.me.glance = if number % 2 == 1 { 512 } else { -512 };
+    sectors(w);
+    placed(w);
+    woken(w, b, false);
+    woken(w, b, true);
+    switches(w);
+    walls(w);
+    glass(w.m);
+    lifts(w);
+    w.p.horizon = Tick(140);
+    w.p.centring = 9;
+    enter(w, b);
+    if k.yes && k.me.last_health != 0 { w.o.ss[w.you].extra = k.me.last_health };
+    if on_something_hot(w) { bare(w, limit(b, 3)) } else { true };
+    w.me.old_x = big(w.p.x); w.me.old_y = big(w.p.y); w.me.old_z = big(w.p.z);
+    w.me.old_angle = signed(w.p.angle);
+    w.me.last_health = w.o.ss[w.you].extra;
+    w.me.tone = w.o.ss[w.you].pal;
+    if number == 49 { say(w, 40) } else { true };
+    w
+}
+
+fn sectors(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    let n: u32 = 0;
+    while n < len(w.m.sectors)
+        invariant n <= 1024
+        decreases 1024 - n
+    {
+        sector(w, n);
+        n = n + 1
+    };
+    true
+}
+
+fn sector(w: &mut World, n: u32) -> bool
+    requires n < len(w.m.sectors)
+    uses     { }
+{
+    let c = w.m.sectors[n];
+    w.m.sectors[n].extra = 256;
+    if has(c.ceil_stat, 1) && w.sky == NONE() { w.sky = n };
+    if c.lotag == 20 || c.lotag == 22 {
+        if c.floor_z > c.ceil_z { tagged(w.m, n, tag_with(c.lotag, 32768)) } else { true }
+    } else {
+        if c.lotag == 32767 { w.secrets = w.secrets % 65536 + 1 };
+        if c.lotag == -1 {
+            let k = w.m.walls[c.wall];
+            w.exit_x = k.x;
+            w.exit_y = k.y
+        };
+        true
+    }
+}
+
+// What the map says by putting a thing down that is not really there.
+fn placed(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    let i = first(w.o.stats, 0);
+    let left: u32 = 4096;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let next = after(w.o.stats, i);
+        said(w, i);
+        i = next
+    };
+    true
+}
+
+fn said(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    let s = w.o.ss[i];
+    if s.lotag == -1 && has(s.stat, 16) {
+        w.exit_x = s.x;
+        w.exit_y = s.y;
+        true
+    } else {
+        if s.sector >= len(w.m.sectors) { false } else {
+            if s.pic == GPSPEED() {
+                w.m.sectors[s.sector].extra = s.lotag;
+                remove(w.o, i)
+            } else {
+                if s.pic == CYCLER() && len(w.cyclers) < 256 {
+                    let c = Cycler { sector: s.sector, tag: s.lotag, shade: s.shade,
+                                     was: w.m.sectors[s.sector].floor_shade, hitag: s.hitag,
+                                     on: s.angle == 1536 };
+                    w.cyclers = append(w.cyclers, c);
+                    remove(w.o, i)
+                } else { true }
+            }
+        }
+    }
+}
+
+// Trains last, since they look for sectors the rest have not claimed.
+fn woken(w: &mut World, b: Book, trains: bool) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < 4096
+        invariant i <= 4096
+        decreases 4096 - i
+    {
+        let s = w.o.ss[i];
+        if s.status < 1024 && (s.pic == SECTOREFFECTOR() && s.lotag == 14) == trains {
+            wake(w, b, i)
+        } else { true };
+        i = i + 1
+    };
+    true
+}
+
+fn thrown(p: u32) -> bool
+    uses { }
+{
+    p == DIPSWITCH() + 1 || p == DIPSWITCH2() + 1 || p == PULLSWITCH() + 1 || p == HANDSWITCH() + 1
+        || p == SLOTDOOR() + 1 || p == LIGHTSWITCH() + 1 || p == SPACELIGHTSWITCH() + 1
+        || p == SPACEDOORSWITCH() + 1 || p == FRANKENSTINESWITCH() + 1 || p == LIGHTSWITCH2() + 1
+        || p == POWERSWITCH1() + 1 || p == LOCKSWITCH1() + 1 || p == POWERSWITCH2() + 1
+}
+
+// Lights whose switch starts thrown start on.
+fn switches(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    let i = first(w.o.stats, 0);
+    let left: u32 = 4096;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let s = w.o.ss[i];
+        if thrown(s.pic) { lit(w, s.lotag) } else { true };
+        i = after(w.o.stats, i)
+    };
+    true
+}
+
+fn lit(w: &mut World, tag: i32) -> bool
+    uses { clock.deadline }
+{
+    let j = first(w.o.stats, 3);
+    let left: u32 = 4096;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        if w.o.ss[j].lotag == 12 && w.o.ss[j].hitag == tag { w.hs[j].h.a = 1 };
+        j = after(w.o.stats, j)
+    };
+    true
+}
+
+fn walls(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < 8192
+        invariant i <= 8192
+        decreases 8192 - i
+    {
+        wall(w, i);
+        i = i + 1
+    };
+    true
+}
+
+fn moves(w: &mut World, i: u32, tag: i32) -> bool
+    uses { }
+{
+    if len(w.movers) < 512 {
+        w.movers = append(w.movers, Moving { wall: i, tag: tag });
+        true
+    } else { false }
+}
+
+fn wall(w: &mut World, i: u32) -> bool
+    requires i <= 8191
+    uses     { clock.deadline }
+{
+    let q = w.m.walls[i];
+    let o = q.over_pic;
+    if o == MIRROR() && has(q.stat, 32) && mirrored(w.m, q.next_sector) { true } else {
+        if o == FANSHADOW() || o == FANSPRITE() {
+            // the original marks the first wall there is, not this one
+            w.m.walls[0].stat = with(w.m.walls[0].stat, 65);
+            moves(w, i, 0)
+        } else { true };
+        if among(o, W_FORCEFIELD(), W_FORCEFIELD() + 2) { fielded(w.m, i) } else { true };
+        if among(o, W_FORCEFIELD(), W_FORCEFIELD() + 2) || o == BIGFORCE() { moves(w, i, 0) } else {
+            screened(w, i)
+        }
+    }
+}
+
+fn fielded(m: &mut Map, i: u32) -> bool
+    requires i < len(m.walls)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    let q = m.walls[i];
+    m.walls[i].stat = if q.shade > 31 { 0 } else { with(q.stat, 341) };
+    if q.lotag != 0 && q.next_wall < len(m.walls) { m.walls[q.next_wall].lotag = q.lotag };
+    true
+}
+
+fn a_screen(p: u32) -> bool
+    uses { }
+{
+    among(p, SCREENBREAK1(), SCREENBREAK5()) || among(p, SCREENBREAK9(), SCREENBREAK13())
+        || p == SCREENBREAK14() || p == SCREENBREAK15() || p == SCREENBREAK16() || p == SCREENBREAK17()
+        || p == SCREENBREAK18() || p == SCREENBREAK19()
+}
+
+// Walls whose pictures move.
+fn screened(w: &mut World, i: u32) -> bool
+    requires i <= 8191
+    uses     { }
+{
+    let p = w.m.walls[i].pic;
+    let fem = among(p, FEMPIC1(), FEMPIC1()) || p == FEMPIC2() || p == FEMPIC3();
+    w.m.walls[i].extra = if fem { signed(p) } else { -1 };
+    if p == W_TECHWALL1() || p == W_TECHWALL2() || p == W_TECHWALL3() || p == W_TECHWALL4() {
+        moves(w, i, 0)
+    } else {
+        if among(p, SCREENBREAK6(), SCREENBREAK8()) { moves(w, i, -1) } else {
+            if fem || a_screen(p) { moves(w, i, signed(p)) } else { true }
+        }
+    }
+}
+
+// A mirror: what is behind it is made of mirror too.
+fn mirrored(m: &mut Map, n: u32) -> bool
+    ensures len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses    { clock.deadline }
+{
+    if n >= len(m.sectors) { false } else {
+        if m.sectors[n].ceil_pic == MIRROR() { false } else {
+            m.sectors[n].ceil_pic = MIRROR();
+            m.sectors[n].floor_pic = MIRROR();
+            true
+        }
+    }
+}
+
+fn glass(m: &mut Map) -> bool
+    ensures len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses    { clock.deadline }
+{
+    let n: u32 = 0;
+    while n < len(m.sectors)
+        invariant len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls)),
+                  n <= len(m.sectors)
+        decreases len(m.sectors) - n
+    {
+        let c = m.sectors[n];
+        if c.ceil_pic == MIRROR() && c.floor_pic == MIRROR() { glaze(m, n) } else { true };
+        n = n + 1
+    };
+    true
+}
+
+fn glaze(m: &mut Map, n: u32) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { clock.deadline }
+{
+    let c = m.sectors[n];
+    let k: u32 = 0;
+    while k < c.walls
+        invariant k <= c.walls, sector_ok(c, len(m.walls)),
+                  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+        decreases c.walls - k
+    {
+        m.walls[c.wall + k].pic = MIRROR();
+        m.walls[c.wall + k].over_pic = MIRROR();
+        k = k + 1
+    };
+    true
+}
+
+// Lifts that are one place seen in two: 17.
+fn lifts(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    let i = first(w.o.stats, 3);
+    let left: u32 = 4096;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let s = w.o.ss[i];
+        if s.lotag == 17 && s.shade > 16 { lift(w, i, s) } else { true };
+        i = after(w.o.stats, i)
+    };
+    true
+}
+
+fn lift(w: &mut World, i: u32, s: Sprite) -> bool
+    uses { clock.deadline }
+{
+    if s.sector >= len(w.m.sectors) { false } else {
+        let c = w.m.sectors[s.sector];
+        let j = first(w.o.stats, 3);
+        let left: u32 = 4096;
+        while j != NONE() && left > 0
+            invariant j == NONE() || j <= 4095
+            decreases if j != NONE() { left } else { 0 }
+        {
+            left = left - 1;
+            let q = w.o.ss[j];
+            if q.lotag == 17 && i != j && q.hitag == s.hitag && q.sector < len(w.m.sectors) {
+                floor_at(w.m, q.sector, c.floor_z);
+                ceil_at(w.m, q.sector, c.ceil_z)
+            } else { true };
+            j = after(w.o.stats, j)
+        };
+        true
+    }
+}
+
+fn on_something_hot(w: World) -> bool
+    uses { }
+{
+    let i = w.you;
+    if i > 4095 { false } else {
+        let n = w.o.ss[i].sector;
+        if n >= len(w.m.sectors) { false } else {
+            let p = w.m.sectors[n].floor_pic;
+            p == HURTRAIL() || p == FLOORSLIME() || p == FLOORPLASMA()
+        }
+    }
+}
+
+// Whoever starts on a floor like that starts with nothing.
+fn bare(w: &mut World, shield: i32) -> bool
+    uses { clock.deadline }
+{
+    let glance = w.me.glance;
+    w.me = fresh(shield);
+    w.me.glance = glance;
+    w.arms = arms();
+    w.arms[1].got = false;
+    w.arms[1].shots = 0;
+    w.me.weapon = 0;
+    w.me.kick = 0;
+    true
+}
+
+fn enter(w: &mut World, b: Book) -> bool
+    uses { clock.deadline }
+{
+    let p = w.p;
+    let i = make(w, b, p.sector, p.x, p.y, p.z,
+                 Made { pic: APLAYER(), shade: 0, x_repeat: 0, y_repeat: 0, angle: Pos(p.angle), x_vel: 0,
+                        z_vel: 0, owner: 0, status: Status(10) });
+    if i > 4095 { false } else {
+        w.you = i;
+        w.hs[i].h.owner = signed(i);
+        suit(w.o, i, sh(limit(b, 2)))
+    }
+}
+
+fn suit(o: &mut Things, i: u32, health: i32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    o.ss[i].owner = signed(i);
+    o.ss[i].x_repeat = 42;
+    o.ss[i].y_repeat = 36;
+    o.ss[i].stat = 257;
+    o.ss[i].clip = 64;
+    o.ss[i].extra = health;
+    o.ss[i].pal = 9;
+    true
+}

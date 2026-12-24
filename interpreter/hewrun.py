@@ -921,9 +921,14 @@ def linear_within(v, path, types, seen=None):
        value: a `Socket` inside a `Conn` is owned by whoever holds the
        Conn, and used not to be owned by anyone."""
     seen = seen if seen is not None else set()
-    if not isinstance(v, Record) or id(v) in seen:
+    if not isinstance(v, (Record, Variant, list, tuple)) or id(v) in seen:
         return
     seen.add(id(v))
+    if not isinstance(v, Record):
+        inside = v.payload.items() if isinstance(v, Variant) else enumerate(v)
+        for k, x in inside:
+            yield from linear_within(x, f"{path}.{k}", types, seen)
+        return
     t = types.get(v.ty)
     if t is not None and t.linear:
         yield path, v
@@ -1200,9 +1205,15 @@ class Interp:
         owned = []
         self.frames.append(owned)
         try:
-            return self._body(fn, name, args, env, owned, line)
+            result = self._body(fn, name, args, env, owned, line)
         finally:
             self.frames.pop()
+        # What a call hands back is the caller's to account for, as what it
+        # made itself is.
+        if self.in_spec == 0 and self.frames:
+            self.frames[-1] += [(path, v) for path, v in linear_within(
+                result, f"{name}()", self.types) if not v.moved]
+        return result
 
     def _body(self, fn, name, args, env, owned, line=0):
         # Only snapshot when the contract actually names the entry
@@ -1227,7 +1238,7 @@ class Interp:
             if isinstance(a, Record) and a.moved:
                 raise HewError(f"{at(self.file, line)}: use of moved value "
                                f"({a.ty}) passed to {name}")
-            if isinstance(a, Record) and not borrowed and self.in_spec == 0:
+            if not borrowed and not fn.is_fact and self.in_spec == 0:
                 # Every linear value REACHABLE from the argument, not just
                 # the argument. A socket inside a Conn is still a socket.
                 for path, v in linear_within(a, p.name, self.types):
@@ -1242,7 +1253,10 @@ class Interp:
                 raise HewError(f"{at(self.file, fn.line)}: {name} is declared "
                                f"without a body and no host implementation "
                                f"is installed")
-            return h(*args)
+            result = h(*args)
+            for _, v in owned:            # the host has it now
+                v.moved = v.moved or not contains(result, v)
+            return result
 
         frame = None
         try:
@@ -1436,6 +1450,9 @@ class Interp:
             o, k = self.operands([n.obj, n.key], env)
             if isinstance(o, dict):
                 return o.get(k, set())
+            if not 0 <= k < len(o):
+                raise HewError(f"{at(self.file, n.line)}: index {k} of a list "
+                               f"of {len(o)}")
             return o[k]
         if isinstance(n, RecordLit):
             fields = {k: own(self.eval(v, env), self.types)
@@ -1911,7 +1928,7 @@ def own(v, types):
     name changes what another holds, no `where` is re-run for it, and
     the prover — which has only ever had values — proves something the
     program does not do."""
-    if isinstance(v, Record) and any(True for _ in linear_within(v, "", types)):
+    if any(True for _ in linear_within(v, "", types)):
         return v
     return snapshot(v)
 

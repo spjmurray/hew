@@ -35,7 +35,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hewast import (Assign, Bin, Block, Call, FieldGet, FnDecl,     # noqa: E402
                     If, Index, Let, Lit, Match, Name, RecordLit, Return,
                     Un, While, at)
-from hewmod import ModuleError, program, standard                             # noqa: E402
+from hewmod import STD, ModuleError, program, standard                             # noqa: E402
 from hewrun import Interp, root, walk                                   # noqa: E402
 from hewtype import (App, INTS, Named, Prim, Ref, SIGNED,           # noqa: E402
                      TypeChecker, resolve, strip, underlying)
@@ -203,6 +203,7 @@ class Emitter:
         self.tc = TypeChecker(checker)
         self.structs, self.struct_c = {}, []
         self.held, self.late, self.nest, self.deep = {}, [], 0, False
+        self.libs = []
         self.fn_c, self.done, self.protos = [], {}, []
         self.line = 0
 
@@ -306,7 +307,11 @@ class Emitter:
             d = self.types[t.name]
             if d.kind == "sum" and not d.linear:
                 return self.box_type(t) if ring else self.sum_type(t)
-            if d.kind != "record" or d.linear:
+            if d.linear and not self.released(d):
+                self.refuse(f"{t}, which is linear and {d.discharge} is not "
+                            f"the host's: a deadline ends the process, and "
+                            f"nothing would call it")
+            if d.kind != "record":
                 self.refuse(f"{t}: only plain records and sums are supported")
             fs = [(self.ctype(ft), fn, ft) for fn, ft in self.fields(t)]
             name = self.structs[t] = f"R{len(self.structs)}"
@@ -1133,6 +1138,12 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
         self.__dict__.update(saved)
         return name
 
+    def released(self, d):
+        """Being linear is settled before this file runs, so nothing is left
+           of it but the discharge on an exit nobody wrote. Here the only
+           such exit ends the process, and that releases what is the host's."""
+        return d.kind == "record" and standard(self.fns[d.discharge]) in HOST
+
     def host(self, fn):
         """The C for a function the standard library declares. Any other
            body-less function has no implementation here, so is refused."""
@@ -1141,9 +1152,14 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
             self.refuse(f"{fn.name}, which has no body")
         name = self.done[fn.name] = f"f{len(self.done)}_" \
             + which.replace(".", "_")
-        params, _ = self.tc.fn_sig[fn.name]
-        self.fn_c.append(HOST[which].replace("NAME", name)
-                         .replace("LIST", self.ctype(params[0])))
+        params, ret = self.tc.fn_sig[fn.name]
+        lib = which.split(".")[0]
+        if lib in LINK and lib not in self.libs:
+            self.libs.append(lib)
+        c = HOST[which].replace("NAME", name).replace("RET", self.ctype(ret))
+        for i, p in enumerate(params):
+            c = c.replace(f"T{i}", self.ctype(p))
+        self.fn_c.append(c)
         return name
 
     def main(self, name):
@@ -1424,8 +1440,8 @@ static void NAME_copy(NAME *a, const NAME *b) {
 
 # What `std/` declares and does not define.
 HOST = {
-    "io.read": r"""static uint32_t NAME(LIST *restrict a, uint32_t max) {
-    LIST_room(a, a->len + max);
+    "io.read": r"""static uint32_t NAME(T0 *restrict a, uint32_t max) {
+    T0_room(a, a->len + max);
     ssize_t n;
     do n = read(0, a->at + a->len, max < 1u << 30 ? max : 1u << 30);
     while (n < 0 && errno == EINTR && !hew_stop);
@@ -1433,7 +1449,7 @@ HOST = {
     a->len += (uint32_t)n;
     return (uint32_t)n;
 }""",
-    "io.write": r"""static bool NAME(const LIST *a, uint32_t from, uint32_t to) {
+    "io.write": r"""static bool NAME(const T0 *a, uint32_t from, uint32_t to) {
     while (from < to) {
         ssize_t n = write(1, a->at + from, to - from);
         if (n < 0 && errno == EINTR && !hew_stop) continue;
@@ -1442,7 +1458,98 @@ HOST = {
     }
     return true;
 }""",
+    "screen.open": """static RET NAME(uint32_t w, uint32_t h, bool shown) {
+    hew_screen_open(w, h, shown);
+    return (RET){ .m_width = w, .m_height = h };
+}""",
+    "screen.close": """static bool NAME(T0 s) {
+    (void)s;
+    hew_screen_close();
+    return true;
+}""",
+    "screen.program": """static bool NAME(T0 *restrict s, const T1 *a,
+        uint32_t vertex, uint32_t fragment, uint32_t end) {
+    hew_screen_program((const char *)a->at, vertex, fragment, end);
+    s->m_programs++;
+    return true;
+}""",
+    "screen.memory": """static bool NAME(T0 *restrict s, const T1 *a) {
+    (void)s;
+    hew_screen_memory(a->at, a->len);
+    return true;
+}""",
+    "screen.view": """static bool NAME(T0 *restrict s, const T1 *a) {
+    (void)s;
+    hew_screen_view((const GLint *)a->at);
+    return true;
+}""",
+    "screen.corners": """static bool NAME(T0 *restrict s, const T1 *a) {
+    _Static_assert(sizeof *a->at == 64, "sixteen numbers");
+    hew_screen_corners(a->at, a->len);
+    s->m_corners = a->len;
+    return true;
+}""",
+    "screen.clear": """static bool NAME(T0 *restrict s) {
+    (void)s;
+    hew_screen_clear();
+    return true;
+}""",
+    "screen.draw": """static bool NAME(T0 *restrict s, uint32_t from,
+        uint32_t to, uint32_t how) {
+    (void)s;
+    hew_screen_draw(from, to, how);
+    return true;
+}""",
+    "screen.pixels": """static bool NAME(T0 *restrict s, T1 *restrict a) {
+    uint32_t n = s->m_width * s->m_height;
+    T1_room(a, a->len + n);
+    hew_screen_pixels(a->at + a->len);
+    a->len += n;
+    return true;
+}""",
+    "screen.show": """static bool NAME(T0 *restrict s) {
+    (void)s;
+    hew_screen_show();
+    return true;
+}""",
+    "screen.event": """static RET NAME(T0 *restrict s) {
+    (void)s;
+    RET e = {0};
+    e.m_kind = hew_screen_event(&e.m_code, &e.m_by);
+    return e;
+}""",
+    "screen.now": """static uint32_t NAME(T0 *restrict s) {
+    (void)s;
+    return hew_screen_now();
+}""",
+    "sound.speaker": """static RET NAME(uint32_t rate) {
+    hew_sound_open(rate);
+    return (RET){ .m_rate = rate };
+}""",
+    "sound.silence": """static bool NAME(T0 s) {
+    (void)s;
+    hew_sound_close();
+    return true;
+}""",
+    "sound.ahead": """static uint32_t NAME(T0 *restrict s) {
+    (void)s;
+    return hew_sound_ahead();
+}""",
+    "sound.queue": """static bool NAME(T0 *restrict s, const T1 *a) {
+    (void)s;
+    _Static_assert(sizeof *a->at == 1, "bytes");
+    hew_sound_queue(a->at, a->len);
+    return true;
+}""",
 }
+
+# The modules of `std/` that are C as well, and what each is linked with.
+LINK = {"screen": ["-lSDL2", "-lGL"], "sound": ["-lSDL2"]}
+
+
+def library(lib):
+    with open(os.path.join(STD, lib + ".c")) as f:
+        return f.read()
 
 
 def compile_c(path, entry):
@@ -1485,7 +1592,8 @@ def emit(decls, checker, path, entry):
     return "\n".join(["// Generated by hewc from "
                       + os.path.basename(path) + ". Do not edit.",
                       "#define _GNU_SOURCE" + RUNTIME + DEEP if em.deep
-                      else RUNTIME, "\n".join(em.struct_c),
+                      else RUNTIME, *map(library, em.libs),
+                      "\n".join(em.struct_c),
                       "\n".join(em.protos), "", "\n\n".join(em.fn_c), "", main_c, ""])
 
 
@@ -1495,7 +1603,8 @@ def build(path, entry, out, flags=()):
         with open(out, "w") as f:
             f.write(src)
         return
-    r = subprocess.run(CC + list(flags) + ["-x", "c", "-", "-o", out],
+    links = [x for lib in LINK if library(lib) in src for x in LINK[lib]]
+    r = subprocess.run(CC + list(flags) + ["-x", "c", "-", "-o", out] + links,
                        input=src, text=True, capture_output=True)
     if r.returncode:
         raise Refused(f"the C compiler rejected the output, which is a bug "

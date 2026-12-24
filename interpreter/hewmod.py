@@ -166,6 +166,11 @@ def declared(decls):
             and not isinstance(d, UseDecl)}
 
 
+def constructors(d):
+    """What a sum type can be built from."""
+    return [vn for vn, _ in d.variants] if isinstance(d, TypeDecl) else []
+
+
 def load(path):
     """Resolve a module and its dependencies into one checkable program.
 
@@ -175,14 +180,24 @@ def load(path):
     module declares it, and `module$name` when two do, so clashing
     dependencies are both usable and the common case stays readable.
 
+    A constructor comes with its type: whoever imports `Kind` may write
+    `Art`, and two modules may each have an `Other`. One that was not
+    imported and is not the only one of its name belongs to nobody, and is
+    given a name nothing declares.
+
     The root module keeps its names as written, because its errors are
     the ones a person reads."""
     mods, order, rootkey = collect(path)
 
-    # which bare names more than one module declares
-    owners = {}
+    # which bare names more than one module declares, a constructor being
+    # one of them: `Short(x)` may build a sum or a refined integer
+    owners, makers = {}, {}
     for m in order:
-        for n in declared(mods[m]):
+        for d in mods[m]:
+            for vn in constructors(d):
+                makers.setdefault(vn, set()).add(m)
+        for n in {*declared(mods[m]),
+                  *(vn for vn in makers if m in makers[vn])}:
             owners.setdefault(n, []).append(m)
     canon = {}
     for m in order:
@@ -194,12 +209,17 @@ def load(path):
     for n, ms in owners.items():
         if rootkey in ms and len(ms) > 1:
             for m in ms:
-                if m != rootkey:
+                if m != rootkey and (m, n) in canon:
                     canon[(m, n)] = f"{m}${n}"
+    clash = {vn for vn in makers if len(owners[vn]) > 1}
+
+    def built(m, vn):
+        return vn if vn not in clash or m == rootkey else f"{m}${vn}"
 
     out = []
     for m in order:
         view = {n: canon[(m, n)] for n in declared(mods[m])}
+        cons = {vn: built(m, vn) for d in mods[m] for vn in constructors(d)}
         for d in mods[m]:
             if not isinstance(d, UseDecl):
                 continue
@@ -215,9 +235,20 @@ def load(path):
                         f"<other> }}` — the importer resolves a collision, "
                         f"not the dependency")
                 view[local] = canon[(d.module, orig)]
+                for vn in constructors(src[orig]):
+                    if cons.setdefault(vn, built(d.module, vn)) \
+                            != built(d.module, vn):
+                        raise ModuleError(
+                            f"module {m}: {vn!r} is a constructor of two "
+                            f"types it can see, one of them {d.module}'s "
+                            f"{orig!r}")
+        for vn in clash - set(view):
+            cons.setdefault(vn, f"{m}${vn}")
+        away = {n: " and ".join(ms) for n, ms in owners.items()
+                if m not in ms and n not in view and n not in makers}
         for d in mods[m]:
             if not isinstance(d, UseDecl):
-                out.append(rename(d, view))
+                out.append(rename(d, view, cons, m, away))
     return out
 
 
@@ -236,16 +267,75 @@ RENAMEABLE = ("Name", "Call", "RecordLit", "TypeRef", "TypeDecl", "FnDecl",
               "Match")
 
 
-def rename(node, view, top=True):
+def bound(node):
+    """Every name a declaration binds: parameters, fields, `let`s,
+       quantifier variables, and what an arm unpacks."""
+    from hewast import Field, Let, Quant
+    out = set()
+
+    def go(n):
+        if isinstance(n, (list, tuple)):
+            for x in n:
+                go(x)
+        elif hasattr(n, "__dataclass_fields__"):
+            if isinstance(n, (Field, Let)):
+                out.add(n.name)
+            elif isinstance(n, Quant):
+                out.add(n.var)
+            for k, v in vars(n).items():
+                if k in ("arms", "handler"):
+                    for _, binds, _ in v or []:
+                        out.update(b[1] if isinstance(b, tuple) else b
+                                   for b in binds or [])
+                go(v)
+    go(node)
+    return out
+
+
+def rename(node, view, cons=None, module=None, away=None):
     """Rewrite one module's declarations into canonical names.
 
     Error-variant names are NOT renamed: a variant is identified by name
     within a row, so the row vocabulary is shared across modules by
-    design. Types, functions and sum-type constructors are."""
+    design. Types, functions and sum-type constructors are.
+
+    What another module declares and this one did not import is refused:
+    left as written it would be whichever declaration kept its bare name,
+    and that depends on what else is in the program.
+
+    A `Name` that is a value and is bound in the declaration is that
+    binding, whatever else has the name: no function is a value (law 14).
+    A callee is the opposite, never a local."""
     import copy
     from hewast import (Name, Call, RecordLit, TypeRef, TypeDecl, FnDecl,
-                        EffectDecl, Match, Field, FailVariant)
-    node = copy.deepcopy(node) if top else node
+                        Match, FieldGet)
+    node = copy.deepcopy(node)
+    local = bound(node)
+    cons, away = cons or {}, away or {}
+    value = {**view, **cons}
+    # An arm names a constructor and a signature a type. Only an expression
+    # could mean either.
+    either = {vn for vn in cons if view.get(vn, cons[vn]) != cons[vn]}
+
+    def valued(n):
+        if n.id in either:
+            raise ModuleError(
+                f"{node.name}: {n.id!r} is both a constructor and a "
+                f"declaration it can see")
+        return value[n.id] if n.id in value else here(n.id, n)
+
+    def here(name, n):
+        if name in away:
+            raise ModuleError(
+                f"module {module}: {node.name} (line "
+                f"{getattr(n, 'line', None) or node.line}) says {name!r}, "
+                f"declared by {away[name]} and not imported")
+        return name
+
+    def callee(n):
+        while isinstance(n, FieldGet):
+            n = n.obj
+        return n if isinstance(n, Name) else None
 
     def go(n):
         if n is None or isinstance(n, (str, int, bool)):
@@ -256,34 +346,46 @@ def rename(node, view, top=True):
                 if base.startswith(p):
                     pre, base = p, base[len(p):]
                     break
-            if base in view:
-                n.name = pre + view[base]
+            n.name = pre + (view[base] if base in view else here(base, n))
             for a in n.args:
                 go(a)
             return
-        if isinstance(n, Name) and n.id in view:
-            n.id = view[n.id]
-        if isinstance(n, RecordLit) and n.ty in view:
-            n.ty = view[n.ty]
+        if isinstance(n, Name):
+            if n.id not in local:
+                n.id = valued(n)
+            return
+        if isinstance(n, Call):
+            f = callee(n.fn)
+            if f is not None:
+                f.id = valued(f)
+                for a in n.args:
+                    go(a)
+                return
+        if isinstance(n, RecordLit) and isinstance(n.ty, str):
+            n.ty = view[n.ty] if n.ty in view else here(n.ty, n)
         if isinstance(n, Match):
-            n.arms = [(view.get(vn, vn), b, body) for vn, b, body in n.arms]
-        if isinstance(n, (TypeDecl, FnDecl)) and not top:
-            pass
+            n.arms = [(cons.get(vn, vn), b, body) for vn, b, body in n.arms]
         for k, v in list(vars(n).items()):
             if k in ("name", "id", "ty", "module", "kind"):
                 if k == "ty" and isinstance(v, TypeRef):
                     go(v)
                 continue
-            for x in (v if isinstance(v, list) else [v]):
-                for y in (x if isinstance(x, tuple) else [x]):
-                    if hasattr(y, "__dataclass_fields__"):
-                        go(y)
+            inside(v)
+
+    def inside(v):
+        """Whatever a field holds, however it is nested: a constructor's
+           payload is a list in a pair in a list."""
+        if isinstance(v, (list, tuple)):
+            for x in v:
+                inside(x)
+        elif hasattr(v, "__dataclass_fields__"):
+            go(v)
 
     if isinstance(node, (TypeDecl, FnDecl)):
         if node.name in view:
             node.name = view[node.name]
         if isinstance(node, TypeDecl):
-            node.variants = [(view.get(vn, vn), pay)
+            node.variants = [(cons.get(vn, vn), pay)
                              for vn, pay in node.variants]
             if node.discharge in view:
                 node.discharge = view[node.discharge]

@@ -1,0 +1,127 @@
+// ART: a run of tiles. Widths, heights and animation words come first as
+// three parallel arrays, then the pixels, a column at a time.
+
+use io { Byte }
+use bytes { inside, le32, short, Sum, mix }
+
+type Dim = u32 where this <= 32767
+
+// The size is the product, in the type, so no tile can disagree with
+// itself about how many bytes it owns.
+type Tile = { num: u32, w: u32, h: u32, anim: u32, at: u32, size: u32 }
+    where w <= 32767,
+          h <= 32767,
+          size == w * h
+
+type Art = { ok: bool, first: u32, tiles: list<Tile>, end: u32 }
+
+fact MAX_TILES() -> u32 { 6144 }
+
+fn art_open(xs: list<Byte>, at: u32, size: u32) -> Art
+    requires inside(at, size, len(xs))
+    ensures  all i in 0 .. len(result.tiles) ::
+                 inside(result.tiles[i].at, result.tiles[i].size, len(xs)),
+             len(result.tiles) <= MAX_TILES()
+    uses     { clock.deadline }
+{
+    let none: list<Tile> = [];
+    let bad = Art { ok: false, first: 0, tiles: none, end: at };
+    if size < 16 { bad } else {
+        let version = le32(xs, at);
+        // the second word is a tile count the engine never believes: every
+        // file in the shareware archive says 2816
+        let first = le32(xs, at + 8);
+        let last = le32(xs, at + 12);
+        if version != 1 || last >= MAX_TILES() || first > last { bad } else {
+            let n = last - first + 1;
+            if (size - 16) / 8 < n { bad } else {
+                let a = tiles(xs, at + 16, first, n, at + size);
+                if len(a.tiles) == n { a } else { bad }
+            }
+        }
+    }
+}
+
+// `at` is the first of the three arrays; `stop` is the end of the file, and
+// no tile reaches past it.
+fn tiles(xs: list<Byte>, at: u32, first: u32, n: u32, stop: u32) -> Art
+    requires n <= MAX_TILES(),
+             first <= MAX_TILES(),
+             stop <= len(xs),
+             inside(at, n * 8, stop)
+    ensures  all i in 0 .. len(result.tiles) ::
+                 inside(result.tiles[i].at, result.tiles[i].size, stop),
+             len(result.tiles) <= n
+    uses     { clock.deadline }
+{
+    let ts: list<Tile> = [];
+    let p: u32 = at + n * 8;
+    let go = true;
+    while go && len(ts) < n
+        invariant len(ts) <= n,
+                  n <= 6144,
+                  first <= 6144,
+                  stop <= len(xs),
+                  inside(at, n * 8, stop),
+                  p <= stop,
+                  all i in 0 .. len(ts) :: inside(ts[i].at, ts[i].size, stop)
+        decreases if go { n - len(ts) } else { 0 }
+    {
+        let i = len(ts);
+        let w = short(xs, at + i * 2);
+        let h = short(xs, at + n * 2 + i * 2);
+        let anim = le32(xs, at + n * 4 + i * 4);
+        if w < 0 || h < 0 { go = false } else {
+            let t = tile(first + i, Dim(w), Dim(h), anim, p);
+            if t.size > stop - p { go = false } else {
+                ts = append(ts, t);
+                p = p + t.size;
+                go = true
+            }
+        }
+    };
+    Art { ok: go, first: first, tiles: ts, end: p }
+}
+
+fn tile(num: u32, w: Dim, h: Dim, anim: u32, at: u32) -> Tile
+    ensures result.at == at
+    uses    { }
+{
+    Tile { num: num, w: w, h: h, anim: anim, at: at, size: w * h }
+}
+
+// Column `x`, row `y`. This is the read a texture mapper gets wrong.
+fn texel(xs: list<Byte>, t: Tile, x: u32, y: u32) -> u8
+    requires x < t.w,
+             y < t.h,
+             inside(t.at, t.size, len(xs))
+    uses     { }
+{
+    xs[t.at + (x * t.h + y)].b
+}
+
+fn tile_sum(xs: list<Byte>, t: Tile) -> Sum
+    requires inside(t.at, t.size, len(xs))
+    uses     { clock.deadline }
+{
+    let s: Sum = Sum(0);
+    let x: u32 = 0;
+    while x < t.w
+        invariant x <= t.w,
+                  inside(t.at, t.size, len(xs))
+        decreases t.w - x
+    {
+        let y: u32 = 0;
+        while y < t.h
+            invariant y <= t.h,
+                      x < t.w,
+                      inside(t.at, t.size, len(xs))
+            decreases t.h - y
+        {
+            s = mix(s, texel(xs, t, x, y));
+            y = y + 1
+        };
+        x = x + 1
+    };
+    s
+}

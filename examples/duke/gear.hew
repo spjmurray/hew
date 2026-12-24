@@ -1,0 +1,160 @@
+// What the player carries: weapons, ammunition, and what is in the pockets.
+
+use pics { S_INSERT_CLIP, S_SELECT_WEAPON, S_SHOTGUN_COCK }
+use map { NONE }
+use fixed { clip }
+use things { Things }
+use space { halve }
+use small { I32, U32, Pos, sh, big, lg }
+use world { World, Book, heard, limit }
+
+type Kind = u32 where this <= 11
+
+fn kind(n: i64) -> Kind
+    uses { }
+{
+    if n >= 0 && n <= 11 { Kind(U32(n)) } else { Kind(11) }
+}
+
+fn most(b: Book, k: Kind) -> i32
+    uses { }
+{
+    limit(b, 13 + k)
+}
+
+fn has_shots(w: World, k: Kind) -> bool
+    uses { }
+{
+    w.arms[k].got && w.arms[k].shots > 0
+}
+
+fn load(w: &mut World, b: Book, k: Kind, n: i32) -> bool
+    uses { }
+{
+    let v = lg(w.arms[k].shots) + n;
+    let top = most(b, k);
+    w.arms[k].shots = if v > top { top } else { sh(v) };
+    true
+}
+
+// Take it out, whatever else is in hand.
+fn wield(w: &mut World, k: Kind) -> bool
+    uses { }
+{
+    w.me.club = 0;
+    if w.me.holstered {
+        w.me.raised = 10;
+        w.me.holstered = false;
+        w.me.last_weapon = -1
+    } else {
+        w.me.raised = -1;
+        w.me.last_weapon = w.me.weapon
+    };
+    w.me.kick = 0;
+    w.me.weapon = I32(lg_of(k));
+    true
+}
+
+fn lg_of(k: Kind) -> i64
+    ensures result >= 0, result <= 11
+    uses    { }
+{
+    Pos(k)
+}
+
+fn arm(w: &mut World, k: Kind) -> bool
+    uses { clock.deadline }
+{
+    w.arms[k].got = true;
+    if k == 6 { w.arms[11].got = true };
+    let you = w.you;
+    if k == 0 || k == 5 || k == 8 || k == 10 { true } else {
+        heard(w, if k == 2 { S_SHOTGUN_COCK() } else { if k == 1 { S_INSERT_CLIP() } else { S_SELECT_WEAPON() } }, you)
+    };
+    wield(w, k)
+}
+
+// What the pocket shows, once something has run out.
+fn pocket(w: &mut World) -> bool
+    uses { }
+{
+    let m = w.me;
+    w.me.icon = if m.first_aid > 0 { 1 } else { if m.steroids > 0 { 2 } else { if m.holo > 0 { 3 } else {
+                if m.jet_fuel > 0 { 4 } else { if m.heat > 0 { 5 } else { if m.scuba_air > 0 { 6 } else {
+                if m.boots > 0 { 7 } else { 0 } } } } } } };
+    true
+}
+
+// The order they are tried in when one runs dry: the original's default. The
+// last two it lists are not in the shareware.
+fn choice(n: u32) -> Kind
+    uses { }
+{
+    if n == 0 { Kind(2) } else { if n == 1 { Kind(3) } else { if n == 2 { Kind(4) } else {
+    if n == 3 { Kind(6) } else { if n == 4 { Kind(5) } else { if n == 5 { Kind(1) } else { Kind(0) } } } } } }
+}
+
+// Change to something that fires, if this does not: `checkavailweapon`.
+fn rearm(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    let want = w.me.want;
+    let now = kind(w.me.weapon);
+    if want >= 0 { w.me.want = -1 };
+    if want >= 0 && want == w.me.weapon { true } else {
+        if want >= 0 && has_shots(w, kind(want)) { arm(w, kind(want)) } else {
+            if has_shots(w, now) { true } else {
+                let n: u32 = 0;
+                while n < 6 && !has_shots(w, choice(n))
+                    invariant n <= 6
+                    decreases 6 - n
+                { n = n + 1 };
+                let k = choice(n);
+                w.me.last_weapon = w.me.weapon;
+                w.me.club = 0;
+                w.me.weapon = I32(lg_of(k));
+                w.me.kick = 0;
+                if w.me.holstered { w.me.holstered = false; w.me.raised = 10 } else { w.me.raised = -1 };
+                true
+            }
+        }
+    }
+}
+
+// Something put in a pocket, by the number the scripts know it by.
+fn given(w: &mut World, what: i32, n: i32, pal: u32, most_: i32) -> bool
+    uses { }
+{
+    if what == 0 { w.me.steroids = sh(n); w.me.icon = 2; true } else {
+    if what == 1 {
+        let v = lg(w.me.shield) + n;
+        w.me.shield = if v > most_ { most_ } else { sh(v) };
+        true
+    } else {
+    if what == 2 { w.me.scuba_air = sh(n); w.me.icon = 6; true } else {
+    if what == 3 { w.me.holo = sh(n); w.me.icon = 3; true } else {
+    if what == 4 { w.me.jet_fuel = sh(n); w.me.icon = 4; true } else {
+    if what == 6 { w.me.access = w.me.access | key_bit(pal); true } else {
+    if what == 7 { w.me.heat = sh(n); w.me.icon = 5; true } else {
+    if what == 9 { w.me.first_aid = sh(n); w.me.icon = 1; true } else {
+    if what == 10 { w.me.boots = sh(n); w.me.icon = 7; true } else { false } } } } } } } } }
+}
+
+fn key_bit(pal: u32) -> u32
+    ensures result <= 4
+    uses    { }
+{
+    if pal == 0 { 1 } else { if pal == 21 { 2 } else { if pal == 23 { 4 } else { 0 } } }
+}
+
+// Whether there is less of it than that, or for a key, whether it is held.
+fn wanting(w: World, what: i32, n: i32, pal: u32, most_: i32) -> bool
+    uses { }
+{
+    let m = w.me;
+    if what == 0 { m.steroids != n } else { if what == 1 { m.shield != most_ } else {
+    if what == 2 { m.scuba_air != n } else { if what == 3 { m.holo != n } else {
+    if what == 4 { m.jet_fuel != n } else { if what == 6 { (m.access & key_bit(pal)) != 0 } else {
+    if what == 7 { m.heat != n } else { if what == 9 { m.first_aid != n } else {
+    if what == 10 { m.boots != n } else { false } } } } } } } } }
+}

@@ -35,6 +35,8 @@ pinned, and the query is hashed, so a proof can be re-checked.
 """
 from __future__ import annotations
 import hashlib
+import multiprocessing
+import os
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Any, Optional
@@ -65,13 +67,8 @@ class Diverged(Exception):
 class Result:
     kind: str                      # PROVED | REFUTED | UNKNOWN | UNMODELLED
     detail: str = ""
-    query: str = ""
+    digest: str = ""               # of the whole query, so it can be re-asked
     cost: int = -1
-
-    @property
-    def digest(self):
-        return hashlib.sha256(self.query.encode()).hexdigest() \
-            if self.query else ""
 
 
 @dataclass
@@ -250,6 +247,7 @@ class Engine:
         self.owed = []              # (kind, line, note, assertions, goal)
         self.defs = []              # true in every program
         self.def_ids = set()
+        self.restated = set()       # what a merge said again
         self.raised = []            # exits not yet handled
         self.bound = []             # quantified variables in scope
         self.choices = {}           # what each `the` names
@@ -556,8 +554,17 @@ class Engine:
         for nm, x in sa.env.items():
             if nm in sb.env:
                 env[nm] = self.choose(c, x, sb.env[nm], sa, sb)
-        return self.choose(c, va, vb, sa, sb), \
-            replace(base, env=env, path=path)
+        st = replace(base, env=env, path=path)
+        # Each arm owed whatever it made its type's `where`, so what the
+        # two come to has it as well. How large its numbers can be is left
+        # to the arms, which say it already.
+        for nm, x in env.items():
+            if x is not None and not x.term.eq(sa.env[nm].term) \
+                    and not x.term.eq(sb.env[nm].term):
+                more = self.typed(x, st, 1)
+                self.restated |= {f.get_id() for f in more.path[len(st.path):]}
+                st = more
+        return self.choose(c, va, vb, sa, sb), st
 
     def choose(self, c, a, b, sa, sb):
         if a is None or b is None:
@@ -573,7 +580,9 @@ class Engine:
             if ty is not T.INT_LIT:
                 a, b = self.coerce(a, ty, sa, self.line), \
                     self.coerce(b, ty, sb, self.line)
-        if a.term.sort() != b.term.sort():
+        elif a.ty != b.ty:
+            ty = T.common(a.ty, b.ty, self.types)
+        if ty is None or a.term.sort() != b.term.sort():
             raise Unmodelled(f"a {a.ty} or a {b.ty}")
         return Val(z3.If(c, a.term, b.term), ty)
 
@@ -613,16 +622,24 @@ class Engine:
             self.falls(m, self.m0, st, "recursive measure falls", line,
                        f"{self.owner} calls {k.name}")
 
+        lent = [(p, ty, node) for (p, ty), node in zip(k.params, nodes)
+                if isinstance(ty, T.Ref) and ty.mut]
+
         def leave(st):
-            """The callee's frame after the call, and the caller's state
-               with everything lent handed back."""
+            """The callee's frame after the call."""
             after = dict(env)
-            for (p, ty), node in zip(k.params, nodes):
-                if isinstance(ty, T.Ref) and ty.mut:
-                    after[p], st = self.unknown(f"{p}!post", ty, st)
-                    if base_path(node)[0] is not None:
-                        st = self.write(node, after[p], st, line)
+            for p, ty, _ in lent:
+                after[p], st = self.unknown(f"{p}!post", ty, st)
             return after, st
+
+        def hand_back(after, st):
+            """Everything lent, back where it came from. That is a write,
+               which may owe something, so what was promised of it has to
+               be known by now."""
+            for p, _, node in lent:
+                if base_path(node)[0] is not None:
+                    st = self.write(node, after[p], st, line)
+            return st
 
         for fv in k.fails:
             after, s = leave(st)
@@ -632,6 +649,7 @@ class Engine:
                     f.name, T.resolve(f.ty, self.types, "", []), s)
             if fv.when is not None:
                 s = self.know_clause(fv.when, {**after, **payload}, s)
+            s = hand_back(after, s)
             self.raised.append(Exit(fv.name, payload, s, line))
 
         after, st = leave(st)
@@ -641,7 +659,7 @@ class Engine:
             after["result"] = out
         for e in k.ensures:
             st = self.know_clause(e, after, st, env)
-        return out, st
+        return out, hand_back(after, st)
 
     def contract(self, fn):
         ps, ret = self.tc.fn_sig[fn.name]
@@ -1282,7 +1300,7 @@ def discharge(z3, facts, goal):
     # The whole query, in the solver's own words. Printing it for a reader
     # shortens a long formula to `...`, and two different queries then
     # had one digest.
-    query = s.to_smt2()
+    query = hashlib.sha256(s.to_smt2().encode()).hexdigest()
     r = s.check()
     try:
         cost = int(s.statistics().get_key_value("rlimit count"))
@@ -1297,25 +1315,83 @@ def discharge(z3, facts, goal):
     return out
 
 
+class Already:
+    """What is owed is often word for word something already known: a field
+       write owes the whole of its type's `where`, and most of that is
+       about the fields it did not touch. Asking the solver with only the
+       fact that says so is a small question where all of them is a large
+       one. It is the same solver, and fewer assumptions prove no more."""
+
+    def __init__(self, z3, restated):
+        self.z3, self.forms, self.restated = z3, {}, restated
+
+    def form(self, f):
+        if f.get_id() not in self.forms:
+            # Held, because an id is only good while its term lives.
+            self.forms[f.get_id()] = (f, self.z3.simplify(f))
+        return self.forms[f.get_id()][1]
+
+    def discharge(self, facts, goal):
+        want = self.form(goal)
+        near = () if self.z3.is_true(want) else next(
+            ((f,) for f in facts if self.form(f).eq(want)), None)
+        if near is not None:
+            r = discharge(self.z3, near, goal)
+            if r.kind == "PROVED":
+                return r
+        r = discharge(self.z3, facts, goal)
+        if r.kind == "UNKNOWN":
+            # What a merge said again follows from the rest, so a verdict
+            # without it is as good, and a counterexample easier to find.
+            fewer = tuple(f for f in facts
+                          if f.get_id() not in self.restated)
+            if len(fewer) < len(facts):
+                return discharge(self.z3, fewer, goal)
+        return r
+
+
 def satisfiable(z3, facts, rlimit=RLIMIT):
     return str(solver(z3, rlimit, facts).check())                       # sat | unsat | unknown
 
 
 # ── declarations ────────────────────────────────────────────────────────
 
-def verify(checker, only=None, numbers=(Integers, Bits)):
-    """Every obligation in the program, with a verdict for each."""
-    render = Renderings(checker, numbers)
-    out = []
-    for name, d in sorted(checker.types.items()):
-        if not only and (d.where or d.linear):
-            out += render(lambda g: guarded(
-                g, f"type {name}", d.line, None, lambda: verify_type(g, d)))
-    for name, fn in sorted(checker.fns.items()):
-        if not only or name in only:
-            out += render(lambda g: guarded(
-                g, name, fn.line, fn, lambda: verify_fn(g, fn)))
-    return out
+def verify(checker, only=None, numbers=(Integers, Bits), workers=None):
+    """Every obligation in the program, with a verdict for each. No
+       declaration's proof depends on another's, so a long program is
+       shared among as many processes as there are processors; `workers`
+       says how many instead."""
+    jobs = [("type", n) for n, d in sorted(checker.types.items())
+            if not only and (d.where or d.linear)]
+    jobs += [("fn", n) for n in sorted(checker.fns) if not only or n in only]
+    workers = workers or min(os.cpu_count() or 1, len(jobs) // 4)
+    if workers < 2 or "fork" not in multiprocessing.get_all_start_methods():
+        render = Renderings(checker, numbers)
+        return [o for job in jobs for o in settle(checker, render, *job)]
+    with multiprocessing.get_context("fork").Pool(
+            workers, starting, (checker, numbers)) as pool:
+        return [o for os_ in pool.imap(started, jobs) for o in os_]
+
+
+def settle(checker, render, what, name):
+    if what == "type":
+        d = checker.types[name]
+        return render(lambda g: guarded(
+            g, f"type {name}", d.line, None, lambda: verify_type(g, d)))
+    fn = checker.fns[name]
+    return render(lambda g: guarded(
+        g, name, fn.line, fn, lambda: verify_fn(g, fn)))
+
+
+WORKER = []                        # what a worker process is working on
+
+
+def starting(checker, numbers):
+    WORKER[:] = [checker, Renderings(checker, numbers)]
+
+
+def started(job):
+    return settle(*WORKER, *job)
 
 
 class Renderings:
@@ -1347,7 +1423,7 @@ def guarded(g, owner, line, fn, go):
         g.cannot("body satisfies its contract", line,
                  str(u) or type(u).__name__)
         extra = []
-    done, seen = [], set()
+    done, seen, already = [], set(), Already(z3, g.restated)
     for kind, ln, note, facts, goal in g.owed:
         if goal is None:
             done.append(Obligation(kind, owner, ln, note,
@@ -1357,7 +1433,7 @@ def guarded(g, owner, line, fn, go):
         if key not in seen:
             seen.add(key)
             done.append(Obligation(kind, owner, ln, note,
-                                   discharge(z3, facts, goal)))
+                                   already.discharge(facts, goal)))
     if any(o.result.kind == "REFUTED" for o in done):
         # Something false was owed and then relied on; that explains a
         # contradiction, and it is already reported.
@@ -1464,7 +1540,7 @@ def verify_fn(g, fn):
             "an `ensures` that is a tautology claims nothing",
             Result("REFUTED" if r.kind == "PROVED" else "PROVED",
                    "it is a tautology" if r.kind == "PROVED" else "",
-                   r.query, r.cost)))
+                   r.digest, r.cost)))
     if fn.body is None:
         return extra
 

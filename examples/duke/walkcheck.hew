@@ -1,0 +1,200 @@
+// Walks in, where each has got to after every tick out, for `walkcheck.py`
+// to lay beside the original's.
+//
+//     cat DUKE3D.GRP duke.glsl WALKS TAIL | ./walkcheck
+//
+// A walk is six 32-bit numbers (x, y, z, sector, angle, ticks) and then five
+// a tick: ahead, aside, turn, look, and the keys, with 2^30 for aiming. TAIL
+// is the map's name in twelve bytes and how many bytes of walks. Eighteen
+// numbers come back for each tick.
+
+use io { Byte, write }
+use bytes { inside, le32, long }
+use map { Map, Level, NONE, map_open }
+use load { Kit, Opened, slurp, kit }
+use atlas { Found, named, four }
+use fixed { Deg, clip, has }
+use space { Grid }
+use things { Things, things }
+use player { Player, Wish, Cue, Rise, step, born }
+
+type Eighth = u8 where this <= 255
+
+fn put(out: &mut list<Byte>, v: i64) -> bool
+    requires v >= -2147483648, v <= 2147483647, len(out) <= 4000000000
+    ensures  len(out) == old(len(out)) + 4
+    uses     { }
+{
+    let u = Word(if v < 0 { v + 4294967296 } else { v });
+    out = append(out, Byte { b: Eighth(u % 256) });
+    out = append(out, Byte { b: Eighth(u / 256 % 256) });
+    out = append(out, Byte { b: Eighth(u / 65536 % 256) });
+    out = append(out, Byte { b: Eighth(u / 16777216 % 256) });
+    true
+}
+
+type Word = u32 where this <= 4294967295
+type Count = i64 where this >= 0, this <= 4294967295
+
+fn some(out: &mut list<Byte>, v: i64) -> bool
+    requires len(out) <= 4000000000
+    ensures  len(out) == old(len(out)) + 4
+    uses     { }
+{
+    put(out, clip(v, 2147483647))
+}
+
+fn said_of(out: &mut list<Byte>, p: Player, cues: u32) -> bool
+    requires len(out) <= 3000000000
+    ensures  len(out) == old(len(out)) + 72
+    uses     { }
+{
+    some(out, p.x); some(out, p.y); some(out, p.z);
+    some(out, if p.sector == NONE() { -1 } else { Count(p.sector) });
+    some(out, Count(p.angle)); some(out, p.horizon); some(out, p.tilt);
+    some(out, p.vx); some(out, p.vy); some(out, p.vz); some(out, p.sink);
+    some(out, p.health);
+    some(out, if p.grounded { 1 } else { 0 }); some(out, p.jump);
+    some(out, Count(cues % 65536));
+    some(out, if p.dead || p.sector == NONE() { 1 } else { 0 });
+    some(out, Count(p.seed % 2147483648)); some(out, p.stepped)
+}
+
+type Mix = u64 where this <= 4294967295
+
+// The sounds of a tick, in number order, as one number.
+fn mixed(cs: list<Cue>) -> u32
+    uses { clock.deadline }
+{
+    let n: u32 = 0;
+    let k: u32 = 0;
+    while k < 400
+        invariant k <= 400
+        decreases 400 - k
+    {
+        if heard(cs, k) { n = Word(clipped(Mix(n) * 31 + k)) };
+        k = k + 1
+    };
+    n
+}
+
+fn clipped(v: u64) -> u64
+    ensures result <= 4294967295
+    uses    { }
+{
+    v % 4294967296
+}
+
+fn heard(cs: list<Cue>, n: u32) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    let yes = false;
+    while i < len(cs)
+        invariant i <= len(cs)
+        decreases len(cs) - i
+    {
+        yes = yes || cs[i].n == n;
+        i = i + 1
+    };
+    yes
+}
+
+fn within_(v: i32, most: i64) -> i64
+    requires most >= 0, most <= 65536
+    ensures  result >= 0 - most, result <= most
+    uses     { }
+{
+    clip(v, most)
+}
+
+fn wish(xs: list<Byte>, p: u32) -> Wish
+    requires inside(p, 20, len(xs))
+    uses     { }
+{
+    let k = le32(xs, p + 16);
+    Wish { ahead: within_(long(xs, p), 90), aside: within_(long(xs, p + 4), 90),
+           turn: within_(long(xs, p + 8), 127), look: within_(long(xs, p + 12), 127),
+           keys: k % 1073741824, aiming: k >= 1073741824, told: false, east: 0, south: 0 }
+}
+
+fn one_walk(xs: list<Byte>, k: Kit, m: Map, o: Things, at: u32, n: u32, out: &mut list<Byte>) -> bool
+    requires n <= 100000, len(xs) <= 1000000000, at <= len(xs),
+             at + 24 + n * 20 <= len(xs), len(out) <= 1000000000
+    ensures  len(out) <= old(len(out)) + n * 72
+    uses     { clock.deadline }
+{
+    let had = len(out);
+    let p = born(m);
+    let s = le32(xs, at + 12);
+    p.x = Grid(clip(long(xs, at), 131072));
+    p.y = Grid(clip(long(xs, at + 4), 131072));
+    p.was_x = p.x;
+    p.was_y = p.y;
+    p.z = Rise(clip(long(xs, at + 8), 16777216));
+    p.angle = Deg(le32(xs, at + 16) % 2048);
+    p.sector = if s < len(m.sectors) { s } else { NONE() };
+    p.felt = p.sector;
+    let i: u32 = 0;
+    while i < n
+        invariant i <= n, n <= 100000, at + 24 + n * 20 <= len(xs), len(xs) <= 1000000000,
+                  len(out) == had + i * 72, had <= 1000000000
+        decreases n - i
+    {
+        let cs: list<Cue> = [];
+        if p.sector < len(m.sectors) && !p.dead {
+            p = step(m, o, k.atlas, k.sines, k.arcs, p, wish(xs, at + 24 + i * 20), cs)
+        };
+        said_of(out, p, mixed(cs));
+        i = i + 1
+    };
+    true
+}
+
+fn walks(xs: list<Byte>, k: Kit, m: Map, o: Things, from: u32, end: u32) -> list<Byte>
+    requires from <= end, end <= len(xs), len(xs) <= 1000000000
+    uses     { clock.deadline }
+{
+    let out: list<Byte> = [];
+    let at = from;
+    let go = true;
+    while go && at + 24 <= end
+        invariant at <= end, end <= len(xs), len(xs) <= 1000000000, len(out) <= 1100000000
+        decreases if go { end - at + 1 } else { 0 }
+    {
+        let n = le32(xs, at + 20);
+        if n <= 100000 && at + 24 + n * 20 <= end && len(out) <= 1000000000 {
+            one_walk(xs, k, m, o, at, n, out);
+            at = at + 24 + n * 20;
+            go = true
+        } else { go = false }
+    };
+    out
+}
+
+fn main() -> u8
+    uses { io.read, io.write, clock.deadline }
+{
+    let xs = slurp();
+    match kit(xs) {
+        Short => 1,
+        Ready(k) => if len(xs) < 16 || len(xs) > 1000000000 { 3 } else {
+            let tail = len(xs) - 16;
+            let f = named(xs, k.grp, four(xs, tail), four(xs, tail + 4));
+            let n = le32(xs, tail + 12);
+            if !f.ok || n > tail { 3 } else {
+                match map_open(xs, f.at, f.size) {
+                    Refused(why, which) => 2,
+                    Loaded(m) => said(walks(xs, k, m, things(m), tail - n, tail)),
+                }
+            }
+        },
+    }
+}
+
+fn said(out: list<Byte>) -> u8
+    uses { io.write }
+{
+    write(out, 0, len(out));
+    0
+}
