@@ -1,0 +1,78 @@
+// What is up between levels, for `tallycheck.py` to lay beside the original's.
+//
+//     (cat DUKE3D.GRP duke.glsl menu.txt; pages; tail) | ./tallycheck
+//
+// A page is three numbers: 0 for how a monster ended or 1 for how the level
+// was done, the clock, and whether it is on its way out. The tail is the
+// episode, the level, how long it took, the monsters gone and there were, the
+// secrets found and there were, how hard it was, and how many pages there are.
+
+use io { Byte, write }
+use bytes { le32, read_all }
+use load { Kit, Opened, kit, stage, Episode, Number }
+use con { Con, con_open }
+use hud { Mark }
+use small { Pos }
+use front { Clock }
+use menucheck { put, shown }
+use tally { Score, Sheet, scored, fight, rung, blows, cocks }
+
+fn score(xs: list<Byte>, c: Con, t: u32, e: Episode, n: Number) -> Score
+    requires len(xs) <= 67108864, t <= len(xs), len(xs) - t >= 24
+    uses     { }
+{
+    let s = c.stages[stage(e, n)];
+    Score { spent: Pos(le32(xs, t) % 1000000), par: s.par, best: s.best,
+            dead: Pos(le32(xs, t + 4) % 65536), kills: Pos(le32(xs, t + 8) % 65536),
+            found: Pos(le32(xs, t + 12) % 65536), secrets: Pos(le32(xs, t + 16) % 65536),
+            again: le32(xs, t + 20) > 3 }
+}
+
+fn paged(out: &mut list<Byte>, k: Kit, xs: list<Byte>, from: u32, n: u32, tail: u32) -> bool
+    requires len(xs) <= 67108864, tail <= len(xs), len(xs) - tail >= 36, k.shaders.e <= from, from <= tail,
+             n <= 100000, n * 12 <= tail - from
+    uses     { clock.deadline }
+{
+    let c = con_open(xs, k.grp);
+    let e = Episode(le32(xs, tail) % 4);
+    let v = Number(le32(xs, tail + 4) % 11 + 1);
+    let s = score(xs, c, tail + 8, e, v);
+    let p = Sheet { from: k.shaders.e, end: from, title: c.stages[stage(e, v)].title, second: e == 1 };
+    let i: u32 = 0;
+    while i < n
+        invariant i <= n, len(xs) <= 67108864, tail <= len(xs), len(xs) - tail >= 36, from <= tail,
+                  n <= 100000, n * 12 <= tail - from
+        decreases n - i
+    {
+        let at = from + i * 12;
+        let t = Clock(le32(xs, at + 4));
+        let gone = le32(xs, at + 8) != 0;
+        let ms: list<Mark> = [];
+        if le32(xs, at) == 0 { fight(ms, t); put(out, Pos(blows(t))) } else {
+            scored(ms, k.atlas, xs, c.volumes, p, s, t, gone);
+            put(out, if cocks(t, gone) { 7 } else { if gone { 6 } else { Pos(rung(t)) } })
+        };
+        shown(out, ms);
+        i = i + 1
+    };
+    true
+}
+
+fn main() -> u8
+    uses { io.read, io.write, clock.deadline }
+{
+    let xs = read_all().bytes;
+    match kit(xs) {
+        Short => 1,
+        Ready(k) => if len(xs) < 36 || len(xs) > 67108864 { 2 } else {
+            let tail = len(xs) - 36;
+            let n = le32(xs, tail + 32);
+            if n > 100000 || n * 12 > tail || tail - n * 12 < k.shaders.e { 3 } else {
+                let out: list<Byte> = [];
+                paged(out, k, xs, tail - n * 12, n, tail);
+                write(out, 0, len(out));
+                0
+            }
+        },
+    }
+}

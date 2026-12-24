@@ -1,0 +1,197 @@
+// What there is between one level and the next: how it was done, and before it,
+// if that was the last of the episode, what became of the monster. Clocks are
+// 120ths of a second since the picture was all there.
+
+use pics { BONUSSCREEN, S_BOSSTALKTODUKE, S_DUKETALKTOBOSS, S_FLY_BY,
+           S_PIPEBOMB_EXPLODE, S_SHOTGUN_FIRE, VICTORY1 }
+use small { Pos }
+use fixed { low, high }
+use hud { Mark, add, Digit, digits, written }
+use front { Clock }
+use menu { text, big_words }
+use con { Quote }
+use atlas { Atlas }
+use io { Byte }
+
+// A thirtieth of a second counts as a 26th here, as it does in the original.
+type Score = { spent: i64, par: i64, best: i64, dead: i64, kills: i64, found: i64, secrets: i64, again: bool }
+    where spent >= 0, spent <= 2147483647, par >= 0, par <= 2147483647, best >= 0, best <= 2147483647,
+          dead >= 0, dead <= 65535, kills >= 0, kills <= 65535, found >= 0, found <= 65535,
+          secrets >= 0, secrets <= 65535
+
+// How much of it is up by now. Each has its noise.
+fact rung(clock: Clock) -> u32
+    ensures result <= 6
+{
+    if clock > 600 { 6 } else { if clock > 540 { 5 } else { if clock > 420 { 4 } else {
+    if clock > 360 { 3 } else { if clock > 240 { 2 } else { if clock > 180 { 1 } else { 0 } } } } } }
+}
+
+// What the `n`th makes, or 450 for nothing.
+fn knock(n: u32) -> u32
+    ensures result <= 450
+    uses    { }
+{
+    if n == 2 || n == 4 || n == 6 { S_PIPEBOMB_EXPLODE() } else { if n == 3 { S_FLY_BY() } else { 450 } }
+}
+
+// The little one who does the counting, and what they do when it is done with.
+fn counter(clock: Clock, out: bool) -> u32
+    ensures result <= 4
+    uses    { }
+{
+    if out {
+        let k = (clock / 16 + 10) % 15;
+        if clock == 0 || clock >= 320 { 0 } else {
+            if k == 0 || k == 1 || k == 4 || k == 5 { 3 } else { if k == 2 || k == 3 { 4 } else { 0 } }
+        }
+    } else {
+        let k = clock / 32 % 4;
+        if k == 1 || k == 3 { 1 } else { if k == 2 { 2 } else { 0 } }
+    }
+}
+
+// They cock it as they turn round.
+fn cocks(clock: Clock, out: bool) -> bool
+    uses { }
+{
+    out && clock >= 80
+}
+
+fn two(out: &mut list<Digit>, n: i64) -> bool
+    requires n >= 0, n <= 99, len(out) <= 8
+    ensures  len(out) <= old(len(out)) + 2
+    uses     { }
+{
+    out = append(out, Digit { d: figure(n / 10) });
+    out = append(out, Digit { d: figure(n % 10) });
+    true
+}
+
+type Letter = u32 where this <= 255
+
+fn figure(n: i64) -> Letter
+    requires n >= 0, n <= 9
+    uses     { }
+{
+    Letter(n + 48)
+}
+
+// Minutes and seconds. An hour is not mentioned.
+fn timed(n: i64) -> list<Digit>
+    requires n >= 0, n <= 2147483647
+    uses     { }
+{
+    let out: list<Digit> = [];
+    two(out, n / 1560 % 60);
+    out = append(out, Digit { d: 58 });
+    two(out, n / 26 % 60);
+    out
+}
+
+fn number(n: i64) -> list<Digit>
+    uses { clock.deadline }
+{
+    let ds = digits(low(high(n, 0), 999999));
+    let out: list<Digit> = [];
+    let i: u32 = 0;
+    while i < len(ds) && i < 6
+        invariant i <= 6, len(out) <= i, all j in 0 .. len(ds) :: ds[j].d <= 9
+        decreases 6 - i
+    {
+        out = append(out, Digit { d: ds[i].d + 48 });
+        i = i + 1
+    };
+    out
+}
+
+// The whole of it, a part at a time. `menu.txt`, which is between `from` and
+// `end`, has the words.
+type Sheet = { from: u32, end: u32, title: Quote, second: bool }
+    where from <= end, end <= 67108864
+
+fn scored(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, names: list<Quote>, p: Sheet, s: Score, clock: Clock, out: bool) -> bool
+    requires len(names) == 4
+    uses     { clock.deadline }
+{
+    // once it is going everything has been up
+    let t = if out { Clock(780) } else { clock };
+    behind(ms, p.second, clock, out);
+    if p.title.at <= 67108864 { big_words(ms, a, xs, p.title, 14, 0) } else { true };
+    text(ms, a, xs, names, p.from, p.end, 2000);
+    if t > 180 { text(ms, a, xs, names, p.from, p.end, 2001) } else { true };
+    if t > 240 {
+        written(ms, a, timed(s.spent), 151, 69);
+        written(ms, a, timed(s.par), 151, 78);
+        written(ms, a, timed(s.best), 151, 87)
+    } else { true };
+    if t > 360 { text(ms, a, xs, names, p.from, p.end, 2002) } else { true };
+    if t > 420 {
+        written(ms, a, number(s.dead), 150, 102);
+        // who gets up again cannot be left
+        written(ms, a, if s.again { [Digit { d: 78 }, Digit { d: 47 }, Digit { d: 65 }] } else { number(s.kills - s.dead) }, 150, 112)
+    } else { true };
+    if t > 540 { text(ms, a, xs, names, p.from, p.end, 2003) } else { true };
+    if t > 600 {
+        written(ms, a, number(s.found), 150, 129);
+        written(ms, a, number(s.secrets - s.found), 150, 139)
+    } else { true }
+}
+
+fn behind(ms: &mut list<Mark>, second: bool, clock: Clock, out: bool) -> bool
+    uses { }
+{
+    let from = if second { BONUSSCREEN() + 5 } else { BONUSSCREEN() };
+    let k = counter(clock, out);
+    add(ms, 0, 0, from, 0, 0, 90);
+    if k > 0 { add(ms, 199, 31, from + k, 0, 0, 90) } else { true }
+}
+
+// ── the end of the first episode ──────────────────────────────────────
+
+// The monster, first on its feet and then not.
+fn monster(t: Clock) -> u32
+    ensures result <= 8
+    uses    { }
+{
+    if t <= 390 || t >= 780 { 0 } else {
+        let k = t % 390;
+        if k == 0 { 0 } else { if k <= 120 { 3 } else { if k <= 220 { 0 } else { if k <= 260 { 4 } else {
+        if k <= 290 { 5 } else { if k <= 320 { 6 } else { if k <= 350 { 7 } else { if k <= 380 { 8 } else { 0 } } } } } } } }
+    }
+}
+
+// Whoever is standing over it draws breath.
+fn breath(t: Clock) -> u32
+    ensures result <= 2
+    uses    { }
+{
+    let k = t % 120;
+    if t >= 450 && t < 750 || k == 0 || k > 90 { 0 } else { if k > 30 && k <= 60 { 2 } else { 1 } }
+}
+
+fn fight(ms: &mut list<Mark>, t: Clock) -> bool
+    uses { }
+{
+    add(ms, 0, 50, VICTORY1(), 0, 0, 90);
+    let m = monster(t);
+    if m > 0 { add(ms, 86, 59, VICTORY1() + m, 0, 0, 90) } else { true };
+    if t >= 750 { add(ms, 86, 59, VICTORY1() + 8, 0, 0, 90) } else { true };
+    let b = breath(t);
+    if b > 0 { add(ms, 176, 59, VICTORY1() + b, 0, 0, 90) } else { true }
+}
+
+// How far it has got: each has something to say, or does it.
+fn blows(t: Clock) -> u32
+    ensures result <= 3
+    uses    { }
+{
+    if t >= 750 { 3 } else { if t > 650 { 2 } else { if t > 30 { 1 } else { 0 } } }
+}
+
+fn cry(n: u32) -> u32
+    ensures result <= 450
+    uses    { }
+{
+    if n == 1 { S_BOSSTALKTODUKE() } else { if n == 2 { S_SHOTGUN_FIRE() } else { if n == 3 { S_DUKETALKTOBOSS() } else { 450 } } }
+}

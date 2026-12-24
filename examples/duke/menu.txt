@@ -160,3 +160,16 @@
 086 (C) 1996 3D REALMS ENTERTAINMENT
 115 MADE IN DALLAS, TEXAS USA
 #
+#2000
+030+COMPLETED
+192*PRESS ANY KEY TO CONTINUE
+#2001
+068<Your Time:
+078<Par time:
+087<3D Realms' Time:
+#2002
+103<Enemies Killed:
+112<Enemies Left:
+#2003
+129<Secrets Found:
+139<Secrets Missed:

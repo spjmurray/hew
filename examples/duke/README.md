@@ -58,6 +58,7 @@ word is done with. At the hardest skill there are none.
 | `ears` `mixer` | which sounds are heard, and the noise they make |
 | `midi` `font` `voice` `song` `strip` `room` `echo` `dsp` `band` | the music |
 | `front` `menu`, `menu.txt` | the title, the menus, and what they say |
+| `tally` | between levels: how it was done, and the end of the first episode |
 | `words` `cheat` | the cheats: knowing one when it is typed, and what it does |
 | `tape` | the recordings that play behind them |
 | `load` `amp` `duke` | putting it together |
@@ -83,6 +84,7 @@ unit, by a script that says what it compares:
 | `MONSTERS=BOSS1,BOSS3 worldcheck.py` | the same, with those in place of the monsters that are there |
 | `FULL=1`, `SEED=3 worldcheck.py` | the same, as if it were the full game; and another player |
 | `menucheck.py` | the title, and thousands of presses in the menus: every picture, page and sound |
+| `tallycheck.py` | what is up between levels, against the released `dobonus` itself |
 | `framecheck.py`, and with `PLAN=1` | the picture, and the floors of the map, pixel by pixel |
 | `synthcheck.py` `songcheck.py` `dspcheck.py` `stripcheck.py` | the music, against FluidSynth and floating point |
 
@@ -95,13 +97,12 @@ says otherwise. That is also the count of what was found, there and in hew.
 
 ## What is not here
 
-- Options, saving and loading, which the menus show in grey; the screens
-  between levels; other players.
+- Options, saving and loading, which the menus show in grey; other players.
 - The full game has not been tried with its own `GRP`. Its episodes, menus,
   weapons and monsters, the bosses among them, do what the original's do tick
   by tick, but with the shareware's, which has their rules and not their maps
-  or pictures; its first six levels stood in for the rest. Nor is what an
-  episode ends with here: it goes back to the menu.
+  or pictures; its first six levels stood in for the rest. The films its
+  second and third episodes end with are not shown.
 - A few things that only stand about in the full game: reactors, force
   spheres, ducks and targets, rubbish.
 - What the Atomic Edition changed.

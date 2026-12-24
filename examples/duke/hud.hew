@@ -503,7 +503,7 @@ fn stride(a: Atlas, c: u32) -> i64
 }
 
 // A line of words, in the middle of the screen.
-fn words(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, q: Quote, y: i64, stat: u32) -> bool
+fn words(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, q: Quote, y: i64, shade: i64, stat: u32) -> bool
     requires q.at <= 4000000000
     uses     { clock.deadline }
 {
@@ -524,8 +524,27 @@ fn words(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, q: Quote, y: i64, stat: 
         decreases n - i
     {
         let c = letter(xs, q.at + i);
-        if c > 32 && c < 127 { add(ms, x, y, STARTALPHANUM() - 33 + c, 0, 0, stat) } else { true };
+        if c > 32 && c < 127 { add(ms, x, y, STARTALPHANUM() - 33 + c, shade, 0, stat) } else { true };
         x = x + stride(a, c);
+        i = i + 1
+    };
+    true
+}
+
+// The same, from the left.
+fn written(ms: &mut list<Mark>, a: Atlas, cs: list<Digit>, x: i64, y: i64) -> bool
+    requires x >= 0, x <= 320
+    uses     { clock.deadline }
+{
+    let at = x;
+    let i: u32 = 0;
+    while i < len(cs) && i < 64
+        invariant i <= 64, at >= 0, at <= 320 + Pos(i) * 65536
+        decreases 64 - i
+    {
+        let c = cs[i].d;
+        if c > 32 && c < 127 { add(ms, at, y, STARTALPHANUM() - 33 + c, 0, 0, 26) } else { true };
+        at = at + stride(a, c);
         i = i + 1
     };
     true
@@ -657,7 +676,7 @@ fn said(ms: &mut list<Mark>, w: World, a: Atlas, xs: list<Byte>, quotes: list<Qu
     if t <= 1 || k >= len(quotes) { true } else {
         let q = quotes[k];
         if q.at > 4000000000 { true } else {
-            words(ms, a, xs, q, if k == 115 || k == 116 { 151 } else { 0 },
+            words(ms, a, xs, q, if k == 115 || k == 116 { 151 } else { 0 }, 0,
                   if t > 4 { 26 } else { if t > 2 { 27 } else { 59 } })
         }
     }
@@ -713,13 +732,20 @@ fn titles(ms: &mut list<Mark>, xs: list<Byte>, episode: Quote, n: u32, level: Qu
 fn spelt(xs: list<Byte>, q: Quote) -> list<Digit>
     uses { clock.deadline }
 {
+    letters(xs, q, true)
+}
+
+// All in capitals, or as they are.
+fn letters(xs: list<Byte>, q: Quote, up: bool) -> list<Digit>
+    uses { clock.deadline }
+{
     let out: list<Digit> = [];
     let i: u32 = 0;
     while i < q.n && i < 64
         invariant i <= 64, len(out) <= i
         decreases 64 - i
     {
-        out = append(out, Digit { d: if q.at <= 4000000000 { capital(xs, q.at + i) } else { 32 } });
+        out = append(out, Digit { d: if q.at <= 4000000000 { if up { capital(xs, q.at + i) } else { letter(xs, q.at + i) } } else { 32 } });
         i = i + 1
     };
     out

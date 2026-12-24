@@ -71,6 +71,7 @@ type Me = {
     flash: i32, red: i32, green: i32, blue: i32, said: i32, said_for: i32, leaving: i32,
     parting: i32, tips: i32, over: i32,
     last: bool,             // the episode ends with this level
+    spent: i32, found: i32, // how long it has taken, and the secrets found
     stung: i32, drown: i32, crane: u32, pushing: u32, cued: bool, aiming: bool, about: i32, turned: bool, laps: i32,
     browsing: i32,          // `hurt_delay`, `extra_extra8`, `on_crane`, keys already seen
     turning: i32, glance: i32, lean: i32, hang: i32,

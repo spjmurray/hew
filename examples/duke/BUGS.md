@@ -18,6 +18,7 @@ what showed it, since a fault nobody can reproduce is a rumour.
 | 46 | `interpreter/hewborrow.py` | **Unsound.** Only parameters were followed, so a linear value made in a function, or handed back to it, could be lost or released twice; and reading a field of one counted as consuming it. The compiler trusts this check, so the C did the same | a test that a speaker left on is refused, which it was not | fixed: `tests/unsound/lost_local.hew`, `spent_local.hew` and thirty-eight more |
 | 47 | `interpreter/hewrun.py` | The interpreter, which should have trapped on those, never charged a caller for what a call handed back | the same | fixed, by the same tests |
 | 48 | `interpreter/hewtype.py` | What a `raise` carries was never typed: it could be missing, misnamed or of another type and the program still prove, and then stop where it was caught | the tests for 46, one of which raises with a linear value | fixed, eight tests |
+| 59 | `interpreter/hewrun.py` | A name declared twice in one file was not refused: the second took the first's place and nothing said so. A second `Number` in `load.hew` made every level's index unprovable | the proof of the game, where eight things that were plainly so were refuted | fixed, ten tests |
 
 ## In `examples/synth/midi.hew`
 
@@ -80,6 +81,8 @@ source alone.
 | 54 | `GAME.C`, `EGS`, 3214 | What a thing stands on is copied from its maker, and the hologram's is -1. Until it is full grown, whether it is drawn falling is up to whatever is in that memory | shown: `WILD=1 POSES=1 CHEATS=cornholio@4,stuff@8 worldcheck.py`, three looks in 456,313 over six players; here it is the floor |
 | 55 | `ACTORS.C`, `movesprite`, 542 | Something that slips through a crack into no sector answers that it hit 16384 less 1, which is neither a wall, a ceiling nor a thing. A freezer's shot that would have bounced goes out instead | shown: `FULL=1 worldcheck.py` and a debugger; kept here |
 | 56 | `SECTOR.C`, `checksectors`, 2913 | Walking out by a floor marked as the way out goes to the first level after any past the sixth, as though every episode had six. A switch that does the same thing knows that the others have eleven | read; put right here |
+| 57 | `GAME.C`, `dobonus`, 9133, and `DUKE3D.H` | Time is meant to go by at 26 ticks a second, and `TICSPERFRAME` is 120 / 26, which as a whole number is 4: it goes at 30. The screen after a level still divides by 26, so a minute's play is shown as 1:09 | shown: `tallycheck.py`; kept here |
+| 58 | `GAME.C`, `dobonus`, 9133 | The minutes are shown modulo 60: a level that took an hour and five minutes is said to have taken five | shown: `tallycheck.py`; kept here |
 
 JFDuke, which the comparisons run, has some of its own. `MV_16BitReverb` in
 `mix.c` was assembler, and its C takes the sign with the top byte, so an echo

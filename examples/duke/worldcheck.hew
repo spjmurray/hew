@@ -195,7 +195,7 @@ fn line(o: &mut Out, w: World, ss: u32, ws: u32) -> bool
     int(o, if p.grounded { 1 } else { 0 });
     int(o, w.me.weapon); int(o, w.me.kick); num(o, w.me.access); num(o, w.seed % 2147483648);
     summed(o, w, ss, ws);
-    int(o, w.arms[1].shots); int(o, w.me.shield); int(o, if w.me.lamp == 8 { 1 } else { 0 }); num(o, w.dead)
+    int(o, w.arms[1].shots); int(o, w.me.shield); int(o, if w.me.lamp == 8 { 1 } else { 0 }); num(o, w.dead); int(o, w.me.spent); int(o, w.me.found)
 }
 
 fn whole(o: &mut Out, w: World, ss: u32, ws: u32) -> bool

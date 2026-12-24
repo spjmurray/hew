@@ -449,6 +449,9 @@ fact BIGFNTCURSOR() -> u32 { 2820 }
 fact STARTALPHANUM() -> u32 { 2822 }
 fact BIGALPHANUM() -> u32 { 2940 }
 fact BIGPERIOD() -> u32 { 3002 }
+fact BIGX() -> u32 { 3004 }
+fact BIGQ() -> u32 { 3005 }
+fact BIGSEMI() -> u32 { 3006 }
 fact BIGCOMMA() -> u32 { 3003 }
 fact THREEBYFIVE() -> u32 { 3010 }
 fact BIGAPPOS() -> u32 { 3022 }
@@ -456,6 +459,8 @@ fact MINIFONT() -> u32 { 3072 }
 fact RESPAWNMARKERRED() -> u32 { 3190 }
 fact RESPAWNMARKERYELLOW() -> u32 { 3200 }
 fact RESPAWNMARKERGREEN() -> u32 { 3210 }
+fact BONUSSCREEN() -> u32 { 3240 }
+fact VICTORY1() -> u32 { 3260 }
 fact ORDERING() -> u32 { 3270 }
 fact TEXTSTORY() -> u32 { 3280 }
 fact BORNTOBEWILDSCREEN() -> u32 { 3370 }
@@ -569,6 +574,10 @@ fact S_THUD() -> u32 { 158 }
 fact S_WIERDSHOT_FLY() -> u32 { 160 }
 fact S_SHOTGUN_COCK() -> u32 { 169 }
 fact S_BONUS_SPEECH1() -> u32 { 195 }
+fact S_BONUSMUSIC() -> u32 { 249 }
+fact S_FLY_BY() -> u32 { 244 }
+fact S_BOSSTALKTODUKE() -> u32 { 230 }
+fact S_DUKETALKTOBOSS() -> u32 { 56 }
 fact S_DUKE_LAND_HURT() -> u32 { 200 }
 fact S_DUKE_SEARCH2() -> u32 { 207 }
 fact S_DUKE_SEARCH() -> u32 { 209 }

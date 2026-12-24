@@ -72,6 +72,7 @@ type Kit = { full: bool,                 // the whole game: more than one episod
              font: u32,                  // the smallest letters, or past the end
              under: u32, slime: u32,     // the colours seen in water, and in slime
              title: u32, dreams: u32,    // and those of the two pictures it starts with
+             ending: u32,                // and of the end of the first episode
              shaders: Shaders }
 
 type Opened = | Ready(Kit) | Short
@@ -110,6 +111,7 @@ fn kit(xs: list<Byte>) -> Opened
                             slime: if more { l.at + n + 768 } else { pal.colours },
                             title: if most { l.at + n + 1536 } else { pal.colours },
                             dreams: if most { l.at + n + 2304 } else { pal.colours },
+                            ending: if n + 3840 <= l.size { l.at + n + 3072 } else { pal.colours },
                             grp: g, atlas: atlas(xs, g), remaps: remaps(xs, l.at, l.size),
                             sines: sines(xs, t.at), arcs: arcs(xs, t.at), pal: pal, shaders: s })
             }

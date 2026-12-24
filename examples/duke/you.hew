@@ -826,6 +826,7 @@ fn ticks_by(w: &mut World, b: Book, keys: u32) -> bool
     uses { clock.deadline }
 {
     if w.me.browsing > 0 { w.me.browsing = w.me.browsing - 1 };
+    if w.me.spent < 2147483647 { w.me.spent = w.me.spent + 1 };
     let you = w.you;
     runs_down(w);
     if w.me.kicked > 0 {
@@ -1524,7 +1525,7 @@ fn ended(w: &mut World, n: Low) -> bool
     if c.lotag == 32767 {
         tagged(w.m, n, 0);
         say(w, 9);
-        w.secrets = w.secrets % 65535 + 1;
+        w.me.found = sh(lg(w.me.found) + 1);
         true
     } else {
         if c.lotag == -1 { tagged(w.m, n, 0); w.me.over = 1; true } else {

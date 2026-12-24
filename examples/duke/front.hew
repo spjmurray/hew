@@ -10,7 +10,10 @@ use small { Pos }
 use hud { Mark, add }
 
 // Which is up. The first two come and go by themselves.
-type Scene = | Realms | Titled | Wall | Showing | InPlay
+// The rest are between levels: the end of a monster, a picture that waits, and
+// how the level was done.
+type Scene = | Realms | Titled | Wall | Showing | InPlay | Fight | Waits(Pic) | Scored
+type Pic = u32 where this <= 6143
 
 type Clock = i64 where this >= 0, this <= 4294967295
 
@@ -26,7 +29,7 @@ fn lasts(s: Scene) -> i64
     ensures result >= 0, result <= 980
     uses    { }
 {
-    match s { Realms => 840, Titled => 980, Wall => 0, Showing => 0, InPlay => 0 }
+    match s { Realms => 840, Titled => 980, Wall => 0, Showing => 0, InPlay => 0, Fight => 0, Waits(p) => 0, Scored => 0 }
 }
 
 // How far a picture is towards black, in 64ths: seven at a time, as it comes
@@ -35,7 +38,8 @@ fn dark(s: Scene, clock: Clock) -> i64
     ensures result >= 0, result <= 63
     uses    { }
 {
-    let leaves = match s { Realms => true, Titled => false, Wall => false, Showing => false, InPlay => false };
+    let leaves = match s { Realms => true, Titled => false, Wall => false, Showing => false, InPlay => false,
+                             Fight => false, Waits(p) => false, Scored => false };
     let game = in_play(s) || on_show(s);
     if game { 0 } else {
         if clock < FADE() { 63 - clock / 2 * 7 } else {
@@ -54,13 +58,15 @@ fn is_over(s: Scene, clock: Clock) -> bool
         Wall => false,
         Showing => false,
         InPlay => false,
+        Fight => false, Waits(p) => false, Scored => false,
     }
 }
 
 fn next(s: Scene) -> Scene
     uses { }
 {
-    match s { Realms => Titled, Titled => Wall, Wall => Wall, Showing => Showing, InPlay => InPlay }
+    match s { Realms => Titled, Titled => Wall, Wall => Wall, Showing => Showing, InPlay => InPlay,
+              Fight => Fight, Waits(p) => Waits(p), Scored => Scored }
 }
 
 // When something has been pressed: straight to the end, and for the first
@@ -74,6 +80,7 @@ fn cut_short(s: Scene, clock: Clock) -> Clock
         Wall => clock,
         Showing => clock,
         InPlay => clock,
+        Fight => clock, Waits(p) => clock, Scored => clock,
     }
 }
 
@@ -132,25 +139,70 @@ fn scenery(ms: &mut list<Mark>, s: Scene, clock: Clock, quiet: bool) -> bool
         },
         Showing => shareware(ms, quiet),
         InPlay => true,
+        Fight => true, Waits(p) => true, Scored => true,
     }
+}
+
+// ── between levels ────────────────────────────────────────────────────
+
+fn between(s: Scene) -> bool
+    uses { }
+{
+    match s {
+        Realms => false, Titled => false, Wall => false, Showing => false, InPlay => false,
+        Fight => true, Waits(p) => true, Scored => true,
+    }
+}
+
+// Whether it comes and goes a 64th at a time, not seven.
+fn slowly(s: Scene) -> bool
+    uses { }
+{
+    match s {
+        Realms => false, Titled => false, Wall => false, Showing => false, InPlay => false,
+        Fight => true, Waits(p) => p >= 3290, Scored => true,
+    }
+}
+
+// How long that takes.
+fn comes(s: Scene) -> i64
+    ensures result >= 20, result <= 128
+    uses    { }
+{
+    if slowly(s) { 128 } else { 20 }
+}
+
+// How dark one of these is: `out` once it is on its way out, which how the
+// level was done leaves at once.
+fn dim(s: Scene, clock: Clock, out: bool) -> i64
+    ensures result >= 0, result <= 63
+    uses    { }
+{
+    let slow = slowly(s);
+    let k = if slow { if clock >= 128 { 63 } else { clock / 2 } } else { if clock >= 20 { 63 } else { clock / 2 * 7 } };
+    let counted = match s {
+        Realms => false, Titled => false, Wall => false, Showing => false, InPlay => false,
+        Fight => false, Waits(p) => false, Scored => true,
+    };
+    if !out { 63 - k } else { if counted { 0 } else { k } }
 }
 
 fn in_play(s: Scene) -> bool
     uses { }
 {
-    match s { Realms => false, Titled => false, Wall => false, Showing => false, InPlay => true }
+    match s { Realms => false, Titled => false, Wall => false, Showing => false, InPlay => true , Fight => false, Waits(p) => false, Scored => false}
 }
 
 fn on_the_wall(s: Scene) -> bool
     uses { }
 {
-    match s { Realms => false, Titled => false, Wall => true, Showing => false, InPlay => false }
+    match s { Realms => false, Titled => false, Wall => true, Showing => false, InPlay => false , Fight => false, Waits(p) => false, Scored => false}
 }
 
 fn on_show(s: Scene) -> bool
     uses { }
 {
-    match s { Realms => false, Titled => false, Wall => false, Showing => true, InPlay => false }
+    match s { Realms => false, Titled => false, Wall => false, Showing => true, InPlay => false , Fight => false, Waits(p) => false, Scored => false}
 }
 
 // What the menu coming up sounds like, a different thing each time.

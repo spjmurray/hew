@@ -1,15 +1,17 @@
 // The menus: which is up, what a key does to it, and the pictures it is made
 // of. What they say is `menu.txt`, a page to a `#`: a line is how far down it
-// goes, how it is written (` ` small, `+` big, `-` big and not to be had, `1`
+// goes, how it is written (` ` small, `*` small and dim, `<` small and from
+// the left, `+` big, `-` big and not to be had, `1`
 // to `4` big, and an episode's name if the rules give one) and the words.
 //
 // Pages have the original's numbers: 0 is the first, 50 the same with a game
 // going on, 100 the episodes, 110 how hard, 400 on how to order, 500 and 501
 // whether to leave, 990 on who made it, 1500 whether to give up a game, 20000
 // what the shareware has not got. In the whole game some say other things, and
-// are 1000 further on in `menu.txt`, and 400 is help.
+// are 1000 further on in `menu.txt`, and 400 is help. From 2000 on is what
+// `tally` says between levels.
 
-use pics { BIGALPHANUM, BIGPERIOD, BIGCOMMA, BIGAPPOS, INGAMEDUKETHREEDEE, MENUBAR,
+use pics { BIGALPHANUM, BIGPERIOD, BIGCOMMA, BIGAPPOS, BIGX, BIGQ, BIGSEMI, INGAMEDUKETHREEDEE, MENUBAR,
            ORDERING, TEXTSTORY, F1HELP, SPINNINGNUKEICON, BIGFNTCURSOR, S_KICK_HIT, S_PISTOL_BODYHIT, S_EXITMENUSOUND,
            S_JIBBED_ACTOR6, S_BONUS_SPEECH1, S_DUKE_GETWEAPON2, S_JIBBED_ACTOR5 }
 use io { Byte }
@@ -17,7 +19,7 @@ use atlas { Atlas }
 use fixed { Sines, sine }
 use con { Quote }
 use small { Pos, circle }
-use hud { Mark, add, words, wide, letter, capital }
+use hud { Mark, add, words, written, letters, wide, letter, capital }
 
 // `at` is the line pointed to; `first` and `fifty` are where that was when
 // pages 0 and 50 were left, and `episode` the last chosen, from 0.
@@ -192,7 +194,9 @@ fn big_letter(c: u32) -> u32
     uses { }
 {
     if c >= 65 && c <= 90 { BIGALPHANUM() + c - 65 } else {
-    if c == 46 { BIGPERIOD() } else { if c == 44 { BIGCOMMA() } else { if c == 39 { BIGAPPOS() } else { 0 } } } }
+    if c >= 48 && c <= 57 { BIGALPHANUM() + c - 58 } else { if c == 45 { BIGALPHANUM() - 11 } else {
+    if c == 46 { BIGPERIOD() } else { if c == 44 { BIGCOMMA() } else { if c == 39 { BIGAPPOS() } else {
+    if c == 33 { BIGX() } else { if c == 63 { BIGQ() } else { if c == 58 || c == 59 { BIGSEMI() } else { 0 } } } } } } } } }
 }
 
 fn big_words(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, q: Quote, y: i64, pal: u32) -> bool
@@ -287,8 +291,10 @@ fn line(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, names: list<Quote>, i: u3
     let q = Quote { at: i + 4, n: e - i - 4 };
     let how = letter(xs, i + 3);
     if how >= 49 && how <= 52 { if names[how - 49].n > 0 && names[how - 49].at <= 67108864 { q = names[how - 49] } };
-    if how == 32 { words(ms, a, xs, q, y, 26) } else {
-        big_words(ms, a, xs, q, y, if how == 45 { 1 } else { 0 })
+    if how == 32 || how == 42 { words(ms, a, xs, q, y, if how == 42 { 16 } else { 0 }, 26) } else {
+        if how == 60 { written(ms, a, letters(xs, q, false), 10, y) } else {
+            big_words(ms, a, xs, q, y, if how == 45 { 1 } else { 0 })
+        }
     }
 }
 

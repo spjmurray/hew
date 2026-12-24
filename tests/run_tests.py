@@ -3959,11 +3959,11 @@ with tempfile.TemporaryDirectory() as _t:
 # read what a file says or keep something within bounds. Whether it is the
 # same game is `worldcheck.py`'s to say, which needs the original.
 with tempfile.TemporaryDirectory() as _t:
-    for _main in ("duke", "worldcheck", "menucheck", "tapecheck", "wordcheck"):
+    for _main in ("duke", "worldcheck", "menucheck", "tallycheck", "tapecheck", "wordcheck"):
         _gd, _gc = hewc.program(os.path.join(DUKE, _main + ".hew"))
         case(f"duke: `{_main}` is well formed", not _gc.errors, f"{_gc.errors[:1]}")
     for _file, _least in (("small", 100), ("seen", 150), ("ears", 450), ("mixer", 550),
-                          ("overlay", 150), ("things", 100), ("menu", 240), ("front", 50),
+                          ("overlay", 150), ("things", 100), ("menu", 240), ("front", 65), ("tally", 115),
                           ("tape", 250), ("words", 150), ("chart", 800), ("ink", 550), ("shoulder", 100),
                           ("glass", 240), ("gear", 600), ("keys", 800), ("cheat", 600), ("hud", 1000), ("slime", 1700),
                           ("con", 1000), ("load", 200)):
@@ -3980,6 +3980,7 @@ with tempfile.TemporaryDirectory() as _t:
             ("mixer.hew", "sort == 1 && n >= 2", "sort == 1", "block"),
             ("menu.hew", "ours && e > i + 4", "ours", "text"),
             ("menu.hew", "if a <= 2 && (a == 0 || m.full)", "if a == 0 || m.full", "chosen"),
+            ("tally.hew", "n / 1560 % 60", "n / 1560", "timed"),
             ("con.hew", "k == 107 && n >= 0 && n <= 3", "k == 107 && n >= 0", "aside"),
             ("words.hew", " || was.n > 5000000000000", "", "typed"),
             ("ink.hew", "&& len(ls) < 2048", "", "flats"),
@@ -3996,6 +3997,17 @@ with tempfile.TemporaryDirectory() as _t:
             hewc.program(os.path.join(_dir, _file))[1], {_fn})}
         case(f"duke: `{_fn}` without its check is refuted",
              _src.count(_old) == 1 and "REFUTED" in _kinds, f"{_kinds}")
+
+# How a level was done: to the second, and never by the hour. What it looks
+# like is `tallycheck.py`'s to say, which needs the original.
+_p = os.path.join(DUKE, "tally.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+for _n, _want in ((0, "00:00"), (25, "00:00"), (26, "00:01"), (1559, "00:59"), (1560, "01:00"),
+                  (1560 * 61 + 26 * 5, "01:05"), (2147483647, None)):
+    _said = "".join(chr(d.fields["d"]) for d in _it.call("timed", [_n]))
+    case(f"duke: {_n} ticks are {_want or 'something'}", _said == _want or _want is None and len(_said) == 5, _said)
+case("duke: and the sums come up a part at a time",
+     [_it.call("rung", [t]) for t in (0, 180, 181, 240, 241, 361, 421, 541, 601, 99999)] == [0, 0, 1, 1, 2, 3, 4, 5, 6, 6])
 
 # A recording is unpacked as it was packed, and a damaged one is refused or
 # read, and does no more harm than that.

@@ -21,7 +21,8 @@ type Label = { name: Name, at: u32, code: i32, kind: u32 }
 // A stretch of the text: a quotation, or a file's name.
 type Quote = { at: u32, n: u32 }
 type Noise = { file: Name, low: i32, high: i32, priority: i32, how: i32, volume: i32 }
-type Stage = { file: Name, title: Quote, par: i32 }
+type Stage = { file: Name, title: Quote, par: i64, best: i64 }     // in 26ths of a second
+    where par >= 0, par <= 157014, best >= 0, best <= 157014
 
 type Con = {
     at: u32, end: u32,                    // where in the text, and where it stops
@@ -690,6 +691,24 @@ fn sounded(xs: list<Byte>, c: &mut Con) -> bool
     }
 }
 
+// `01:45`, in 26ths of a second.
+fn minutes(xs: list<Byte>, at: u32) -> i64
+    ensures result >= 0, result <= 157014
+    uses    { }
+{
+    if at > 4000000000 { 0 } else { (tens(xs, at) * 60 + tens(xs, at + 3)) * 26 }
+}
+
+fn tens(xs: list<Byte>, at: u32) -> i64
+    requires at <= 4000000003
+    ensures  result >= 0, result <= 99
+    uses     { }
+{
+    let a = peek(xs, at, 4294967295);
+    let b = peek(xs, at + 1, 4294967295);
+    if a < 48 || a > 57 || b < 48 || b > 57 { 0 } else { (Pos(a) - 48) * 10 + Pos(b) - 48 }
+}
+
 fn staged(xs: list<Byte>, c: &mut Con) -> bool
     uses    { clock.deadline }
 {
@@ -708,6 +727,8 @@ fn staged(xs: list<Byte>, c: &mut Con) -> bool
         let n = Bits(j) * 11 + Bits(k);
         c.stages[n].file = spelt(xs, a, b);
         c.stages[n].title = title;
+        c.stages[n].par = minutes(xs, t);
+        c.stages[n].best = minutes(xs, v);
         true
     }
 }
@@ -1041,7 +1062,7 @@ fn blank_con(at: u32, end: u32) -> Con
         invariant len(stages) <= 44
         decreases 44 - len(stages)
     {
-        stages = append(stages, Stage { file: zero, title: none, par: 0 })
+        stages = append(stages, Stage { file: zero, title: none, par: 0, best: 0 })
     };
     let limits: list<Cell> = [];
     let songs: list<Name> = [];
