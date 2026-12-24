@@ -332,7 +332,7 @@ def breakages():
 
     def no_writeback(orig):
         def write(self, place, val, st, line):
-            if sys._getframe(1).f_code.co_name == "leave" \
+            if sys._getframe(1).f_code.co_name == "hand_back" \
                     and not isinstance(place, hewvc.Name):
                 return st
             return orig(self, place, val, st, line)
