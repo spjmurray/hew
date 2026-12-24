@@ -1,0 +1,87 @@
+// What is not for children, which can be locked away: the figures and pictures
+// that then are not shown.
+
+use pics { ARMJIB1, BLANKSCREEN, BLOODPOOL, BLOODSPLAT1, BLOODSPLAT4, BLOODYPOLE, DOLPHIN1, DOLPHIN2, DUKEGUN,
+           DUKELEG, DUKETORSO, FEM1, FEM2, FEM3, FEM4, FEM5, FEM6, FEM6PAD, FEM7, FEM8, FEM9, FEM10, FEMMAG1,
+           FEMMAG2, FEMPIC1, FEMPIC2, FEMPIC3, FEMPIC4, FEMPIC5, FEMPIC7, FETUS, FETUSBROKE, FETUSJIB,
+           FOODOBJECT16, FOOTPRINTS, FOOTPRINTS2, FOOTPRINTS3, FOOTPRINTS4, HEADJIB1, HOTMEAT, JIBS1, JIBS2,
+           JIBS3, JIBS4, JIBS5, JIBS6, LEGJIB1, LIZMANARM1, LIZMANHEAD1, LIZMANLEG1, MAIL, MAN, MAN2, MONEY,
+           NAKED1, OOZ, OOZ2, PAPER, PODFEM1, PUKE, SCREENBREAK6, STATUE, STATUEFLASH, SUSHIPLATE1, SUSHIPLATE2,
+           SUSHIPLATE3, SUSHIPLATE4, TAMPON, TOUGHGAL, WALLBLOOD1, WALLBLOOD5, WALLBLOOD7, WALLBLOOD8, WOMAN,
+           XXXSTACY }
+use map { Sprite }
+use small { signed }
+use world { World, among }
+
+fn figure(p: u32) -> bool
+    uses { }
+{
+    p == FEM1() || p == FEM2() || p == FEM3() || p == FEM4() || p == FEM5() || p == FEM6() || p == FEM7()
+        || p == FEM8() || p == FEM9() || p == FEM10() || p == MAN() || p == MAN2() || p == WOMAN()
+        || p == NAKED1() || p == PODFEM1() || p == FEMMAG1() || p == FEMMAG2() || p == FEMPIC1()
+        || p == FEMPIC2() || p == FEMPIC3() || p == FEMPIC4() || among(p, FEMPIC5(), FEMPIC7())
+        || p == FEM6PAD() || p == TOUGHGAL() || p == XXXSTACY() || p == STATUE() || p == STATUEFLASH()
+        || p == DOLPHIN1() || p == DOLPHIN2()
+}
+
+fn nasty(p: u32) -> bool
+    uses { }
+{
+    among(p, BLOODSPLAT1(), BLOODSPLAT4()) || p == BLOODYPOLE() || p == OOZ() || p == OOZ2()
+        || among(p, WALLBLOOD1(), WALLBLOOD5()) || p == WALLBLOOD7() || p == WALLBLOOD8()
+        || p == SUSHIPLATE1() || p == SUSHIPLATE2() || p == SUSHIPLATE3() || p == SUSHIPLATE4()
+        || p == FETUS() || p == FETUSJIB() || p == FETUSBROKE() || p == HOTMEAT() || p == FOODOBJECT16()
+        || p == TAMPON() || p == 4946 || p == 4947 || p == 693 || p == 2254 || among(p, 4560, 4562)
+        || p == 4498 || p == 4957
+}
+
+fn a_piece(p: u32) -> bool
+    uses { }
+{
+    p == JIBS1() || p == JIBS2() || p == JIBS3() || p == JIBS4() || p == JIBS5() || p == JIBS6()
+        || p == HEADJIB1() || p == LEGJIB1() || p == ARMJIB1() || p == LIZMANHEAD1() || p == LIZMANARM1()
+        || p == LIZMANLEG1() || p == DUKELEG() || p == DUKEGUN() || p == DUKETORSO()
+}
+
+// What lies about is only that if it is red.
+fn a_mess(p: u32) -> bool
+    uses { }
+{
+    p == BLOODPOOL() || p == PUKE() || p == FOOTPRINTS() || p == FOOTPRINTS2() || p == FOOTPRINTS3()
+        || p == FOOTPRINTS4() || among(p, MONEY(), MONEY() + 1) || among(p, MAIL(), MAIL() + 1)
+        || among(p, PAPER(), PAPER() + 1)
+}
+
+fn unsuitable(s: Sprite) -> bool
+    uses { }
+{
+    figure(s.pic) || nasty(s.pic) || a_piece(s.pic) || s.pal == 2 && a_mess(s.pic)
+}
+
+// The same on a wall: what it shows instead, or what it did.
+fn in_place_of(p: u32, was: i32, locked: bool) -> u32
+    uses { }
+{
+    let two = p == FEMPIC2() || p == FEMPIC3();
+    if locked { if p == FEMPIC1() { BLANKSCREEN() } else { if two { SCREENBREAK6() } else { p } } } else {
+        if was == signed(FEMPIC1()) { FEMPIC1() } else { if was == signed(FEMPIC2()) { FEMPIC2() } else {
+        if was == signed(FEMPIC3()) { FEMPIC3() } else { p } } }
+    }
+}
+
+// Lock them away, or bring them back.
+fn locks(w: &mut World, locked: bool) -> bool
+    uses { clock.deadline }
+{
+    w.ears.locked = locked;
+    let k: u32 = 0;
+    while k < len(w.movers)
+        invariant k <= len(w.movers)
+        decreases len(w.movers) - k
+    {
+        let i = w.movers[k].wall;
+        if i < len(w.m.walls) { w.m.walls[i].pic = in_place_of(w.m.walls[i].pic, w.m.walls[i].extra, locked) };
+        k = k + 1
+    };
+    true
+}

@@ -1,0 +1,128 @@
+// The keys that change what may be set, without the menus.
+
+use pics { S_THUD }
+use map { NONE }
+use small { Pos }
+use con { Name }
+use hud { Digit }
+use world { World, say, sound }
+use menu { Press }
+use options { Options, Dial, options, grown }
+
+// How big the picture is: these two do that even with a menu up, but not with
+// the map. Only a change that can be made is heard, or nearly: the biggest
+// there is has two sizes.
+fn sized(w: &mut World, was: Options, p: Press) -> Options
+    uses { clock.deadline }
+{
+    let o = was;
+    if p.alt { o } else {
+        if p.key == 46 || p.key == 87 {
+            if o.size > 0 { sound(w, Pos(S_THUD()), NONE()) } else { true };
+            o.size = grown(was.size, -4)
+        } else { if p.key == 45 || p.key == 86 {
+            if o.size < 64 { sound(w, Pos(S_THUD()), NONE()) } else { true };
+            o.size = grown(was.size, 4)
+        } };
+        o
+    }
+}
+
+// The rest are for whoever is playing, or watching: I the mark in the middle, U
+// whether the mouse looks up and down, the lock on capitals whether to run, F8
+// whether to be told anything and F11 how bright it is.
+fn dialled(w: &mut World, was: Options, p: Press) -> Options
+    uses { }
+{
+    let o = was;
+    if p.key == 12 { o.cross = !was.cross; say(w, if o.cross { 20 } else { 21 }) } else {
+    if p.key == 24 { o.aiming = !was.aiming; say(w, if o.aiming { 45 } else { 44 }) } else {
+    if p.key == 57 { o.running = !was.running; say(w, if o.running { 86 } else { 85 }) } else {
+    if p.key == 65 && !p.shift && !p.alt { o.messages = !was.messages; say(w, if o.messages { 23 } else { 24 }) } else {
+    if p.key == 68 {
+        o.bright = brighter(was.bright, p.shift);
+        let k = Notch(o.bright / 4);
+        say(w, if k < 5 { 29 + k } else { 91 + k })
+    } else { true } } } } };
+    o
+}
+
+type Notch = i32 where this >= 0, this <= 15
+
+// Eight steps of it, and round again.
+fn brighter(v: Dial, less: bool) -> Dial
+    uses { }
+{
+    let n = if less { v - 4 } else { v + 4 };
+    if n > 28 { Dial(0) } else { if n < 0 { Dial(28) } else { Dial(n) } }
+}
+
+// ── the music's name ──────────────────────────────────────────────────
+
+// What F5 says of it, or once it has been changed.
+fn announced(n: Name, changed: bool) -> list<Digit>
+    uses { clock.deadline }
+{
+    let o: list<Digit> = [];
+    if changed { spelt(o, 2325913809497181264, 8) } else { true };        // "PLAYING "
+    let k = if n.n < 24 { n.n } else { 24 };
+    named(o, n.a, k);
+    named(o, n.b, if k > 8 { k - 8 } else { 0 });
+    named(o, n.c, if k > 16 { k - 16 } else { 0 });
+    if !changed {
+        spelt(o, 5989863728615530542, 8);                                 // ".  USE S"
+        spelt(o, 2320838343480723784, 8);                                 // "HIFT-F5 "
+        spelt(o, 5138116003495956308, 8);                                 // "TO CHANG"
+        spelt(o, 11845, 2)                                                // "E."
+    } else { true };
+    o
+}
+
+type Letter = u32 where this <= 255
+
+fn spelt(o: &mut list<Digit>, v: u64, n: u32) -> bool
+    uses { clock.deadline }
+{
+    let left = v;
+    let i: u32 = 0;
+    while i < n && i < 8
+        invariant i <= 8
+        decreases 8 - i
+    {
+        if len(o) < 1000 { o = append(o, Digit { d: Letter(left % 256) }) };
+        left = left / 256;
+        i = i + 1
+    };
+    true
+}
+
+// The same with the last letter lowest, as a name is kept.
+fn named(o: &mut list<Digit>, v: u64, n: u32) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = if n < 8 { n } else { 8 };
+    while i > 0
+        invariant i <= 8
+        decreases i
+    {
+        i = i - 1;
+        if len(o) < 1000 { o = append(o, Digit { d: Letter(past(v, i) % 256) }) }
+    };
+    true
+}
+
+// `v` without the last `n` letters.
+fn past(v: u64, n: u32) -> u64
+    uses { clock.deadline }
+{
+    let r = v;
+    let i: u32 = 0;
+    while i < n
+        invariant i <= n
+        decreases n - i
+    {
+        r = r / 256;
+        i = i + 1
+    };
+    r
+}

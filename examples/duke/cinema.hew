@@ -9,7 +9,7 @@ use screen { Screen, Corner, Word, screen, memory, show }
 use small { Pos }
 use fixed { Near, Tall }
 use scene { Pass, Paint, corner, paint_all }
-use overlay { Room }
+use overlay { Room, Span, whole_of }
 use film { Reel, Sheet, reel }
 use bytes { inside }
 use front { Which, Clock }
@@ -139,7 +139,7 @@ fn shows(s: &mut Screen, px: Sheet, hues: list<Byte>) -> bool
         i = i + 1
     };
     memory(s, xs);
-    let r = Room { w: Pos(s.width), h: Pos(s.height) };
+    let r = whole_of(Span(Pos(s.width)), Span(Pos(s.height)));
     let cs: list<Corner> = [];
     filling(cs, r);
     let none = Word { n: 0 };

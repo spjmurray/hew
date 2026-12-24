@@ -1607,7 +1607,7 @@ fn relieves(w: &mut World, b: Book, t: u32) -> bool
 {
     let you = w.you;
     if w.me.relieved != 0 { once(w, Pos(S_FLUSH_TOILET()), t) } else {
-        heard(w, S_DUKE_URINATE(), you);
+        if !w.ears.locked { heard(w, S_DUKE_URINATE(), you) } else { true };
         w.me.relieved = 5720;
         w.me.hold = 58;
         if !w.me.holstered { w.me.holstered = true; w.me.raised = -1 };

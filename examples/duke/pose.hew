@@ -22,12 +22,12 @@ use world { World, Book, Mind, among, badguy, ruled, rule_cell, limit }
 use space { halve }
 use stir { way }
 use act { through }
+use lock { unsuitable }
 
 // `part` is how far on from the last tick, in 65536ths.
-// `back` is from over the player's shoulder.
 // `back` is that this is from over the shoulder, and `mirror` that it is not the
-// player who looks.
-type View = { x: i64, y: i64, angle: Deg, clock: u32, part: i64, back: bool, mirror: bool }
+// player who looks. `locked` is that some things are not for children.
+type View = { x: i64, y: i64, angle: Deg, clock: u32, part: i64, back: bool, mirror: bool, shadows: bool, locked: bool }
     where x >= -262144, x <= 262144, y >= -262144, y <= 262144, part >= 0, part <= 65536
 
 // `more` is that its own rules and shadow are still to come.
@@ -523,7 +523,7 @@ fn pose(w: World, b: Book, v: View, i: u32) -> Seen
     let s = w.o.ss[i];
     let h = w.hs[i].h;
     let t = lit_by(w, v, i);
-    if s.pic == SECTOREFFECTOR() { Seen { t: hidden(t), dark: false, shadow: t, looks: h.looks } } else {
+    if s.pic == SECTOREFFECTOR() || v.locked && unsuitable(s) { Seen { t: hidden(t), dark: false, shadow: t, looks: h.looks } } else {
         let u = midway(w, v, i, if s.pic == NATURALLIGHTNING() { dim(t, -127) } else { t });
         let l = dressed(w, b, v, i, u);
         if !l.more { Seen { t: l.t, dark: false, shadow: t, looks: h.looks } } else {
@@ -532,7 +532,7 @@ fn pose(w: World, b: Book, v: View, i: u32) -> Seen
                 Seen { t: r, dark: false, shadow: t, looks: h.looks + 1 }
             } else {
                 let z = ground_of(w, i);
-                let dark = casts(w, i) && lg(s.z) - z < 2048 && w.p.z < z;
+                let dark = v.shadows && casts(w, i) && lg(s.z) - z < 2048 && w.p.z < z;
                 let q = r;
                 if dark && r.y_repeat < 4 { q.y_repeat = 4 };
                 if casts(w, i) && w.me.heat > 0 && w.me.heat_on { q.pal = 6; q.shade = 0 };

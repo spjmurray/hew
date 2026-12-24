@@ -8,7 +8,7 @@ later edition.
 Both are given the same presses, at random, from the first menu and from the one
 with a game going on. After each: what was heard, which page and line, what
 came of it, and every picture on the screen with where and how. What this
-version greys out for want of it (options, user maps) is looked for in
+version greys out for want of it (user maps) is looked for in
 grey, and `refgame` comes straight back from it. The three games saved are
 `refgame`'s own; it shows how they looked at half the size, two lines higher up,
 and is run where it can leave them."""
@@ -21,8 +21,8 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-GREY = {0: (83,), 50: (115,), 100: (140 if os.environ.get("ATOMIC") else 120,)}
-LINES = (0, 50, 100, 110, 300, 351)
+GREY = {100: (140 if os.environ.get("ATOMIC") else 120,)}
+LINES = (0, 50, 100, 110, 200, 300, 351, 700, 10000, 10001)
 
 
 def rows(b, n):
@@ -43,7 +43,7 @@ def presses(r, n):
     out = []
     for _ in range(n):
         k = r.random()
-        out.append((9, 0, 0, r.choice((300, 351, 15001)), 0) if k < .04 else (r.randrange(1, 5), 0, 0, 0, 0) if k < .4 else
+        out.append((9, 0, 0, r.choice((200, 200, 300, 351, 700, 10000, 15001)), 0) if k < .04 else (r.randrange(1, 5), 0, 0, 0, 0) if k < .4 else
                    (0, 1, 0, 40, 0) if k < .65 else (0, 0, 1, 41, 0) if k < .7 else
                    (0, 0, 0, 42, 0) if k < .73 else (0, 0, 0, 0, r.randrange(33, 127)) if k < .85 else
                    (0, 0, 0, r.choice((6, 11, 15, 17, 18, 20, 22, 24, 28, 30, 31, 32, 33, 75, 78)), 0))

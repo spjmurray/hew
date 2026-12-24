@@ -19,7 +19,7 @@ use load { Kit, Opened, Backdrop, kit, dress, eye, leaning, backdrop, told, Size
 use atlas { Found, named, four }
 use fixed { Deg, low, high }
 use things { Things, Status, things, to_status }
-use overlay { Room }
+use overlay { Room, Span, whole_of }
 use chart { Zoom, chart, told_all, over }
 use ink { plan }
 use sight { Eye, Visit, look }
@@ -93,7 +93,7 @@ fn sheet(s: &mut Screen, k: Kit, m: Map, e: Eye, b: Backdrop, zoom: i64) -> bool
 {
     let cs: list<Corner> = [];
     let ps: list<Pass> = [];
-    let r = Room { w: Size(s.width), h: Size(s.height) };
+    let r = whole_of(Span(s.width), Span(s.height));
     let z = Zoom(low(high(zoom, 48), 2048));
     plan(cs, ps, r, m, things(m), e, over(k.sines, e.x, e.y, e.angle, z), k.atlas, k.remaps, k.sines, told_all(chart()), 0);
     paint_all(s, cs, ps, told(k, e, b, 0));

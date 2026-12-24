@@ -75,6 +75,7 @@ fn worked(out: &mut list<Byte>, k: Kit, xs: list<Byte>, words: u32, at: u32, n: 
     let c = con_open(xs, k.grp);
     let m = to(menu(k.full, len(c.limits) == 30), home);
     peopled(m);
+    m.playing = going;
     let i: u32 = 0;
     while i < n
         invariant words <= at, len(xs) <= 67108864, at <= len(xs), n <= 100000, n * 20 <= len(xs) - at, i <= n
@@ -83,7 +84,7 @@ fn worked(out: &mut list<Byte>, k: Kit, xs: list<Byte>, words: u32, at: u32, n: 
         let q = at + i * 20;
         if le32(xs, q) == 9 { let to_ = le32(xs, q + 12); m = to(m, if to_ >= 15000 && m.last > 9 { 25000 } else { to_ }) };
         let d = step(m, Press { way: if le32(xs, q) > 4 { 0 } else { le32(xs, q) }, yes: le32(xs, q + 4) != 0, no: le32(xs, q + 8) != 0,
-                                key: le32(xs, q + 12), sign: le32(xs, q + 16) }, going);
+                                key: le32(xs, q + 12), sign: le32(xs, q + 16), shift: false, alt: false }, going);
         let over = numbered(d.deed) != 0 || !d.m.up;
         put(out, numbered(d.deed));
         put(out, if d.heard == 450 { 0 } else { if d.twice { 2 } else { 1 } });

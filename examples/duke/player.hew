@@ -37,7 +37,7 @@ where speed >= 0, speed <= 65536,
 // A recording has already worked out the push: `east` and `south`, if `told`.
 type Wish = { ahead: i64, aside: i64, turn: i64, look: i64, keys: u32, aiming: bool,
               told: bool, east: i64, south: i64 }
-    where east >= -11520, east <= 11520, south >= -11520, south <= 11520, ahead >= -90, ahead <= 90, aside >= -90, aside <= 90,
+    where east >= -32767, east <= 32767, south >= -32767, south <= 32767, ahead >= -90, ahead <= 90, aside >= -90, aside <= 90,
           turn >= -127, turn <= 127, look >= -127, look <= 127
 
 type Cue = { n: u32 }
@@ -319,6 +319,19 @@ fn pull(t: Sines, a: Deg, w: Wish) -> Pull
     let c = cosine(t, a);
     let b = sine(t, Deg((a + 1536) % 2048));
     Pull { x: share(w.ahead, c) + share(w.aside, s), y: share(w.ahead, s) + share(w.aside, b) }
+}
+
+// The same as a recording has it, already worked out. `x` and `y` are how the
+// floor pushes.
+fn pushing(t: Sines, p: Player, w: Wish, x: i64, y: i64) -> Wish
+    uses { }
+{
+    let to = pull(t, p.angle, w);
+    let r = w;
+    r.told = true;
+    r.east = clip(to.x + clip(x, 32767), 32767);
+    r.south = clip(to.y + clip(y, 32767), 32767);
+    r
 }
 
 fn rub(v: Fast, push: i64, grip: i64) -> Fast

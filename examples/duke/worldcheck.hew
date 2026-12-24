@@ -10,7 +10,7 @@ use io { Byte, write }
 use bytes { inside, le32, read_all }
 use ints { long }
 use map { Map, Level, Sector, Wall, Sprite, NONE, map_open }
-use fixed { clip, has }
+use fixed { clip, has, low, high }
 use load { Number, Place, called, stage, last, Kit, Opened, Size, kit }
 use grp { filed }
 use atlas { Found, named, four }
@@ -23,7 +23,11 @@ use player { Player }
 use window { Part, moved, watched }
 use shoulder { Lean, upright, leant }
 use chart { Chart, Stroke, Zoom, chart, looked, told_all, over, lines, pinned }
-use hud { Mark, How, hud, hands, titles }
+use lock { locks }
+use hud { Mark, Digit, How, hands, titles }
+use dash { hud }
+use overlay { Span }
+use pane { Fit, picture_of, walled, edged, edge_room }
 use level { afresh, kept, book, begin }
 use player { Wish }
 use tick { tick }
@@ -255,7 +259,7 @@ fn wish(xs: list<Byte>, at: u32, told: bool) -> Wish
     Wish { ahead: clip(Small(long(xs, at)), 90), aside: clip(Small(long(xs, at + 4)), 90),
            turn: clip(Small(long(xs, at + 8)), 127), look: clip(sh(long(xs, at + 12)), 127),
            keys: k, aiming: k / 8388608 % 2 == 1,
-           told: told, east: clip(Small(long(xs, at)), 11520), south: clip(Small(long(xs, at + 4)), 11520) }
+           told: told, east: clip(Small(long(xs, at)), 32767), south: clip(Small(long(xs, at + 4)), 32767) }
 }
 
 // On to the next level, with what is being carried.
@@ -422,16 +426,34 @@ fn said(o: &mut Out, w: World) -> bool
 }
 
 // What is put over the picture.
+// The sizes there are to ask for.
+fn sized(n: u32) -> i64
+    ensures result >= 0, result <= 64
+    uses    { }
+{
+    if n == 0 { 4 } else { if n == 1 { 8 } else { if n == 2 { 0 } else { if n == 3 { 12 } else { if n == 4 { 32 } else { 64 } } } } }
+}
+
 fn huds(o: &mut Out, w: World, b: Book, xs: list<Byte>, c: Con, lv: Place, how: How) -> bool
     uses { clock.deadline }
 {
     let ns = hands(w, b, 0, how);
     if how.up != 0 { pinned(ns, w, Zoom(768), 0) } else { true };
     if how.up == 2 {
-        titles(ns, xs, c.volumes[lv.episode], lv.episode, c.stages[stage(lv.episode, lv.level)].title)
+        titles(ns, xs, c.volumes[lv.episode], lv.episode, c.stages[stage(lv.episode, lv.level)].title, how.size)
     } else { true };
     let ms = hud(w, b, xs, c.quotes, how);
-    num(o, len(ns) % 65536 + len(ms) % 65536);
+    let size = high(low(how.size, 64), 0);
+    let holes: list<Mark> = [];
+    let edge: list<Mark> = [];
+    if size > 8 {
+        holes = walled(Span(320), Span(200));
+        edge = edged(edge_room(picture_of(Fit(size), Span(320), Span(200)), Span(320), Span(200)));
+        true
+    } else { true };
+    num(o, len(ns) % 65536 + len(ms) % 65536 + len(holes) % 65536 + len(edge) % 65536);
+    marked(o, holes);
+    marked(o, edge);
     marked(o, ns);
     marked(o, ms)
 }
@@ -459,7 +481,7 @@ fn poses(o: &mut Out, w: &mut World, b: Book, t: i32, how: How, mirror: bool) ->
     let i: u32 = if t >= 0 && t % 16 == 0 { 0 } else { 4096 };
     let n = clip(Small(Wide(t)), 1000000);
     let v = View { x: clip(w.p.x, 262144), y: clip(w.p.y, 262144), angle: w.p.angle,
-                   clock: slot(clip(n, 1000000) * 4), part: thirds(n), back: how.back, mirror: mirror };
+                   clock: slot(clip(n, 1000000) * 4), part: thirds(n), back: how.back, mirror: mirror, shadows: !w.ears.locked, locked: w.ears.locked };
     while i < 4096
         invariant i <= 4096
         decreases 4096 - i
@@ -496,14 +518,18 @@ fn posed(o: &mut Out, s: Sprite) -> bool
     num(o, s.x_repeat); num(o, s.y_repeat); int(o, s.angle); int(o, s.x_off); int(o, s.y_off)
 }
 
-// Below -16 the same again, with the map or from over the shoulder, or in a
+// From -784 to -911 the same again with what is not for children locked away, and
+// no shadows. Below -16 the same again, with the map or from over the shoulder, or in a
 // mirror.
 fn shows(o: &mut Out, w: &mut World, b: Book, xs: list<Byte>, c: Con, lv: Place, at_: i32, t: i32, ss: u32, ws: u32) -> bool
     uses     { clock.deadline }
 {
     let n: u32 = if at_ < 0 && at_ > -1000 { slot((0 - Wide(at_)) / 16) } else { 0 };
     let what: i32 = if at_ < 0 && at_ > -1000 { at_ % 16 } else { at_ };
-    let how = How { back: n % 2 == 1, up: n / 2 % 3 };
+    let barred = n / 8 == 6;
+    if barred != w.ears.locked { locks(w, barred) } else { true };
+    let none: list<Digit> = [];
+    let how = How { back: n % 2 == 1, up: n % 8 / 2 % 3, size: sized(n / 8), cross: true, tells: true, song: none };
     if what == -4 { huds(o, w, b, xs, c, lv, how) } else {
     if what == -3 { poses(o, w, b, t, how, n == 6) } else {
     if what == -2 { said(o, w) } else {

@@ -531,6 +531,33 @@ fn words(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, q: Quote, y: i64, shade:
     true
 }
 
+// The same of what is not in the archive.
+fn centred(ms: &mut list<Mark>, a: Atlas, cs: list<Digit>, y: i64, stat: u32) -> bool
+    uses { clock.deadline }
+{
+    let across: i64 = 0;
+    let i: u32 = 0;
+    while i < len(cs) && i < 64
+        invariant i <= 64, across >= 0, across <= Pos(i) * 65536
+        decreases 64 - i
+    {
+        across = across + stride(a, cs[i].d);
+        i = i + 1
+    };
+    let x = 160 - across / 2;
+    i = 0;
+    while i < len(cs) && i < 64
+        invariant i <= 64, x >= -4194304, x <= 160 + Pos(i) * 65536
+        decreases 64 - i
+    {
+        let c = cs[i].d;
+        if c > 32 && c < 127 { add(ms, x, y, STARTALPHANUM() - 33 + c, 0, 0, stat) } else { true };
+        x = x + stride(a, c);
+        i = i + 1
+    };
+    true
+}
+
 // The same, from the left.
 fn written(ms: &mut list<Mark>, a: Atlas, cs: list<Digit>, x: i64, y: i64) -> bool
     requires x >= 0, x <= 320
@@ -608,21 +635,23 @@ fn left_of(w: World, n: i32) -> i64
     high(0, clip(v, 255))
 }
 
-fn carried(ms: &mut list<Mark>, w: World, n: i32) -> bool
+// `x` is how much further right than in the two boxes.
+fn extras(ms: &mut list<Mark>, w: World, n: i32, x: i64) -> bool
+    requires x >= 0, x <= 158
     uses { clock.deadline }
 {
     let m = w.me;
-    add(ms, 73, 179, icon_of(n), 0, 0, 26);
-    tiny(ms, 104, 190, 6, [Digit { d: 37 }]);
-    little(ms, 96, 194, left_of(w, n));
+    add(ms, x + 73, 179, icon_of(n), 0, 0, 26);
+    tiny(ms, x + 104, 190, 6, [Digit { d: 37 }]);
+    little(ms, x + 96, 194, left_of(w, n));
     if n >= 3 && n <= 5 {
         let on = if n == 3 { m.decoy != NONE() && m.decoy != 0 } else { if n == 4 { m.jet > 0 } else { m.heat_on } };
-        if on { tiny(ms, 100, 180, 0, [Digit { d: 79 }, Digit { d: 78 }]) } else {
-            tiny(ms, 96, 180, 2, [Digit { d: 79 }, Digit { d: 70 }, Digit { d: 70 }])
+        if on { tiny(ms, x + 100, 180, 0, [Digit { d: 79 }, Digit { d: 78 }]) } else {
+            tiny(ms, x + 96, 180, 2, [Digit { d: 79 }, Digit { d: 70 }, Digit { d: 70 }])
         }
     } else { true };
     if n >= 6 {
-        tiny(ms, 91, 180, 2, [Digit { d: 65 }, Digit { d: 85 }, Digit { d: 84 }, Digit { d: 79 }])
+        tiny(ms, x + 91, 180, 2, [Digit { d: 65 }, Digit { d: 85 }, Digit { d: 84 }, Digit { d: 79 }])
     } else { true };
     true
 }
@@ -638,7 +667,7 @@ fn bar(ms: &mut list<Mark>, w: World, a: Atlas) -> bool
     add(ms, 37, 172, AMMOBOX(), 0, 21, 26);
     let k = if m.weapon == 10 { 5 } else { slot(lg(m.weapon)) };
     figures(ms, a, 53, 183, if k < len(w.arms) { high(0, clip(lg(w.arms[k].shots), 999999)) } else { 0 });
-    if m.icon != 0 { carried(ms, w, m.icon) } else { true }
+    if m.icon != 0 { extras(ms, w, m.icon, 0) } else { true }
 }
 
 fn owned(w: World, n: i32) -> bool
@@ -651,30 +680,31 @@ fn owned(w: World, n: i32) -> bool
 }
 
 // Everything carried, in a row, while choosing.
-fn pack(ms: &mut list<Mark>, w: World) -> bool
+fn pack(ms: &mut list<Mark>, w: World, size: i64) -> bool
     uses { clock.deadline }
 {
-    let x: i64 = 225;
+    let y: i64 = if size > 4 { 154 } else { 172 };
+    let x: i64 = if size == 4 { 225 } else { 160 };
     let n: u32 = 1;
     while n <= 7
-        invariant n >= 1, n <= 8, x >= 148, x <= 225
+        invariant n >= 1, n <= 8, x >= 83, x <= 225
         decreases 8 - n
     {
-        if owned(w, signed(n)) { x = high(148, x - 11) };
+        if owned(w, signed(n)) { x = high(83, x - 11) };
         n = n + 1
     };
     n = 1;
     while n <= 7
-        invariant n >= 1, n <= 8, x >= 148, x <= 225 + Pos(n) * 22
+        invariant n >= 1, n <= 8, x >= 83, x <= 225 + Pos(n) * 22
         decreases 8 - n
     {
         if owned(w, signed(n)) {
-            add(ms, x + (if n == 2 { 1 } else { if n == 3 { 2 } else { 0 } }), if n == 7 { 171 } else { 172 },
+            add(ms, x + (if n == 2 { 1 } else { if n == 3 { 2 } else { 0 } }), if n == 7 { y - 1 } else { y },
                 icon_of(signed(n)), 0, 0, 18);
             x = x + 22;
             if w.me.icon == signed(n) {
                 if len(ms) < 4096 {
-                    ms = append(ms, Mark { x: (x - 2) * 65536, y: 12517376, size: 65536, turn: 1024,
+                    ms = append(ms, Mark { x: (x - 2) * 65536, y: (y + 19) * 65536, size: 65536, turn: 1024,
                                            pic: ARROW(), shade: -32, pal: 0, stat: 18 })
                 };
                 true
@@ -687,23 +717,28 @@ fn pack(ms: &mut list<Mark>, w: World) -> bool
 
 // ── the lot ───────────────────────────────────────────────────────────
 
-fn said(ms: &mut list<Mark>, w: World, a: Atlas, xs: list<Byte>, quotes: list<Quote>) -> bool
+fn said(ms: &mut list<Mark>, w: World, a: Atlas, xs: list<Byte>, quotes: list<Quote>, how: How) -> bool
     uses { clock.deadline }
 {
     let t = w.me.said_for;
     let k = slot(lg(w.me.said));
     if t <= 1 || k >= len(quotes) { true } else {
         let q = quotes[k];
-        if q.at > 4000000000 { true } else {
-            words(ms, a, xs, q, if k == 115 || k == 116 { 151 } else { 0 }, 0,
-                  if t > 4 { 26 } else { if t > 2 { 27 } else { 59 } })
+        let stat: u32 = if t > 4 { 26 } else { if t > 2 { 27 } else { 59 } };
+        // that it is to say no more is the last thing it says
+        if q.at > 4000000000 || !how.tells && k != 24 { true } else {
+            if k == 26 { centred(ms, a, how.song, 0, stat) } else {
+                words(ms, a, xs, q, if k == 115 || k == 116 { 151 } else { 0 }, 0, stat)
+            }
         }
     }
 }
 
 // Which way it is looked at: `back` over the shoulder, `up` 1 with the map over
-// it and 2 with nothing but.
-type How = { back: bool, up: u32 }
+// it and 2 with nothing but, `size` how big, and `cross` with a mark in the
+// middle. `tells` is that what the game has to say is shown, and `song` what is
+// said for the name of the music.
+type How = { back: bool, up: u32, size: i64, cross: bool, tells: bool, song: list<Digit> }
 
 // What is nearest the eye, under any map.
 fn hands(w: World, b: Book, jig: u32, how: How) -> list<Mark>
@@ -715,7 +750,7 @@ fn hands(w: World, b: Book, jig: u32, how: How) -> list<Mark>
     weapon(ms, w, b, jig);
     if w.me.scuba && w.me.camera == NONE() && w.p.sector < len(w.m.sectors) {
         let pal: u32 = if w.o.ss[w.you].pal == 1 { 1 } else { w.m.sectors[w.p.sector].floor_pal };
-        let y = 200 - (if SCUBAMASK() < 6144 { clip(a[SCUBAMASK()].h, 1000) } else { 0 });
+        let y = (if how.size > 4 { 192 } else { 200 }) - (if SCUBAMASK() < 6144 { clip(a[SCUBAMASK()].h, 1000) } else { 0 });
         add(ms, 43, y, SCUBAMASK(), 0, pal, 18);
         add(ms, 277, y, SCUBAMASK(), 0, pal, 22)
     } else { true };
@@ -741,11 +776,12 @@ fn volume(n: u32) -> list<Digit>
 
 // Where this is, under the map: the names of the episode, which is the `n`th,
 // and of the level.
-fn titles(ms: &mut list<Mark>, xs: list<Byte>, episode: Quote, n: u32, level: Quote) -> bool
+fn titles(ms: &mut list<Mark>, xs: list<Byte>, episode: Quote, n: u32, level: Quote, size: i64) -> bool
     uses { clock.deadline }
 {
-    entitled(ms, if episode.n > 0 { spelt(xs, episode) } else { volume(n) }, 153);
-    entitled(ms, spelt(xs, level), 159)
+    let y: i64 = if size > 0 { 153 } else { 188 };
+    entitled(ms, if episode.n > 0 { spelt(xs, episode) } else { volume(n) }, y);
+    entitled(ms, spelt(xs, level), y + 6)
 }
 
 fn spelt(xs: list<Byte>, q: Quote) -> list<Digit>
@@ -784,16 +820,4 @@ fn entitled(ms: &mut list<Mark>, cs: list<Digit>, y: i64) -> bool
         i = i + 1
     };
     true
-}
-
-fn hud(w: World, b: Book, xs: list<Byte>, quotes: list<Quote>, how: How) -> list<Mark>
-    uses { clock.deadline }
-{
-    let ms: list<Mark> = [];
-    let a = b.atlas;
-    if w.me.browsing > 0 { pack(ms, w) } else { true };
-    bar(ms, w, a);
-    said(ms, w, a, xs, quotes);
-    if w.me.camera == NONE() && how.up == 0 { add(ms, 160 - halve(clip(lg(w.me.glance), 65536), 2), 100, CROSSHAIR(), 0, 0, 3) } else { true };
-    ms
 }

@@ -1,0 +1,60 @@
+// What may be set, which is kept from one day to the next. As it comes it is as
+// the original's was, but that the mouse looks up and down, there is a mark in
+// the middle, and sounds and music are a little louder.
+
+use hud { Digit as Code }
+use pane { Fit }
+
+type Dial = i64 where this >= 0, this <= 63
+
+// `size` is how big the picture is, `speed` how far the mouse goes, `flip` that
+// it looks up when pulled back, and `aiming` that it looks at all; `loud` is
+// how loud sounds are and `tune` the music, `talk` that Duke has something to
+// say, `ambience` that places do, and `crossed` that left is right; `locked`
+// that what is not for children is not shown, until `word` is typed;
+// `messages` that the game says what has happened.
+type Options = {
+    detail: bool, shadows: bool, tilting: bool, size: Fit, bright: Dial, speed: Dial, flip: bool,
+    sound: bool, music: bool, loud: Dial, tune: Dial, talk: bool, ambience: bool, crossed: bool,
+    locked: bool, word: list<Code>, record: bool,
+    cross: bool, aiming: bool, running: bool, messages: bool
+} where len(word) <= 19
+
+fn options() -> Options
+    uses { }
+{
+    let none: list<Code> = [];
+    Options { detail: true, shadows: true, tilting: true, size: Fit(8), bright: Dial(0), speed: Dial(32), flip: false,
+              sound: true, music: true, loud: Dial(55), tune: Dial(50), talk: true, ambience: true, crossed: false,
+              locked: false, word: none, record: false, cross: true, aiming: true, running: false, messages: true }
+}
+
+fn moved(v: Dial, by: i64) -> Dial
+    requires by >= -8, by <= 8
+    uses     { }
+{
+    if v + by < 0 { Dial(0) } else { if v + by > 63 { Dial(63) } else { Dial(v + by) } }
+}
+
+// A bigger picture or a smaller one.
+fn grown(v: Fit, by: i64) -> Fit
+    requires by >= -4, by <= 4
+    uses     { }
+{
+    if v + by < 0 { Fit(0) } else { if v + by > 64 { Fit(64) } else { Fit(v + by) } }
+}
+
+fn same(a: list<Code>, b: list<Code>) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    let ok = len(a) == len(b);
+    while i < len(a) && i < len(b)
+        invariant i <= len(a), i <= len(b)
+        decreases len(a) - i
+    {
+        ok = ok && a[i].d == b[i].d;
+        i = i + 1
+    };
+    ok
+}

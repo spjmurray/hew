@@ -3,10 +3,12 @@
     duke.py DUKE GRP [MAP] [SKILL] [FRAMES]
 
 With no MAP it starts at the title and its menus, and plays any DEMO1.DMO to
-DEMO3.DMO beside the GRP. With FRAMES it plays by itself for that many and says
+DEMO3.DMO beside the GRP or in it. With FRAMES it plays by itself for that many and says
 how long each took.
 The ten games that can be saved are HEW0.SAV to HEW9.SAV beside the GRP, or in
-the folder that SAVES names. They are not the original's, and are never mixed
+the folder that SAVES names, and what is set is HEW.CFG there; F12 leaves a
+picture of the screen, DUKE0000.PCX and up. A recording is DEMO1.DMO there, as the
+original's was, and the first there was is kept as DEMO1.OLD. They are not the original's, and are never mixed
 up with them.
 Music is played on the SoundFont that FONT names, and there is none without it.
 """
@@ -17,7 +19,23 @@ import sys
 import threading
 
 FONT = "/usr/share/sounds/sf2/FluidR3_GM.sf2"
+NAMES = [f"HEW{n}.SAV" for n in range(10)] + ["HEW.CFG", None, "DEMO1.DMO"]
 HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def found(grp, name, *folders):
+    """What is called that, in the first of the folders that has it, or in the GRP."""
+    for f in folders:
+        if os.path.exists(os.path.join(f, name)):
+            return open(os.path.join(f, name), "rb").read()
+    files = struct.unpack_from("<I", grp, 12)[0] if grp[:12] == b"KenSilverman" else 0
+    at = 16 + 16 * files
+    for i in range(files):
+        called, size = struct.unpack_from("<12sI", grp, 16 + 16 * i)
+        if called.rstrip(b"\0") == name.encode():
+            return grp[at:at + size]
+        at += size
+    return b""
 
 
 def feed(pipe, data):
@@ -26,6 +44,14 @@ def feed(pipe, data):
         pipe.close()
     except BrokenPipeError:
         pass                                      # it has stopped, and will say why
+
+
+def spare(folder):
+    """The first picture of the screen there is not."""
+    n = 0
+    while os.path.exists(os.path.join(folder, f"DUKE{n:04}.PCX")):
+        n += 1
+    return f"DUKE{n:04}.PCX"
 
 
 def exactly(pipe, n):
@@ -39,15 +65,17 @@ def exactly(pipe, n):
 
 
 def keep(pipe, folder):
-    """Each game saved, until there are no more. An old one is there until the new
+    """Each file it writes, until there are no more. An old one is there until the new
     one is whole."""
     while head := exactly(pipe, 8):
         spot, size = struct.unpack("<2I", head)
         game = exactly(pipe, size)
-        if spot > 9 or not game:
+        if spot > 12 or not game:
             return
-        path = os.path.join(folder, f"HEW{spot}.SAV")
+        path = os.path.join(folder, spare(folder) if spot == 11 else NAMES[spot])
         try:
+            if spot == 12 and os.path.exists(path) and not os.path.exists(path[:-3] + "OLD"):
+                os.rename(path, path[:-3] + "OLD")
             with open(path + ".new", "wb") as f:
                 f.write(game)
             os.replace(path + ".new", path)
@@ -62,13 +90,12 @@ def main():
     frames = int(sys.argv[5]) if len(sys.argv) > 5 else 0
     beside = os.path.dirname(os.path.abspath(grp))
     folder = os.environ.get("SAVES", beside)
-    demos, saves = ([open(d, "rb").read() if os.path.exists(d) else b"" for d in ds] for ds in
-                    ([os.path.join(beside, f"DEMO{n}.DMO") for n in (1, 2, 3)],
-                     [os.path.join(folder, f"HEW{n}.SAV") for n in range(10)]))
     grp = open(grp, "rb").read()
+    demos = [found(grp, f"DEMO{n}.DMO", folder, beside) for n in (1, 2, 3)]
+    saves = [found(b"", n, folder) for n in NAMES[:11]]
     data = (grp + open(os.path.join(HERE, "duke.glsl"), "rb").read()
             + open(os.path.join(HERE, "menu.txt"), "rb").read() + b"".join(demos)
-            + b"".join(saves) + bytes(16000) + struct.pack("<10I", *map(len, saves)) + name.encode().ljust(12, b"\0") + struct.pack("<5I", skill, frames, *map(len, demos)))
+            + b"".join(saves) + bytes(16000) + struct.pack("<11I", *map(len, saves)) + name.encode().ljust(12, b"\0") + struct.pack("<5I", skill, frames, *map(len, demos)))
     data = struct.pack("<I", len(data)) + data
     font = os.environ.get("FONT", FONT)
     if font and os.path.exists(font):

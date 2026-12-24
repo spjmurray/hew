@@ -20,12 +20,22 @@ It wants SDL2 and OpenGL 4.5. `FONT` names the SoundFont the music is played
 on, and without one there is none. W, A, S and D walk, the mouse looks and
 shoots, E opens, space jumps, the number keys choose a weapon, escape brings up the menu.
 Tab puts the map over the picture, then in its place, then away; - and = are
-further and nearer, and F lets go of the player to look about. F7 looks over the
+further and nearer, and F lets go of the player to look about. Without the map
+they make the picture smaller and bigger. F7 looks over the
 player's shoulder. F2 saves and F3 loads; F6 saves where the last was, and F9
 goes back to it. Saved games are `HEW0.SAV` to `HEW9.SAV` beside the `GRP`, or in
 the folder `SAVES` names; the original's are left alone, and cannot be read.
+P stops everything. F1 is help, F4 the sounds, F5 says what is playing and shift
+F5 changes it, F8 is whether to be told things, F10 quits, F11 is brighter, and
+F12 keeps a picture of the screen, as `DUKE0000.PCX` and up. I is the mark in the
+middle, U whether the mouse looks up and down, and caps lock whether to run.
+What is set is kept in `HEW.CFG`, in the same place. So is a recording, as
+`DEMO1.DMO`: choose it in the options before a game is begun, and it ends with the
+level, the player or the game. The first there was is kept, as `DEMO1.OLD`. The
+original can play it. The mark, and the mouse looking, start on, which the
+original's do not.
 `does` in `duke.hew` has the rest. The recordings the game came with play behind
-the menus if they are beside the `GRP`. They were made with
+the menus if they are beside the `GRP`, or in it. They were made with
 an earlier version than the source that was released, which goes astray in two of
 them, as this does on the same tick: the player dies, after 659 of 2164 ticks in
 the first. There the source plays on over the body, and this goes on to the next.
@@ -56,7 +66,8 @@ word is done with. At the hardest skill there are none.
 | `sight` `scene` `props` `pose` `window` | what can be seen, as triangles |
 | `mirror` | what is in a mirror |
 | `stack` | rooms one over the other |
-| `hud` `overlay` `glass` | what is over the picture |
+| `hud` `dash` `pane` `overlay` `glass` | what is over the picture, and how big that is |
+| `coarse` | the picture with half the detail |
 | `chart` `ink` | the map: its lines, its floors, and small letters |
 | `fixtures` | what only the full game has standing about: reactors, force spheres, the range |
 | `shoulder` | the view from behind the player |
@@ -67,12 +78,15 @@ word is done with. At the hardest skill there are none.
 | `ears` `mixer` | which sounds are heard, and the noise they make |
 | `midi` `font` `voice` `song` `strip` `room` `echo` `dsp` `band` | the music |
 | `front` `menu`, `menu.txt` | the title, the menus, and what they say |
+| `options` `settled` `dials` | what can be set, as it is kept, and the keys that set it |
+| `lock` | what is not for children |
+| `pcx` | a picture of the screen |
 | `save` `keep` | a saved game: what it is called and how it looked, and all the rest of it. `keep.py` writes `keep.hew`, from the types |
 | `tally` | between levels: how it was done, and the end of the first episode |
 | `monitor` | what a security camera sees, on the monitor |
 | `film` `cinema` | the full game's films: unwinding one, and showing it |
 | `words` `cheat` | the cheats: knowing one when it is typed, and what it does |
-| `tape` | the recordings that play behind them |
+| `tape` `reel` | the recordings that play behind them, and making one |
 | `load` `amp` `duke` | putting it together |
 
 What is trusted is `std/io`, `std/screen` and `std/sound`, and the shaders in
@@ -96,6 +110,7 @@ unit, by a script that says what it compares:
 | `CHEATS=clip@50,stuff@90 worldcheck.py` | the same, with words typed before those ticks |
 | `MONSTERS=BOSS1,BOSS3 worldcheck.py` | the same, with those, or `REACTOR`, `DUCK` and the like, in place of the monsters that are there |
 | `ARMS=1 worldcheck.py` | the same, forever changing between the shrinker and what is either side of it |
+| `LOCK=1 worldcheck.py` | the same, with the parental lock on and no shadows |
 | `KEEP=1 worldcheck.py` | the same, saved and loaded every seventh tick |
 | `FULL=1`, `SEED=3 worldcheck.py` | the same, as if it were the full game; and another player |
 | `menucheck.py` | the title, and thousands of presses in the menus: every picture, page and sound. `FULL=1` and `ATOMIC=1` for the other editions |
@@ -113,7 +128,7 @@ says otherwise. That is also the count of what was found, there and in hew.
 
 ## What is not here
 
-- Options and user maps, which the menus show in grey; other players.
+- User maps, which the menus show in grey; other players.
 - Neither the full game nor the Atomic Edition has been tried with its own
   `GRP`. Their episodes, menus, weapons and monsters, the bosses among them, do
   what the original's do tick by tick, but with the shareware's, which has their

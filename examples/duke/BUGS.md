@@ -88,6 +88,8 @@ source alone.
 | 62 | `GAME.C`, `displayrooms`, 2915 | Only one mirror is drawn, the nearest, in sight or not. Any other shows what was last on the screen there | read; every one in sight is drawn here |
 | 63 | `GAME.C`, `spawn`, 4808, against `se40code`, 2740 | Of the markers that show the room below, 42 is left off the list that is gone through, so it never does; it takes a 44 beside it | read; kept |
 | 64 | `MENUES.C`, `menus`, 2310 | Typing a name for a saved game and then thinking better of it leaves what was typed in the list, over the name of the game that is still there | read; the name comes back here |
+| 65 | `MENUES.C`, `menus`, 1368 | "Enter password" chosen for itself starts with whatever was last typed there, or for a saved game | read; here it starts with nothing |
+| 66 | `MENUES.C`, `loadplayer`, 422 | Loading a game with the lock off puts back what every such wall showed from where it was kept, though a force field uses the same place for something else and is then given picture 0 | read; here only what the lock hid comes back |
 
 JFDuke, which the comparisons run, has some of its own. `MV_16BitReverb` in
 `mix.c` was assembler, and its C takes the sign with the top byte, so an echo

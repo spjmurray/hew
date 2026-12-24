@@ -1,0 +1,119 @@
+// What was set, as bytes and back: `HEWC`, twenty of a byte each, and the
+// word, how long and then twenty letters of it. What is not one of these is
+// what it all is to begin with.
+
+use io { Byte }
+use bytes { le32, put_le32 }
+use hud { Digit as Code }
+use pane { Fit }
+use options { Options, Dial, options }
+
+fact SETTLED() -> u32 { 45 }
+fact STAMP() -> u32 { 1129792840 }             // "HEWC"
+
+type Octet = u8 where this <= 255
+type Small = i64 where this >= 0, this <= 255
+
+fn yes(o: &mut list<Byte>, v: bool) -> bool
+    requires len(o) <= 1000
+    ensures  len(o) == old(len(o)) + 1
+    uses     { }
+{
+    o = append(o, Byte { b: if v { 1 } else { 0 } });
+    true
+}
+
+fn much(o: &mut list<Byte>, v: i64) -> bool
+    requires v >= 0, v <= 255, len(o) <= 1000
+    ensures  len(o) == old(len(o)) + 1
+    uses     { }
+{
+    o = append(o, Byte { b: Octet(v) });
+    true
+}
+
+fn settled(v: Options) -> list<Byte>
+    ensures len(result) == SETTLED()
+    uses    { clock.deadline }
+{
+    let o: list<Byte> = [];
+    put_le32(o, STAMP());
+    yes(o, v.detail); yes(o, v.shadows); yes(o, v.tilting); much(o, v.size); much(o, v.bright);
+    much(o, v.speed); yes(o, v.flip); yes(o, v.sound); yes(o, v.music); much(o, v.loud);
+    much(o, v.tune); yes(o, v.talk); yes(o, v.ambience); yes(o, v.crossed); yes(o, v.locked);
+    yes(o, v.cross); yes(o, v.aiming); yes(o, v.running); yes(o, v.messages); much(o, 0);
+    let n = len(v.word);
+    o = append(o, Byte { b: Octet(n) });
+    let i: u32 = 0;
+    while i < 20
+        invariant i <= 20, len(o) == 25 + i, n <= 19, n == len(v.word)
+        decreases 20 - i
+    {
+        o = append(o, Byte { b: if i < n { Octet(v.word[i].d % 256) } else { 0 } });
+        i = i + 1
+    };
+    o
+}
+
+fn at(xs: list<Byte>, i: u32) -> i64
+    ensures result >= 0, result <= 255
+    uses    { }
+{
+    if i < len(xs) { Small(xs[i].b) } else { 0 }
+}
+
+fn dial(n: i64) -> Dial
+    uses { }
+{
+    if n < 0 { Dial(0) } else { if n > 63 { Dial(63) } else { Dial(n) } }
+}
+
+fn settling(xs: list<Byte>) -> Options
+    uses { clock.deadline }
+{
+    let o = options();
+    if len(xs) != SETTLED() { o } else { if le32(xs, 0) != STAMP() { o } else {
+        let size = at(xs, 7);
+        o.detail = at(xs, 4) != 0;
+        o.shadows = at(xs, 5) != 0;
+        o.tilting = at(xs, 6) != 0;
+        o.size = if size <= 64 { Fit(size) } else { Fit(8) };
+        o.bright = dial(at(xs, 8));
+        o.speed = dial(at(xs, 9));
+        o.flip = at(xs, 10) != 0;
+        o.sound = at(xs, 11) != 0;
+        o.music = at(xs, 12) != 0;
+        o.loud = dial(at(xs, 13));
+        o.tune = dial(at(xs, 14));
+        o.talk = at(xs, 15) != 0;
+        o.ambience = at(xs, 16) != 0;
+        o.crossed = at(xs, 17) != 0;
+        o.locked = at(xs, 18) != 0;
+        o.cross = at(xs, 19) != 0;
+        o.aiming = at(xs, 20) != 0;
+        o.running = at(xs, 21) != 0;
+        o.messages = at(xs, 22) != 0;
+        o.word = spelt(xs);
+        o
+    } }
+}
+
+type Word = list<Code> where len(this) <= 19
+
+fn spelt(xs: list<Byte>) -> Word
+    uses { clock.deadline }
+{
+    let w: list<Code> = [];
+    let i: u32 = 0;
+    while i < 19 && Letter(i) < at(xs, 24)
+        invariant i <= 19, len(w) == i
+        decreases 19 - i
+    {
+        w = append(w, Code { d: Sign(at(xs, 25 + i)) });
+        i = i + 1
+    };
+    Word(w)
+}
+
+type Letter = i64 where this >= 0, this <= 19
+type Sign = u32 where this <= 255

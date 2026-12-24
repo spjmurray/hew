@@ -106,7 +106,7 @@ def recording(path):
 
 
 # From over the shoulder, and the map up: over the picture, or instead of it.
-HOW = 6 if os.environ.get("MIRROR") else (os.environ.get("OVER", "0") == "1") + 2 * int(os.environ.get("UP", 0))
+HOW = 6 if os.environ.get("MIRROR") else 48 if os.environ.get("LOCK") else (os.environ.get("OVER", "0") == "1") + 2 * int(os.environ.get("UP", 0)) + {4: 0, 8: 8, 0: 16, 12: 24, 32: 32, 64: 40}[int(os.environ.get("SIZE", 4))]
 
 
 def called(level):
@@ -185,7 +185,8 @@ def poses(b):
 def huds(b):
     out, i, b = [], 0, ints(b)
     while i < len(b):
-        out.append([b[i + 1 + 8 * k:i + 9 + 8 * k] for k in range(b[i])])
+        # 128 is that it need not be drawn again, and everything is here
+        out.append([(*b[i + 1 + 8 * k:i + 8 + 8 * k], b[i + 8 + 8 * k] & 127) for k in range(b[i])])
         i += 1 + 8 * b[i]
     return out
 
@@ -298,6 +299,8 @@ def main():
         if os.environ.get("HUDS"):
             a = huds(ours(prog, grp, level, skill, peace, play, -4 - 16 * HOW)[1])
             b = huds(theirs(ref, path, level, skill, peace, play, -4))
+            if HOW >> 3 not in (0, 2):             # nothing in the bar is over anything else, and it is in another order
+                a, b = [sorted(x) for x in a], [sorted(x) for x in b]
             wrong = [t for t in range(min(len(a), len(b))) if a[t] != b[t]]
             same = len(b) - len(wrong)
             good, total = good + same, total + len(b)
@@ -367,7 +370,7 @@ def main():
                 k = next((k for k in range(min(len(a[t][1]), len(b[t][1]))) if a[t][1][k] != b[t][1][k]), -1)
                 print(f"      {t}: from {k}, {a[t][1][k:k + 8]} not {b[t][1][k:k + 8]}")
             continue
-        a = ours(prog, grp, level, skill, peace, play, -1)
+        a = ours(prog, grp, level, skill, peace, play, -1 - 16 * HOW * (HOW == 48))
         b = theirs(ref, path, level, skill, peace, play, -1)
         x, y = ints(a[1]), ints(b)
         rows = min(len(x), len(y)) // LINE

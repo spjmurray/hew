@@ -71,6 +71,7 @@ fn shaders(xs: list<Byte>, at: u32) -> Shaders
 type Kit = { full: bool,                 // the whole game: more than one episode
              grp: Grp, atlas: Atlas, remaps: Remaps, sines: Sines, arcs: Arcs, pal: Palette,
              font: u32,                  // the smallest letters, or past the end
+             gamma: u32,                 // sixteen tables of how bright is how bright, or 0
              under: u32, slime: u32,     // the colours seen in water, and in slime
              title: u32, dreams: u32,    // and those of the two pictures it starts with
              ending: u32,                // and of the end of the first episode
@@ -108,7 +109,8 @@ fn kit(xs: list<Byte>) -> Opened
                 let more = n + 1536 <= l.size;
                 let most = n + 3072 <= l.size;
                 let second = named(xs, g, 1160924209, 776814928);   // E2L1.MAP
-                Ready(Kit { full: second.ok, font: if t.size >= 7424 { t.at + 6400 } else { len(xs) }, under: if more { l.at + n } else { pal.colours },
+                Ready(Kit { full: second.ok, font: if t.size >= 7424 { t.at + 6400 } else { len(xs) },
+                            gamma: if t.size >= 8448 { t.at + 7424 } else { 0 }, under: if more { l.at + n } else { pal.colours },
                             slime: if more { l.at + n + 768 } else { pal.colours },
                             title: if most { l.at + n + 1536 } else { pal.colours },
                             dreams: if most { l.at + n + 2304 } else { pal.colours },

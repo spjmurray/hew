@@ -1023,7 +1023,8 @@ fn hum(w: &mut World, i: u32, s: Sprite) -> bool
     requires i <= 4095
     uses     { clock.deadline }
 {
-    if w.ears.on && w.hs[i].h.b != 1 { w.hs[i].h.b = 1; w.hs[i].h.a = 0 };
+    let now: i32 = if w.ears.on { 1 } else { 0 };
+    if w.hs[i].h.b != now { w.hs[i].h.b = now; w.hs[i].h.a = 0 };
     if s.lotag >= 1000 && s.lotag < 2000 {
         let x = apart(w, w.you, i);
         if x < lg(s.hitag) && w.hs[i].h.a == 0 {
@@ -1034,7 +1035,7 @@ fn hum(w: &mut World, i: u32, s: Sprite) -> bool
         };
         true
     } else {
-        if !w.ears.on || s.lotag < 0 || s.lotag >= 450 || s.sector >= len(w.m.sectors) { false } else {
+        if !w.ears.on || !w.ears.ambience || s.lotag < 0 || s.lotag >= 450 || s.sector >= len(w.m.sectors) { false } else {
             let c = w.m.sectors[s.sector];
             let how = lg(how_heard(w, s.lotag));
             if c.lotag < 0 || c.lotag >= 9 || c.floor_z == c.ceil_z { false } else {

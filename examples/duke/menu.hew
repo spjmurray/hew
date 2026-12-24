@@ -24,19 +24,21 @@ use atlas { Atlas }
 use fixed { Sines, sine, clip }
 use con { Quote }
 use small { Pos, circle }
-use pics { PLUTOPAKSPRITE }
-use hud { Mark, Digit as Code, add, words, written, letters, wide, letter, capital, minor }
+use pics { PLUTOPAKSPRITE, SLIDEBAR }
+use options { Options, Dial, options, moved, grown, same }
+use hud { Mark, Digit as Code, add, words, written, letters, stride, wide, letter, capital, minor }
 
 // `at` is the line pointed to; `first` and `fifty` are where that was when
 // pages 0 and 50 were left, and `episode` the last chosen, from 0. `atomic` is
 // the later edition of the full game, with a fourth.
 type Menu = { up: bool, page: u32, at: u32, first: u32, fifty: u32, full: bool, atomic: bool, episode: u32,
-              saves: list<Entry>, spot: u32, last: u32, name: list<Code>, here: Entry }
+              saves: list<Entry>, spot: u32, last: u32, name: list<Code>, here: Entry, set: Options, playing: bool }
     where at <= 9, first <= 6, fifty <= 6, episode <= 3, len(saves) == 10, spot <= 9, last <= 10, len(name) <= 19
 
 // A saved game: what it is called, and where it was. The first of each is 0.
 // `spot` is where pages 300 and 351 were left, `last` the last saved or loaded,
-// or 10, `name` what is being typed, and `here` the game going on.
+// or 10, `name` what is being typed, and `here` the game going on. `set` is what
+// the options are, and `playing` that they were come to from a game.
 type Entry = { there: bool, name: list<Code>, episode: u32, level: u32, skill: u32 }
     where len(name) <= 19
 
@@ -63,8 +65,8 @@ fn nothing_saved() -> Entry
 
 // One thing done: `way` is 1 up, 2 right, 3 down, 4 left; `yes` is return,
 // space or the left button; `no` escape or the right; `key` a place on the
-// keyboard, and `sign` what it types, or 0.
-type Press = { way: u32, yes: bool, no: bool, key: u32, sign: u32 }
+// keyboard, `sign` what it types, or 0, and `shift` and `alt` that those were down.
+type Press = { way: u32, yes: bool, no: bool, key: u32, sign: u32, shift: bool, alt: bool }
 
 // What came of it. `heard` is a sound, or 450 for none, and `twice` that it
 // was made twice.
@@ -82,7 +84,7 @@ fn menu(full: bool, atomic: bool) -> Menu
     let e = nothing_saved();
     let none: list<Code> = [];
     Menu { up: false, page: 0, at: 0, first: 0, fifty: 0, full: full, atomic: full && atomic, episode: 0,
-           saves: [e, e, e, e, e, e, e, e, e, e], spot: 0, last: 10, name: none, here: e }
+           saves: [e, e, e, e, e, e, e, e, e, e], spot: 0, last: 10, name: none, here: e, set: options(), playing: false }
 }
 
 fn to(m: Menu, page: u32) -> Menu
@@ -110,7 +112,7 @@ fn shut(m: Menu) -> Menu
 // The last of the episodes is a map of one's own.
 fact lines(page: u32, full: bool, atomic: bool) -> u32
 {
-    if page == 0 { 6 } else { if page == 50 { 7 } else { if page == 100 && !full { 3 } else { if page == 100 && atomic { 5 } else { if page == 100 || page == 110 { 4 } else { if page == 300 || page == 351 { 10 } else { 0 } } } } } }
+    if page == 0 { 6 } else { if page == 50 { 7 } else { if page == 100 && !full { 3 } else { if page == 100 && atomic { 5 } else { if page == 100 || page == 110 { 4 } else { if page == 300 || page == 351 || page == 200 { 10 } else { if page == 700 { 7 } else { if page == 10000 || page == 10001 { 2 } else { 0 } } } } } } } }
 }
 
 // The line a key goes to, or 10.
@@ -125,10 +127,11 @@ fn goes_to(page: u32, key: u32, full: bool, atomic: bool) -> u32
         if key == 17 { 0 } else { if key == 22 { 1 } else { if key == 15 { 2 } else { if key == 18 { 3 } else {
         if key == 11 { 4 } else { if key == 24 { 5 } else { if key == 20 { 6 } else { 10 } } } } } } }
     } else {
+        if page == 200 || page == 700 || page >= 10000 { 10 } else {
         let own = page == 100 && full;
         let last: u32 = if atomic { 4 } else { 3 };
         if own && key == 24 { last } else {
-        if key >= 30 && key - 30 < lines(page, full, atomic) && !(own && key == 30 + last) { key - 30 } else { 10 } }
+        if key >= 30 && key - 30 < lines(page, full, atomic) && !(own && key == 30 + last) { key - 30 } else { 10 } } }
     } }
 }
 
@@ -152,6 +155,10 @@ fn step(m: Menu, p: Press, going: bool) -> Did
     if k >= 400 && k <= last { leafed(m, p, 400, last, home) } else {
     if k >= 990 && k <= 992 && m.atomic { shown_on(m, p) } else {
     if k >= 990 && k <= 997 { leafed(m, p, 990, 997, 0) } else {
+    if k == 200 { set_up(m, p, going) } else {
+    if k == 700 { tuned(m, p, going) } else {
+    if k == 10000 { barred(m, p) } else {
+    if k == 10001 { unbarred(m, p) } else {
     if p.yes { chosen(m) } else {
     if p.no {
         if k == 0 || k == 50 { did(shut(m), S_EXITMENUSOUND(), Shut) } else {
@@ -159,7 +166,7 @@ fn step(m: Menu, p: Press, going: bool) -> Did
                 did(to(m, if k == 110 || k == 20000 { 100 } else { home }), S_EXITMENUSOUND(), Nothing)
             }
         }
-    } else { pointed(m, p) } } } } } } } } }
+    } else { pointed(m, p) } } } } } } } } } } } } }
 }
 
 fn pointed(m: Menu, p: Press) -> Did
@@ -170,12 +177,12 @@ fn pointed(m: Menu, p: Press) -> Did
     if p.way == 1 || p.way == 3 {
         if n > 0 {
             r.at = if p.way == 1 { if m.at == 0 { n - 1 } else { m.at - 1 } } else { if m.at + 1 >= n { 0 } else { m.at + 1 } };
-            if n == 10 { r.spot = r.at }
+            if m.page == 300 || m.page == 351 { r.spot = r.at }
         };
         did(if p.way == 1 && m.page == 20000 { to(m, 100) } else { r }, S_KICK_HIT(), Nothing)
     } else {
         let t = goes_to(m.page, p.key, m.full, m.atomic);
-        if t < n { r.at = t; if n == 10 { r.spot = t }; did(r, S_PISTOL_BODYHIT(), Nothing) } else { did(m, 450, Nothing) }
+        if t < n { r.at = t; if m.page == 300 || m.page == 351 { r.spot = t }; did(r, S_PISTOL_BODYHIT(), Nothing) } else { did(m, 450, Nothing) }
     }
 }
 
@@ -188,12 +195,14 @@ fn chosen(m: Menu) -> Did
     let a = m.at;
     if k == 0 {
         if a <= 6 { r.first = a };
-        did(if a == 0 { to(r, 100) } else { if a == 2 { to(r, 300) } else { if a == 3 { to(r, 400) } else {
-            if a == 4 { to(r, 990) } else { if a == 5 { to(r, 500) } else { r } } } } }, S_PISTOL_BODYHIT(), Nothing)
+        r.playing = false;
+        did(if a == 0 { to(r, 100) } else { if a == 1 { to(r, 200) } else { if a == 2 { to(r, 300) } else { if a == 3 { to(r, 400) } else {
+            if a == 4 { to(r, 990) } else { if a == 5 { to(r, 500) } else { r } } } } } }, S_PISTOL_BODYHIT(), Nothing)
     } else { if k == 50 {
         if a >= 1 && a <= 6 { r.fifty = a };
-        did(if a == 0 { to(r, 1500) } else { if a == 1 { to(r, 351) } else { if a == 2 { to(r, 300) } else { if a == 4 { to(r, 400) } else {
-            if a == 5 { to(r, 501) } else { if a == 6 { to(r, 500) } else { r } } } } } }, S_PISTOL_BODYHIT(),
+        r.playing = true;
+        did(if a == 0 { to(r, 1500) } else { if a == 1 { to(r, 351) } else { if a == 2 { to(r, 300) } else { if a == 3 { to(r, 200) } else { if a == 4 { to(r, 400) } else {
+            if a == 5 { to(r, 501) } else { if a == 6 { to(r, 500) } else { r } } } } } } }, S_PISTOL_BODYHIT(),
             if a == 1 { Look } else { Nothing })
     } else { if k == 100 {
         let own: u32 = if m.atomic { 4 } else { 3 };
@@ -263,12 +272,7 @@ fn named(m: Menu, p: Press) -> Did
             did(shut(r), S_EXITMENUSOUND(), Save(Spot(m.page - 360)))
         }
     } else { if p.key == 41 { did(shut(m), 450, Shut) } else {
-        if p.key == 42 { if n > 0 { r.name = but_last(m.name) } } else {
-            if p.sign >= 32 && p.sign < 127 && n < 19 {
-                r.name = append(m.name, Code { d: if p.sign >= 97 && p.sign <= 122 { p.sign - 32 } else { p.sign } })
-            }
-        };
-        did(r, 450, Nothing)
+        did(keyed(m, p), 450, Nothing)
     } }
 }
 
@@ -287,6 +291,96 @@ fn but_last(xs: list<Code>) -> list<Code>
         i = i + 1
     };
     out
+}
+
+// The page of options: lines 3, 4 and 5 are slid and not turned over.
+fn set_up(m: Menu, p: Press, going: bool) -> Did
+    requires m.page == 200
+    uses     { }
+{
+    let r = m;
+    let s = m.set;
+    let a = m.at;
+    if p.no { did(to(m, if going { 50 } else { 0 }), S_EXITMENUSOUND(), Nothing) } else { if p.yes {
+        if a == 0 { s.detail = !s.detail } else { if a == 1 { s.shadows = !s.shadows } else { if a == 2 { s.tilting = !s.tilting } else {
+        if a == 6 { s.flip = !s.flip } else { if a == 9 && (!going || s.record) { s.record = !s.record } } } } };
+        r.set = s;
+        did(if a == 7 { to(r, 700) } else { if a == 8 { to(r, 10000) } else { r } }, S_PISTOL_BODYHIT(), Nothing)
+    } else { if (p.way == 2 || p.way == 4) && a >= 3 && a <= 5 {
+        let on = p.way == 2;
+        if a == 3 { s.size = grown(s.size, if on { -4 } else { 4 }); true } else {
+        if a == 4 { s.bright = moved(s.bright, if on { 8 } else { -8 }); true } else { s.speed = moved(s.speed, if on { 4 } else { -4 }); true } };
+        r.set = s;
+        did(r, S_KICK_HIT(), Nothing)
+    } else { pointed(m, p) } } }
+}
+
+fn tuned(m: Menu, p: Press, going: bool) -> Did
+    requires m.page == 700
+    uses     { }
+{
+    let r = m;
+    let s = m.set;
+    let a = m.at;
+    if p.no { if going { did(shut(m), S_EXITMENUSOUND(), Shut) } else { did(to(m, 200), S_EXITMENUSOUND(), Nothing) } } else { if p.yes {
+        if a == 0 { s.sound = !s.sound } else { if a == 1 { s.music = !s.music } else { if s.sound {
+        if a == 4 { s.talk = !s.talk } else { if a == 5 { s.ambience = !s.ambience } else { if a == 6 { s.crossed = !s.crossed } } } } } };
+        r.set = s;
+        did(r, S_PISTOL_BODYHIT(), Nothing)
+    } else { if (p.way == 2 || p.way == 4) && (a == 2 || a == 3) {
+        let by: i64 = if p.way == 2 { 4 } else { -4 };
+        if a == 2 { s.loud = moved(s.loud, by) } else { s.tune = moved(s.tune, by) };
+        r.set = s;
+        did(r, S_KICK_HIT(), Nothing)
+    } else { pointed(m, p) } } }
+}
+
+// What is not for children: to lock it is free, and to unlock it takes the
+// word, if there is one.
+fn barred(m: Menu, p: Press) -> Did
+    requires m.page == 10000
+    uses     { }
+{
+    let r = m;
+    if p.no { did(to(m, 200), S_EXITMENUSOUND(), Nothing) } else { if p.yes {
+        let none: list<Code> = [];
+        r.name = none;
+        if m.at != 0 || m.set.locked && len(m.set.word) > 0 { r.page = 10001; true } else { r.set.locked = !m.set.locked; true };
+        did(r, S_PISTOL_BODYHIT(), Nothing)
+    } else { pointed(m, p) } }
+}
+
+// The word typed is what unlocks it, or if it is not locked what will.
+fn unbarred(m: Menu, p: Press) -> Did
+    requires m.page == 10001
+    uses     { clock.deadline }
+{
+    let r = m;
+    let heard: u32 = if p.yes { S_PISTOL_BODYHIT() } else { 450 };
+    if p.no || p.key == 41 { did(to(m, 200), S_EXITMENUSOUND(), Nothing) } else { if p.key == 40 || p.key == 88 {
+        let word = m.name;
+        if len(m.set.word) == 0 || !m.set.locked { r.set.word = word; true } else {
+            if same(word, m.set.word) { r.set.locked = false; true } else { true }
+        };
+        r.page = 10000;
+        did(r, S_PISTOL_BODYHIT(), Nothing)
+    } else { if p.way == 1 || p.way == 3 { pointed(m, p) } else {
+        did(keyed(m, p), heard, Nothing)
+    } } }
+}
+
+// A key more of what is being typed, or one less.
+fn keyed(m: Menu, p: Press) -> Menu
+    uses { clock.deadline }
+{
+    let r = m;
+    let n = len(m.name);
+    if p.key == 42 { if n > 0 { r.name = but_last(m.name) } } else {
+        if p.sign >= 32 && p.sign < 127 && n < 19 {
+            r.name = append(m.name, Code { d: if p.sign >= 97 && p.sign <= 122 { p.sign - 32 } else { p.sign } })
+        }
+    };
+    r
 }
 
 // Yes or no, or neither yet. The original points to a line though there are
@@ -312,7 +406,7 @@ fn shown_on(m: Menu, p: Press) -> Did
     requires m.page >= 990, m.page <= 992
     uses     { }
 {
-    let d = leafed(m, Press { way: if p.yes { 2 } else { p.way }, yes: false, no: p.no, key: p.key, sign: 0 }, 990, 992, 0);
+    let d = leafed(m, Press { way: if p.yes { 2 } else { p.way }, yes: false, no: p.no, key: p.key, sign: 0, shift: false, alt: false }, 990, 992, 0);
     d.twice = false;
     if p.no { d.heard = 450 };
     d
@@ -450,14 +544,14 @@ fn line(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, names: list<Quote>, i: u3
     if how == 37 {
         let ys = filled_in(xs, q, about);
         words(ms, a, ys, Quote { at: 0, n: len(ys) }, y, 0, 26)
-    } else { if how == 94 { big_from(ms, a, xs, q, 69, y) } else { if how == 32 || how == 42 { words(ms, a, xs, q, y, if how == 42 { 16 } else { 0 }, 26) } else {
+    } else { if how == 94 { big_from(ms, a, xs, q, 69, y, 0) } else { if how == 91 || how == 123 || how == 93 { big_from(ms, a, xs, q, if how == 93 { 60 } else { 40 }, y, if how == 123 { 1 } else { 0 }) } else { if how == 32 || how == 42 { words(ms, a, xs, q, y, if how == 42 { 16 } else { 0 }, 26) } else {
         if how == 60 { written(ms, a, letters(xs, q, false), 10, y) } else {
             big_words(ms, a, xs, q, y, if how == 45 { 1 } else { 0 })
         }
-    } } }
+    } } } }
 }
 
-fn big_from(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, q: Quote, from: i64, y: i64) -> bool
+fn big_from(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, q: Quote, from: i64, y: i64, pal: u32) -> bool
     requires q.at <= 67108864, from >= 0, from <= 320, y >= 0, y <= 999
     uses     { clock.deadline }
 {
@@ -469,7 +563,7 @@ fn big_from(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, q: Quote, from: i64, 
         decreases n - i
     {
         let p = big_letter(capital(xs, q.at + i));
-        if p != 0 { add(ms, x, y - 12, p, 0, 0, 26) } else { true };
+        if p != 0 { add(ms, x, y - 12, p, 0, pal, 26) } else { true };
         x = x + (if p == 0 { 5 } else { wide(a, p) });
         i = i + 1
     };
@@ -597,7 +691,117 @@ fn pages(ms: &mut list<Mark>, m: Menu, a: Atlas, t: Sines, xs: list<Byte>, names
     let spin = clock / 8 % 7;
     if k >= 300 && k <= 369 || k >= 1000 && k <= 1009 || k >= 2000 && k <= 2009 {
         saved(ms, m, a, xs, names, from, end, glow, spin)
-    } else { whole(ms, m, a, xs, names, from, end, clock, glow, spin) }
+    } else { if k == 200 || k == 700 || k == 10000 || k == 10001 {
+        panel(ms, m, a, xs, names, from, end, glow, spin)
+    } else { whole(ms, m, a, xs, names, from, end, clock, glow, spin) } }
+}
+
+// The pages of what may be set, and how it is.
+fn panel(ms: &mut list<Mark>, m: Menu, a: Atlas, xs: list<Byte>, names: list<Quote>, from: u32, end: u32, glow: i64, spin: u32) -> bool
+    requires from <= end, end <= 67108864, len(names) == 4, spin <= 6
+    uses     { clock.deadline }
+{
+    let k = m.page;
+    let s = m.set;
+    let none = nothing_saved();
+    add(ms, 160, if k == 200 { 10 } else { 19 }, MENUBAR(), 16, 0, 10);
+    about_one(ms, a, xs, names, from, end, if k == 10001 { 10000 } else { k }, none);
+    let left: i64 = if k == 200 { 46 } else { if k == 700 { 40 } else { 60 } };
+    let top: i64 = if k == 200 { 31 } else { if k == 700 { 50 } else { 66 } };
+    let apart: i64 = if k == 200 { 15 } else { 16 };
+    add(ms, left - wide(a, BIGFNTCURSOR()) - 4, top + Pos(m.at) * apart - 4, SPINNINGNUKEICON() + spin, glow, 0, 10);
+    if k == 200 {
+        about_one(ms, a, xs, names, from, end, if m.playing && !s.record { 204 } else { 203 }, none);
+        said(ms, a, if s.detail { 2 } else { 3 }, 240, 31, 0);
+        said(ms, a, on(s.shadows), 240, 46, 0);
+        said(ms, a, on(s.tilting), 240, 61, 0);
+        slid(ms, 76, 65 - s.size, 0);
+        slid(ms, 91, s.bright + 1, 0);
+        slid(ms, 106, s.speed + 1, 0);
+        said(ms, a, on(s.flip), 240, 121, 0);
+        said(ms, a, on(s.record), 240, 166, if m.playing && !s.record { 1 } else { 0 })
+    } else { if k == 700 {
+        let off: u32 = if s.sound { 0 } else { 1 };
+        about_one(ms, a, xs, names, from, end, 701 + off, none);
+        about_one(ms, a, xs, names, from, end, if s.music { 703 } else { 704 }, none);
+        said(ms, a, on(s.sound), 240, 50, 0);
+        said(ms, a, on(s.music), 240, 66, 0);
+        slid(ms, 82, s.loud + 1, off);
+        slid(ms, 98, s.tune + 1, if s.music { 0 } else { 1 });
+        said(ms, a, on(s.talk), 240, 114, off);
+        said(ms, a, on(s.ambience), 240, 130, off);
+        said(ms, a, on(s.crossed), 240, 146, off)
+    } else {
+        said(ms, a, on(!s.locked), 260, 66, 0);
+        if k == 10001 { starred(ms, m, a, xs, names, from, end, glow, spin) } else { true }
+    } }
+}
+
+fn starred(ms: &mut list<Mark>, m: Menu, a: Atlas, xs: list<Byte>, names: list<Quote>, from: u32, end: u32, glow: i64, spin: u32) -> bool
+    requires from <= end, end <= 67108864, len(names) == 4, spin <= 6
+    uses     { clock.deadline }
+{
+    about_one(ms, a, xs, names, from, end, 10001, nothing_saved());
+    let bs: list<Byte> = [];
+    let i: u32 = 0;
+    while i < len(m.name)
+        invariant i <= len(m.name), len(bs) == i, len(m.name) <= 19
+        decreases len(m.name) - i
+    {
+        bs = append(bs, Byte { b: 42 });
+        i = i + 1
+    };
+    words(ms, a, bs, Quote { at: 0, n: len(bs) }, 114, -26, 26);
+    let across = Pos(len(bs)) * stride(a, 42);
+    placed(ms, 168 - across / 2 + across, 118, SPINNINGNUKEICON() + spin, glow)
+}
+
+// A picture half as big as it is.
+fn placed(ms: &mut list<Mark>, x: i64, y: i64, pic: u32, shade: i64) -> bool
+    uses { }
+{
+    if len(ms) >= 4096 { false } else {
+        ms = append(ms, Mark { x: clip(x, 65536) * 65536, y: clip(y, 65536) * 65536, size: 32768, turn: 0, pic: pic,
+                               shade: shade, pal: 0, stat: 10 });
+        true
+    }
+}
+
+fn on(yes: bool) -> u32
+    ensures result <= 1
+    uses    { }
+{
+    if yes { 0 } else { 1 }
+}
+
+// ON, OFF, HIGH or LOW.
+fn said(ms: &mut list<Mark>, a: Atlas, which: u32, from: i64, y: i64, pal: u32) -> bool
+    requires from >= 0, from <= 320, y >= 0, y <= 200
+    uses     { clock.deadline }
+{
+    let cs = if which == 0 { [Code { d: 79 }, Code { d: 78 }] } else { if which == 1 { [Code { d: 79 }, Code { d: 70 }, Code { d: 70 }] } else {
+             if which == 2 { [Code { d: 72 }, Code { d: 73 }, Code { d: 71 }, Code { d: 72 }] } else { [Code { d: 76 }, Code { d: 79 }, Code { d: 87 }] } } };
+    let x = from;
+    let i: u32 = 0;
+    while i < len(cs)
+        invariant i <= len(cs), len(cs) <= 4, x >= 0, x <= 320 + Pos(i) * 65536
+        decreases len(cs) - i
+    {
+        let p = big_letter(cs[i].d);
+        add(ms, x, y - 12, p, 0, pal, 26);
+        x = x + wide(a, p);
+        i = i + 1
+    };
+    true
+}
+
+// A slide, and the knob `at` along it.
+fn slid(ms: &mut list<Mark>, y: i64, at: i64, pal: u32) -> bool
+    requires y >= 0, y <= 200, at >= 0, at <= 65
+    uses     { }
+{
+    add(ms, 269, y - 5, SLIDEBAR(), 0, pal, 10);
+    add(ms, 247 + at, y - 1, SLIDEBAR() + 1, 0, pal, 10)
 }
 
 // Every other page.

@@ -1,6 +1,6 @@
 // Duke Nukem 3D.
 //
-//     (SIZE; cat DUKE3D.GRP duke.glsl menu.txt DEMO?.DMO SAVES; 16000 noughts; ten numbers; printf NAME; numbers;
+//     (SIZE; cat DUKE3D.GRP duke.glsl menu.txt DEMO?.DMO SAVES; 16000 noughts; eleven numbers; printf NAME; numbers;
 //      cat DUKE3D.GRP FONT.sf2) | ./duke
 //
 // `duke.py` does the piping. SIZE is four bytes: how much there is before the
@@ -11,11 +11,13 @@
 // how long each of the three recordings is, 0 for one there is not. NAME, such
 // as E1L1.MAP, is filled out to twelve bytes, and a number is four.
 //
-// The ten numbers are how long each of the ten saved games is, 0 for one there
-// is not, and the noughts are room for a picture of one. Whenever a game is
-// saved it is written out: which of the ten it is, how long, and then it.
+// The eleven numbers are how long each of the ten saved games is, 0 for one there
+// is not, and then what was set; the noughts are room for a picture of a game.
+// Whenever one is saved it is written out: which of the ten it is, how long, and
+// then it. What is set is the same, as 10, a picture of the screen, as 11, and a
+// recording, as 12.
 
-use pics { FLOORSLIME, ORDERING, S_FLY_BY, S_DUKE_JETPACK_IDLE, SNAPSHOT, S_ENDSEQVOL3SND4, S_BONUSMUSIC, S_BONUS_SPEECH1, S_ENDSEQVOL3SND5, S_NITEVISION_ONOFF, S_PIPEBOMB_EXPLODE, S_SHOTGUN_COCK, S_SQUISHED }
+use pics { F1HELP, TEXTSTORY, FLOORSLIME, ORDERING, S_FLY_BY, S_DUKE_JETPACK_IDLE, SNAPSHOT, S_ENDSEQVOL3SND4, S_BONUSMUSIC, S_BONUS_SPEECH1, S_ENDSEQVOL3SND5, S_NITEVISION_ONOFF, S_PIPEBOMB_EXPLODE, S_SHOTGUN_COCK, S_SQUISHED }
 use io { Byte, write }
 use bytes { inside, le32, read_all, put_le32 }
 use ints { Wide }
@@ -29,16 +31,16 @@ use font { readable }
 use song { inside_all }
 use mixer { voices, voice_at }
 use ears { ears, passed_on, dice }
-use amp { Amp, amp, tune, fill }
+use amp { Amp, amp, tune, fill, heeded }
 use atlas { named, four, with_shot }
-use con { Con, con_open }
+use con { Con, Name, con_open }
 use fixed { clip, low, high }
 use sight { Eye, Visit, look }
 use props { props }
 use mirror { panes, across_from, sights, mirrored, followed }
 use stack { gaping, markers, beyond, behind, parted }
 use scene { Pass, whole, world, passes_ok, paint_all }
-use player { Player, Wish }
+use player { Player, Wish, pushing }
 use small { with, only, lg, circle, slot, signed, Pos, U32 }
 use you { health }
 use world { say, World, Book, sound, sounding, hush_all }
@@ -47,15 +49,24 @@ use tick { tick }
 use words { Typing, typed, idle, is_going }
 use cheat { works }
 use pose { View }
-use hud { Mark, add, How, hud, hands, titles }
+use hud { Mark, Digit, add, How, hands, titles }
+use dash { hud }
 use glass { Glass, Made, glass, wiped, ticked, heeds, tapped, numbers }
 use chart { Chart, looked, zoomed, wandered, over, lines, pinned }
 use shoulder { Lean }
 use ink { strokes, dots, plan }
-use overlay { Room, overlay }
+use overlay { Room, Span, whole_of, kept_to, overlay }
+use coarse { half, doubled }
+use options { Options, Dial }
+use dials { sized, dialled, announced }
+use lock { locks }
+use pane { Fit, picture_of, wall_room, edge_room, walled, edged }
 use menu { Menu, Press, Did, Deed, Spot, Entry, holding, nothing_saved, menu, to, naming, shut, step, pages, text }
+use settled { settled, settling }
+use pcx { Side, pictured }
 use save { Kept, Stored, HEAD, SHOT, packed, unpacked, entry, shot_of }
-use tape { Tin, Tape, blank, wound, ticks, did }
+use tape { Tin, Tape, Hard, blank, wound, ticks, did }
+use reel { did_this, developed }
 use tally { Score, Sheet, scored, fight, blows, cry, rung, knock, cocks }
 use monitor { Tube, tube, tuned, on_end }
 use film { Reel, Sheet as Still, unseen, hues, frame as unwound }
@@ -70,20 +81,20 @@ use window { Part, moved, eyes, watched, above, cast_of }
 type Held = {
     ahead: bool, back: bool, left: bool, right: bool, anti: bool, clock: bool, quit: bool,
     keys: u32, tapped: u32, pick: u32,
-    turned: i64, looked: i64,          // the mouse, not yet used
+    turned: i64, looked: i64,          // the mouse, not yet used, in 32nds
     since: u32,                        // ticks a turning key has been down
     nearer: bool, further: bool,       // for the map
-    shift: bool,                       // for what is typed
+    shift: bool, alt: bool,            // for what is typed
     presses: list<Press>               // for the menus
 }
-where turned >= -65536, turned <= 65536, looked >= -65536, looked <= 65536, since <= 100, pick <= 15, len(presses) <= 8
+where turned >= -1048576, turned <= 1048576, looked >= -1048576, looked <= 1048576, since <= 100, pick <= 15, len(presses) <= 8
 
 fn nobody() -> Held
     uses { }
 {
     let none: list<Press> = [];
     Held { presses: none, ahead: false, back: false, left: false, right: false, anti: false, clock: false,
-           quit: false, keys: 0, tapped: 0, pick: 0, turned: 0, looked: 0, since: 0, nearer: false, further: false, shift: false }
+           quit: false, keys: 0, tapped: 0, pick: 0, turned: 0, looked: 0, since: 0, nearer: false, further: false, shift: false, alt: false }
 }
 
 // A key's place on the keyboard, and what it does.
@@ -153,15 +164,15 @@ fn pressed(h: Held, key: i32, on: bool) -> Held
 }
 
 // The same thing, as a menu takes it.
-fn pressing(e: Event, shift: bool) -> Press
+fn pressing(e: Event, shift: bool, alt: bool) -> Press
     uses { }
 {
     let k = e.code;
-    if e.kind == 4 { Press { way: 0, yes: k == 1, no: k == 3, key: 0, sign: 0 } } else {
+    if e.kind == 4 { Press { way: 0, yes: k == 1, no: k == 3, key: 0, sign: 0, shift: shift, alt: alt } } else {
         Press { way: if k == 82 || k == 96 { 1 } else { if k == 79 || k == 94 { 2 } else {
                      if k == 81 || k == 90 { 3 } else { if k == 80 || k == 92 { 4 } else { 0 } } } },
                 yes: k == 40 || k == 44 || k == 88, no: k == 41, key: if k >= 0 { Code(k) } else { 0 },
-                sign: if k >= 0 { sign(Code(k), shift) } else { 0 } }
+                sign: if k >= 0 { sign(Code(k), shift) } else { 0 }, shift: shift, alt: alt }
     }
 }
 
@@ -188,16 +199,18 @@ fn sign(k: u32, shift: bool) -> u32
 
 type Code = u32 where this <= 2147483647
 
-fn heard(h: Held, e: Event) -> Held
+// `speed` is how far the mouse goes, 32 being as far as it is moved.
+fn heard(h: Held, e: Event, speed: Dial) -> Held
     uses { }
 {
     let r = h;
-    if (e.kind == 1 || e.kind == 4) && len(h.presses) < 8 { r.presses = append(h.presses, pressing(e, h.shift)) };
+    if (e.kind == 1 || e.kind == 4) && len(h.presses) < 8 { r.presses = append(h.presses, pressing(e, h.shift, h.alt)) };
     if (e.kind == 1 || e.kind == 2) && (e.code == 225 || e.code == 229) { r.shift = e.kind == 1 };
+    if (e.kind == 1 || e.kind == 2) && (e.code == 226 || e.code == 230) { r.alt = e.kind == 1 };
     if e.kind == 1 || e.kind == 2 { r = pressed(r, e.code, e.kind == 1) };
     if e.kind == 3 {
-        r.turned = clip(h.turned + e.code, 65536);
-        r.looked = clip(h.looked - e.by, 65536)
+        r.turned = clip(h.turned + scaled(e.code, speed), 1048576);
+        r.looked = clip(h.looked - scaled(e.by, speed), 1048576)
     };
     if e.kind == 4 || e.kind == 5 {
         r = down(r, if e.code == 1 { 4 } else { if e.code == 3 { 4194304 } else { 536870912 } }, e.kind == 4)
@@ -206,8 +219,15 @@ fn heard(h: Held, e: Event) -> Held
     r
 }
 
+fn scaled(n: i64, by: Dial) -> i64
+    ensures result >= -4194304, result <= 4194304
+    uses    { }
+{
+    clip(n, 65536) * by
+}
+
 // Everything that has happened since last time, up to a thousand things.
-fn listen(s: &mut Screen, h: Held) -> Held
+fn listen(s: &mut Screen, h: Held, speed: Dial) -> Held
     ensures s.programs == old(s.programs), s.width == old(s.width), s.height == old(s.height)
     uses    { screen.screen, clock.deadline }
 {
@@ -220,7 +240,7 @@ fn listen(s: &mut Screen, h: Held) -> Held
     {
         let e = event(s);
         left = if e.kind == 0 { 0 } else { left - 1 };
-        r = heard(r, e)
+        r = heard(r, e, speed)
     };
     r
 }
@@ -233,18 +253,22 @@ fn both(a: bool, b: bool, by: i64) -> i64
     if a == b { 0 } else { if a { by } else { 0 - by } }
 }
 
-// As the original turns keys into speeds: turning starts gently.
-fn wish(h: Held) -> Wish
+// As the original turns keys into speeds: turning starts gently. The mouse goes
+// forward and back if it is not for looking up and down.
+fn wish(h: Held, o: Options) -> Wish
     uses { }
 {
-    let run = only(h.keys, 32) != 0;
+    let run = o.running || only(h.keys, 32) != 0;
     let pace: i64 = if run { 80 } else { 40 };
     let swing: i64 = if h.since < 4 { 5 } else { if run { 30 } else { 15 } };
-    let turn = both(h.clock, h.anti, swing) + h.turned / 4;
-    Wish { ahead: both(h.ahead, h.back, pace), aside: both(h.left, h.right, pace),
-           turn: clip(turn, 127), look: clip(h.looked / 2, 127),
-           keys: with(with(h.keys, h.tapped), 8388608 + h.pick * 256),
-           aiming: true, told: false, east: 0, south: 0 }
+    let turn = both(h.clock, h.anti, swing) + h.turned / 128;
+    let push = if o.aiming { 0 } else { h.looked / 128 * (if run { 2 } else { 1 }) };
+    let up = if o.flip { 0 - h.looked } else { h.looked };
+    let held = with(with(h.keys, h.tapped), h.pick * 256);
+    Wish { ahead: clip(both(h.ahead, h.back, pace) + push, 90), aside: both(h.left, h.right, pace),
+           turn: clip(turn, 127), look: if o.aiming { clip(up / 64, 127) } else { 0 },
+           keys: with(held, (if o.aiming { 8388608 } else { 0 }) + (if run { 32 } else { 0 })),
+           aiming: o.aiming, told: false, east: 0, south: 0 }
 }
 
 // Everything but moving, which is the map's for now.
@@ -258,8 +282,8 @@ fn used(h: Held) -> Held
     uses { }
 {
     let r = h;
-    r.turned = h.turned % 4;
-    r.looked = h.looked % 2;
+    r.turned = h.turned % 128;
+    r.looked = h.looked % 64;
     r.tapped = 0;
     r.pick = 0;
     r.since = if h.clock != h.anti { if h.since < 100 { h.since + 1 } else { h.since } } else { 0 };
@@ -318,6 +342,7 @@ fn tinted(w: World, k: Kit, ws: list<Word>) -> list<Word>
 }
 
 type Back = u32 where this <= 11
+type Song = u32 where this <= 43
 
 type Game = {
     was: Player, before: Map,          // as they were a tick ago
@@ -328,8 +353,13 @@ type Game = {
     begun: bool,                       // the level is new, and its song has not been struck up
     front: Front,
     tube: Tube,
+    song: Song,                        // which of the rules' is on, or would be
+    changed: bool,                     // it is not the level's own
+    frozen: u32,                       // 1 is that it has been stopped for a while, and 2 without saying so
+    snap: bool,                        // a picture of it all is wanted
+    help: u32,                         // which page of that is up, or 0
     want: Deed                         // what the menu asked for that is not yet done
-}
+} where help <= 2, frozen <= 2
 
 // What is up instead of the game, or over it. `at` is when it came up, in
 // 120ths of a second; `bangs` how many have been heard; `turn` whose go it is
@@ -339,6 +369,7 @@ type Game = {
 // how many ticks its player has been.
 type Front = { s: Scene, at: i64, out: bool, early: bool, bangs: u32, menu: Menu, turn: u32, soon: i32, after: u32,
                shelf: list<Tin>, which: u32, tape: Tape, row: u32, dead: u32,
+               reel: Tape, mine: Tape,   // what is being recorded, and the last that was
                fresh: bool }             // a film nobody has seen any of: it starts when it is first shown
     where at >= 0, at <= 4294967295, turn <= 16, len(shelf) == 3, which <= 2
 
@@ -350,41 +381,72 @@ fn frame(s: &mut Screen, w: &mut World, b: Book, xs: list<Byte>, c: Con, k: Kit,
     let m = moved(g.before, w.m, part);
     let clock = circle_free(w.ticks, part);
     let c_ = g.glass.chart;
-    let sight = watched(w, b, m, k, g.glass.lean, clock, g.was, part, Size(s.width), Size(s.height));
-    let e = leaning(k.sines, sight.e, circle(w.me.lean));
-    let how = How { back: g.glass.lean.on, up: c_.up };
+    let o = g.front.menu.set;
+    let size = o.size;
+    let r = whole_of(Span(s.width), Span(s.height));
+    let v = picture_of(size, Span(s.width), Span(s.height));
+    let sight = watched(w, b, m, k, g.glass.lean, clock, g.was, part, seen(v.w, o.detail), seen(v.h, o.detail));
+    let e = if o.tilting { leaning(k.sines, sight.e, circle(w.me.lean)) } else { sight.e };
+    let unsaid: list<Digit> = [];
+    let how = How { back: g.glass.lean.on, up: c_.up, size: size, cross: o.cross, tells: o.messages, song: if w.me.said == 26 { announced(c.songs[g.song], g.changed) } else { unsaid } };
     let cs: list<Corner> = [];
     let ps: list<Pass> = [];
-    let r = Room { w: Size(s.width), h: Size(s.height) };
-    let n = if how.up != 2 { rooms(cs, ps, w, b, m, k, e, g.sky, clock, part, how.back) } else { Sum { sectors: 0, things: 0 } };
-    overlaid(cs, ps, k, r, clock, hands(w, b, clock / 4, how));
-    if how.up != 0 { mapped(cs, ps, w, m, k, r, c_, part, clock) } else { true };
-    if how.up == 2 { overlaid(cs, ps, k, r, clock, below_it(xs, c, g.episode, g.level)) } else { true };
-    overlaid(cs, ps, k, r, clock, hud(w, b, xs, c.quotes, how));
-    overlaid(cs, ps, k, r, clock, top);
+    if size > 8 { surrounded(cs, ps, k, v, Span(s.width), Span(s.height)) } else { true };
+    let n = if how.up != 2 { rooms(cs, ps, w, b, m, k, e, g.sky, clock, part, how.back, o.shadows) } else { Sum { sectors: 0, things: 0 } };
+    if !o.detail && how.up != 2 && len(ps) <= 200000 { doubled(cs, ps, v) } else { true };
+    overlaid(cs, ps, k, r, v, clock, hands(w, b, clock / 4, how));
+    if how.up != 0 { mapped(cs, ps, w, m, k, kept_to(r, v), c_, part, clock) } else { true };
+    if how.up == 2 { overlaid(cs, ps, k, r, v, clock, below_it(xs, c, g.episode, g.level, size)) } else { true };
+    overlaid(cs, ps, k, r, v, clock, hud(w, b, xs, c.quotes, how));
+    overlaid(cs, ps, k, r, v, clock, top);
     let ds = numbers(g.glass, xs, k.font, w, Made { corners: Wide(len(cs)), passes: Wide(len(ps)),
                                                    sectors: Wide(n.sectors), things: Wide(n.things) });
     if len(ds) > 0 && len(ps) <= 200000 { dots(cs, ps, r, k.pal.shade_at, 31, ds) } else { true };
-    paint_all(s, cs, ps, tinted(w, k, told(k, e, g.sky, 0)));
+    let ws = tinted(w, k, told(k, e, g.sky, 0));
+    ws[9].n = word(Wide(k.pal.shades % 256) + v.right * 256 + v.down * 1048576).n;
+    paint_all(s, cs, ps, brighter(ws, k, o.bright));
     show(s);
     sight.l
+}
+
+// Half as big, if there is to be less detail.
+fn seen(n: i64, all_of_it: bool) -> Size
+    requires n >= 16, n <= 4096
+    uses     { }
+{
+    if all_of_it || n < 32 { Size(n) } else { Size((n + 1) / 2) }
+}
+
+// What is shown is made brighter last of all.
+fn brighter(ws: list<Word>, k: Kit, bright: Dial) -> list<Word>
+    requires len(ws) == 16
+    ensures  len(result) == 16
+    uses     { }
+{
+    let r: list<Word> = ws;
+    if bright >= 4 && k.gamma != 0 {
+        r[12].n = word(lg(ws[12].n) % 1048576 + bright / 4 * 1048576).n;
+        r[13].n = word(lg(ws[13].n) % 256 + Wide(k.gamma / 8192) * 256).n;
+        r[14].n = word(lg(ws[14].n) % 256 + Wide(k.gamma % 8192) * 256).n
+    };
+    r
 }
 
 type Sum = { sectors: u32, things: u32 }
 
 // All there is to see, but for what is laid over it.
 fn rooms(cs: &mut list<Corner>, ps: &mut list<Pass>, w: &mut World, b: Book, m: Map, k: Kit, e: Eye, sky: Backdrop,
-         clock: u32, part: Part, back: bool) -> Sum
+         clock: u32, part: Part, back: bool, shadows: bool) -> Sum
     requires whole(cs), passes_ok(ps, len(cs)), e.sector < len(m.sectors)
     ensures  whole(cs), passes_ok(ps, len(cs))
     uses     { clock.deadline }
 {
     let vs = look(m, e);
-    stacked(cs, ps, w, b, m, k, e, sky, clock, part, vs);
-    reflected(cs, ps, w, b, m, k, e, sky, vs, clock, part);
+    stacked(cs, ps, w, b, m, k, e, sky, clock, part, vs, shadows);
+    reflected(cs, ps, w, b, m, k, e, sky, vs, clock, part, shadows);
     parted(cs, ps, m, e, k.atlas, vs);
     let qs: list<Pass> = [];
-    let ss = cast_of(w, b, View { x: e.x, y: e.y, angle: e.angle, clock: clock, part: part, back: back, mirror: false }, vs);
+    let ss = cast_of(w, b, View { x: e.x, y: e.y, angle: e.angle, clock: clock, part: part, back: back, mirror: false, shadows: shadows, locked: w.ears.locked }, vs);
     world(cs, qs, m, e, k.atlas, k.remaps, clock, vs, sky.h);
     props(cs, qs, m, ss, e, k.atlas, k.remaps, k.sines, clock, vs);
     followed(ps, qs, len(cs));
@@ -393,7 +455,7 @@ fn rooms(cs: &mut list<Corner>, ps: &mut list<Pass>, w: &mut World, b: Book, m: 
 
 // The rooms over this one and under it, behind it.
 fn stacked(cs: &mut list<Corner>, ps: &mut list<Pass>, w: &mut World, b: Book, m: Map, k: Kit, e: Eye, sky: Backdrop,
-           clock: u32, part: Part, vs: list<Visit>) -> bool
+           clock: u32, part: Part, vs: list<Visit>, shadows: bool) -> bool
     requires whole(cs), passes_ok(ps, len(cs)),
              all i in 0 .. len(vs) :: vs[i].sector < len(m.sectors)
     ensures  whole(cs), passes_ok(ps, len(cs))
@@ -410,7 +472,7 @@ fn stacked(cs: &mut list<Corner>, ps: &mut list<Pass>, w: &mut World, b: Book, m
         let o = beyond(m, w.o, e, ms[i]);
         if o.ok && more {
             let on = look(o.m, o.e);
-            let ss = cast_of(w, b, View { x: e.x, y: e.y, angle: e.angle, clock: clock, part: part, back: false, mirror: false }, on);
+            let ss = cast_of(w, b, View { x: e.x, y: e.y, angle: e.angle, clock: clock, part: part, back: false, mirror: false, shadows: shadows, locked: w.ears.locked }, on);
             behind(cs, ps, o.m, ss, o.e, k.atlas, k.remaps, k.sines, clock, on, sky.h, 3 - i);
             more = gaping(o.m, o.e, on)
         };
@@ -421,7 +483,7 @@ fn stacked(cs: &mut list<Corner>, ps: &mut list<Pass>, w: &mut World, b: Book, m
 
 // What is in every mirror in sight.
 fn reflected(cs: &mut list<Corner>, ps: &mut list<Pass>, w: &mut World, b: Book, m: Map, k: Kit, e: Eye, sky: Backdrop,
-             vs: list<Visit>, clock: u32, part: Part) -> bool
+             vs: list<Visit>, clock: u32, part: Part, shadows: bool) -> bool
     requires whole(cs), passes_ok(ps, len(cs)),
              all i in 0 .. len(vs) :: vs[i].sector < len(m.sectors)
     ensures  whole(cs), passes_ok(ps, len(cs))
@@ -437,7 +499,7 @@ fn reflected(cs: &mut list<Corner>, ps: &mut list<Pass>, w: &mut World, b: Book,
         let o = across_from(e, m, gs[i], k.sines, k.arcs);
         if o.ok {
             let seen = sights(m, o.e, gs[i]);
-            let ss = cast_of(w, b, View { x: o.e.x, y: o.e.y, angle: o.e.angle, clock: clock, part: part, back: false, mirror: true }, seen);
+            let ss = cast_of(w, b, View { x: o.e.x, y: o.e.y, angle: o.e.angle, clock: clock, part: part, back: false, mirror: true, shadows: shadows, locked: w.ears.locked }, seen);
             mirrored(cs, ps, m, ss, o.e, gs[i], k.atlas, k.remaps, k.sines, clock, seen, sky.h)
         } else { false };
         i = i + 1
@@ -461,25 +523,37 @@ fn mapped(cs: &mut list<Corner>, ps: &mut list<Pass>, w: World, m: Map, k: Kit, 
         strokes(cs, ps, r, k.pal.shade_at, lines(m, w, k.atlas, k.sines, c, v));
         let ms: list<Mark> = [];
         if !c.loose { pinned(ms, w, c.zoom, clock) } else { true };
-        overlaid(cs, ps, k, r, clock, ms)
+        overlaid(cs, ps, k, r, r, clock, ms)
     }
 }
 
-fn below_it(xs: list<Byte>, c: Con, episode: Episode, level: Number) -> list<Mark>
+// The wall about a smaller picture, and its edge.
+fn surrounded(cs: &mut list<Corner>, ps: &mut list<Pass>, k: Kit, v: Room, w: Span, h: Span) -> bool
+    requires whole(cs), passes_ok(ps, len(cs))
+    ensures  whole(cs), passes_ok(ps, len(cs))
+    uses     { clock.deadline }
+{
+    let a = wall_room(w, h);
+    let b = edge_room(v, w, h);
+    overlaid(cs, ps, k, a, a, 0, walled(w, h));
+    overlaid(cs, ps, k, b, b, 0, edged(b))
+}
+
+fn below_it(xs: list<Byte>, c: Con, episode: Episode, level: Number, size: Fit) -> list<Mark>
     uses { clock.deadline }
 {
     let ms: list<Mark> = [];
-    titles(ms, xs, c.volumes[episode], episode, c.stages[stage(episode, level)].title);
+    titles(ms, xs, c.volumes[episode], episode, c.stages[stage(episode, level)].title, size);
     ms
 }
 
-fn overlaid(cs: &mut list<Corner>, ps: &mut list<Pass>, k: Kit, r: Room, clock: u32, ms: list<Mark>) -> bool
+fn overlaid(cs: &mut list<Corner>, ps: &mut list<Pass>, k: Kit, r: Room, v: Room, clock: u32, ms: list<Mark>) -> bool
     requires whole(cs), passes_ok(ps, len(cs))
     ensures  whole(cs), passes_ok(ps, len(cs))
     uses     { clock.deadline }
 {
     if len(ps) > 200000 { false } else {
-        overlay(cs, ps, r, k.atlas, k.remaps, clock, ms)
+        overlay(cs, ps, r, v, k.atlas, k.remaps, clock, ms)
     }
 }
 
@@ -491,7 +565,8 @@ fn poster(s: &mut Screen, w: World, k: Kit, g: Game, clock: Clock, ms: list<Mark
 {
     let cs: list<Corner> = [];
     let ps: list<Pass> = [];
-    overlaid(cs, ps, k, Room { w: Size(s.width), h: Size(s.height) }, 0, ms);
+    let r = whole_of(Span(s.width), Span(s.height));
+    overlaid(cs, ps, k, r, r, 0, ms);
     let ws = told(k, eyes(w, w.m, k, w.p, Part(0), Size(s.width), Size(s.height)), g.sky, 0);
     match g.front.s {
         Realms => { ws[7].n = word(Wide(k.dreams)).n; true },
@@ -505,7 +580,7 @@ fn poster(s: &mut Screen, w: World, k: Kit, g: Game, clock: Clock, ms: list<Mark
         Film(n) => true,
     };
     ws[12].n = word(if between(g.front.s) { dim(g.front.s, clock, g.front.out) } else { dark(g.front.s, clock) }).n;
-    paint_all(s, cs, ps, ws);
+    paint_all(s, cs, ps, brighter(ws, k, g.front.menu.set.bright));
     show(s)
 }
 
@@ -536,13 +611,47 @@ fn enter(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, to: Number, on
                 w = begin(b, m, to, w.skill, w.peace, k.full, if on { kept(w) } else { afresh(b) });
                 if !on_show(g.front.s) { w.powers = ps };
                 w.ears = passed_on(e);
+                locks(w, e.locked);
                 Game { was: w.p, before: w.m, sky: backdrop(m), episode: g.episode, level: to, back: g.back, held: g.held, typing: g.typing,
                        glass: wiped(g.glass),
-                       ticks: g.ticks, over: false, begun: true, tube: g.tube, front: g.front, want: g.want }
+                       ticks: g.ticks, over: false, begun: true, tube: g.tube, song: Song(stage(g.episode, to)), changed: false, frozen: 0, snap: false, help: 0, front: loaded(g, w.skill, to), want: g.want }
             },
         }
     }
 }
+
+// Whether what is done in it is to be recorded.
+fn loaded(g: Game, skill: i32, level: Number) -> Front
+    uses { clock.deadline }
+{
+    let r = g.front;
+    if g.front.menu.set.record && in_play(g.front.s) && skill >= 1 && skill <= 4 {
+        let none: list<Byte> = [];
+        r.reel = Tape { ok: true, episode: g.episode, level: level, skill: Hard(skill), rows: none }
+    };
+    r
+}
+
+// A recording that has been finished is written out, and is the first of those
+// to be shown from now on.
+fn in_the_can(g: Game, later: bool) -> Game
+    uses { io.write, clock.deadline }
+{
+    let r = g;
+    let t = g.front.reel;
+    if !t.ok || t.ok && g.front.menu.set.record && in_play(g.front.s) && !g.held.quit { r } else {
+        r.front.reel = blank();
+        r.front.menu.set.record = false;
+        if len(t.rows) >= 10 {
+            handed_over(12, developed(t.rows, t.episode, t.level, Skill(t.skill), later));
+            r.front.mine = t;
+            true
+        } else { false };
+        r
+    }
+}
+
+type Skill = u32 where this <= 4
 
 // The level after this one: where a hidden button says, or back from there, or
 // the next. After the last comes the first.
@@ -575,9 +684,18 @@ fn turn(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, alone: bool, cl
     let show = on_show(g.front.s);
     let c = r.glass.chart;
     let hand = !show && c.loose && c.up != 0;
-    let k_ = wish(h);
+    let k_ = wish(h, g.front.menu.set);
     if hand { r.glass.chart = wandered(c, k.sines, k_.ahead, k_.turn) };
-    tick(w, b, if show { did(g.front.tape, g.front.row) } else { if hand { standing(k_) } else { k_ } });
+    let told_ = if show { did(g.front.tape, g.front.row) } else { if hand { standing(k_) } else { k_ } };
+    let does_ = if g.front.reel.ok && !show { pushing(b.sines, w.p, told_, lg(w.me.warm_x), lg(w.me.warm_y)) } else { told_ };
+    if g.front.reel.ok && !show {
+        let rows: list<Byte> = g.front.reel.rows;
+        did_this(rows, does_);
+        r.front.reel.rows = rows
+    };
+    tick(w, b, does_);
+    // it is over with the player, or with the button
+    if g.front.reel.ok && !show && (health(w) <= 0 || w.me.over != 0 || w.me.pressed >= 28) { r.front.menu.set.record = false };
     r.glass.chart = looked(r.glass.chart, w.m, w.p.sector);
     if show { shown(w, r, b, k, xs, clock) } else { if w.me.over == 0 { r } else {
         if w.me.over != 1 {
@@ -607,18 +725,25 @@ fn goes_to(w: &mut World, g: Game, s: Scene, clock: Clock) -> Game
     r
 }
 
-// The level is over. At the end of an episode there is something to see first.
+// The level is over. At the end of an episode there is something to see first,
+// if it is for everybody: the lock leaves out the fight and the films.
 fn ended(w: &mut World, g: Game, clock: Clock) -> Game
     uses { clock.deadline }
 {
     let r = g;
     hush_all(w);
-    if w.me.last && g.episode == 0 { goes_to(w, g, Fight, clock) } else {
+    let barred = g.front.menu.set.locked;
+    if w.me.last && g.episode == 0 { goes_to(w, g, if barred { Waits(Pic(3292)) } else { Fight }, clock) } else {
+    if w.me.last && barred && g.episode != 2 {
+        // the music stops, as it would for the film
+        r.begun = true;
+        if g.episode == 1 { after_it(w, r, Which(1), false, clock) } else { thanks(w, r, Waits(Pic(0)), clock) }
+    } else {
         if w.me.last {
             r.begun = true;
-            goes_to(w, r, Film(Which(if g.episode == 3 { 7 } else { g.episode })), clock)
+            goes_to(w, r, Film(Which(if g.episode == 3 { 7 } else { if barred { 3 } else { g.episode } })), clock)
         } else { adds_up(w, g, clock) }
-    }
+    } }
 }
 
 // ── films ─────────────────────────────────────────────────────────────
@@ -747,12 +872,14 @@ fn speeches(w: &mut World, g: Game, hit: bool, clock: Clock) -> Game
 {
     let r = g;
     let i = g.front.bangs;
+    // nor is anything said with the lock on
+    let barred = g.front.menu.set.locked;
     let quiet = i == 0 || i <= 5 && sounding(w, Pos(S_ENDSEQVOL3SND5()) + Pos(i) - 1) == 0;
     // the first edition waits to be told, and then says who made it
-    if hit || i > 5 && g.front.menu.atomic && since(g.front, clock) >= 120 {
+    if hit || (i > 5 || barred) && g.front.menu.atomic && since(g.front, clock) >= 120 {
         if g.front.menu.atomic { adds_up(w, r, clock) } else { thanks(w, r, Film(Which(10)), clock) }
     } else {
-        if quiet {
+        if quiet && !barred {
             r.front.bangs = i + 1;
             r.front.at = clock;
             if i < 5 { sound(w, Pos(S_ENDSEQVOL3SND5()) + Pos(i), NONE()) } else { true }
@@ -950,7 +1077,7 @@ fn on_with(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>) -> Game
     uses     { clock.deadline }
 {
     let r = g;
-    let t = found(xs, g.front.shelf, g.front.which);
+    let t = if g.front.which == 0 && g.front.mine.ok { Picked { t: g.front.mine, n: 0 } } else { found(xs, g.front.shelf, g.front.which) };
     if !t.t.ok { r.front.s = Wall; r } else {
         let begun = g.begun;
         w.skill = t.t.skill;
@@ -1067,14 +1194,17 @@ fn posing(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, clock: Clock)
 fn asked(w: &mut World, g: Game, p: Press, clock: Clock) -> Game
     uses { clock.deadline }
 {
-    let r = g;
-    let f = summoned(w, g, p.key);
+    let h = minds(w, g, p);
+    let r = h;
+    let f = summoned(w, h, p);
     if f.yes { f.g } else { if !g.front.menu.up {
-        if p.key == 41 { up(w, g, if in_play(g.front.s) { 50 } else { 0 }) } else { g }
+        if p.key == 41 { up(w, h, if in_play(g.front.s) { 50 } else { 0 }) } else { h }
     } else {
         let last_one = g.front.menu.page == 15001;
-        let d = step(g.front.menu, p, in_play(g.front.s));
+        let d = step(h.front.menu, p, in_play(g.front.s));
         r.front.menu = d.m;
+        // the music starts again if it had been off
+        if d.m.set.music && !h.front.menu.set.music { r.begun = true };
         if d.heard < 450 { sound(w, Pos(d.heard), NONE()) } else { true };
         if d.heard < 450 && d.twice { sound(w, Pos(d.heard), NONE()) } else { true };
         match d.deed {
@@ -1099,15 +1229,24 @@ fn asked(w: &mut World, g: Game, p: Press, clock: Clock) -> Game
 
 type Summoned = { g: Game, yes: bool }
 
-// The keys that go straight to a page: F2 to save, F3 to load, F6 to save where
-// the last was and F9 to load that. All but the second need a game to be going
-// on, and to save one its player has to be alive.
-fn summoned(w: &mut World, g: Game, key: u32) -> Summoned
+// The keys that go straight to a page: F2 to save, F3 to load, F4 for sounds,
+// F6 to save where the last was, F9 to load that, and F10 to leave. Saving, F6
+// and F9 need a game to be going on, and to save one its player has to be alive.
+// F1 is help, which has two pages. None does anything with a menu up.
+fn summoned(w: &mut World, g: Game, p: Press) -> Summoned
     uses { clock.deadline }
 {
     let r = g;
     let m = g.front.menu;
     let here = in_play(g.front.s);
+    let key = p.key;
+    if m.up || p.shift || p.alt { Summoned { g: g, yes: false } } else {
+    if key == 58 { with_help(r) } else { if key == 61 || key == 67 {
+        hush_all(w);
+        r.front.menu = to(m, if key == 61 { 700 } else { 500 });
+        r.front.menu.playing = here;
+        Summoned { g: r, yes: true }
+    } else {
     if key == 60 || key == 66 && here {
         hush_all(w);
         r.front.menu = to(m, if key == 60 { 300 } else { if m.last <= 9 { 15001 } else { 25000 } });
@@ -1119,7 +1258,80 @@ fn summoned(w: &mut World, g: Game, key: u32) -> Summoned
             r.front.menu = if key == 63 && m.last <= 9 { naming(m, m.last, true) } else { to(m, 351) };
             Summoned { g: r, yes: true }
         }
-    } else { Summoned { g: g, yes: false } } }
+    } else { Summoned { g: g, yes: false } } } } } }
+}
+
+fn with_help(g: Game) -> Summoned
+    uses { }
+{
+    let r = g;
+    r.help = 1;
+    Summoned { g: r, yes: true }
+}
+
+// The two pages of help: the same key or one that says yes goes on, and escape
+// puts them away.
+fn helped(g: Game, p: Press) -> Game
+    uses { }
+{
+    let r = g;
+    if p.key == 41 { r.help = 0 } else {
+        if p.key == 58 || p.key == 40 || p.key == 44 || p.key == 88 { r.help = if g.help == 1 { 2 } else { 0 } }
+    };
+    r
+}
+
+fn reads(g: Game) -> Game
+    uses { clock.deadline }
+{
+    let r = g;
+    let ps = g.held.presses;
+    let i: u32 = 0;
+    while i < len(ps) && r.help != 0
+        invariant i <= len(ps)
+        decreases len(ps) - i
+    {
+        r = helped(r, ps[i]);
+        i = i + 1
+    };
+    r
+}
+
+// The keys that change what is set, and the ones for the music: F5 says what is
+// on, and again with shift goes to the next. F12 is for a picture of it all.
+fn minds(w: &mut World, g: Game, p: Press) -> Game
+    uses { clock.deadline }
+{
+    let r = g;
+    let m = g.front.menu;
+    if p.key == 69 { r.snap = true };
+    let o = if g.glass.chart.up == 0 || m.up { sized(w, m.set, p) } else { m.set };
+    if m.up { r.front.menu.set = o; true } else {
+        r.front.menu.set = dialled(w, o, p);
+        if p.key == 62 && !p.alt {
+            if !p.shift { r.changed = false; say(w, 26) } else {
+                if w.me.said_for > 0 && w.me.said == 26 {
+                    r.changed = true;
+                    r.song = Song(if g.song + 1 >= (if m.full { 44 } else { 6 }) { 0 } else { g.song + 1 });
+                    r.begun = true;
+                    say(w, 26)
+                } else { true }
+            }
+        } else { true };
+    };
+    r
+}
+
+// It all stops, and goes on where it was. With running held nothing says so.
+fn freezes(w: &mut World, g: Game) -> Game
+    uses { clock.deadline }
+{
+    let r = g;
+    if g.frozen != 0 { r.frozen = 0; r } else {
+        r.frozen = if g.held.shift || g.front.menu.set.running { 2 } else { 1 };
+        hush_all(w);
+        r
+    }
 }
 
 // The first of those pressed.
@@ -1133,7 +1345,7 @@ fn summons(w: &mut World, g: Game) -> Summoned
         invariant i <= len(ps)
         decreases len(ps) - i
     {
-        r = summoned(w, g, ps[i].key);
+        r = summoned(w, g, ps[i]);
         i = i + 1
     };
     r
@@ -1181,7 +1393,7 @@ fn commence(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>) -> Game
         r.back = Back(0);
         r.front.soon = 0;
         r.front.menu = shut(g.front.menu);
-        r.front = opened(r.front, b.atomic && g.front.menu.episode == 3);
+        r.front = opened(r.front, b.atomic && g.front.menu.episode == 3 && !g.front.menu.set.locked);
         hush_all(w);
         r.episode = Episode(g.front.menu.episode);
         enter(w, r, b, k, xs, Number(1), false)
@@ -1199,7 +1411,7 @@ fn has_menu(s: Scene) -> bool
 fn stopped(g: Game) -> bool
     uses { }
 {
-    g.front.soon != 0 || !on_show(g.front.s) && !playing(g)
+    g.front.soon != 0 || !on_show(g.front.s) && (!playing(g) || g.frozen != 0 || g.help != 0)
 }
 
 fn playing(g: Game) -> bool
@@ -1217,7 +1429,7 @@ fn fronted(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, clock: Clock
     let r = g;
     let was_up = !playing(g);
     r = if g.front.soon != 0 { commence(w, g, b, k, xs) } else {
-        if was_up {
+        if g.help != 0 { reads(g) } else { if was_up {
             if has_menu(g.front.s) { answering(w, g, clock) } else {
                 if between(g.front.s) { paused(w, g, b, k, xs, clock) } else { posing(w, g, b, k, xs, clock) } }
         } else {
@@ -1226,9 +1438,23 @@ fn fronted(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, clock: Clock
                 let h = minded(w, g, clock);
                 types(w, h, b, k, xs)
             } }
-        }
+        } }
     };
-    hushed(r, was_up || !playing(r))
+    hushed(r, was_up || g.help != 0 || !playing(r))
+}
+
+// What has been set is what matters from now on.
+fn settles(w: &mut World, g: Game) -> Game
+    uses { clock.deadline }
+{
+    let r = g;
+    let o = g.front.menu.set;
+    if w.ears.on && !o.sound { hush_all(w) } else { true };
+    w.ears.on = o.sound;
+    w.ears.talk = o.talk;
+    w.ears.ambience = o.ambience;
+    if w.ears.locked != o.locked { locks(w, o.locked) } else { true };
+    r
 }
 
 // What was pressed is done with, and what is held too if the player is not there
@@ -1240,6 +1466,7 @@ fn hushed(g: Game, deaf: bool) -> Game
     let h = if deaf { nobody() } else { g.held };
     h.quit = g.held.quit;
     h.shift = g.held.shift;
+    h.alt = g.held.alt;
     let none: list<Press> = [];
     h.presses = none;
     r.held = h;
@@ -1257,6 +1484,8 @@ fn minded(w: &mut World, g: Game, clock: Clock) -> Game
         invariant i <= len(ps)
         decreases len(ps) - i
     {
+        r = minds(w, r, ps[i]);
+        if ps[i].key == 72 { r = freezes(w, r) };
         r.glass = tapped(r.glass, w, ps[i].key, circle_free(w.ticks, Part(0)));
         i = i + 1
     };
@@ -1294,6 +1523,7 @@ fn quiet(h: Held) -> Held
     let r = nobody();
     r.quit = h.quit;
     r.shift = h.shift;
+    r.alt = h.alt;
     r
 }
 
@@ -1371,11 +1601,17 @@ fn picture(s: &mut Screen, w: &mut World, b: Book, xs: list<Byte>, c: Con, k: Ki
     let ms: list<Mark> = [];
     scenery(ms, g.front.s, since(g.front, clock), g.front.menu.up || k.full, b.atomic);
     interlude(ms, w, xs, c, k, g, clock, words);
+    if g.frozen == 1 && in_play(g.front.s) && !g.front.menu.up && g.help == 0 { text(ms, k.atlas, xs, c.volumes, k.shaders.e, words, 5) } else { true };
     if g.front.menu.up { pages(ms, g.front.menu, k.atlas, k.sines, xs, c.volumes, k.shaders.e, words, Tics(clock % 1048576)) } else { true };
-    if in_play(g.front.s) || on_show(g.front.s) { frame(s, w, b, xs, c, k, g, part, ms) } else {
+    if g.help != 0 {
+        let hs: list<Mark> = [];
+        add(hs, 0, 0, if g.help == 1 { TEXTSTORY() } else { F1HELP() }, 0, 0, 90);
+        poster(s, w, k, g, since(g.front, clock), hs);
+        g.glass.lean
+    } else { if in_play(g.front.s) || on_show(g.front.s) { frame(s, w, b, xs, c, k, g, part, ms) } else {
         poster(s, w, k, g, since(g.front, clock), ms);
         g.glass.lean
-    }
+    } }
 }
 
 type Tics = u32 where this <= 1048576
@@ -1383,9 +1619,10 @@ type Tics = u32 where this <= 1048576
 // ── games kept ────────────────────────────────────────────────────────
 
 // The ten there may be, how the one being saved looks, and which of them is on
-// the card: 0 to 9, 10 for that one, or 11 for none.
+// the card: 0 to 9, 10 for that one, or 11 for none. The eleventh file is what
+// was set.
 type Album = { files: list<Stored>, shot: list<Byte>, up: u32 }
-    where len(files) == 10, len(shot) == SHOT(), up <= 11
+    where len(files) == 11, len(shot) == SHOT(), up <= 11
 
 // How things look, as small as it is kept, with nothing in the player's hands.
 fn snapped(s: &mut Screen, w: &mut World, b: Book, k: Kit, sky: Backdrop) -> list<Byte>
@@ -1400,7 +1637,7 @@ fn snapped(s: &mut Screen, w: &mut World, b: Book, k: Kit, sky: Backdrop) -> lis
         let m = w.m;
         let cs: list<Corner> = [];
         let ps: list<Pass> = [];
-        rooms(cs, ps, w, b, m, k, e, sky, clock, Part(0), false);
+        rooms(cs, ps, w, b, m, k, e, sky, clock, Part(0), false, true);
         paint_all(s, cs, ps, tinted(w, k, told(k, e, sky, 0)));
         let out: list<Byte> = [];
         pixels(s, 160, 100, out);
@@ -1471,6 +1708,51 @@ fn obeyed(s: &mut Screen, al: &mut Album, w: &mut World, g: Game, b: Book, k: Ki
     }
 }
 
+// What is set, if it is not what was last written.
+fn written_down(al: &mut Album, o: Options) -> bool
+    uses { io.write, clock.deadline }
+{
+    let xs = settled(o);
+    if alike(xs, al.files[10].xs) { false } else {
+        al.files[10].xs = xs;
+        handed_over(10, xs)
+    }
+}
+
+fn alike(a: list<Byte>, b: list<Byte>) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    let ok = len(a) == len(b);
+    while ok && i < len(a) && i < len(b)
+        invariant i <= len(a), i <= len(b)
+        decreases len(a) - i
+    {
+        ok = a[i].b == b[i].b;
+        i = i + 1
+    };
+    ok
+}
+
+// What was on the screen last, for whoever wants it.
+fn snapped_up(s: &mut Screen, xs: list<Byte>, k: Kit, w: &mut World, g: Game) -> Game
+    ensures s.programs == old(s.programs), s.width == old(s.width), s.height == old(s.height)
+    uses    { io.write, screen.screen, clock.deadline }
+{
+    let r = g;
+    r.snap = false;
+    if g.snap && s.width >= 1 && s.width <= 4096 && s.height >= 1 && s.height <= 4096
+        && inside(k.pal.colours, 768, len(xs)) {
+        let out: list<Byte> = [];
+        let a = s.width;
+        let b = s.height;
+        pixels(s, a, b, out);
+        handed_over(11, pictured(out, Side(a), Side(b), xs, k.pal.colours));
+        say(w, 103)
+    } else { true };
+    r
+}
+
 // To whoever has the disk.
 fn handed_over(n: u32, f: list<Byte>) -> bool
     uses { io.write }
@@ -1491,6 +1773,7 @@ fn back_to(w: &mut World, g: Game, v: Kept) -> Game
         let e = w.ears;
         w = v.w;
         w.ears = passed_on(e);
+        locks(w, e.locked);
         let you = w.you;
         if w.me.jet != 0 { sound(w, Pos(S_DUKE_JETPACK_IDLE()), you) } else { true };
         r.was = w.p;
@@ -1498,6 +1781,10 @@ fn back_to(w: &mut World, g: Game, v: Kept) -> Game
         r.sky = v.sky;
         r.episode = v.episode;
         r.level = v.level;
+        r.song = Song(stage(v.episode, v.level));
+        r.changed = false;
+        r.frozen = 0;
+        r.help = 0;
         r.back = Back(v.back);
         r.glass = wiped(g.glass);
         r.glass.chart = v.chart;
@@ -1506,6 +1793,8 @@ fn back_to(w: &mut World, g: Game, v: Kept) -> Game
         r.begun = true;
         r.front.s = InPlay;
         r.front.menu = shut(g.front.menu);
+        // no more of what is being recorded can be
+        r.front.menu.set.record = false;
         r
     }
 }
@@ -1515,7 +1804,7 @@ type Stamp = { at: u32 }
 // The second archive, and the font after it.
 type Disc = { g: Grp, sf: Sf2 }
 
-fn struck_up(a: &mut Amp, fs: list<Byte>, d: Disc, c: Con, s: Scene, episode: Episode, level: Number) -> bool
+fn struck_up(a: &mut Amp, fs: list<Byte>, d: Disc, c: Con, s: Scene, song: Song) -> bool
     requires filed(d.g, len(fs))
     ensures  a.on ==> readable(fs, a.sf) && inside_all(a.first, len(fs)) && inside_all(a.now, len(fs))
     uses     { clock.deadline }
@@ -1523,7 +1812,7 @@ fn struck_up(a: &mut Amp, fs: list<Byte>, d: Disc, c: Con, s: Scene, episode: Ep
     // nothing goes on between levels
     let n = which(s);
     if film_on(s) && n >= 4 && n <= 6 { tune(a, fs, d.g, d.sf, c.songs[stage(Episode(1), Number(1))]) } else {
-    if between(s) { a.on = false; false } else { tune(a, fs, d.g, d.sf, if in_play(s) { c.songs[stage(episode, level)] } else { c.theme }) } }
+    if between(s) { a.on = false; false } else { tune(a, fs, d.g, d.sf, if in_play(s) { c.songs[song] } else { c.theme }) } }
 }
 
 // The game. A frame is drawn whenever the display will take one, and the
@@ -1547,25 +1836,32 @@ fn play(s: &mut Screen, p: &mut Speaker, a: &mut Amp, w: &mut World, al: &mut Al
         decreases if g.held.quit || g.over { 0 } else { left }
     {
         left = left - 1;
-        g.held = listen(s, g.held);
+        g.held = listen(s, g.held, g.front.menu.set.speed);
         let t = now(s);
         let gone = if t > start { t - start } else { 0 };
         let tics = Clock(Pos(gone / 100) * 12 + Pos(gone % 100) * 12 / 100);
         let film = film_on(g.front.s);
         g = if film { projected(s, px, w, g, k, xs, tics) } else { fronted(w, g, b, k, xs, tics) };
         g = obeyed(s, al, w, g, b, k, xs);
+        g = settles(w, g);
+        g = in_the_can(g, b.atomic);
+        g = snapped_up(s, xs, k, w, g);
+        if frames == 0 && !g.front.menu.up { written_down(al, g.front.menu.set) } else { true };
+        heeded(a, g.front.menu.set, g.frozen != 0);
         if film { al.up = 11; true } else { put_up(s, al, k, g.front.menu); true };
         g = if stopped(g) { still(w, g, thirtieths(gone)) } else { catch_up(w, g, b, k, xs, thirtieths(gone), frames != 0, tics) };
-        if g.begun { struck_up(a, fs, d, c, g.front.s, g.episode, g.level); g.begun = false };
+        if g.begun { struck_up(a, fs, d, c, g.front.s, g.song); g.begun = false };
         fill(p, a, w, xs, fs);
         g.glass = ticked(g.glass, if gone > 4294967295 { 4294967295 } else { gone });
-        if !film && (in_play(g.front.s) || on_show(g.front.s)) { g.tube = tuned(s, w, b, xs, k, g.sky, g.tube) };
+        if !film && (in_play(g.front.s) || on_show(g.front.s)) { g.tube = tuned(s, w, b, xs, k, g.sky, g.tube, g.front.menu.set.shadows) };
         if !film_on(g.front.s) && !film { g.glass.lean = picture(s, w, b, xs, c, k, g, Part(Wide(gone % 100 * 3 % 100) * 65536 / 100), tics, words) };
         if frames != 0 && len(out) < 1000000 {
             let at = now(s);
             out = append(out, Stamp { at: at })
         }
     };
+    g = in_the_can(g, b.atomic);
+    if frames == 0 { written_down(al, g.front.menu.set) } else { true };
     out
 }
 
@@ -1629,20 +1925,20 @@ fn tins(xs: list<Byte>, from: u32, end: u32) -> list<Tin>
 
 type Shelved = { files: list<Stored>, at: u32 }
 
-// The ten saved games, end to end before the room for a picture, and where the
-// first starts. `end` is where the ten numbers are.
+// The ten saved games and what was set, end to end before the room for a picture, and where the
+// first starts. `end` is where the eleven numbers are.
 fn saved_games(xs: list<Byte>, from: u32, end: u32) -> Shelved
-    requires from <= end, end <= len(xs), 40 <= len(xs) - end, len(xs) <= 67108864
-    ensures  len(result.files) == 10, result.at >= from, result.at <= end
+    requires from <= end, end <= len(xs), 44 <= len(xs) - end, len(xs) <= 67108864
+    ensures  len(result.files) == 11, result.at >= from, result.at <= end
     uses     { clock.deadline }
 {
     let none: list<Byte> = [];
     let e = Stored { xs: none };
-    let r: list<Stored> = [e, e, e, e, e, e, e, e, e, e];
+    let r: list<Stored> = [e, e, e, e, e, e, e, e, e, e, e];
     let at = if SHOT() <= end - from { end - SHOT() } else { end };
-    let i: u32 = 10;
+    let i: u32 = 11;
     while i > 0
-        invariant i <= 10, len(r) == 10, at >= from, at <= end, end <= len(xs), 40 <= len(xs) - end, len(xs) <= 67108864
+        invariant i <= 11, len(r) == 11, at >= from, at <= end, end <= len(xs), 44 <= len(xs) - end, len(xs) <= 67108864
         decreases i
     {
         i = i - 1;
@@ -1673,13 +1969,14 @@ fn cut(xs: list<Byte>, at: u32, n: u32) -> list<Byte>
 }
 
 fn entries(m: Menu, files: list<Stored>) -> Menu
-    requires len(files) == 10
+    requires len(files) == 11
     uses     { clock.deadline }
 {
     let r = m;
+    r.set = settling(files[10].xs);
     let i: u32 = 0;
     while i < 10
-        invariant i <= 10, len(files) == 10
+        invariant i <= 10, len(files) == 11
         decreases 10 - i
     {
         r = holding(r, Spot(i), entry(files[i].xs));
@@ -1694,11 +1991,11 @@ fn started(xs: list<Byte>, fs: list<Byte>, kit_: Kit, m: Map, at: Place, skill: 
     uses     { io.write, screen.screen, sound.sound, clock.deadline }
 {
     let from = kit_.shaders.e;
-    let room = len(xs) >= 72 && len(xs) - 72 >= from;
+    let room = len(xs) >= 76 && len(xs) - 76 >= from;
     let none: list<Byte> = [];
-    let kept_ = if room { saved_games(xs, from, len(xs) - 72) } else { let e = Stored { xs: none }; Shelved { files: [e, e, e, e, e, e, e, e, e, e], at: from } };
+    let kept_ = if room { saved_games(xs, from, len(xs) - 76) } else { let e = Stored { xs: none }; Shelved { files: [e, e, e, e, e, e, e, e, e, e, e], at: from } };
     let k = kit_;
-    if room && len(xs) - 72 >= SHOT() { k.atlas = with_shot(k.atlas, SNAPSHOT(), len(xs) - 72 - SHOT()) };
+    if room && len(xs) - 76 >= SHOT() { k.atlas = with_shot(k.atlas, SNAPSHOT(), len(xs) - 76 - SHOT()) };
     let al = Album { files: kept_.files, shot: shot_of(none), up: 11 };
     let shelf = tins(xs, from, kept_.at);
     let words = shelf[0].at;
@@ -1710,8 +2007,8 @@ fn started(xs: list<Byte>, fs: list<Byte>, kit_: Kit, m: Map, at: Place, skill: 
                    glass: glass(),
                    ticks: 0, over: false, begun: true,
                    front: Front { s: if skill % 16 == 0 { opening(k.full) } else { InPlay }, at: 0, out: false, early: false, bangs: 0, menu: entries(menu(k.full, b.atomic), kept_.files), turn: 0,
-                                  soon: 0, after: 0, shelf: shelf, which: 0, tape: blank(), row: 0, dead: 0, fresh: false },
-                   tube: tube(), want: Nothing };
+                                  soon: 0, after: 0, shelf: shelf, which: 0, tape: blank(), row: 0, dead: 0, reel: blank(), mine: blank(), fresh: false },
+                   tube: tube(), song: Song(stage(at.episode, at.level)), changed: false, frozen: 0, snap: false, help: 0, want: Nothing };
     let gg = grp_open(fs);
     let d = Disc { g: gg, sf: sf2_open(fs, if gg.end <= len(fs) { gg.end } else { 0 }) };
     let a = amp(d.sf);

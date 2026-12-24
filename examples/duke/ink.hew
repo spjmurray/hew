@@ -11,12 +11,12 @@ use pics { MIRROR }
 use atlas { Atlas, Skin, Remaps, moving }
 use scene { Pass, Paint, Lay, Hinge, whole, passes_ok, triangle, remap, paint, with_wrap, lay, hinge, uv }
 use sight { Eye, Visit }
-use overlay { Room }
+use overlay { Room, rows }
 use small { lg, mag }
 use space { halve }
 use chart { Chart, Stroke, Over, Spot, Four, knows, lying, spot }
 
-type Pixel = { x: i64, y: i64 }
+type Pixel = { x: i64, y: i64, rows: i64 }
 
 // 4096ths of a pixel of a screen 320 across, from the middle, in 16ths of one
 // of ours from the left or the top.
@@ -32,7 +32,7 @@ fn at(r: Room, x: i64, y: i64) -> Pixel
     requires x >= -268435456, x <= 268435456, y >= -268435456, y <= 268435456
     uses     { }
 {
-    Pixel { x: placed(x, r.w, r.w), y: placed(y, r.w, r.h) }
+    Pixel { x: clip(placed(x, r.w, r.w), 16711680) + r.right * 16, y: clip(placed(y, r.w, r.h), 16711680) + r.down * 16, rows: rows(r) }
 }
 
 fn dab(q: Pixel, dx: i64, dy: i64, u: i64, v: i64, p: Paint) -> Corner
@@ -40,7 +40,7 @@ fn dab(q: Pixel, dx: i64, dy: i64, u: i64, v: i64, p: Paint) -> Corner
     uses     { }
 {
     Corner {
-        a0: int(clip(q.x, 16777216) + dx), a1: int(clip(q.y, 16777216) + dy), a2: 0, a3: int(u),
+        a0: int(clip(q.x, 16777216) + dx), a1: int(clip(q.y, 16777216) + dy), a2: int(q.rows), a3: int(u),
         b0: int(v), b1: int(p.at), b2: int(p.wide), b3: int(p.stride),
         c0: int(p.over), c1: int(p.shade), c2: int(p.remap), c3: int(p.fog),
         d0: int(p.hi * 65536 + p.lo), d1: 0, d2: int(p.kind), d3: 0
@@ -52,7 +52,7 @@ fn solid(r: Room, shades: u32, ink: u32) -> Paint
     uses { }
 {
     Paint { at: if shades <= 67108608 { Wide26(shades) + ink % 256 } else { 0 }, wide: 1, stride: 0, over: 1, shade: 0,
-            remap: 0, fog: 0, kind: 8, nearer: 0, lo: 0, hi: r.w - 1 }
+            remap: 0, fog: 0, kind: 8, nearer: 0, lo: r.lo, hi: r.hi }
 }
 
 type Wide26 = i64 where this >= 0, this <= 67108608
@@ -225,7 +225,7 @@ fn ground(xs: &mut list<Corner>, ps: &mut list<Pass>, r: Room, m: Map, e: Eye, v
     if has(s.floor_stat, 1) || s.floor_pic >= 6144 || s.floor_pic == MIRROR() { false } else {
         let k = a[moving(a, s.floor_pic, clock)];
         if k.w == 0 || k.h == 0 { false } else {
-            let p = flatly(with_wrap(paint(k, 0, remap(rs, s.floor_pal), 0, Visit { sector: 0, lo: 0, hi: r.w - 1 }), k),
+            let p = flatly(with_wrap(paint(k, 0, remap(rs, s.floor_pal), 0, Visit { sector: 0, lo: r.lo, hi: r.hi }), k),
                            lg(s.floor_shade), 8);
             let h = hinge(m, n);
             let l = lay(k, s.floor_stat, s.floor_slope, s.floor_x, s.floor_y, h, e);
@@ -321,7 +321,7 @@ fn decal(xs: &mut list<Corner>, r: Room, m: Map, f: Four, a: Atlas, rs: Remaps, 
             let c = m.sectors[s.sector];
             let shade = lg(if has(c.ceil_stat, 1) { c.ceil_shade } else { c.floor_shade }) + lg(s.shade) + 6;
             let thin = has(s.stat, 2);
-            let p = flatly(paint(k, 0, remap(rs, s.pal), 0, Visit { sector: 0, lo: 0, hi: r.w - 1 }), shade,
+            let p = flatly(paint(k, 0, remap(rs, s.pal), 0, Visit { sector: 0, lo: r.lo, hi: r.hi }), shade,
                            (if thin { 14 } else { 10 }) + (if thin && has(s.stat, 512) { 16 } else { 0 }));
             let u1 = if has(s.stat, 4) { k.w * 2048 } else { 0 };
             let u2 = k.w * 2048 - u1;

@@ -4011,7 +4011,7 @@ with tempfile.TemporaryDirectory() as _t:
 # read what a file says or keep something within bounds. Whether it is the
 # same game is `worldcheck.py`'s to say, which needs the original.
 with tempfile.TemporaryDirectory() as _t:
-    for _main in ("duke", "worldcheck", "menucheck", "tallycheck", "filmcheck", "tapecheck", "wordcheck"):
+    for _main in ("duke", "worldcheck", "menucheck", "tallycheck", "filmcheck", "tapecheck", "wordcheck", "reelcheck"):
         _gd, _gc = hewc.program(os.path.join(DUKE, _main + ".hew"))
         case(f"duke: `{_main}` is well formed", not _gc.errors, f"{_gc.errors[:1]}")
     for _file, _least in (("small", 100), ("seen", 150), ("ears", 450), ("mixer", 550),
@@ -4019,7 +4019,9 @@ with tempfile.TemporaryDirectory() as _t:
                           ("film", 250), ("cinema", 120), ("fixtures", 1000), ("monitor", 190), ("mirror", 500), ("stack", 400), ("sight", 200),
                           ("tape", 250), ("words", 150), ("chart", 800), ("ink", 550), ("shoulder", 100),
                           ("glass", 240), ("gear", 600), ("keys", 800), ("cheat", 600), ("hud", 1000), ("slime", 1700),
-                          ("con", 1000), ("load", 200), ("keep", 700), ("save", 100)):
+                          ("con", 1000), ("load", 200), ("keep", 700), ("save", 100),
+                          ("options", 30), ("pane", 200), ("dash", 150), ("settled", 110), ("pcx", 90), ("lock", 50),
+                          ("dials", 50), ("coarse", 80), ("amp", 170), ("reel", 350)):
         _x = os.path.join(DUKE, _file + ".hew")
         _own = {d.name for d in hewast.parse(open(_x, encoding="utf-8").read(), _x)
                 if hasattr(d, "name")}
@@ -4028,11 +4030,19 @@ with tempfile.TemporaryDirectory() as _t:
         case(f"duke: `{_file}` is proved", not _bad and len(_obs) >= _least,
              f"{len(_obs)} {_bad[:3]}")
     for _file, _old, _new, _fn in [
+            ("settled.hew", "if size <= 64 { Fit(size) } else { Fit(8) }", "Fit(size)", "settling"),
+            ("settled.hew", "while i < 19 && Letter", "while i < 20 && Letter", "spelt"),
+            ("pcx.hew", "a < len(xs) && b < len(xs)", "a < len(xs)", "alike"),
+            ("dials.hew", "if n > 28 { Dial(0) } else {", "if false { Dial(0) } else {", "brighter"),
+            ("lock.hew", "if i < len(w.m.walls)", "if true", "locks"),
+            ("reel.hew", "if len(d) <= 16384", "if true", "developed"),
+            ("reel.hew", "if i + 1 >= len(xs) { on = false; true } else {", "if false { true } else {", "longest"),
+            ("tape.hew", "while now < last && now < 65536", "while now < last", "unpacked_later"),
             ("ears.hew", "len(e.voices) > 15 || ", "", "starts"),
             ("save.hew", " || n == 0 || n > 19 {", " || n == 0 {", "entry"),
             ("save.hew", "back < 0 || back > 11 {", "back < 0 {", "unpacked"),
             ("keep.hew", "if !r.ok || r.at >= len(xs) || most == 0", "if !r.ok || most == 0", "sevens"),
-            ("menu.hew", "p.sign < 127 && n < 19", "p.sign < 127", "named"),
+            ("menu.hew", "p.sign < 127 && n < 19", "p.sign < 127", "keyed"),
             ("mixer.hew", "let n = if left < 32768 { left } else { 32768 };", "let n = left;", "chunk"),
             ("mixer.hew", "sort == 1 && n >= 2", "sort == 1", "block"),
             ("menu.hew", "ours && e > i + 4", "ours", "about_one"),
@@ -4099,6 +4109,61 @@ case("duke: a saved game says what it is, and what is not one says nothing",
      [_e.fields["there"] for _e in _said] == [True, False, False, False, False]
      and [_c.fields["d"] for _c in _said[0].fields["name"]] == list(b"TOP")
      and [_said[0].fields[_k] for _k in ("episode", "level", "skill")] == [1, 3, 3], f"{_said[0]}")
+
+# What was set comes back as it was, whatever it was, and what is not that is
+# what it all is to begin with.
+_p = os.path.join(DUKE, "settled.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_r = random.Random(7)
+_plain = [_k.fields["b"] for _k in _it.call("settled", [_it.call("options", [])])]
+_good, _kept = [], []
+for _k in range(12):
+    _b = list(b"HEWC") + [_r.randrange(2) for _ in range(3)] + [_r.randrange(65), _r.randrange(64), _r.randrange(64)]
+    _b += [_r.randrange(2) for _ in range(3)] + [_r.randrange(64), _r.randrange(64)]
+    _b += [_r.randrange(2) for _ in range(8)] + [0]
+    _n = _r.randrange(20)
+    _good.append(_b + [_n] + [_r.randrange(32, 127) for _ in range(_n)] + [0] * (20 - _n))
+    _kept.append([_x.fields["b"] for _x in _it.call("settled", [_it.call("settling", [_bytes(_good[-1])])])])
+case("duke: what was set comes back", _kept == _good, f"{[i for i in range(12) if _kept[i] != _good[i]]}")
+_bad = [_good[0][:-1], _good[0] + [0], [0] + _good[0][1:], []]
+case("duke: and what is not that is as it is to begin with",
+     all([_x.fields["b"] for _x in _it.call("settled", [_it.call("settling", [_bytes(_b)])])] == _plain for _b in _bad))
+
+# A picture of the screen is a PCX: read here as any program would.
+_p = os.path.join(DUKE, "pcx.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+for _wide, _high in ((7, 5), (130, 3)):
+    _dots = [_r.choice((3, 3, 3, 3, 200, _r.randrange(256))) if _k > 100 else 9 for _k in range(_wide * _high)]
+    _hues = [_r.randrange(64) for _ in range(768)]
+    _b = [_k.fields["b"] for _k in _it.call("pictured", [_bytes(_dots), _wide, _high, _bytes([1] + _hues), 1])]
+    _lx, _ly, _hx, _hy = struct.unpack_from("<4H", bytes(_b), 4)
+    _row, _at, _got = struct.unpack_from("<H", bytes(_b), 66)[0], 128, []
+    while len(_got) < _row * _high:
+        _n = 1
+        if _b[_at] >= 192:
+            _n, _at = _b[_at] - 192, _at + 1
+        _got += [_b[_at]] * _n
+        _at += 1
+    case(f"duke: a picture of the screen {_wide} wide is one others can read",
+         _b[:4] == [10, 5, 1, 8] and (_lx, _ly, _hx, _hy) == (0, 0, _wide - 1, _high - 1) and _row == _wide + _wide % 2
+         and [_got[_y * _row + _x] for _y in range(_high) for _x in range(_wide)] == _dots
+         and _b[_at:] == [12] + [_k * 4 for _k in _hues], f"{len(_b)} {_at}")
+
+# The lock: what it hides, and that what it hid comes back.
+_p = os.path.join(DUKE, "lock.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_pic = lambda n: _it.call(n, [])
+_fem = [_pic("FEMPIC1"), _pic("FEMPIC2"), _pic("FEMPIC3")]
+_shut = [_it.call("in_place_of", [_k, 0, True]) for _k in _fem + [77]]
+case("duke: the lock covers a wall and nothing else",
+     _shut == [_pic("BLANKSCREEN"), _pic("SCREENBREAK6"), _pic("SCREENBREAK6"), 77], f"{_shut}")
+_open = [_it.call("in_place_of", [_k, _w, False]) for _k, _w in zip(_shut, _fem + [0])]
+case("duke: and gives it back", _open == _fem + [77], f"{_open}")
+
+_p = os.path.join(DUKE, "dials.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_got = [_it.call("brighter", [_k, _less]) for _k, _less in ((0, False), (28, False), (0, True), (28, True))]
+case("duke: it gets brighter by steps, and round again", _got == [4, 0, 28, 24], f"{_got}")
 
 # What covers a window however the picture in it is rolled, and a picture
 # turned into a tile. How it looks is `framecheck.py`'s to say.
@@ -4216,10 +4281,27 @@ with tempfile.TemporaryDirectory() as _t:
     case("duke: a recording is unpacked as it was packed",
          _out.returncode == 0 and _out.stdout == struct.pack("<3I", 1, 11, 3) + b"".join(
              struct.pack("<4iI", x, y, t, l, k) for t, l, x, y, k in _want), f"{_out.returncode} {len(_out.stdout)}")
+    # Ours are packed as the original's are, by either edition's way, and read
+    # back. That they are its own to the byte needs its own source to say.
+    _put = os.path.join(_t, "reelcheck")
+    hewc.build(os.path.join(DUKE, "reelcheck.hew"), "main", _put)
+    _wild = [(_r.randrange(-127, 128), _r.randrange(-127, 128), _r.randrange(-32767, 32768),
+              _r.randrange(-32767, 32768), _r.randrange(1 << 32)) for _ in range(1700)]
+    for _label, _rows in (("a game", _want), ("one tick", _want[:1]), ("what will not pack", _wild)):
+        for _new in (0, 1):
+            _made = subprocess.run([_put], input=bytes([_new, 1, 11, 3]) + b"".join(struct.pack("<bbhhI", *_w) for _w in _rows),
+                                   capture_output=True).stdout
+            _got = subprocess.run([_exe], input=_made, capture_output=True)
+            case(f"duke: a recording of {_label} is one that can be read, {'later' if _new else 'first'} edition",
+                 _got.returncode == 0 and _got.stdout == struct.pack("<3I", 1, 11, 3) + b"".join(
+                     struct.pack("<4iI", x, y, t, l, k) for t, l, x, y, k in _rows), f"{_got.returncode} {len(_made)}")
+            if _new == 0 and _rows is _want:
+                case("duke: and is as the original packs it", _made[24:] == _said, f"{len(_made)}")
     # The later edition's, whose head has the players' names and a map's in it.
+    _new_said = subprocess.run([_put], input=bytes([1, 1, 11, 3]) + b"".join(_raw), capture_output=True).stdout[675:]
     def _later(ver=116, players=1, calm=0, board=b""):
         _h = struct.pack("<I6BHH16x", 3000, ver, 1, 10, 3, 0, 0, players, calm)
-        return _h.ljust(546, b"\0") + board.ljust(128, b"\0") + b"\1" + _said
+        return _h.ljust(546, b"\0") + board.ljust(128, b"\0") + b"\1" + _new_said
     _new = subprocess.run([_exe], input=_later(), capture_output=True)
     case("duke: and so is one of the later edition's",
          _new.returncode == 0 and _new.stdout == _out.stdout, f"{_new.returncode} {len(_new.stdout)}")
