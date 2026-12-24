@@ -73,11 +73,13 @@ source alone.
 | 44 | `SOUNDS.C`, `TestCallBack`, 672 | When one of several like sounds ends, the last to begin is forgotten, whichever it was, so what is left is heard from where another was | shown the same way; kept here |
 | 45 | `PLAYER.C`, 2482, and `SECTOR.C`, 2858 | Stopping the scream counts it out once in the mixer and once again by hand | read |
 | 49 | `GAME.C`, `displayrooms`, 2968 | The light of a shot fades by a quarter each time the picture is drawn, so how long it lasts depends on the machine | read; here it fades by the tick |
+| 50 | `MENUES.C`, `probe`, 753 | On a page with nothing to choose, going up points to line -1, which is what escape gives: "Are you sure you want to quit?" takes the up key for no | shown: `menucheck.py`; kept here |
 
-JFDuke, which the comparisons run, has one of its own: `MV_16BitReverb` in
+JFDuke, which the comparisons run, has some of its own. `MV_16BitReverb` in
 `mix.c` was assembler, and its C takes the sign with the top byte, so an echo
-reads the next table down for anything below zero. It is put right in the copy
-compared with.
+reads the next table down for anything below zero. Its menus say "75%%" for
+75%, and put the lone spinning sign eight across from where it was. They are
+put right in the copy compared with.
 
 The demos the game came with (`DEMO=file worldcheck.py`) play the same here as
 in the released source, every tick. In two of the three the player dies early

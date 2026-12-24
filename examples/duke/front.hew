@@ -1,0 +1,160 @@
+// What there is before the game: the two pictures it starts with, and the
+// wall the menus hang on. Clocks are 120ths of a second.
+
+use pics { BETASCREEN, BETAVERSION, BIGHOLE, DREALMS, DUKENUKEM, THREEDEE, S_BOS1_WALK, S_CHAINGUN_FIRE,
+           S_DUKE_GRUNT, S_DUKE_LAND_HURT, S_KICK_HIT, S_LASERTRIP_EXPLODE, S_NITEVISION_ONOFF,
+           S_PIPEBOMB_BOUNCE, S_PIPEBOMB_EXPLODE, S_PISTOL_BODYHIT, S_PISTOL_FIRE, S_PISTOL_RICOCHET,
+           S_RPG_EXPLODE, S_RPG_SHOOT, S_SELECT_WEAPON, S_SHOTGUN_FIRE, S_SQUISHED }
+use small { Pos }
+use hud { Mark, add }
+
+// Which is up. The first two come and go by themselves.
+type Scene = | Realms | Titled | Wall | InPlay
+
+type Clock = i64 where this >= 0, this <= 4294967295
+
+fn FADE() -> i64
+    ensures result == 20
+    uses    { }
+{
+    20
+}
+
+// How long the first two are up for, once they have come in.
+fn lasts(s: Scene) -> i64
+    ensures result >= 0, result <= 980
+    uses    { }
+{
+    match s { Realms => 840, Titled => 980, Wall => 0, InPlay => 0 }
+}
+
+// How far a picture is towards black, in 64ths: seven at a time, as it comes
+// in and, for the first, as it goes.
+fn dark(s: Scene, clock: Clock) -> i64
+    ensures result >= 0, result <= 63
+    uses    { }
+{
+    let leaves = match s { Realms => true, Titled => false, Wall => false, InPlay => false };
+    let game = match s { Realms => false, Titled => false, Wall => false, InPlay => true };
+    if game { 0 } else {
+        if clock < FADE() { 63 - clock / 2 * 7 } else {
+            let past = clock - FADE() - lasts(s);
+            if !leaves || past < 0 { 0 } else { if past >= 18 { 63 } else { past / 2 * 7 } }
+        }
+    }
+}
+
+fn is_over(s: Scene, clock: Clock) -> bool
+    uses { }
+{
+    match s {
+        Realms => clock >= 880,
+        Titled => clock >= 1000,
+        Wall => false,
+        InPlay => false,
+    }
+}
+
+fn next(s: Scene) -> Scene
+    uses { }
+{
+    match s { Realms => Titled, Titled => Wall, Wall => Wall, InPlay => InPlay }
+}
+
+// When something has been pressed: straight to the end, and for the first
+// that is the start of its going.
+fn cut_short(s: Scene, clock: Clock) -> Clock
+    uses { }
+{
+    match s {
+        Realms => if clock < 860 { Clock(860) } else { clock },
+        Titled => Clock(1000),
+        Wall => clock,
+        InPlay => clock,
+    }
+}
+
+// How many times the title has gone off by now.
+fn bangs(clock: Clock) -> u32
+    ensures result <= 2
+    uses    { }
+{
+    if clock > FADE() + 220 { 2 } else { if clock > FADE() + 120 { 1 } else { 0 } }
+}
+
+fn grown(ms: &mut list<Mark>, y: i64, pic: u32, size: i64) -> bool
+    requires y >= 0, y <= 200
+    uses     { }
+{
+    if len(ms) >= 4096 || size <= 0 { false } else {
+        ms = append(ms, Mark { x: 10485760, y: y * 65536, size: size, turn: 0, pic: pic, shade: 0, pal: 0, stat: 10 });
+        true
+    }
+}
+
+fn least(a: i64, b: i64) -> i64
+    ensures result <= a, result <= b, result == a || result == b
+    uses    { }
+{
+    if a < b { a } else { b }
+}
+
+fn scenery(ms: &mut list<Mark>, s: Scene, clock: Clock, menu: bool) -> bool
+    uses { clock.deadline }
+{
+    match s {
+        Realms => add(ms, 0, 0, DREALMS(), 0, 0, 90),
+        Titled => {
+            let t = clock - FADE();
+            add(ms, 0, 0, BETASCREEN(), 0, 0, 90);
+            if t > 120 { grown(ms, 104, DUKENUKEM(), least(t - 120, 60) * 1024) } else { true };
+            if t > 220 { grown(ms, 129, THREEDEE(), least(t - 220, 30) * 2048) } else { true }
+        },
+        Wall => {
+            let i: i64 = 0;
+            while i < 6
+                invariant i >= 0, i <= 6
+                decreases 6 - i
+            {
+                add(ms, i % 3 * 128, i / 3 * 128, BIGHOLE(), 8, 0, 90);
+                i = i + 1
+            };
+            if menu { true } else { add(ms, 270, 9, BETAVERSION(), 0, 0, 26) }
+        },
+        InPlay => true,
+    }
+}
+
+fn in_play(s: Scene) -> bool
+    uses { }
+{
+    match s { Realms => false, Titled => false, Wall => false, InPlay => true }
+}
+
+fn on_the_wall(s: Scene) -> bool
+    uses { }
+{
+    match s { Realms => false, Titled => false, Wall => true, InPlay => false }
+}
+
+// What the menu coming up sounds like, a different thing each time.
+fn greeting(turn: u32) -> u32
+    uses { }
+{
+    if turn == 0 { S_LASERTRIP_EXPLODE() } else {
+    if turn == 1 { S_DUKE_GRUNT() } else {
+    if turn == 2 { S_DUKE_LAND_HURT() } else {
+    if turn == 3 { S_CHAINGUN_FIRE() } else {
+    if turn == 4 { S_SQUISHED() } else {
+    if turn == 5 { S_KICK_HIT() } else {
+    if turn == 6 { S_PISTOL_RICOCHET() } else {
+    if turn == 7 { S_PISTOL_BODYHIT() } else {
+    if turn == 8 { S_PISTOL_FIRE() } else {
+    if turn == 9 { S_SHOTGUN_FIRE() } else {
+    if turn == 10 { S_BOS1_WALK() } else {
+    if turn == 11 { S_RPG_EXPLODE() } else {
+    if turn == 12 { S_PIPEBOMB_BOUNCE() } else {
+    if turn == 13 { S_PIPEBOMB_EXPLODE() } else {
+    if turn == 14 { S_NITEVISION_ONOFF() } else {
+    if turn == 15 { S_RPG_SHOOT() } else { S_SELECT_WEAPON() } } } } } } } } } } } } } } } }
+}

@@ -2,7 +2,8 @@
 
     duke.py DUKE GRP [MAP] [SKILL] [FRAMES]
 
-With FRAMES it plays by itself for that many and says how long each took.
+With no MAP it starts at the title and its menus. With FRAMES it plays by
+itself for that many and says how long each took.
 Music is played on the SoundFont that FONT names, and there is none without it.
 """
 import os
@@ -17,11 +18,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 def main():
     exe, grp = sys.argv[1:3]
     name = sys.argv[3] if len(sys.argv) > 3 else "E1L1.MAP"
-    skill = int(sys.argv[4]) if len(sys.argv) > 4 else 2
+    skill = int(sys.argv[4]) if len(sys.argv) > 4 else 2 if len(sys.argv) > 3 else 0
     frames = int(sys.argv[5]) if len(sys.argv) > 5 else 0
     grp = open(grp, "rb").read()
     data = (grp + open(os.path.join(HERE, "duke.glsl"), "rb").read()
-            + name.encode().ljust(12, b"\0") + struct.pack("<2I", skill, frames))
+            + open(os.path.join(HERE, "menu.txt"), "rb").read() + name.encode().ljust(12, b"\0") + struct.pack("<2I", skill, frames))
     data = struct.pack("<I", len(data)) + data
     font = os.environ.get("FONT", FONT)
     if font and os.path.exists(font):

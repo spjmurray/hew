@@ -81,7 +81,7 @@ fn flatly(p: Paint, m: Mark) -> Paint
     let thin = has(m.stat, 1);
     Paint { at: p.at, wide: p.wide, stride: p.stride, over: p.over, shade: clip(m.shade, 1024),
             remap: p.remap, fog: 0,
-            kind: 10 + (if thin { 4 } else { 0 }) + (if thin && has(m.stat, 32) { 16 } else { 0 }),
+            kind: (if has(m.stat, 64) { 8 } else { 10 }) + (if thin { 4 } else { 0 }) + (if thin && has(m.stat, 32) { 16 } else { 0 }),
             nearer: 0, lo: p.lo, hi: p.hi }
 }
 

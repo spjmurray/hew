@@ -3366,11 +3366,11 @@ with tempfile.TemporaryDirectory() as _t:
 # read what a file says or keep something within bounds. Whether it is the
 # same game is `worldcheck.py`'s to say, which needs the original.
 with tempfile.TemporaryDirectory() as _t:
-    for _main in ("duke", "worldcheck"):
+    for _main in ("duke", "worldcheck", "menucheck"):
         _gd, _gc = hewc.program(os.path.join(DUKE, _main + ".hew"))
         case(f"duke: `{_main}` is well formed", not _gc.errors, f"{_gc.errors[:1]}")
     for _file, _least in (("small", 100), ("seen", 150), ("ears", 450), ("mixer", 550),
-                          ("overlay", 150), ("things", 100)):
+                          ("overlay", 150), ("things", 100), ("menu", 240), ("front", 50)):
         _x = os.path.join(DUKE, _file + ".hew")
         _own = {d.name for d in hewast.parse(open(_x, encoding="utf-8").read(), _x)
                 if hasattr(d, "name")}
@@ -3381,7 +3381,9 @@ with tempfile.TemporaryDirectory() as _t:
     for _file, _old, _new, _fn in [
             ("ears.hew", "len(e.voices) > 15 || ", "", "starts"),
             ("mixer.hew", "let n = if left < 32768 { left } else { 32768 };", "let n = left;", "chunk"),
-            ("mixer.hew", "sort == 1 && n >= 2", "sort == 1", "block")]:
+            ("mixer.hew", "sort == 1 && n >= 2", "sort == 1", "block"),
+            ("menu.hew", "ours && e > i + 4", "ours", "text"),
+            ("menu.hew", "if m.at == 0 { n - 1 } else { m.at - 1 }", "m.at - 1", "pointed")]:
         _dir = os.path.join(_t, _fn)
         shutil.copytree(DUKE, _dir)
         _src = open(os.path.join(_dir, _file), encoding="utf-8").read()

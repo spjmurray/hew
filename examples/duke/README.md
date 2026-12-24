@@ -11,12 +11,13 @@ No game data is here. You need the shareware's `DUKE3D.GRP`.
 
 ```sh
 python3 interpreter/hewc.py examples/duke/duke.hew main duke     # some minutes: it proves it first
-python3 examples/duke/duke.py ./duke DUKE3D.GRP [E1L1.MAP [SKILL]]
+python3 examples/duke/duke.py ./duke DUKE3D.GRP                       # the title, and the menus
+python3 examples/duke/duke.py ./duke DUKE3D.GRP E1L1.MAP [SKILL]      # straight in
 ```
 
 It wants SDL2 and OpenGL 4.5. `FONT` names the SoundFont the music is played
 on, and without one there is none. W, A, S and D walk, the mouse looks and
-shoots, E opens, space jumps, the number keys choose a weapon, escape leaves;
+shoots, E opens, space jumps, the number keys choose a weapon, escape brings up the menu;
 `does` in `duke.hew` has the rest.
 
 ## Where things are
@@ -33,6 +34,7 @@ shoots, E opens, space jumps, the number keys choose a weapon, escape leaves;
 | `stand` `fly` `machine` `effects` `act` `spawn` `hurt` `harm` `fire` `stir` | everything else in it |
 | `ears` `mixer` | which sounds are heard, and the noise they make |
 | `midi` `font` `voice` `song` `strip` `room` `echo` `dsp` `band` | the music |
+| `front` `menu`, `menu.txt` | the title, the menus, and what they say |
 | `load` `amp` `duke` | putting it together |
 
 What is trusted is `std/io`, `std/screen` and `std/sound`, and the shaders in
@@ -50,6 +52,7 @@ unit, by a script that says what it compares:
 | `movecheck.py` `walkcheck.py` | single moves, and walks |
 | `worldcheck.py` | whole levels a tick at a time: every sector, wall and thing |
 | `HUDS=1`, `POSES=1`, `SOUNDS=1`, `TAPE=1 worldcheck.py` | what is over the picture, how things look, what is asked to sound, and every sample that comes out |
+| `menucheck.py` | the title, and thousands of presses in the menus: every picture, page and sound |
 | `framecheck.py` | the picture, pixel by pixel |
 | `synthcheck.py` `songcheck.py` `dspcheck.py` `stripcheck.py` | the music, against FluidSynth and floating point |
 
@@ -62,7 +65,8 @@ says otherwise. That is also the count of what was found, there and in hew.
 
 ## What is not here
 
-- Menus, saving, the screens between levels, and other players.
+- Options, saving and loading, which the menus show in grey; the screens
+  between levels; the recordings that played behind the menu; other players.
 - What only the full game has: the freezer, laser trip bombs, the devastator,
   and the later monsters.
 - The picture leaning when the player does, or dies. The tick has the angle

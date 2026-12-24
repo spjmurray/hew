@@ -1,0 +1,124 @@
+// The menus worked by a list of presses, for `menucheck.py` to lay beside the
+// original's, and then the title, 120 times a second.
+//
+//     (cat DUKE3D.GRP duke.glsl menu.txt; presses; tail) | ./menucheck
+//
+// A press is four numbers: which way, yes, no, and a key. The tail is whether
+// a game is going on and how many presses there are.
+
+use io { Byte, write }
+use bytes { le32 }
+use load { Kit, Opened, kit, slurp }
+use hud { Mark }
+use small { Pos, lg, signed }
+use menu { Menu, Press, Did, Deed, menu, to, step, pages }
+use front { Scene, Clock, scenery, bangs }
+
+type Eighth = u8 where this <= 255
+type Whole = i64 where this >= 0, this <= 4294967295
+
+fn put(out: &mut list<Byte>, v: i64) -> bool
+    uses { }
+{
+    let r = v % 4294967296;
+    let n = Whole(if r < 0 { r + 4294967296 } else { r });
+    if len(out) > 4000000000 { false } else {
+        out = append(out, Byte { b: Eighth(n % 256) });
+        out = append(out, Byte { b: Eighth(n / 256 % 256) });
+        out = append(out, Byte { b: Eighth(n / 65536 % 256) });
+        out = append(out, Byte { b: Eighth(n / 16777216) });
+        true
+    }
+}
+
+fn shown(out: &mut list<Byte>, ms: list<Mark>) -> bool
+    uses { clock.deadline }
+{
+    put(out, Pos(len(ms)));
+    let i: u32 = 0;
+    while i < len(ms)
+        invariant true
+        decreases len(ms) - i
+    {
+        let m = ms[i];
+        put(out, m.x); put(out, m.y); put(out, m.size); put(out, Pos(m.turn));
+        put(out, Pos(m.pic)); put(out, m.shade); put(out, Pos(m.pal)); put(out, Pos(m.stat));
+        i = i + 1
+    };
+    true
+}
+
+fn numbered(d: Deed) -> i64
+    uses { }
+{
+    match d { Nothing => 0, Begin(n) => Pos(n), Leave => 5, Title => 6, Shut => 0 }
+}
+
+fn worked(out: &mut list<Byte>, k: Kit, xs: list<Byte>, words: u32, at: u32, n: u32, going: bool) -> bool
+    requires words <= len(xs), len(xs) <= 16777216, at <= len(xs), n <= 100000, n * 16 <= len(xs) - at
+    uses     { clock.deadline }
+{
+    let home: u32 = if going { 50 } else { 0 };
+    let m = to(menu(), home);
+    let i: u32 = 0;
+    while i < n
+        invariant words <= len(xs), len(xs) <= 16777216, at <= len(xs), n <= 100000, n * 16 <= len(xs) - at, i <= n
+        decreases n - i
+    {
+        let q = at + i * 16;
+        let d = step(m, Press { way: le32(xs, q), yes: le32(xs, q + 4) != 0, no: le32(xs, q + 8) != 0,
+                                key: le32(xs, q + 12) }, going);
+        let over = numbered(d.deed) != 0 || !d.m.up;
+        put(out, numbered(d.deed));
+        put(out, if d.heard == 450 { 0 } else { if d.twice { 2 } else { 1 } });
+        if d.heard != 450 { put(out, Pos(d.heard)) } else { true };
+        if d.heard != 450 && d.twice { put(out, Pos(d.heard)) } else { true };
+        put(out, if d.m.up { 1 } else { 0 });
+        put(out, Pos(d.m.page));
+        put(out, Pos(d.m.at));
+        m = if over { to(d.m, home) } else { d.m };
+        let ms: list<Mark> = [];
+        pages(ms, m, k.atlas, k.sines, xs, words, i * 7);
+        shown(out, ms);
+        i = i + 1
+    };
+    true
+}
+
+fn titled(out: &mut list<Byte>) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < 980
+        invariant i <= 980
+        decreases 980 - i
+    {
+        let ms: list<Mark> = [];
+        let c = Clock(Pos(i) + 20);
+        scenery(ms, Titled, c, false);
+        put(out, Pos(bangs(c)));
+        shown(out, ms);
+        i = i + 1
+    };
+    true
+}
+
+fn main() -> u8
+    uses { io.read, io.write, clock.deadline }
+{
+    let xs = slurp();
+    match kit(xs) {
+        Short => 1,
+        Ready(k) => if len(xs) < 8 { 2 } else {
+            let tail = len(xs) - 8;
+            let n = le32(xs, tail + 4);
+            if n > 100000 || n * 16 > tail { 3 } else {
+                let out: list<Byte> = [];
+                worked(out, k, xs, k.shaders.e, tail - n * 16, n, le32(xs, tail) != 0);
+                titled(out);
+                write(out, 0, len(out));
+                0
+            }
+        },
+    }
+}
