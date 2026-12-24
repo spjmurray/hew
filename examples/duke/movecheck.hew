@@ -4,7 +4,7 @@
 //     cat DUKE3D.GRP duke.glsl MOVES TAIL | ./movecheck
 //
 // A move is ten 32-bit numbers: what to ask (0 clipmove, 1 pushmove, 2
-// getzrange), x, y, z, sector,
+// getzrange, 3 hitscan, 4 neartag, 5 cansee), x, y, z, sector,
 // how far each way in 16384ths, and how wide, how much headroom and how much
 // footroom. TAIL is the map's name in twelve bytes and how many moves. Five
 // numbers come back for each.
@@ -14,9 +14,12 @@ use bytes { inside, le32, long }
 use map { Map, Level, NONE, map_open }
 use load { Kit, Opened, slurp, kit }
 use atlas { Found, named, four }
-use fixed { clip }
-use space { Grid, High, Far }
+use fixed { Deg, clip, sine, cosine }
+use space { Grid, High, Far, sector_at }
 use things { Things, things }
+use scan { Ray, hitscan, neartag }
+use stir { cansee }
+use world { Pos, big }
 use clip { Bulk, Hit, Moved, Vect, Freed, Room, clipmove, pushmove, getzrange }
 
 type Eighth = u8 where this <= 255
@@ -92,11 +95,13 @@ fn moves(xs: list<Byte>, k: Kit, m: Map, at: u32, n: u32) -> list<Byte>
                 if ask == 1 {
                     let r = pushmove(m, k.sines, k.arcs, x, y, z, s, b);
                     five(out, High(r.x), High(r.y), z, r.sector, if r.stuck { -1 } else { 0 })
+                } else { if ask != 2 {
+                    look(out, k, m, o, x, y, z, s, long(xs, p + 20), long(xs, p + 24), long(xs, p + 28), ask)
                 } else {
                     let r = getzrange(m, o, k.atlas, k.sines, x, y, z, s, b);
                     five(out, High(r.ceil), High(r.floor), High(clip(code(r.over), 2147483647)), s,
                          code(r.under))
-                }
+                } }
             }
         } else {
             five(out, z0(), z0(), z0(), 0, 0)
@@ -104,6 +109,44 @@ fn moves(xs: list<Byte>, k: Kit, m: Map, at: u32, n: u32) -> list<Byte>
         i = i + 1
     };
     out
+}
+
+// The three that only look. A move's numbers say where to: any will do, as
+// long as the original is asked the same.
+fn look(out: &mut list<Byte>, k: Kit, m: Map, o: Things, x: Grid, y: Grid, z: High, s: u32,
+        u: i64, v: i64, wide: i64, ask: u32) -> bool
+    requires len(out) <= 3000000000, u >= -2147483648, u <= 2147483647, v >= -2147483648, v <= 2147483647,
+             wide >= -2147483648, wide <= 2147483647, s < len(m.sectors)
+    ensures  len(out) == old(len(out)) + 20
+    uses     { clock.deadline }
+{
+    let a = Deg((if u < 0 { 0 - u } else { u }) / 64 % 2048);
+    let odd = wide % 2 != 0;
+    if ask == 3 {
+        let r = Ray { x: x, y: y, z: z, vx: cosine(k.sines, a), vy: sine(k.sines, a), vz: v / 128 };
+        let h = hitscan(m, o, k.atlas, k.sines, r, s, if odd { 1 } else { 64 }, if odd { 1 } else { 256 });
+        let what = if h.wall != NONE() { Count(h.wall % 65536) + 65536 } else {
+                   if h.thing != NONE() { Count(h.thing % 65536) + 131072 } else { Count(0) } };
+        five(out, High(clip(h.x, 1048576)), High(clip(h.y, 1048576)), High(clip(h.z, 1048576)), h.sector, what)
+    } else {
+        if ask == 4 {
+            let t = neartag(m, o, k.atlas, k.sines, x, y, z, s, Pos(a), 1280, odd);
+            five(out, High(nth(t.wall)), High(nth(t.thing)), z0(), t.sector, 0)
+        } else {
+            let to_x = clip(x + u / 16384, 131072);
+            let to_y = clip(y + v / 16384, 131072);
+            let to = sector_at(m, s, Far(to_x), Far(to_y));
+            let yes = cansee(m, big(x), big(y), z, s, big(to_x), big(to_y), z - clip(wide, 65536) * 8, to);
+            five(out, High(if yes { 1 } else { 0 }), z0(), z0(), to, 0)
+        }
+    }
+}
+
+fn nth(n: u32) -> i64
+    ensures result >= -1, result <= 65535
+    uses    { }
+{
+    if n > 65535 { -1 } else { Count(n) }
 }
 
 fn bulk(w: i32, h: i32, f: i32) -> Bulk

@@ -2,7 +2,8 @@
 
     movecheck.py MOVECHECK REFMOVE GRP [N]
 
-REFMOVE is the original's own `clipmove`, `pushmove` and `getzrange` behind
+REFMOVE is the original's own `clipmove`, `pushmove`, `getzrange`,
+`hitscan`, `neartag` and `cansee` behind
 the same questions, which it also makes up: N random moves a map, starting
 within 1024 units of a wall, which is where the trouble is. Prints how many
 agree on every number, and the first few that do not.
@@ -15,7 +16,7 @@ import sys
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-KINDS = {0: "clipmove", 1: "pushmove", 2: "getzrange"}
+KINDS = {0: "clipmove", 1: "pushmove", 2: "getzrange", 3: "hitscan", 4: "neartag", 5: "cansee"}
 
 
 def main():

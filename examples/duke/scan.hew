@@ -1,0 +1,530 @@
+// What is in the way of a line: the original's `hitscan` and `neartag`, and
+// what the game asks of them.
+
+use pics { APLAYER, COMMANDER, ORGANTIC, RECON, ROTATEGUN, SHARK }
+use map { Map, Sector, Wall, Sprite, NONE, sector_ok }
+use fixed { Turn, Deg, Near, Sines, clip, low, high, has, sine, cosine, rough_length }
+use atlas { Atlas, Skin }
+use space { Grid, Far, High, halve, heights, within_sector }
+use things { Things, first, after }
+use clip { Ends, Corners, extent, ends, lies, edge }
+use world { World, Book, Pos, I32, U32, big, lg, sh, mag, distance, grid, far, circle, badguy, rand,
+            signed }
+use stir { Seen, seen, apart, turning, cansee }
+
+// From somewhere, a way.
+type Ray = { x: Grid, y: Grid, z: i64, vx: Turn, vy: Turn, vz: i64 }
+    where z >= -2147483648, z <= 2147483647, vz >= -2147483648, vz <= 2147483647
+
+// Where it stopped, and at what.
+type Shot = { x: i64, y: i64, z: i64, sector: u32, wall: u32, thing: u32 }
+    where x >= -1073741824, x <= 1073741824, y >= -1073741824, y <= 1073741824,
+          z >= -2147483648, z <= 2147483647
+
+type Touch = { ok: bool, x: i64, y: i64, z: i64 }
+    where x >= -1073741824, x <= 1073741824, y >= -1073741824, y <= 1073741824,
+          z >= -2147483648, z <= 2147483647
+
+fn miss() -> Touch
+    uses { }
+{
+    Touch { ok: false, x: 0, y: 0, z: 0 }
+}
+
+fn off(r: Ray, x: i64, y: i64) -> i64
+    requires x >= -1073741824, x <= 1073741824, y >= -1073741824, y <= 1073741824
+    uses     { }
+{
+    mag(x - r.x) + mag(y - r.y)
+}
+
+fn times(a: i64, c: i64) -> i64
+    requires a >= -2147483648, a <= 2147483648, c >= -2147483648, c <= 2147483648
+    ensures  result >= -4611686018427387904, result <= 4611686018427387904
+    uses     { }
+{
+    a * c
+}
+
+// The same, of places near enough that a few can be added up.
+fn cover(a: i64, c: i64) -> i64
+    requires a >= -8388608, a <= 8388608, c >= -8388608, c <= 8388608
+    ensures  result >= -70368744177664, result <= 70368744177664
+    uses     { }
+{
+    a * c
+}
+
+fn tilt(a: i64, c: i64) -> i64
+    requires a >= -2147483648, a <= 2147483648, c >= -262144, c <= 262144
+    ensures  result >= -562949953421312, result <= 562949953421312
+    uses     { }
+{
+    a * c
+}
+
+fn along(v: i64, t: i64, bot: i64) -> i64
+    requires t >= -17179869184, t <= 17179869184, bot >= 1
+    ensures  result >= -2147483648, result <= 2147483648
+    uses     { }
+{
+    clip(stretch(clip(v, 134217728), t) / bot, 2147483648)
+}
+
+fn stretch(v: i64, t: i64) -> i64
+    requires v >= -134217728, v <= 134217728, t >= -17179869184, t <= 17179869184
+    ensures  result >= -2305843009213693952, result <= 2305843009213693952
+    uses     { }
+{
+    v * t
+}
+
+// A place `t` of the way along, out of `one_`.
+fn reach(r: Ray, t: i64, one_: i64) -> Touch
+    requires t >= -2147483648, t <= 2147483648, one_ >= 1, one_ <= 1073741824
+    uses     { }
+{
+    Touch { ok: true,
+            x: clip(r.x + halve(times(r.vx, t), one_), 1073741824),
+            y: clip(r.y + halve(times(r.vy, t), one_), 1073741824),
+            z: lg(big(r.z + clip(halve(times(r.vz, t), one_), 4294967296))) }
+}
+
+fn over(a: i64, c: i64, by: i64) -> i64
+    requires a >= -2147483648, a <= 2147483648, c >= -2147483648, c <= 2147483648, by != 0
+    ensures  result >= -2147483648, result <= 2147483648
+    uses     { }
+{
+    if by == -1 { clip(0 - clip(times(a, c), 2147483648), 2147483648) } else { clip(times(a, c) / by, 2147483648) }
+}
+
+// ── floors and ceilings ───────────────────────────────────────────────
+
+fn plane(m: Map, n: u32, r: Ray, floor: bool) -> Touch
+    requires n < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let c = m.sectors[n];
+    let z = lg(if floor { c.floor_z } else { c.ceil_z });
+    if has(if floor { c.floor_stat } else { c.ceil_stat }, 2) {
+        sloping(m, c, r, z, lg(if floor { c.floor_slope } else { c.ceil_slope }))
+    } else {
+        let i = z - r.z;
+        if floor && r.vz > 0 && i >= 0 || !floor && r.vz < 0 && i <= 0 {
+            if mag(i) / 2 < mag(r.vz) {
+                let t = over(clip(i, 2147483648), 1073741824, r.vz);
+                let q = reach(r, t, 1073741824);
+                Touch { ok: true, x: q.x, y: q.y, z: z }
+            } else { miss() }
+        } else { miss() }
+    }
+}
+
+fn sloping(m: Map, c: Sector, r: Ray, z: i64, slope: i64) -> Touch
+    requires sector_ok(c, len(m.walls)), z >= -2147483648, z <= 2147483647, slope >= -2147483648,
+             slope <= 2147483647
+    uses     { clock.deadline }
+{
+    let a = m.walls[c.wall];
+    let e = m.walls[a.point2];
+    let dx = clip(grid(e.x) - grid(a.x), 262144);
+    let dy = clip(grid(e.y) - grid(a.y), 262144);
+    let long = rough_length(Near(dx), Near(dy));
+    if long == 0 { miss() } else {
+        let k = lg(big(clip(slope, 32768) * 32768 / long));
+        let u = lg(big(times(dx, k)));
+        let v = lg(big(times(dy, k)));
+        let j = lg(big(r.vz * 256 - halve(tilt(u, r.vy) - tilt(v, r.vx), 32768)));
+        let i = lg(big((z - r.z) * 256
+                       + halve(tilt(u, clip(r.y - grid(a.y), 262144))
+                               - tilt(v, clip(r.x - grid(a.x), 262144)), 32768)));
+        if j != 0 && (i < 0) == (j < 0) && mag(i) / 2 < mag(j) {
+            reach(r, over(i, 1073741824, j), 1073741824)
+        } else { miss() }
+    }
+}
+
+// ── walls ─────────────────────────────────────────────────────────────
+
+fn meets_wall(r: Ray, x3: Far, y3: Far, x4: Far, y4: Far) -> Touch
+    uses { }
+{
+    let wx = clip(x3 - x4, 2097152);
+    let wy = clip(y3 - y4, 2097152);
+    let ax = clip(x3 - r.x, 2097152);
+    let ay = clip(y3 - r.y, 2097152);
+    let bot = cover(r.vx, wy) - cover(r.vy, wx);
+    let topt = cover(ax, wy) - cover(ay, wx);
+    let topu = cover(r.vx, ay) - cover(r.vy, ax);
+    if bot == 0 || bot > 0 && (topt < 0 || topu < 0 || topu >= bot)
+        || bot < 0 && (topt > 0 || topu > 0 || topu <= bot) { miss() } else {
+        reach(r, clip(clip(topt, 35184372088832) * 65536 / bot, 2147483648), 65536)
+    }
+}
+
+fn behind(r: Ray, x1: Far, y1: Far, x2: Far, y2: Far) -> bool
+    uses { }
+{
+    cover(x1 - r.x, y2 - r.y) < cover(x2 - r.x, y1 - r.y)
+}
+
+fn walls(m: Map, n: u32, r: Ray, mask: u32, ns: &mut list<Seen>, was: Shot) -> Shot
+    requires n < len(m.sectors), mask >= 1, len(ns) <= 1025
+    ensures  len(ns) <= 1025
+    uses     { clock.deadline }
+{
+    let c = m.sectors[n];
+    let k: u32 = 0;
+    let s = was;
+    while k < c.walls
+        invariant k <= c.walls, sector_ok(c, len(m.walls)), len(ns) <= 1025
+        decreases c.walls - k
+    {
+        s = wall(m, n, c.wall + k, r, mask, ns, s);
+        k = k + 1
+    };
+    s
+}
+
+fn wall(m: Map, n: u32, i: u32, r: Ray, mask: u32, ns: &mut list<Seen>, s: Shot) -> Shot
+    requires i < len(m.walls), mask >= 1, len(ns) <= 1025
+    ensures  len(ns) <= 1025
+    uses     { clock.deadline }
+{
+    let a = m.walls[i];
+    let e = m.walls[a.point2];
+    let t = if behind(r, far(a.x), far(a.y), far(e.x), far(e.y)) { miss() }
+            else { meets_wall(r, far(a.x), far(a.y), far(e.x), far(e.y)) };
+    if !t.ok || off(r, t.x, t.y) >= off(r, s.x, s.y) { s } else {
+        let to = a.next_sector;
+        let open = if to < len(m.sectors) && !has(a.stat, mask) {
+            let h = heights(m, to, far(t.x), far(t.y));
+            t.z > h.ceil && t.z < h.floor
+        } else { false };
+        if open {
+            if len(ns) < 1025 && !seen(ns, to) { ns = append(ns, Seen { n: to }) };
+            s
+        } else { Shot { x: t.x, y: t.y, z: t.z, sector: n, wall: i, thing: NONE() } }
+    }
+}
+
+// ── things ────────────────────────────────────────────────────────────
+
+fn standing(k: Skin, p: Sprite, r: Ray) -> Touch
+    uses { }
+{
+    let dx = clip(grid(p.x) - r.x, 262144);
+    let dy = clip(grid(p.y) - r.y, 262144);
+    let topt = cover(r.vx, dx) + cover(r.vy, dy);
+    let bot = cover(r.vx, r.vx) + cover(r.vy, r.vy);
+    if topt <= 0 || bot <= 0 { miss() } else {
+        let t = clip(topt, 17179869184);
+        let z = lg(big(r.z + along(r.vz, t, bot)));
+        let e = extent(k, p);
+        if z > e.foot || z < e.top { miss() } else {
+            let u = clip(cover(r.vx, dy) - cover(r.vy, dx), 17179869184);
+            let ox = clip(along(r.vx, u, bot), 1048576);
+            let oy = clip(along(r.vy, u, bot), 1048576);
+            let w = clip(k.w * Pos(p.x_repeat % 256), 8388608);
+            if cover(ox, ox) + cover(oy, oy) > cover(w, w) / 128 { miss() } else {
+                Touch { ok: true, x: clip(r.x + along(r.vx, t, bot), 1073741824),
+                        y: clip(r.y + along(r.vy, t, bot), 1073741824), z: z }
+            }
+        }
+    }
+}
+
+fn hanging(k: Skin, p: Sprite, r: Ray, t: Sines) -> Touch
+    uses { }
+{
+    let c = ends(k, p, grid(p.x), grid(p.y), t);
+    if has(p.stat, 64) && behind(r, c.x1, c.y1, c.x2, c.y2) { miss() } else {
+        let q = meets_wall(r, c.x1, c.y1, c.x2, c.y2);
+        let e = extent(k, p);
+        if q.ok && q.z < e.foot && q.z > e.top { q } else { miss() }
+    }
+}
+
+fn flat(k: Skin, p: Sprite, r: Ray, t: Sines) -> Touch
+    uses { }
+{
+    let d = lg(p.z) - r.z;
+    if r.vz == 0 || (d < 0) != (r.vz < 0) || has(p.stat, 64) && (d < 0) == !has(p.stat, 8) { miss() } else {
+        let x = clip(r.x + over(clip(d, 2147483648), r.vx, r.vz), 1073741824);
+        let y = clip(r.y + over(clip(d, 2147483648), r.vy, r.vz), 1073741824);
+        let c = lies(k, p, grid(p.x), grid(p.y), t);
+        let fx = far(x);
+        let fy = far(y);
+        let odd = edge(c.a.x1, c.a.y1, c.a.x2, c.a.y2, fx, fy) != edge(c.a.x2, c.a.y2, c.b.x1, c.b.y1, fx, fy);
+        let odd2 = edge(c.b.x1, c.b.y1, c.b.x2, c.b.y2, fx, fy) != edge(c.b.x2, c.b.y2, c.a.x1, c.a.y1, fx, fy);
+        if odd != odd2 { Touch { ok: true, x: x, y: y, z: p.z } } else { miss() }
+    }
+}
+
+fn thing(ks: Atlas, sins: Sines, p: Sprite, r: Ray) -> Touch
+    uses { }
+{
+    if p.pic >= 6144 { miss() } else {
+        let k = ks[p.pic];
+        let kind = p.stat / 16 % 4;
+        if kind == 0 { standing(k, p, r) } else {
+            if kind == 1 { hanging(k, p, r, sins) } else { if kind == 2 { flat(k, p, r, sins) } else { miss() } }
+        }
+    }
+}
+
+fn things(o: Things, ks: Atlas, sins: Sines, n: u32, r: Ray, mask: u32, was: Shot) -> Shot
+    requires n <= 1023, mask >= 1
+    uses     { clock.deadline }
+{
+    let i = first(o.sects, n);
+    let left: u32 = 4096;
+    let s = was;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        if has(o.ss[i].stat, mask) {
+            let t = thing(ks, sins, o.ss[i], r);
+            if t.ok && off(r, t.x, t.y) <= off(r, s.x, s.y) {
+                s = Shot { x: t.x, y: t.y, z: t.z, sector: n, wall: NONE(), thing: i }
+            }
+        };
+        i = after(o.sects, i)
+    };
+    s
+}
+
+// ── all of it ─────────────────────────────────────────────────────────
+
+fn hitscan(m: Map, o: Things, ks: Atlas, sins: Sines, r: Ray, sector: u32, wall_mask: u32, thing_mask: u32) -> Shot
+    requires wall_mask >= 1, thing_mask >= 1
+    uses     { clock.deadline }
+{
+    let s = Shot { x: 536870911, y: 536870911, z: 0, sector: NONE(), wall: NONE(), thing: NONE() };
+    if sector >= len(m.sectors) { s } else {
+        let ns = [Seen { n: sector }];
+        let i: u32 = 0;
+        while i < len(ns) && i < 1024
+            invariant i <= 1024, len(ns) <= 1025
+            decreases 1024 - i
+        {
+            let n = ns[i].n;
+            if n < len(m.sectors) {
+                s = planes(m, n, r, s);
+                s = walls(m, n, r, wall_mask, ns, s);
+                s = things(o, ks, sins, n, r, thing_mask, s)
+            };
+            i = i + 1
+        };
+        s
+    }
+}
+
+fn planes(m: Map, n: u32, r: Ray, was: Shot) -> Shot
+    requires n < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let a = one_plane(m, n, r, false, was);
+    one_plane(m, n, r, true, a)
+}
+
+fn one_plane(m: Map, n: u32, r: Ray, floor: bool, s: Shot) -> Shot
+    requires n < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let t = plane(m, n, r, floor);
+    if !t.ok || off(r, t.x, t.y) >= off(r, s.x, s.y) { s } else {
+        if within_sector(m, n, far(t.x), far(t.y)) {
+            Shot { x: t.x, y: t.y, z: t.z, sector: n, wall: NONE(), thing: NONE() }
+        } else { s }
+    }
+}
+
+fn ray(b: Book, x: i64, y: i64, z: i64, a: i64, vz: i64) -> Ray
+    uses { }
+{
+    let k = circle(a);
+    Ray { x: grid(x), y: grid(y), z: lg(big(z)), vx: cosine(b.sines, k), vy: sine(b.sines, k), vz: lg(big(vz)) }
+}
+
+// Shots, and looks: things that stop bullets, and walls that do.
+fn shot(w: World, b: Book, r: Ray, sector: u32) -> Shot
+    uses { clock.deadline }
+{
+    hitscan(w.m, w.o, b.atlas, b.sines, r, sector, 64, 256)
+}
+
+fn how_far(s: Shot, x: i64, y: i64) -> i64
+    requires x >= -2147483648, x <= 2147483647, y >= -2147483648, y <= 2147483647
+    ensures  result >= 0
+    uses     { }
+{
+    distance(s.x - x, s.y - y)
+}
+
+// How much room there is in front of something.
+fn hits(w: World, b: Book, i: u32) -> i64
+    requires i <= 4095
+    ensures  result >= 0
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let up: i64 = if s.pic == APLAYER() { 10240 } else { 0 };
+    how_far(shot(w, b, ray(b, s.x, s.y, lg(s.z) - up, s.angle, 0), s.sector), s.x, s.y)
+}
+
+type Ahead = { far_: i64, thing: u32, wall: u32 } where far_ >= 0
+
+// What it is looking at. A monster looking at glass is as good as shooting.
+fn faced(w: World, b: Book, i: u32, turn: i64) -> Ahead
+    requires i <= 4095, turn >= -2048, turn <= 2048
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let bad = badguy(s.pic);
+    let up: i64 = if bad { 10752 } else { if s.pic == APLAYER() { 9984 } else { 0 } };
+    let h = shot(w, b, ray(b, s.x, s.y, lg(s.z) - up, lg(s.angle) + turn, 0), s.sector);
+    let glass = if h.wall < len(w.m.walls) { has(w.m.walls[h.wall].stat, 16) } else { false };
+    Ahead { far_: if bad && glass { 1073741824 } else { how_far(h, s.x, s.y) }, thing: h.thing, wall: h.wall }
+}
+
+fn walled(w: World, b: Book) -> Ahead
+    uses { clock.deadline }
+{
+    let p = w.p;
+    let h = hitscan(w.m, w.o, b.atlas, b.sines, ray(b, p.x, p.y, p.z, Pos(p.angle), 0), p.sector, 1, 1);
+    Ahead { far_: how_far(h, p.x, p.y), thing: h.thing, wall: h.wall }
+}
+
+// ── what can be used ──────────────────────────────────────────────────
+
+type Tag = { sector: u32, wall: u32, thing: u32 }
+type Reach = { x: Grid, y: Grid, dx: i64, dy: i64, z: i64, both: bool }
+    where dx >= -262144, dx <= 262144, dy >= -262144, dy <= 262144, z >= -2147483648, z <= 2147483647
+
+type Near4 = { t: Tag, r: Reach }
+
+fn neartag(m: Map, o: Things, ks: Atlas, sins: Sines, x: i64, y: i64, z: i64, sector: u32, a: i64, range: i64, both: bool) -> Tag
+    requires range >= 0, range <= 4096
+    uses     { clock.deadline }
+{
+    let k = circle(a);
+    let vx = clip(halve(times(cosine(sins, k), range), 16384), 4096);
+    let vy = clip(halve(times(sine(sins, k), range), 16384), 4096);
+    let none = Tag { sector: NONE(), wall: NONE(), thing: NONE() };
+    if sector >= len(m.sectors) { none } else {
+        let g = Near4 { t: none, r: Reach { x: grid(x), y: grid(y), dx: vx, dy: vy, z: lg(big(z)), both: both } };
+        let ns = [Seen { n: sector }];
+        let i: u32 = 0;
+        while i < len(ns) && i < 1024
+            invariant i <= 1024, len(ns) <= 1025, vx >= -4096, vx <= 4096, vy >= -4096, vy <= 4096
+            decreases 1024 - i
+        {
+            let n = ns[i].n;
+            if n < len(m.sectors) {
+                g = tag_walls(m, n, ns, g);
+                g = tag_things(o, ks, n, vx, vy, g)
+            };
+            i = i + 1
+        };
+        g.t
+    }
+}
+
+fn tag_walls(m: Map, n: u32, ns: &mut list<Seen>, was: Near4) -> Near4
+    requires n < len(m.sectors), len(ns) <= 1025
+    ensures  len(ns) <= 1025
+    uses     { clock.deadline }
+{
+    let c = m.sectors[n];
+    let k: u32 = 0;
+    let g = was;
+    while k < c.walls
+        invariant k <= c.walls, sector_ok(c, len(m.walls)), len(ns) <= 1025
+        decreases c.walls - k
+    {
+        g = tag_wall(m, c.wall + k, ns, g);
+        k = k + 1
+    };
+    g
+}
+
+fn tag_wall(m: Map, i: u32, ns: &mut list<Seen>, g: Near4) -> Near4
+    requires i < len(m.walls), len(ns) <= 1025
+    ensures  len(ns) <= 1025
+    uses     { clock.deadline }
+{
+    let a = m.walls[i];
+    let e = m.walls[a.point2];
+    let to = a.next_sector;
+    let beyond = if to < len(m.sectors) { m.sectors[to].lotag != 0 || g.r.both && m.sectors[to].hitag != 0 }
+                 else { false };
+    let here = a.lotag != 0 || g.r.both && a.hitag != 0;
+    if !beyond && !here && to >= len(m.sectors) { g } else {
+        let r = Ray { x: g.r.x, y: g.r.y, z: 0, vx: Turn(0), vy: Turn(0), vz: 0 };
+        let t = if behind(r, far(a.x), far(a.y), far(e.x), far(e.y)) { miss() } else {
+            crosses(g.r, far(a.x), far(a.y), far(e.x), far(e.y)) };
+        if !t.ok { g } else {
+            if to < len(m.sectors) && len(ns) < 1025 && !seen(ns, to) { ns = append(ns, Seen { n: to }) };
+            if !beyond && !here { g } else {
+                Near4 { t: Tag { sector: if beyond { to } else { g.t.sector },
+                                 wall: if here { i } else { g.t.wall }, thing: g.t.thing },
+                        r: Reach { x: g.r.x, y: g.r.y, dx: clip(t.x - g.r.x, 262144),
+                                   dy: clip(t.y - g.r.y, 262144), z: g.r.z, both: g.r.both } }
+            }
+        }
+    }
+}
+
+// Two lines that both have ends.
+fn crosses(r: Reach, x3: Far, y3: Far, x4: Far, y4: Far) -> Touch
+    uses { }
+{
+    let wx = clip(x3 - x4, 2097152);
+    let wy = clip(y3 - y4, 2097152);
+    let ax = clip(x3 - r.x, 2097152);
+    let ay = clip(y3 - r.y, 2097152);
+    let bot = cover(r.dx, wy) - cover(r.dy, wx);
+    let topt = cover(ax, wy) - cover(ay, wx);
+    let topu = cover(r.dx, ay) - cover(r.dy, ax);
+    if bot == 0 || bot > 0 && (topt < 0 || topt >= bot || topu < 0 || topu >= bot)
+        || bot < 0 && (topt > 0 || topt <= bot || topu > 0 || topu <= bot) { miss() } else {
+        let t = clip(clip(topt, 34359738368) * 16777216 / bot, 16777216);
+        Touch { ok: true, x: r.x + clip(halve(tilt(t, r.dx), 16777216), 262144),
+                y: r.y + clip(halve(tilt(t, r.dy), 16777216), 262144), z: 0 }
+    }
+}
+
+fn tag_things(o: Things, ks: Atlas, n: u32, vx: i64, vy: i64, was: Near4) -> Near4
+    requires n <= 1023, vx >= -4096, vx <= 4096, vy >= -4096, vy <= 4096
+    uses     { clock.deadline }
+{
+    let r = Ray { x: was.r.x, y: was.r.y, z: was.r.z, vx: Turn(vx), vy: Turn(vy), vz: 0 };
+    let i = first(o.sects, n);
+    let left: u32 = 4096;
+    let g = was;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        g = tag_thing(ks, o.ss[i], i, r, g);
+        i = after(o.sects, i)
+    };
+    g
+}
+
+fn tag_thing(ks: Atlas, p: Sprite, i: u32, r: Ray, g: Near4) -> Near4
+    uses { }
+{
+    if p.pic >= 6144 || p.lotag == 0 && !(g.r.both && p.hitag != 0) { g } else {
+        let t = standing(ks[p.pic], p, r);
+        if t.ok && off(r, t.x, t.y) < mag(g.r.dx) + mag(g.r.dy) {
+            Near4 { t: Tag { sector: g.t.sector, wall: g.t.wall, thing: i },
+                    r: Reach { x: g.r.x, y: g.r.y, dx: clip(t.x - g.r.x, 262144),
+                               dy: clip(t.y - g.r.y, 262144), z: g.r.z, both: g.r.both } }
+        } else { g }
+    }
+}
