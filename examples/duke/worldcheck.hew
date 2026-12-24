@@ -14,13 +14,14 @@ use load { Kit, Opened, kit, slurp }
 use grp { filed }
 use atlas { Found, named, four }
 use con { Quote, con_open }
-use small { signed, slot }
+use small { sh, signed, slot }
 use world { faces, World, Book, Mind, rehum }
 use pose { View, pose }
 use hud { Mark, hud }
 use level { afresh, kept, book, begin }
 use player { Wish }
 use tick { tick }
+use cheat { works }
 use ears { ears, passed_on }
 use mixer { Mix, Tables, mix, mixed, tables, voices }
 
@@ -252,7 +253,7 @@ fn wish(xs: list<Byte>, at: u32, told: bool) -> Wish
 {
     let k = le32(xs, at + 16);
     Wish { ahead: clip(Small(long(xs, at)), 90), aside: clip(Small(long(xs, at + 4)), 90),
-           turn: clip(Small(long(xs, at + 8)), 127), look: clip(Small(long(xs, at + 12)), 127),
+           turn: clip(Small(long(xs, at + 8)), 127), look: clip(sh(long(xs, at + 12)), 127),
            keys: k, aiming: k / 8388608 % 2 == 1,
            told: told, east: clip(Small(long(xs, at)), 11520), south: clip(Small(long(xs, at + 4)), 11520) }
 }
@@ -327,6 +328,9 @@ fn play(o: &mut Out, w: &mut World, b: Book, kit: Kit, xs: list<Byte>, qs: list<
     {
         if from + k * 20 + 20 <= len(xs) {
             if le32(xs, tail + 12) >= 8 && k == le32(xs, tail + 12) / 8 { e = goes_on(w, b, kit, xs, tail, e) };
+            // over the look, a word to type first, and one more
+            let typed = le32(xs, from + k * 20 + 12) / 65536;
+            if typed > 0 && typed <= 26 { works(w, b, typed - 1) } else { true };
             tick(w, b, wish(xs, from + k * 20, told));
             t = if t < 1000000 { t + 1 } else { t };
             shows(o, w, b, xs, qs, at_, t, e.ss, e.ws);

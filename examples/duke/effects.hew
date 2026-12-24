@@ -958,7 +958,7 @@ fn run_down(w: &mut World, b: Book, i: u32, n: u32, after_: bool) -> bool
     requires i <= 4095, n <= 1023
     uses     { clock.deadline }
 {
-    if !alive(w) { false } else {
+    if !alive(w) || w.powers.clip { false } else {
         let k = sector_at(w.m, w.p.sector, far(w.p.x), far(w.p.y));
         if k == NONE() || k == n && w.p.sector != n {
             let s = w.o.ss[i];

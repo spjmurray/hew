@@ -24,6 +24,14 @@ an earlier version than the source that was released, which goes astray in two o
 them, as this does on the same tick: the player dies, after 659 of 2164 ticks in
 the first. There the source plays on over the body, and this goes on to the next.
 
+The cheats are typed while playing: D, N, then `cornholio` or `kroz` (not to be
+hurt), `stuff` (everything), `weapons`, `inventory`, `items`, `keys`, `hyper`,
+`clip` (walls are no matter), `cashman` (E throws money), `scotty11` to
+`scotty16` (a level), `skill1` to `skill5`, `todd`, `allen`, `beta` or `time`.
+There are no more weapons than the shareware has. D steps to the right here as
+well, so N has to be the very next key, and the player stands still until the
+word is done with. At the hardest skill there are none.
+
 ## Where things are
 
 | | |
@@ -39,6 +47,7 @@ the first. There the source plays on over the body, and this goes on to the next
 | `ears` `mixer` | which sounds are heard, and the noise they make |
 | `midi` `font` `voice` `song` `strip` `room` `echo` `dsp` `band` | the music |
 | `front` `menu`, `menu.txt` | the title, the menus, and what they say |
+| `words` `cheat` | the cheats: knowing one when it is typed, and what it does |
 | `tape` | the recordings that play behind them |
 | `load` `amp` `duke` | putting it together |
 
@@ -57,6 +66,7 @@ unit, by a script that says what it compares:
 | `movecheck.py` `walkcheck.py` | single moves, and walks |
 | `worldcheck.py` | whole levels a tick at a time: every sector, wall and thing |
 | `HUDS=1`, `POSES=1`, `SOUNDS=1`, `TAPE=1 worldcheck.py` | what is over the picture, how things look, what is asked to sound, and every sample that comes out |
+| `CHEATS=clip@50,stuff@90 worldcheck.py` | the same, with words typed before those ticks |
 | `menucheck.py` | the title, and thousands of presses in the menus: every picture, page and sound |
 | `framecheck.py` | the picture, pixel by pixel |
 | `synthcheck.py` `songcheck.py` `dspcheck.py` `stripcheck.py` | the music, against FluidSynth and floating point |
@@ -71,7 +81,9 @@ says otherwise. That is also the count of what was found, there and in hew.
 ## What is not here
 
 - Options, saving and loading, which the menus show in grey; the screens
-  between levels; the cheats; other players.
+  between levels; other players.
+- Six of the cheats, which are known but do nothing: `coords`, `view`, `rate`,
+  `showmap`, `monsters` and `debug`.
 - What only the full game has: the freezer, laser trip bombs, the devastator,
   and the later monsters.
 - The picture leaning when the player does, or dies. The tick has the angle

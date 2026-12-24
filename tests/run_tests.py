@@ -3528,12 +3528,12 @@ with tempfile.TemporaryDirectory() as _t:
 # read what a file says or keep something within bounds. Whether it is the
 # same game is `worldcheck.py`'s to say, which needs the original.
 with tempfile.TemporaryDirectory() as _t:
-    for _main in ("duke", "worldcheck", "menucheck", "tapecheck"):
+    for _main in ("duke", "worldcheck", "menucheck", "tapecheck", "wordcheck"):
         _gd, _gc = hewc.program(os.path.join(DUKE, _main + ".hew"))
         case(f"duke: `{_main}` is well formed", not _gc.errors, f"{_gc.errors[:1]}")
     for _file, _least in (("small", 100), ("seen", 150), ("ears", 450), ("mixer", 550),
                           ("overlay", 150), ("things", 100), ("menu", 240), ("front", 50),
-                          ("tape", 250)):
+                          ("tape", 250), ("words", 150)):
         _x = os.path.join(DUKE, _file + ".hew")
         _own = {d.name for d in hewast.parse(open(_x, encoding="utf-8").read(), _x)
                 if hasattr(d, "name")}
@@ -3546,6 +3546,7 @@ with tempfile.TemporaryDirectory() as _t:
             ("mixer.hew", "let n = if left < 32768 { left } else { 32768 };", "let n = left;", "chunk"),
             ("mixer.hew", "sort == 1 && n >= 2", "sort == 1", "block"),
             ("menu.hew", "ours && e > i + 4", "ours", "text"),
+            ("words.hew", " || was.n > 5000000000000", "", "typed"),
             ("menu.hew", "if m.at == 0 { n - 1 } else { m.at - 1 }", "m.at - 1", "pointed")]:
         _dir = os.path.join(_t, _fn)
         shutil.copytree(DUKE, _dir)
@@ -3607,6 +3608,59 @@ with tempfile.TemporaryDirectory() as _t:
         _codes.add(subprocess.run([_exe], input=bytes(_b[:_r.randrange(len(_b))] if _k % 3 == 0 else _b),
                                   capture_output=True).returncode)
     case("duke: a damaged one is refused or read", _codes <= {0, 2} and 2 in _codes, f"{_codes}")
+
+# Typing the words that make it easier, against the original's way of it: a
+# letter at a time, laid beside each word in turn.
+_WORDS = ("cornholio stuff scotty## coords view time . cashman items rate skill# beta hyper monsters . . todd "
+          "showmap kroz allen clip weapons inventory keys debug").split()
+
+
+def _typing(keys, hardest):
+    state, buf, out = "", "", bytearray()
+    for c in keys:
+        said = 26
+        if state != "dn":
+            if c == "d":
+                state = "d"
+            elif state == "d" and c == "n":
+                state, buf, said = "" if hardest else "dn", "", 27 if hardest else 26
+            else:
+                state = ""
+        else:
+            buf += c
+            fits = [k for k, w in enumerate(_WORDS) if len(w) >= len(buf) and all(
+                a == b or b == "#" and a.isdigit() for a, b in zip(buf, w))]
+            if c == " " or not fits:
+                state = ""
+            elif len(_WORDS[fits[0]]) == len(buf):
+                state, said = "", fits[0]
+        out.append(said)
+    return bytes(out)
+
+
+def _key(c):
+    return 44 if c == " " else 39 if c == "0" else 29 + int(c) if c.isdigit() else ord(c) - 93
+
+
+with tempfile.TemporaryDirectory() as _t:
+    _exe = os.path.join(_t, "wordcheck")
+    hewc.build(os.path.join(DUKE, "wordcheck.hew"), "main", _exe)
+    _r = random.Random(5)
+    _keys = []
+    for _i in range(4000):
+        _w = "".join(_r.choice("0123456789") if c == "#" else c for c in _r.choice(_WORDS).replace(".", ""))
+        if _i % 3 == 0 and _w:
+            _k = _r.randrange(len(_w))
+            _w = _w[:_k] + _r.choice(["", _r.choice("abcdeinostw019 ")]) + _w[_k + _r.randrange(2):]
+        _keys.append(_r.choice(("dn", "dn", "dn", "dn", "ddn", "d n", "n")) + _w)
+    _keys = "".join(_keys)
+    for _hard in (0, 1):
+        _want = _typing(_keys, _hard)
+        _out = subprocess.run([_exe], input=bytes([_hard]) + bytes(map(_key, _keys)), capture_output=True)
+        case("duke: a word is known when it is typed" if not _hard else "duke: and none is at the hardest",
+             _out.returncode == 0 and _out.stdout == _want
+             and set(_want) == ({26, 27} if _hard else {26} | {k for k, w in enumerate(_WORDS) if w != "."}),
+             f"{_out.returncode} {next((i for i, (a, b) in enumerate(zip(_out.stdout, _want)) if a != b), None)}")
 
 _tally, _bad = fuzzc.fuzz(30, "suite")
 case("compiled and interpreted programs agree",

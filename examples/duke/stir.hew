@@ -172,7 +172,7 @@ fn quickkill(w: &mut World, b: Book) -> bool
     let i = w.you;
     w.o.ss[i].extra = 0;
     w.o.ss[i].stat = with(w.o.ss[i].stat, 32768);
-    guts(w, b, i, JIBS6(), 8)
+    if w.powers.god { true } else { guts(w, b, i, JIBS6(), 8) }
 }
 
 // ── being carried ─────────────────────────────────────────────────────

@@ -31,7 +31,7 @@ use clip { Bulk, Hit, Vect, clipmove }
 use player { tick, rise }
 use machine { operate, activate, masters, fields, busy }
 use small { I32, U32, Pos, sh, sc, uc, big, lg, mag, signed, slot, circle, far, grid, with, only }
-use world { faces, turns_to, World, Book, Mind, Made, rand, chance, heard, badguy, among, sense,
+use world { stood_in, faces, turns_to, World, Book, Mind, Made, rand, chance, heard, badguy, among, sense,
             sized, tag_bits, kind_of, limit, floor_at, place, starry, make, shift, go, drop_litter,
             makeitfall, numbered, sounding, once }
 use seen { cansee }
@@ -1333,7 +1333,7 @@ fn crane_grabs(w: &mut World, i: u32) -> bool
     pic_by(w, i, true);
     if w.o.ss[i].pic != CRANE() + 2 { false } else {
         let you = w.you;
-        if signed(w.p.sector) == w.hs[i].h.b && w.p.grounded {
+        if signed(stood_in(w)) == w.hs[i].h.b && w.p.grounded {
             w.o.ss[i].owner = -2;
             w.me.crane = i;
             heard(w, S_DUKE_GRUNT(), you);
@@ -1746,7 +1746,7 @@ fn sinks(w: &mut World, i: u32, n: u32) -> bool
     } else {
         let by = if down { lg(sh(c.extra)) } else { 0 - lg(sh(c.extra)) };
         floor_at(w.m, n, big(lg(c.floor_z) + by));
-        if w.p.sector == n { w.p.z = rise(w.p.z + by) };
+        if stood_in(w) == n { w.p.z = rise(w.p.z + by) };
         true
     }
 }
@@ -1759,7 +1759,7 @@ fn plate(w: &mut World, b: Book, i: u32, n: u32) -> bool
     let h = w.hs[i].h;
     if h.b == 1 && s.hitag >= 0 { sinks(w, i, n) } else {
         if h.f == 1 { true } else {
-            if w.p.sector == n && (w.p.grounded || s.angle == 512) {
+            if stood_in(w) == n && (w.p.grounded || s.angle == 512) {
                 if h.a == 0 && !busy(w, s.lotag) { trodden(w, b, i) } else { true }
             } else { w.hs[i].h.a = 0; true };
             if w.hs[i].h.b == 1 { plates_too(w, i) } else { true }

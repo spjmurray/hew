@@ -18,7 +18,7 @@ use load { Kit }
 use player { Player, Tick, born }
 use small { Pos, I32, U32, with, only, signed, sh, lg, big, far }
 use world { say, World, Book, Drive, Way, Me, Arm, Head, Mind, Made, Heard, Cycler, Moving, Corner2,
-            Slot, make, among, blank_mind, floor_at, ceil_at, tagged, limit }
+            Powers, Slot, make, among, blank_mind, floor_at, ceil_at, tagged, limit }
 use spawn { wake, tag_with }
 
 // The map, filled out to as many sectors and walls as there can be. The rest
@@ -213,7 +213,7 @@ fn begin(b: Book, at: Map, number: u32, skill: i32, peace: bool, k: Kept) -> Wor
     let w = World { m: m, o: things(m), hs: minds(), p: born(m), you: 0, seed: 17,
                     skill: skill, peace: peace, cyclers: none, movers: still, corners: corners(), used: 0,
                     litter: litter(), dropped: 0, kills: 0, dead: 0, secrets: 0, noise: quiet, ears: ears(b.arcs, mute, absent, false), exit_x: 0,
-                    exit_y: 0, me: brought(b, k), arms: k.arms, drives: drives(), driving: 0,
+                    exit_y: 0, me: brought(b, k), arms: k.arms, powers: Powers { god: false, clip: false, cash: false }, drives: drives(), driving: 0,
                     sky: NONE(), under: 0, luck: 0, quake: 0, ticks: 0, showing: NONE() };
     w.me.glance = if number % 2 == 1 { 512 } else { -512 };
     sectors(w);

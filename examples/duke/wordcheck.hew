@@ -1,0 +1,31 @@
+// Keys in, by their place on the board, after a byte that is 1 for the hardest
+// skill. For each, a byte out: the word it finished, 26 for none, or 27 for
+// being told off.
+
+use io { Byte, read, write }
+use words { typed, idle }
+
+fn main() -> u8
+    uses { io.read, io.write, clock.deadline }
+{
+    let xs: list<Byte> = [];
+    read(xs, 65536);
+    let out: list<Byte> = [];
+    let t = idle();
+    let i: u32 = 1;
+    while i < len(xs)
+        invariant i >= 1, len(out) < i
+        decreases len(xs) - i
+    {
+        let s = typed(t, Wide(xs[i].b), xs[0].b == 1);
+        t = s.t;
+        let n: u8 = if s.too_good { 27 } else { Told(s.word) };
+        out = append(out, Byte { b: n });
+        i = i + 1
+    };
+    write(out, 0, len(out));
+    0
+}
+
+type Wide = u32 where this <= 255
+type Told = u8 where this <= 26

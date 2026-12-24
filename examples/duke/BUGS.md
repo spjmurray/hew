@@ -74,6 +74,8 @@ source alone.
 | 45 | `PLAYER.C`, 2482, and `SECTOR.C`, 2858 | Stopping the scream counts it out once in the mixer and once again by hand | read |
 | 49 | `GAME.C`, `displayrooms`, 2968 | The light of a shot fades by a quarter each time the picture is drawn, so how long it lasts depends on the machine | read; here it fades by the tick |
 | 50 | `MENUES.C`, `probe`, 753 | On a page with nothing to choose, going up points to line -1, which is what escape gives: "Are you sure you want to quit?" takes the up key for no | shown: `menucheck.py`; kept here |
+| 51 | `PLAYER.C`, `processinput`, wherever it says `sector[p->cursectnum]` | Walking through walls puts the player in no sector, -1, and it goes on to read the one before the first: whether feet leave prints out there is up to whatever is in that memory | shown: `CHEATS=clip@30 worldcheck.py`, by printing it; here nowhere takes no print |
+| 52 | `GAME.C`, `EGS`, 3169 | Off the map it makes things in sector -1, and links them in ahead of the first of its lists. With the holoduke out there, E1L4 was seen to go round for ever in the engine's `getzrange` six ticks later, most likely for that | shown: `WILD=1 CHEATS=clip@6,stuff@8 worldcheck.py`, and a debugger; here nothing is made out there, so the two part when something would be |
 
 JFDuke, which the comparisons run, has some of its own. `MV_16BitReverb` in
 `mix.c` was assembler, and its C takes the sign with the top byte, so an echo

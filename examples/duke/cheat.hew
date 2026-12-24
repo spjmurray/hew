@@ -1,0 +1,94 @@
+// What the words in `words` do.
+
+use small { sh }
+use world { World, Book, limit, say }
+use gear { Kind, load, most }
+
+fn pockets(w: &mut World, b: Book) -> bool
+    uses { }
+{
+    w.me.steroids = 400;
+    w.me.heat = 1200;
+    w.me.boots = 200;
+    w.me.shield = 100;
+    w.me.scuba_air = 6400;
+    w.me.holo = 2400;
+    w.me.jet_fuel = 1600;
+    w.me.first_aid = sh(limit(b, 2));
+    true
+}
+
+// All there are in this game: the pistol to the pipe bombs.
+fn armoury(w: &mut World, b: Book) -> bool
+    uses { clock.deadline }
+{
+    let k: u32 = 1;
+    while k < 6
+        invariant k <= 6
+        decreases 6 - k
+    {
+        w.arms[k].got = true;
+        load(w, b, Kind(k), most(b, Kind(k)));
+        k = k + 1
+    };
+    true
+}
+
+// Put right whatever was happening to the player.
+fn renewed(w: &mut World) -> bool
+    uses { }
+{
+    let i = w.you;
+    let tone = w.me.tone;
+    w.hs[i].h.a = 0;
+    w.hs[i].h.b = 0;
+    w.hs[i].h.c = 0;
+    w.hs[i].h.d = 0;
+    w.hs[i].h.e = 0;
+    w.hs[i].h.f = 0;
+    w.o.ss[i].stat = 257;
+    w.o.ss[i].hitag = 0;
+    w.o.ss[i].lotag = 0;
+    w.o.ss[i].pal = tone;
+    true
+}
+
+fn unkillable(w: &mut World, b: Book) -> bool
+    uses { }
+{
+    let on = !w.powers.god;
+    let top = sh(limit(b, 2));
+    w.powers.god = on;
+    if on { renewed(w) } else { w.me.last_health = top; true };
+    let i = w.you;
+    w.o.ss[i].extra = top;
+    w.hs[i].h.extra = 0;
+    say(w, if on { 17 } else { 18 })
+}
+
+// Those that only change the world as it is. Where to, how hard, and what is
+// only for looking at are for whoever is asking.
+fn works(w: &mut World, b: Book, word: u32) -> bool
+    uses { clock.deadline }
+{
+    if word == 0 || word == 18 { unkillable(w, b) } else {
+    if word == 1 {
+        armoury(w, b);
+        w.arms[11].shots = 50;
+        pockets(w, b);
+        w.me.access = 7;
+        w.me.icon = 1;
+        say(w, 5)
+    } else {
+    if word == 5 { say(w, 21) } else {
+    if word == 7 { w.powers.cash = !w.powers.cash; true } else {
+    if word == 8 { pockets(w, b); w.me.access = 7; say(w, 5) } else {
+    if word == 11 { say(w, 105) } else {
+    if word == 12 { w.me.steroids = 399; w.me.heat = 1200; say(w, 37) } else {
+    if word == 16 { say(w, 99) } else {
+    if word == 19 { say(w, 79) } else {
+    if word == 20 { let on = !w.powers.clip; w.powers.clip = on; say(w, if on { 113 } else { 112 }) } else {
+    if word == 21 { armoury(w, b); say(w, 119) } else {
+    if word == 22 { pockets(w, b); say(w, 120) } else {
+    if word == 23 { w.me.access = 7; say(w, 121) } else { false } } } } } } } } } } } } }
+}

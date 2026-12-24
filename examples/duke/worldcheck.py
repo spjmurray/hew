@@ -204,6 +204,18 @@ def explain(a, b, show):
         print(f"      {what}.{f}: {len(v)}, as {v[0][0]}: {v[0][1]} not {v[0][2]}{more}")
 
 
+# In the original's order.
+WORDS = ("cornholio stuff scotty coords view time - cashman items rate skill beta hyper monsters - - todd "
+         "showmap kroz allen clip weapons inventory keys debug").split()
+
+
+def typed(play, word, at):
+    """The same play, with a word typed before a tick: it goes over the look."""
+    k = at * 20 + 12
+    look, = struct.unpack_from("<i", play, k)
+    return play[:k] + struct.pack("<I", look & 65535 | word + 1 << 16) + play[k + 4:]
+
+
 def main():
     prog, ref, path = sys.argv[1:4]
     n = int(sys.argv[4]) if len(sys.argv) > 4 else 0
@@ -217,6 +229,10 @@ def main():
     if os.environ.get("DEMO"):
         level, skill, play = recording(os.environ["DEMO"])
         plays = [(level, 4 if os.environ.get("HARD") else skill, 2, play)]
+    # what is typed and before which tick, as cornholio@50,clip@300
+    for c in filter(None, os.environ.get("CHEATS", "").split(",")):
+        word, at = c.split("@")
+        plays = [(a, s, p, typed(q, WORDS.index(word), int(at))) for a, s, p, q in plays]
     for level, skill, peace, play in plays:
         if os.environ.get("HUDS"):
             a = huds(ours(prog, grp, level, skill, peace, play, -4)[1])

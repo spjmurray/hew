@@ -77,6 +77,18 @@ type Me = {
     paced: i32, tone: u32   // `avel`, `look_ang`, `rotscrnang`, `weapon_sway`, `bobcounter`, `palookup`
 }
 
+// Where the player's own thing is, which is the last place there was one: off
+// the map they are in no sector, and it stays in that.
+fn stood_in(w: World) -> u32
+    uses { }
+{
+    w.o.ss[w.you].sector
+}
+
+// What typing the right thing gives: not to be hurt, not to be stopped by
+// walls, and money.
+type Powers = { god: bool, clip: bool, cash: bool }
+
 type Arm = { got: bool, shots: i32 }
 
 // The map is filled out to its greatest size with sectors that are nowhere, so
@@ -92,7 +104,7 @@ type World = {
     noise: list<Heard>,                         // sounds made this tick
     ears: Ears,
     exit_x: i32, exit_y: i32,
-    me: Me, arms: list<Arm>,
+    me: Me, arms: list<Arm>, powers: Powers,
     drives: list<Drive>, driving: u32,
     sky: u32, under: i64,                       // the first open sector; the floor below the player
     showing: u32,                               // the screen a camera is on

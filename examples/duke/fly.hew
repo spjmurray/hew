@@ -23,7 +23,7 @@ use things { Status, first, after, remove, to_sector, to_status }
 use player { Fast, Tick, tick, rise }
 use small { I32, U32, Pos, sh, sc, uc, big, lg, mag, signed, slot, circle, far, grid, with, only,
             distance }
-use world { faces, turns_to, World, Book, Mind, Made, rand, chance, sound, heard, badguy, sense,
+use world { stood_in, faces, turns_to, World, Book, Mind, Made, rand, chance, sound, heard, badguy, sense,
             tag_bits, limit, place, put_at, sized, starry, make, shift, dart, makeitfall, sounding,
             once, hush_all, how_heard, rehum }
 use machine { shaded }
@@ -682,7 +682,7 @@ fn sends(w: &mut World, b: Book, g: Gate, j: u32, v: i64) -> bool
     let e = w.m.sectors[g.to];
     if g.tag == 0 {
         if !g.floored { moved(w, g, j, lg(w.o.ss[g.o].z) + 4096) } else {
-            if s.status == 4 || w.p.sector != g.n && w.p.sector != g.to { beamed(w, b, g, j) } else { true }
+            if s.status == 4 || stood_in(w) != g.n && stood_in(w) != g.to { beamed(w, b, g, j) } else { true }
         }
     } else {
         if g.tag == 1 { moved(w, g, j, lg(e.ceil_z) + v) } else {

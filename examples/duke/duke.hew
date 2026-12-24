@@ -33,9 +33,11 @@ use scene { Pass, whole, world, passes_ok, paint_all }
 use player { Player, Wish }
 use small { with, only, lg, circle, slot, signed, Pos }
 use you { health }
-use world { World, Book, sound, sounding, hush_all }
+use world { say, World, Book, sound, sounding, hush_all }
 use level { afresh, kept, book, begin }
 use tick { tick }
+use words { Typing, typed, idle, is_going }
+use cheat { works }
 use pose { View }
 use hud { Mark, hud }
 use overlay { Room, overlay }
@@ -268,7 +270,7 @@ type Game = {
     was: Player, before: Map,          // as they were a tick ago
     sky: Backdrop, level: u32,
     back: u32,                         // the level to go on to after a secret one
-    held: Held, ticks: u32, over: bool,
+    held: Held, typing: Typing, ticks: u32, over: bool,
     begun: bool,                       // the level is new, and its song has not been struck up
     front: Front
 }
@@ -359,9 +361,12 @@ fn enter(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, to: u32, on: b
             Refused(why, which) => { r.over = true; r },
             Loaded(m) => {
                 let e = w.ears;
+                // what was typed lasts until a recording is shown
+                let ps = w.powers;
                 w = begin(b, m, 48 + to, w.skill, w.peace, if on { kept(w) } else { afresh(b) });
+                if !on_show(g.front.s) { w.powers = ps };
                 w.ears = passed_on(e);
-                Game { was: w.p, before: w.m, sky: backdrop(m), level: to, back: g.back, held: g.held,
+                Game { was: w.p, before: w.m, sky: backdrop(m), level: to, back: g.back, held: g.held, typing: g.typing,
                        ticks: g.ticks, over: false, begun: true, front: g.front }
             },
         }
@@ -646,7 +651,7 @@ fn fronted(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, clock: Clock
     r = if g.front.soon != 0 { commence(w, g, b, k, xs) } else {
         if was_up {
             if has_menu(g.front.s) { answering(w, g, clock) } else { posing(w, g, b, k, xs, clock) }
-        } else { if escaped(g.held.presses) { looks_up(w, g) } else { g } }
+        } else { if escaped(g.held.presses) { looks_up(w, g) } else { types(w, g, b, k, xs) } }
     };
     let quit = r.held.quit;
     if was_up || !playing(r) { r.held = nobody() };
@@ -654,6 +659,57 @@ fn fronted(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, clock: Clock
     let none: list<Press> = [];
     r.held.presses = none;
     r
+}
+
+// Whatever has been typed, in case it is one of the words. It is not for the
+// player to hear while it goes on.
+fn types(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>) -> Game
+    requires filed(k.grp, len(xs))
+    uses     { clock.deadline }
+{
+    let r = g;
+    let ps = g.held.presses;
+    let i: u32 = 0;
+    while i < len(ps)
+        invariant i <= len(ps), filed(k.grp, len(xs))
+        decreases len(ps) - i
+    {
+        let going = is_going(r.typing);
+        let d = typed(r.typing, ps[i].key, w.skill == 4);
+        r.typing = d.t;
+        if going || is_going(d.t) { r.held = quiet(r.held) };
+        if d.too_good { say(w, 22) } else { true };
+        r = if d.word == 26 { r } else { says(w, r, b, k, xs, d.word) };
+        i = i + 1
+    };
+    r
+}
+
+fn quiet(h: Held) -> Held
+    uses { }
+{
+    let r = nobody();
+    r.quit = h.quit;
+    r
+}
+
+// The two that begin a level again, and the rest.
+fn says(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, word: u32) -> Game
+    requires filed(k.grp, len(xs))
+    uses     { clock.deadline }
+{
+    let t = g.typing;
+    if word == 2 {
+        if t.tens == 1 && t.ones >= 1 && t.ones <= 6 { hush_all(w); enter(w, g, b, k, xs, t.ones, false) } else { g }
+    } else {
+        if word == 10 {
+            if t.ones >= 1 && t.ones <= 5 {
+                w.skill = signed(t.ones - 1);
+                hush_all(w);
+                enter(w, g, b, k, xs, g.level, false)
+            } else { g }
+        } else { works(w, b, word); g }
+    }
 }
 
 // Escape: away from a camera, or else to the menu.
@@ -829,7 +885,7 @@ fn started(xs: list<Byte>, fs: list<Byte>, k: Kit, m: Map, letter: u8, skill: u3
     let level = if letter >= 49 && letter <= 54 { Number(letter - 48) } else { Number(1) };
     let w = begin(b, m, 48 + level, if skill % 16 == 0 { 2 } else { signed(skill % 16) }, false, afresh(b));
     w.ears = ears(k.arcs, c.noises, voices(xs, k.grp, c.noises), true);
-    let g = Game { was: w.p, before: w.m, sky: backdrop(m), level: level, back: 0, held: nobody(),
+    let g = Game { was: w.p, before: w.m, sky: backdrop(m), level: level, back: 0, held: nobody(), typing: idle(),
                    ticks: 0, over: false, begun: true,
                    front: Front { s: if skill % 16 == 0 { Realms } else { InPlay }, at: 0, bangs: 0, menu: menu(), turn: 0,
                                   soon: 0, after: 0, shelf: shelf, which: 0, tape: blank(), row: 0, dead: 0 } };
