@@ -11,7 +11,7 @@ type Int  = i32 where this >= -2147483648, this <= 2147483647
 type Deg  = u32 where this <= 2047
 
 fn clip(v: i64, most: i64) -> i64
-    requires most >= 0, most <= 1099511627776
+    requires most >= 0, most <= 1125899906842624
     ensures  result >= 0 - most, result <= most,
              v >= 0 - most && v <= most ==> result == v
     uses     { }
@@ -125,4 +125,108 @@ fn square(a: Near) -> i64
     uses    { }
 {
     a * a
+}
+
+// Its arctangent, from the same file: 640 to an eighth of the circle either
+// side, in 64ths of a degree of 2048.
+type Arcs = list<Sine> where len(this) == 640
+
+fn arcs(xs: list<Byte>, at: u32) -> Arcs
+    requires inside(at, 5376, len(xs))
+    uses     { clock.deadline }
+{
+    let out: list<Sine> = [];
+    while len(out) < 640
+        invariant len(out) <= 640, inside(at, 5376, len(xs))
+        decreases 640 - len(out)
+    {
+        let v: i64 = short(xs, at + 4096 + 2 * len(out));
+        out = append(out, Sine { v: Turn(clip(v, 16384)) })
+    };
+    Arcs(out)
+}
+
+type Fortieth = u32 where this <= 1279
+
+fn arc(r: Arcs, i: i64) -> i64
+    requires i >= 0, i <= 1279
+    ensures  result >= -16384, result <= 16384
+    uses     { }
+{
+    if i < 640 { r[Fortieth(i)].v } else { 0 - r[Fortieth(1279 - i)].v }
+}
+
+fn rounded(v: i64) -> Deg
+    requires v >= -1048576, v <= 1048576
+    uses     { }
+{
+    let r = v % 2048;
+    Deg(if r < 0 { r + 2048 } else { r })
+}
+
+// 64ths, rounded down.
+fn sixty_fourth(v: i64) -> i64
+    requires v >= -16384, v <= 16384
+    ensures  result >= -256, result <= 256
+    uses     { }
+{
+    if v >= 0 { v / 64 } else { 0 - (63 - v) / 64 }
+}
+
+type Across = i64 where this >= -4194304, this <= 4194304
+
+fn angle_of(r: Arcs, x: Across, y: Across) -> Deg
+    uses { }
+{
+    if x == 0 && y == 0 { Deg(0) } else {
+    if x == 0 { Deg(if y < 0 { 1536 } else { 512 }) } else {
+    if y == 0 { Deg(if x < 0 { 1024 } else { 0 }) } else {
+    if x == y { Deg(if x < 0 { 1280 } else { 256 }) } else {
+    if x == 0 - y { Deg(if x > 0 { 1792 } else { 768 }) } else {
+        let ax = if x < 0 { 0 - x } else { x };
+        let ay = if y < 0 { 0 - y } else { y };
+        if ax > ay {
+            rounded(sixty_fourth(arc(r, 640 + clip(160 * y / x, 639))) + (if x < 0 { 1024 } else { 0 }))
+        } else {
+            rounded(sixty_fourth(arc(r, 640 - clip(160 * x / y, 639))) + 512 + (if y < 0 { 1024 } else { 0 }))
+        }
+    } } } } }
+}
+
+// The original's square root, which is a table of 4096 and a shift, and is
+// right to about one part in two thousand. Slopes are measured with it, so
+// where a sloped floor is depends on its being wrong by just as much.
+fn rough_root(n: i64) -> i64
+    requires n >= 0
+    ensures  result >= 0, result <= 65536
+    uses     { clock.deadline }
+{
+    let m = low(n, 2147483647);
+    let top = if m >= 16777216 { m / 16777216 } else { m / 4096 };
+    let shift: i64 = if m >= 16777216 { 4096 } else { 1 };
+    let up: i64 = 1024;
+    let j: i64 = 1;
+    let i: u32 = 0;
+    while i < 6
+        invariant i <= 6, shift >= 1, shift <= 16777216, j >= 1, j <= 4096,
+                  up >= 0, up <= 1024
+        decreases 6 - i
+    {
+        if top >= j {
+            shift = low(shift * 4, 16777216);
+            up = up / 2
+        };
+        j = low(j * 4, 4096);
+        i = i + 1
+    };
+    let at = low(m / shift, 4095);
+    let r = low(root(at * 262144 + 131072) * 2, 65535);
+    if m >= 16777216 { r / high(up / 64, 1) } else { r / high(up, 1) }
+}
+
+fn rough_length(a: Near, b: Near) -> i64
+    ensures result >= 0, result <= 65536
+    uses    { clock.deadline }
+{
+    rough_root(square(a) + square(b))
 }

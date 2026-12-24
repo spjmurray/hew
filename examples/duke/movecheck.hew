@@ -1,0 +1,148 @@
+// Moves in, where each ends out, for `movecheck.py` to lay beside the
+// original's.
+//
+//     cat DUKE3D.GRP duke.glsl MOVES TAIL | ./movecheck
+//
+// A move is ten 32-bit numbers: what to ask (0 clipmove, 1 pushmove, 2
+// getzrange), x, y, z, sector,
+// how far each way in 16384ths, and how wide, how much headroom and how much
+// footroom. TAIL is the map's name in twelve bytes and how many moves. Five
+// numbers come back for each.
+
+use io { Byte, write }
+use bytes { inside, le32, long }
+use map { Map, Level, NONE, map_open }
+use load { Kit, Opened, slurp, kit }
+use atlas { Found, named, four }
+use fixed { clip }
+use space { Grid, High, Far }
+use clip { Bulk, Hit, Moved, Vect, Freed, Room, clipmove, pushmove, getzrange }
+
+type Eighth = u8 where this <= 255
+
+fn put(out: &mut list<Byte>, v: i64) -> bool
+    requires v >= -2147483648, v <= 2147483647, len(out) <= 4000000000
+    ensures  len(out) == old(len(out)) + 4
+    uses     { }
+{
+    let u = Word(if v < 0 { v + 4294967296 } else { v });
+    out = append(out, Byte { b: Eighth(u % 256) });
+    out = append(out, Byte { b: Eighth(u / 256 % 256) });
+    out = append(out, Byte { b: Eighth(u / 65536 % 256) });
+    out = append(out, Byte { b: Eighth(u / 16777216 % 256) });
+    true
+}
+
+type Word = u32 where this <= 4294967295
+type Count = i64 where this >= 0, this <= 4294967295
+
+// As the original numbers them.
+fn code(h: Hit) -> i64
+    ensures result >= -1, result <= 4294967295
+    uses    { }
+{
+    match h {
+        Clear => 0,
+        Plane(n) => Count(n % 16384 + 16384),
+        Side(n) => Count(n % 16384 + 32768),
+        Thing(n) => Count(n % 16384 + 49152),
+    }
+}
+
+fn five(out: &mut list<Byte>, a: High, b: High, c: High, d: u32, e: i64) -> bool
+    requires len(out) <= 3000000000, e >= -1, e <= 4294967295
+    ensures  len(out) == old(len(out)) + 20
+    uses     { }
+{
+    put(out, a);
+    put(out, b);
+    put(out, c);
+    put(out, if d == NONE() { -1 } else { Count(d % 65536) });
+    put(out, clip(e, 2147483647))
+}
+
+fn z0() -> High uses { } { High(0) }
+
+fn moves(xs: list<Byte>, k: Kit, m: Map, at: u32, n: u32) -> list<Byte>
+    requires n <= 1000000, inside(at, n * 40, len(xs))
+    ensures  len(result) <= 20000000
+    uses     { clock.deadline }
+{
+    let out: list<Byte> = [];
+    let i: u32 = 0;
+    while i < n
+        invariant i <= n, n <= 1000000, inside(at, n * 40, len(xs)), len(out) == 20 * i
+        decreases n - i
+    {
+        let p = at + i * 40;
+        let s = le32(xs, p + 16);
+        if s < len(m.sectors) {
+            let x = Grid(clip(long(xs, p + 4), 131072));
+            let y = Grid(clip(long(xs, p + 8), 131072));
+            let z = High(long(xs, p + 12));
+            let b = bulk(long(xs, p + 28), long(xs, p + 32), long(xs, p + 36));
+            let ask = le32(xs, p);
+            if ask == 0 {
+                let r = clipmove(m, m.sprites, k.atlas, k.sines, x, y, z, s,
+                                 Vect(long(xs, p + 20)), Vect(long(xs, p + 24)), b);
+                five(out, High(r.x), High(r.y), z, r.sector, code(r.hit))
+            } else {
+                if ask == 1 {
+                    let r = pushmove(m, k.sines, k.arcs, x, y, z, s, b);
+                    five(out, High(r.x), High(r.y), z, r.sector, if r.stuck { -1 } else { 0 })
+                } else {
+                    let r = getzrange(m, m.sprites, k.atlas, k.sines, x, y, z, s, b);
+                    five(out, High(r.ceil), High(r.floor), High(clip(code(r.over), 2147483647)), s,
+                         code(r.under))
+                }
+            }
+        } else {
+            five(out, z0(), z0(), z0(), 0, 0)
+        };
+        i = i + 1
+    };
+    out
+}
+
+fn bulk(w: i32, h: i32, f: i32) -> Bulk
+    uses { }
+{
+    Bulk { wide: size(w, 65536), head: size(h, 1048576), foot: size(f, 1048576),
+           walls: 1, things: 1 }
+}
+
+fn size(v: i64, most: i64) -> i64
+    requires most >= 0, most <= 1048576
+    ensures  result >= 0, result <= most
+    uses     { }
+{
+    let c = clip(v, most);
+    if c < 0 { 0 } else { c }
+}
+
+fn main() -> u8
+    uses { io.read, io.write, clock.deadline }
+{
+    let xs = slurp();
+    match kit(xs) {
+        Short => 1,
+        Ready(k) => if len(xs) < 16 { 3 } else {
+            let tail = len(xs) - 16;
+            let f = named(xs, k.grp, four(xs, tail), four(xs, tail + 4));
+            let n = le32(xs, tail + 12);
+            if !f.ok || n > 100000 || n * 40 > tail { 3 } else {
+                match map_open(xs, f.at, f.size) {
+                    Refused(why, which) => 2,
+                    Loaded(m) => said(moves(xs, k, m, tail - n * 40, n)),
+                }
+            }
+        },
+    }
+}
+
+fn said(out: list<Byte>) -> u8
+    uses { io.write }
+{
+    write(out, 0, len(out));
+    0
+}

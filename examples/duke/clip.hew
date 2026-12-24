@@ -1,0 +1,1104 @@
+// Moving through the world without going through it: `clipmove`, `pushmove`
+// and `getzrange` as the original has them, so that a step taken here ends
+// where it did there. `movecheck.py` says how often it does.
+//
+// The original gathers what is in the way into arrays of 512 and never asks
+// whether they are full. Here a list that is full stops growing.
+
+use map { Map, Sector, Wall, Sprite, NONE, sector_ok, wall_ok }
+use fixed { Turn, Near, Deg, Sines, Arcs, Across, angle_of, sine, cosine, clip, low, high, has, length }
+use space { Grid, Far, High, Heights, cross, halve, within_sector, sector_at,
+            anywhere, heights, meets, blocked }
+use atlas { Atlas, Skin }
+
+// What was hit: nothing, a sector's own ceiling or floor, a wall or a sprite.
+type Hit = | Clear | Plane(u32) | Side(u32) | Thing(u32)
+
+// Something in the way, already moved out by how fat the mover is.
+type Bar = { x1: Far, y1: Far, x2: Far, y2: Far, what: Hit }
+
+fact BARS() -> u32 { 1024 }
+
+type Near2 = { n: u32 }
+
+fact all_in(ns: list<Near2>, sectors: u32) -> bool
+{
+    all i in 0 .. len(ns) :: ns[i].n < sectors
+}
+
+fn listed(ns: list<Near2>, n: u32) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    let hit = false;
+    while !hit && i < len(ns)
+        invariant true
+        decreases if !hit && i < len(ns) { len(ns) - i } else { 0 }
+    {
+        hit = ns[i].n == n;
+        i = i + 1
+    };
+    hit
+}
+
+fn enlist(ns: &mut list<Near2>, n: u32, sectors: u32) -> bool
+    requires all_in(ns, sectors), n < sectors, len(ns) <= 1024
+    ensures  all_in(ns, sectors), len(ns) >= old(len(ns)), len(ns) <= 1024
+    uses     { clock.deadline }
+{
+    if len(ns) >= 1024 || listed(ns, n) { false } else {
+        ns = append(ns, Near2 { n: n });
+        true
+    }
+}
+
+// What is off the grid by this much is out of anything's reach.
+fn far(v: i64) -> Far
+    requires v >= -4294967296, v <= 4294967296
+    uses { }
+{
+    Far(clip(v, 1048576))
+}
+
+fn bar(bs: &mut list<Bar>, x1: i64, y1: i64, x2: i64, y2: i64, what: Hit) -> bool
+    requires len(bs) <= BARS(), x1 >= -4194304, x1 <= 4194304, y1 >= -4194304, y1 <= 4194304,
+             x2 >= -4194304, x2 <= 4194304, y2 >= -4194304, y2 <= 4194304
+    ensures  len(bs) <= BARS(), len(bs) >= old(len(bs))
+    uses     { }
+{
+    if len(bs) >= BARS() { false } else {
+        bs = append(bs, Bar { x1: far(x1), y1: far(y1), x2: far(x2), y2: far(y2), what: what });
+        true
+    }
+}
+
+// How fat a mover is, how much room it wants above and below, and which
+// walls and sprites stop it.
+type Bulk = { wide: i64, head: i64, foot: i64, walls: u32, things: u32 }
+    where wide >= 0, wide <= 65536, head >= 0, head <= 1048576,
+          foot >= 0, foot <= 1048576
+
+// Where it is and how far it wants to go.
+type Step = { x: Far, y: Far, z: High, gx: Far, gy: Far }
+    where gx >= -262144, gx <= 262144, gy >= -262144, gy <= 262144
+
+type Box = { x1: i64, y1: i64, x2: i64, y2: i64 }
+    where x1 >= -2097152, x1 <= 2097152, y1 >= -2097152, y1 <= 2097152,
+          x2 >= -2097152, x2 <= 2097152, y2 >= -2097152, y2 <= 2097152
+
+// Does a wall, going round its sector the usual way, face the place and pass
+// through the box?
+fn passes(b: Box, x: Far, y: Far, x1: Grid, y1: Grid, x2: Grid, y2: Grid) -> bool
+    uses { }
+{
+    if x1 < b.x1 && x2 < b.x1 || x1 > b.x2 && x2 > b.x2
+        || y1 < b.y1 && y2 < b.y1 || y1 > b.y2 && y2 > b.y2 { false } else {
+        let dx = Far(x2 - x1);
+        let dy = Far(y2 - y1);
+        if cross(dx, far(y - y1)) < cross(far(x - x1), dy) { false } else {
+            let a = cross(dx, far(if dx > 0 { b.y1 - y1 } else { b.y2 - y1 }));
+            let c = cross(dy, far(if dy > 0 { b.x2 - x1 } else { b.x1 - x1 }));
+            a < c
+        }
+    }
+}
+
+type Spot = { ok: bool, x: Far, y: Far }
+
+// Where a ray from the mover meets a wall, to 65536ths of the step, as the
+// original has it.
+fn struck(s: Step, x1: Grid, y1: Grid, x2: Grid, y2: Grid) -> Spot
+    uses { }
+{
+    let no = Spot { ok: false, x: s.x, y: s.y };
+    let dx = Far(x1 - x2);
+    let dy = Far(y1 - y2);
+    let bot = cross(s.gx, dy) - cross(s.gy, dx);
+    let ox = far(x1 - s.x);
+    let oy = far(y1 - s.y);
+    let t = cross(ox, dy) - cross(oy, dx);
+    let u = cross(s.gx, oy) - cross(s.gy, ox);
+    if bot == 0 { no } else {
+        if bot > 0 && (t < 0 || u < 0 || u >= bot) || bot < 0 && (t > 0 || u > 0 || u <= bot) { no } else {
+            let k = clip(t * 65536 / bot, 268435456);
+            Spot { ok: true, x: far(clip(s.x + halve(scaled(s.gx, k), 65536), 4194304)),
+                   y: far(clip(s.y + halve(scaled(s.gy, k), 65536), 4194304)) }
+        }
+    }
+}
+
+fn scaled(a: Far, k: i64) -> i64
+    requires k >= -268435456, k <= 268435456
+    ensures  result >= -281474976710656, result <= 281474976710656
+    uses     { }
+{
+    a * k
+}
+
+// ── gathering ─────────────────────────────────────────────────────────
+
+fn gather_walls(m: Map, b: Bulk, s: Step, x: Box, from: u32, bs: &mut list<Bar>,
+                ns: &mut list<Near2>) -> bool
+    requires from < len(m.sectors), all_in(ns, len(m.sectors)), len(ns) <= 1024,
+             len(bs) <= BARS()
+    ensures  all_in(ns, len(m.sectors)), len(ns) <= 1024, len(ns) >= old(len(ns)),
+             len(bs) <= BARS()
+    uses     { clock.deadline }
+{
+    let c = m.sectors[from];
+    let was = len(ns);
+    let i: u32 = 0;
+    while i < c.walls
+        invariant i <= c.walls, sector_ok(c, len(m.walls)), from < len(m.sectors),
+                  all_in(ns, len(m.sectors)), len(ns) <= 1024, len(ns) >= was,
+                  len(bs) <= BARS()
+        decreases c.walls - i
+    {
+        let j = c.wall + i;
+        let w = m.walls[j];
+        let n = m.walls[w.point2];
+        let x1 = Grid(w.x);
+        let y1 = Grid(w.y);
+        let x2 = Grid(n.x);
+        let y2 = Grid(n.y);
+        if passes(x, s.x, s.y, x1, y1, x2, y2) {
+            let next = w.next_sector;
+            if next < len(m.sectors) && w.stat & b.walls == 0 {
+                let p = struck(s, x1, y1, x2, y2);
+                if blocked(m, from, next, p.x, p.y, s.z, b.head, b.foot) {
+                    fence(bs, s, b.wide, x1, y1, x2, y2, Side(j))
+                } else {
+                    enlist(ns, next, len(m.sectors))
+                }
+            } else {
+                fence(bs, s, b.wide, x1, y1, x2, y2, Side(j))
+            }
+        } else { false };
+        i = i + 1
+    };
+    true
+}
+
+// A wall, and the corner of a square at each end of it.
+fn fence(bs: &mut list<Bar>, s: Step, wide: i64, x1: Grid, y1: Grid, x2: Grid, y2: Grid,
+         what: Hit) -> bool
+    requires len(bs) <= BARS(), wide >= 0, wide <= 65536
+    ensures  len(bs) <= BARS()
+    uses     { }
+{
+    post(bs, s, wide, Far(x1), Far(y1), Far(x2), Far(y2), what);
+    let a = if y2 - y1 > 0 { 0 - wide } else { wide };
+    let b = if x2 - x1 < 0 { 0 - wide } else { wide };
+    bar(bs, x1 + a, y1 + b, x2 + a, y2 + b, what)
+}
+
+fn post(bs: &mut list<Bar>, s: Step, wide: i64, x1: Far, y1: Far, x2: Far, y2: Far,
+        what: Hit) -> bool
+    requires len(bs) <= BARS(), wide >= 0, wide <= 131072
+    ensures  len(bs) <= BARS()
+    uses     { }
+{
+    let h = if s.gx < 0 { 0 - wide } else { wide };
+    let v = if s.gy < 0 { 0 - wide } else { wide };
+    bar(bs, x1 - h, y1 - h, x1 - h, y1 + h, what);
+    bar(bs, x2 - h, y2 - h, x2 - h, y2 + h, what);
+    bar(bs, x1 + v, y1 - v, x1 - v, y1 - v, what);
+    bar(bs, x2 + v, y2 - v, x2 - v, y2 - v, what)
+}
+
+// ── sprites ───────────────────────────────────────────────────────────
+
+type Rep = i64 where this >= 0, this <= 255
+type Texels = i64 where this >= -131072, this <= 131072
+
+fn grown(a: Texels, b: Rep) -> i64
+    ensures result >= -33423360, result <= 33423360
+    uses    { }
+{
+    a * b
+}
+
+fn slid(a: i64, b: Turn) -> i64
+    requires a >= -33423360, a <= 33423360
+    ensures  result >= -547608330240, result <= 547608330240
+    uses     { }
+{
+    a * b
+}
+
+// A sprite's head and foot.
+type Tall2 = { top: i64, foot: i64 }
+    where top >= -4294967296, top <= 4294967296, foot >= -4294967296, foot <= 4294967296
+
+fn extent(k: Skin, s: Sprite) -> Tall2
+    uses { }
+{
+    let ry = Rep(s.y_repeat % 256);
+    let tall = grown(Texels(k.h), ry) * 4;
+    let z: i64 = s.z;
+    let mid = if has(s.stat, 128) { tall / 2 } else { 0 };
+    let foot = z + mid - grown(Texels(k.y_off), ry) * 4;
+    Tall2 { top: foot - tall, foot: foot }
+}
+
+type Ends = { x1: Far, y1: Far, x2: Far, y2: Far }
+
+// The ends of a sprite that hangs like a wall.
+fn ends(k: Skin, s: Sprite, x: Grid, y: Grid, t: Sines) -> Ends
+    uses { }
+{
+    let a = Deg(turn_of(s.angle));
+    let rx = Rep(s.x_repeat % 256);
+    let o: i64 = s.x_off;
+    let off = k.x_off + clip(o, 127);
+    let left = Texels(k.w / 2 + (if has(s.stat, 4) { 0 - off } else { off }));
+    let sx = sine(t, a);
+    let sy = sine(t, Deg((a + 1536) % 2048));
+    let x1 = far(clip(x - halve(slid(grown(left, rx), sx), 65536), 4194304));
+    let y1 = far(clip(y - halve(slid(grown(left, rx), sy), 65536), 4194304));
+    Ends { x1: x1, y1: y1,
+           x2: far(clip(x1 + halve(slid(grown(Texels(k.w), rx), sx), 65536), 4194304)),
+           y2: far(clip(y1 + halve(slid(grown(Texels(k.w), rx), sy), 65536), 4194304)) }
+}
+
+type Angle = i64 where this >= -2147483648, this <= 2147483647
+
+fn turn_of(v: i32) -> u32
+    ensures result <= 2047
+    uses    { }
+{
+    let w: i64 = v;
+    let r = w % 2048;
+    Small(if r < 0 { r + 2048 } else { r })
+}
+
+type Small = u32 where this <= 2048
+
+type Corners = { a: Ends, b: Ends }
+
+// The corners of one that lies flat: a's ends, then b's, in order round.
+fn lies(k: Skin, s: Sprite, x: Grid, y: Grid, t: Sines) -> Corners
+    uses { }
+{
+    let g = Deg(turn_of(s.angle));
+    let rx = Rep(s.x_repeat % 256);
+    let ry = Rep(s.y_repeat % 256);
+    let ox: i64 = s.x_off;
+    let oy: i64 = s.y_off;
+    let xo = k.x_off + clip(ox, 127);
+    let yo = k.y_off + clip(oy, 127);
+    let si = sine(t, g);
+    let co = cosine(t, g);
+    let da = grown(Texels(k.w / 2 + (if has(s.stat, 4) { 0 - xo } else { xo })), rx);
+    let db = grown(Texels(k.h / 2 + (if has(s.stat, 8) { 0 - yo } else { yo })), ry);
+    let wide = grown(Texels(k.w), rx);
+    let tall = grown(Texels(k.h), ry);
+    let x1 = clip(x + halve(slid(da, si) + slid(db, co), 65536), 1048576);
+    let y1 = clip(y + halve(slid(db, si) - slid(da, co), 65536), 1048576);
+    let x2 = clip(x1 - halve(slid(wide, si), 65536), 1048576);
+    let y2 = clip(y1 + halve(slid(wide, co), 65536), 1048576);
+    let h = 0 - halve(slid(tall, co), 65536);
+    let v = 0 - halve(slid(tall, si), 65536);
+    Corners { a: Ends { x1: Far(x1), y1: Far(y1), x2: Far(x2), y2: Far(y2) },
+              b: Ends { x1: Far(clip(x2 + h, 1048576)), y1: Far(clip(y2 + v, 1048576)),
+                        x2: Far(clip(x1 + h, 1048576)), y2: Far(clip(y1 + v, 1048576)) } }
+}
+
+type Skew = { x: i64, y: i64 }
+    where x >= -65536, x <= 65536, y >= -65536, y <= 65536
+
+fn skew(t: Sines, a: Deg, wide: i64) -> Skew
+    requires wide >= 0, wide <= 65536
+    uses     { }
+{
+    Skew { x: clip(halve(part(wide, cosine(t, a)), 16384), 65536),
+           y: clip(halve(part(wide, sine(t, a)), 16384), 65536) }
+}
+
+fn part(a: i64, b: Turn) -> i64
+    requires a >= 0, a <= 65536
+    ensures  result >= -1073741824, result <= 1073741824
+    uses     { }
+{
+    a * b
+}
+
+fn in_front(s: Step, x1: Far, y1: Far, x2: Far, y2: Far) -> bool
+    uses { }
+{
+    cross(far(x1 - s.x), far(y2 - s.y)) < cross(far(x2 - s.x), far(y1 - s.y))
+}
+
+fn hangs(bs: &mut list<Bar>, k: Skin, p: Sprite, b: Bulk, s: Step, c: Spot, r: i64, t: Sines,
+         x: Grid, y: Grid, i: u32) -> bool
+    requires len(bs) <= BARS(), r >= 0, r <= 262144
+    ensures  len(bs) <= BARS()
+    uses     { }
+{
+    let e = ends(k, p, x, y, t);
+    let front = !in_front(s, e.x1, e.y1, e.x2, e.y2);
+    if meets(c.x, c.y, e.x1, e.y1, e.x2, e.y2, r) == 0 || !front && has(p.stat, 64) { false } else {
+        let d = skew(t, Deg((turn_of(p.angle) + 256) % 2048), b.wide);
+        if front { bar(bs, e.x1 + d.x, e.y1 + d.y, e.x2 + d.y, e.y2 - d.x, Thing(i)) }
+        else { bar(bs, e.x2 - d.x, e.y2 - d.y, e.x1 - d.y, e.y1 + d.x, Thing(i)) };
+        let ex = far(e.x2 - e.x1);
+        let ey = far(e.y2 - e.y1);
+        if cross(ex, far(s.x - e.x1)) + cross(ey, far(s.y - e.y1)) < 0 {
+            bar(bs, e.x1 - d.y, e.y1 + d.x, e.x1 + d.x, e.y1 + d.y, Thing(i))
+        } else {
+            if 0 - cross(ex, far(s.x - e.x2)) - cross(ey, far(s.y - e.y2)) < 0 {
+                bar(bs, e.x2 + d.y, e.y2 - d.x, e.x2 - d.x, e.y2 - d.y, Thing(i))
+            } else { false }
+        }
+    }
+}
+
+fn slab(bs: &mut list<Bar>, k: Skin, p: Sprite, b: Bulk, s: Step, c: Spot, r: i64, t: Sines,
+        x: Grid, y: Grid, i: u32) -> bool
+    requires len(bs) <= BARS(), r >= 0, r <= 262144
+    ensures  len(bs) <= BARS()
+    uses     { }
+{
+    let z: i64 = p.z;
+    if has(p.stat, 64) && (s.z > z) == !has(p.stat, 8) { false } else {
+        let q = lies(k, p, x, y, t);
+        let d = skew(t, Deg((turn_of(p.angle) + 1792) % 2048), b.wide);
+        let a = q.a;
+        let o = q.b;
+        if in_front(s, a.x1, a.y1, a.x2, a.y2) {
+            if meets(c.x, c.y, a.x2, a.y2, a.x1, a.y1, r) != 0 {
+                bar(bs, a.x2 - d.y, a.y2 + d.x, a.x1 + d.x, a.y1 + d.y, Thing(i))
+            } else { false }
+        } else {
+            if in_front(s, o.x1, o.y1, o.x2, o.y2) && meets(c.x, c.y, o.x2, o.y2, o.x1, o.y1, r) != 0 {
+                bar(bs, o.x2 + d.y, o.y2 - d.x, o.x1 - d.x, o.y1 - d.y, Thing(i))
+            } else { false }
+        };
+        if in_front(s, a.x2, a.y2, o.x1, o.y1) {
+            if meets(c.x, c.y, o.x1, o.y1, a.x2, a.y2, r) != 0 {
+                bar(bs, o.x1 - d.x, o.y1 - d.y, a.x2 - d.y, a.y2 + d.x, Thing(i))
+            } else { false }
+        } else {
+            if in_front(s, o.x2, o.y2, a.x1, a.y1) && meets(c.x, c.y, a.x1, a.y1, o.x2, o.y2, r) != 0 {
+                bar(bs, a.x1 + d.x, a.y1 + d.y, o.x2 + d.y, o.y2 - d.x, Thing(i))
+            } else { false }
+        }
+    }
+}
+
+fn gather_thing(bs: &mut list<Bar>, a: Atlas, p: Sprite, b: Bulk, s: Step, x: Box, c: Spot,
+                r: i64, t: Sines, i: u32) -> bool
+    requires len(bs) <= BARS(), r >= 0, r <= 262144
+    ensures  len(bs) <= BARS()
+    uses     { }
+{
+    if p.x < -131072 || p.x > 131072 || p.y < -131072 || p.y > 131072 || p.pic >= 6144 { false } else {
+        let k = a[p.pic];
+        let px = Grid(p.x);
+        let py = Grid(p.y);
+        let h = extent(k, p);
+        let z: i64 = p.z;
+        if has(p.stat, 32) {
+            if s.z < z + b.head && s.z > z - b.foot { slab(bs, k, p, b, s, c, r, t, px, py, i) } else { false }
+        } else {
+            if s.z >= h.foot + b.head || s.z <= h.top - b.foot { false } else {
+                if has(p.stat, 16) { hangs(bs, k, p, b, s, c, r, t, px, py, i) } else {
+                    if px >= x.x1 && px <= x.x2 && py >= x.y1 && py <= x.y2 {
+                        let fat = Rep(p.clip % 256) * 4 + b.wide;
+                        let g = if s.gx < 0 { 0 - fat } else { fat };
+                        let v = if s.gy < 0 { 0 - fat } else { fat };
+                        bar(bs, px - g, py - g, px - g, py + g, Thing(i));
+                        bar(bs, px + v, py - v, px - v, py - v, Thing(i))
+                    } else { false }
+                }
+            }
+        }
+    }
+}
+
+// Every sprite in one sector that stops this mover, last first.
+fn gather_things(bs: &mut list<Bar>, ss: list<Sprite>, a: Atlas, in_: u32, b: Bulk, s: Step,
+                 x: Box, c: Spot, r: i64, t: Sines) -> bool
+    requires len(bs) <= BARS(), r >= 0, r <= 262144
+    ensures  len(bs) <= BARS()
+    uses     { clock.deadline }
+{
+    let i = len(ss);
+    while i > 0
+        invariant i <= len(ss), len(bs) <= BARS()
+        decreases i
+    {
+        i = i - 1;
+        let p = ss[i];
+        if p.sector == in_ && p.stat & b.things != 0 {
+            gather_thing(bs, a, p, b, s, x, c, r, t, i)
+        } else { false }
+    };
+    true
+}
+
+// ── the ray ───────────────────────────────────────────────────────────
+
+type Trace = { at: u32, x: Far, y: Far }
+
+// The first bar on the way from the mover to a place, and the last place
+// before it. `at` is NONE when there is none.
+fn trace(bs: list<Bar>, x: Far, y: Far, gx: Far, gy: Far) -> Trace
+    ensures result.at == NONE() || result.at < len(bs)
+    uses    { clock.deadline }
+{
+    let r = Trace { at: NONE(), x: gx, y: gy };
+    let i = len(bs);
+    let stuck = false;
+    while !stuck && i > 0
+        invariant i <= len(bs), r.at == NONE() || r.at < len(bs)
+        decreases if stuck { 0 } else { i }
+    {
+        i = i - 1;
+        let b = bs[i];
+        let dx = far(b.x2 - b.x1);
+        let dy = far(b.y2 - b.y1);
+        let u = cross(dx, far(y - b.y1)) - cross(far(x - b.x1), dy);
+        let ex = far(r.x - x);
+        let ey = far(r.y - y);
+        let bot = cross(ex, dy) - cross(dx, ey);
+        if u <= 0 || cross(dx, far(r.y - b.y1)) > cross(far(r.x - b.x1), dy)
+            || cross(ex, far(b.y1 - y)) > cross(far(b.x1 - x), ey)
+            || cross(ex, far(b.y2 - y)) <= cross(far(b.x2 - x), ey) || bot == 0 { stuck = false } else {
+            let p = before(b, dx, dy, x, y, ex, ey, u, bot);
+            if !p.ok {
+                r = Trace { at: i, x: x, y: y };
+                stuck = true
+            } else {
+                if away(x, y, p.x, p.y) < away(x, y, r.x, r.y) {
+                    r = Trace { at: i, x: p.x, y: p.y };
+                    stuck = false
+                }
+            }
+        }
+    };
+    r
+}
+
+fn away(x: Far, y: Far, a: Far, b: Far) -> i64
+    uses { }
+{
+    let dx = a - x;
+    let dy = b - y;
+    (if dx < 0 { 0 - dx } else { dx }) + (if dy < 0 { 0 - dy } else { dy })
+}
+
+// Back along the ray from where it meets the bar until it is in front of it.
+fn before(b: Bar, dx: Far, dy: Far, x: Far, y: Far, ex: Far, ey: Far, top: i64, bot: i64) -> Spot
+    requires top >= 0, top <= 2199023255552, bot != 0,
+             bot >= -2199023255552, bot <= 2199023255552
+    uses     { clock.deadline }
+{
+    let left: u32 = 256;
+    let u = top;
+    let p = Spot { ok: false, x: x, y: y };
+    while !p.ok && left > 0
+        invariant left <= 256, u <= 2199023255552, u >= -2199023255552
+        decreases if p.ok { 0 } else { left }
+    {
+        left = left - 1;
+        let nx = far(clip(x + share(ex, u, bot), 4194304));
+        let ny = far(clip(y + share(ey, u, bot), 4194304));
+        u = high(u - 1, -2199023255552);
+        p = Spot { ok: cross(dx, far(ny - b.y1)) > cross(far(nx - b.x1), dy), x: nx, y: ny }
+    };
+    p
+}
+
+fn share(a: Far, u: i64, bot: i64) -> i64
+    requires u >= -2199023255552, u <= 2199023255552, bot != 0
+    ensures  result >= -1099511627776, result <= 1099511627776
+    uses     { }
+{
+    clip(product(a, u) / bot, 1099511627776)
+}
+
+fn product(a: Far, u: i64) -> i64
+    requires u >= -2199023255552, u <= 2199023255552
+    ensures  result >= -2305843009213693952, result <= 2305843009213693952
+    uses     { }
+{
+    a * u
+}
+
+// ── moving ────────────────────────────────────────────────────────────
+
+type Vect = i64 where this >= -2147483648, this <= 2147483647
+
+type Moved = { x: Grid, y: Grid, sector: u32, hit: Hit }
+
+fn grid(v: Far) -> Grid
+    uses { }
+{
+    Grid(clip(v, 131072))
+}
+
+// Off the bar, a unit at a time, until in front of it.
+fn kept_off(b: Bar, x: Far, y: Far) -> Spot
+    uses { clock.deadline }
+{
+    let dx = far(b.x2 - b.x1);
+    let dy = far(b.y2 - b.y1);
+    let ox: i64 = if dy > 0 { -1 } else { if dy < 0 { 1 } else { 0 } };
+    let oy: i64 = if dx > 0 { 1 } else { if dx < 0 { -1 } else { 0 } };
+    let across = (if dx < 0 { 0 - dx } else { dx }) > (if dy < 0 { 0 - dy } else { dy });
+    let p = Spot { ok: false, x: x, y: y };
+    let left: u32 = 65536;
+    while !p.ok && left > 0
+        invariant true
+        decreases if p.ok { 0 } else { left }
+    {
+        left = left - 1;
+        if cross(dx, far(p.y - b.y1)) > cross(far(p.x - b.x1), dy) {
+            p = Spot { ok: true, x: p.x, y: p.y };
+            across = across
+        } else {
+            p = Spot { ok: false, x: if across { far(p.x + ox) } else { p.x },
+                       y: if across { p.y } else { far(p.y + oy) } };
+            across = !across
+        }
+    };
+    p
+}
+
+fn push(a: Far, b: Vect) -> i64
+    ensures result >= -2251799813685248, result <= 2251799813685248
+    uses    { }
+{
+    a * b
+}
+
+// Which way along a bar the mover wanted to go.
+fn along(b: Bar, vx: Vect, vy: Vect) -> bool
+    uses { }
+{
+    push(far(b.x2 - b.x1), vx) + push(far(b.y2 - b.y1), vy) < 0
+}
+
+// Where the rest of the step ends up, slid along a bar.
+fn slide(b: Bar, x: Far, y: Far, gx: Far, gy: Far) -> Spot
+    uses { }
+{
+    let lx = far(b.x2 - b.x1);
+    let ly = far(b.y2 - b.y1);
+    let size = cross(lx, lx) + cross(ly, ly);
+    let want = cross(far(gx - x), lx) + cross(far(gy - y), ly);
+    if size <= 0 { Spot { ok: false, x: gx, y: gy } } else {
+        let k = if (if want < 0 { 0 - want } else { want }) / 2048 < size { clip(want * 1048576 / size, 4294967296) }
+                else { 0 };
+        Spot { ok: true, x: far(clip(halve(ratio(lx, k), 1048576), 1073741824) + x),
+               y: far(clip(halve(ratio(ly, k), 1048576), 1073741824) + y) }
+    }
+}
+
+fn ratio(a: Far, k: i64) -> i64
+    requires k >= -4294967296, k <= 4294967296
+    ensures  result >= -4503599627370496, result <= 4503599627370496
+    uses     { }
+{
+    a * k
+}
+
+type Slid = { x: Far, y: Far, gx: Far, gy: Far, first: u32, second: u32, left: u32, done: bool,
+              stop: bool }
+    where left <= 3
+
+fn at_most(bs: list<Bar>, s: Slid) -> bool
+    ensures result == ((s.first == NONE() || s.first < len(bs)) && (s.second == NONE() || s.second < len(bs)))
+    uses    { }
+{
+    (s.first == NONE() || s.first < len(bs)) && (s.second == NONE() || s.second < len(bs))
+}
+
+fn slip(bs: list<Bar>, s: Slid, vx: Vect, vy: Vect) -> Slid
+    requires s.left >= 1,
+             s.first == NONE() || s.first < len(bs), s.second == NONE() || s.second < len(bs)
+    ensures  result.left == s.left - 1,
+             result.first == NONE() || result.first < len(bs),
+             result.second == NONE() || result.second < len(bs)
+    uses     { clock.deadline }
+{
+    let t = trace(bs, s.x, s.y, s.gx, s.gy);
+    if t.at == NONE() {
+        Slid { x: t.x, y: t.y, gx: s.gx, gy: s.gy, first: s.first, second: s.second,
+               left: s.left - 1, done: true, stop: false }
+    } else {
+        let b = bs[t.at];
+        let g = slide(b, t.x, t.y, s.gx, s.gy);
+        let way = along(b, vx, vy);
+        let back = if s.first < len(bs) { along(bs[s.first], vx, vy) != way } else { false }
+            || (if s.second < len(bs) { along(bs[s.second], vx, vy) != way } else { false });
+        if back {
+            Slid { x: s.x, y: s.y, gx: s.gx, gy: s.gy, first: s.first, second: s.second,
+                   left: s.left - 1, done: true, stop: true }
+        } else {
+            let k = kept_off(b, g.x, g.y);
+            Slid { x: t.x, y: t.y, gx: k.x, gy: k.y,
+                   first: if s.first == NONE() { t.at } else { s.first },
+                   second: if s.first == NONE() { NONE() } else { t.at },
+                   left: s.left - 1, done: k.x == t.x && k.y == t.y, stop: false }
+        }
+    }
+}
+
+// Move by `vx`, `vy` 16384ths, sliding along whatever is in the way.
+fn clipmove(m: Map, ss: list<Sprite>, a: Atlas, t: Sines, x: Grid, y: Grid, z: High,
+            sector: u32, vx: Vect, vy: Vect, b: Bulk) -> Moved
+    requires sector < len(m.sectors)
+    ensures  result.sector == NONE() || result.sector < len(m.sectors)
+    uses     { clock.deadline }
+{
+    if vx == 0 && vy == 0 { Moved { x: x, y: y, sector: sector, hit: Clear } } else {
+        let gx = Far(clip(halve(vx, 16384), 131072));
+        let gy = Far(clip(halve(vy, 16384), 131072));
+        let s = Step { x: Far(x), y: Far(y), z: z, gx: gx, gy: gy };
+        let cx = halve(x + x + gx, 2);
+        let cy = halve(y + y + gy, 2);
+        let r = low(length(Near(gx), Near(gy)) + 1024 + b.wide + 8, 262144);
+        let c = Spot { ok: true, x: far(cx), y: far(cy) };
+        let box = Box { x1: cx - r, y1: cy - r, x2: cx + r, y2: cy + r };
+        let bs: list<Bar> = [];
+        let ns: list<Near2> = [Near2 { n: sector }];
+        let i: u32 = 0;
+        while i < len(ns)
+            invariant i <= len(ns), len(ns) <= 1024, all_in(ns, len(m.sectors)),
+                      len(ns) >= 1, len(bs) <= BARS(), r >= 0, r <= 262144
+            decreases 1024 - i
+        {
+            let n = ns[i].n;
+            gather_walls(m, b, s, box, n, bs, ns);
+            gather_things(bs, ss, a, n, b, s, box, c, r, t);
+            i = i + 1
+        };
+        let w = Slid { x: Far(x), y: Far(y), gx: far(x + gx), gy: far(y + gy), first: NONE(),
+                       second: NONE(), left: 3, done: false, stop: false };
+        while !w.done && w.left > 0
+            invariant w.first == NONE() || w.first < len(bs),
+                      w.second == NONE() || w.second < len(bs),
+                      all_in(ns, len(m.sectors))
+            decreases if w.done { 0 } else { w.left }
+        {
+            w = slip(bs, w, vx, vy)
+        };
+        let hit = if w.first < len(bs) { bs[w.first].what } else { Clear };
+        let ex = grid(w.x);
+        let ey = grid(w.y);
+        if w.stop {
+            Moved { x: ex, y: ey, sector: sector_at(m, sector, Far(ex), Far(ey)), hit: hit }
+        } else {
+            let n = among(m, ns, Far(ex), Far(ey));
+            Moved { x: ex, y: ey, sector: if n == NONE() { by_height(m, Far(ex), Far(ey), z) } else { n },
+                    hit: hit }
+        }
+    }
+}
+
+fn among(m: Map, ns: list<Near2>, x: Far, y: Far) -> u32
+    requires all_in(ns, len(m.sectors))
+    ensures  result == NONE() || result < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let i: u32 = 0;
+    let got = NONE();
+    while got == NONE() && i < len(ns)
+        invariant got == NONE() || got < len(m.sectors), all_in(ns, len(m.sectors))
+        decreases if got == NONE() && i < len(ns) { len(ns) - i } else { 0 }
+    {
+        if within_sector(m, ns[i].n, x, y) { got = ns[i].n };
+        i = i + 1
+    };
+    got
+}
+
+// Lost: of the sectors here, the one whose floor and ceiling are either side
+// of us, or are least far from it.
+fn by_height(m: Map, x: Far, y: Far, z: High) -> u32
+    ensures result == NONE() || result < len(m.sectors)
+    uses    { clock.deadline }
+{
+    let i = len(m.sectors);
+    let got = NONE();
+    let off: i64 = 8589934592;
+    while off > 0 && i > 0
+        invariant i <= len(m.sectors), got == NONE() || got < len(m.sectors)
+        decreases if off > 0 { i } else { 0 }
+    {
+        i = i - 1;
+        if within_sector(m, i, x, y) {
+            let h = heights(m, i, x, y);
+            let d = if h.ceil > z { h.ceil - z } else { if z > h.floor { z - h.floor } else { 0 } };
+            if d < off {
+                got = i;
+                off = d
+            }
+        }
+    };
+    got
+}
+
+// ── being pushed ──────────────────────────────────────────────────────
+
+// The original's `clipinsidebox`: a wall and the square round a place.
+fn walls_in(m: Map, i: u32, x: Far, y: Far, r: i64) -> u32
+    requires i < len(m.walls), r >= 0, r <= 65536
+    uses     { }
+{
+    let w = m.walls[i];
+    let n = m.walls[w.point2];
+    meets(x, y, Far(w.x), Far(w.y), Far(n.x), Far(n.y), r)
+}
+
+// The nearest place on a wall, to 2^30ths of its length.
+fn nearest(m: Map, i: u32, x: Far, y: Far) -> Spot
+    requires i < len(m.walls)
+    uses     { }
+{
+    let w = m.walls[i];
+    let n = m.walls[w.point2];
+    let wx = Grid(w.x);
+    let wy = Grid(w.y);
+    let dx = far(Grid(n.x) - wx);
+    let dy = far(Grid(n.y) - wy);
+    let on = cross(dx, far(x - wx)) + cross(dy, far(y - wy));
+    let of = cross(dx, dx) + cross(dy, dy);
+    let t: i64 = if on <= 0 { 0 } else {
+        if on >= of { 1073741824 } else { clip(fine(on, of), 1073741824) } };
+    Spot { ok: true, x: far(clip(wx + halve(ratio(dx, t), 1073741824), 1048576)),
+           y: far(clip(wy + halve(ratio(dy, t), 1073741824), 1048576)) }
+}
+
+// a / b in 2^30ths, a below b, in two steps so that neither overflows.
+fn fine(a: i64, b: i64) -> i64
+    requires a >= 0, a <= 2199023255552, b > 0, b <= 2199023255552
+    uses     { }
+{
+    let hi = a * 32768 / b;
+    let rest = clip(a * 32768 % b, 2199023255552);
+    clip(hi, 1099511627776) * 32768 + rest * 32768 / b
+}
+
+fn stops(m: Map, from: u32, i: u32, x: Far, y: Far, z: High, b: Bulk) -> bool
+    requires from < len(m.sectors), i < len(m.walls)
+    uses     { clock.deadline }
+{
+    let w = m.walls[i];
+    if w.next_sector >= len(m.sectors) || w.stat & b.walls != 0 { true } else {
+        let p = nearest(m, i, x, y);
+        blocked(m, from, w.next_sector, p.x, p.y, z, b.head, b.foot)
+    }
+}
+
+// Eight units away from a wall, as near as a table of angles says.
+fn off_wall(m: Map, t: Sines, r: Arcs, i: u32) -> Skew
+    requires i < len(m.walls)
+    uses     { }
+{
+    let w = m.walls[i];
+    let n = m.walls[w.point2];
+    let a = angle_of(r, Across(Grid(n.x) - Grid(w.x)), Across(Grid(n.y) - Grid(w.y)));
+    let b = Deg((a + 512) % 2048);
+    Skew { x: clip(halve(cosine(t, b), 2048), 8), y: clip(halve(sine(t, b), 2048), 8) }
+}
+
+// Where a thing being pushed has got to, how many more pushes it may have,
+// and whether this time round moved it.
+type Pushed = { x: Far, y: Far, sector: u32, left: u32, moved: bool }
+    where left <= 32
+
+fn shove(m: Map, t: Sines, r: Arcs, i: u32, p: Pushed, wide: i64) -> Pushed
+    requires p.sector == NONE() || p.sector < len(m.sectors),
+             i < len(m.walls), wide >= 0, wide <= 65536, p.left >= 1
+    ensures  result.left == p.left - 1,
+             result.sector == NONE() || result.sector < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let d = off_wall(m, t, r, i);
+    let x = p.x;
+    let y = p.y;
+    let n: u32 = 16;
+    let go = true;
+    while go && n > 0
+        invariant i < len(m.walls), wide >= 0, wide <= 65536
+        decreases if go { n } else { 0 }
+    {
+        x = far(x + d.x);
+        y = far(y + d.y);
+        n = n - 1;
+        go = walls_in(m, i, x, y, wide) != 0
+    };
+    // the original gives up on the last push before it looks where it is
+    Pushed { x: x, y: y, sector: if p.left == 1 { p.sector } else { sector_at(m, p.sector, x, y) },
+             left: p.left - 1, moved: true }
+}
+
+// Once round the walls of a sector, one way or the other.
+fn shoved(m: Map, t: Sines, r: Arcs, from: u32, z: High, b: Bulk, up: bool, was: Pushed,
+          ns: &mut list<Near2>) -> Pushed
+    requires from < len(m.sectors), all_in(ns, len(m.sectors)), len(ns) <= 1024,
+             was.sector < len(m.sectors)
+    ensures  all_in(ns, len(m.sectors)), len(ns) <= 1024, len(ns) >= old(len(ns)),
+             result.left <= was.left, result.moved && !was.moved ==> result.left < was.left,
+             result.sector == NONE() || result.sector < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let c = m.sectors[from];
+    let had = len(ns);
+    let wide = high(b.wide - 4, 0);
+    let p = was;
+    let k: u32 = 0;
+    while k <= c.walls && p.left > 0 && p.sector != NONE()
+        invariant k <= c.walls + 1, sector_ok(c, len(m.walls)), from < len(m.sectors),
+                  all_in(ns, len(m.sectors)), len(ns) <= 1024, len(ns) >= had,
+                  p.left <= was.left, p.moved && !was.moved ==> p.left < was.left,
+                  p.sector == NONE() || p.sector < len(m.sectors)
+        decreases if k <= c.walls && p.left > 0 && p.sector != NONE() { c.walls + 1 - k } else { 0 }
+    {
+        // the way down starts at the next sector's first wall, as the
+        // original's does, and never reaches this one's
+        if up && k < c.walls || !up && c.wall + c.walls - k < len(m.walls) && k < c.walls {
+            let i = if up { c.wall + k } else { c.wall + c.walls - k };
+            if walls_in(m, i, p.x, p.y, wide) == 1 {
+                if stops(m, from, i, p.x, p.y, z, b) {
+                    p = shove(m, t, r, i, p, wide)
+                } else {
+                    let n = m.walls[i].next_sector;
+                    if n < len(m.sectors) { enlist(ns, n, len(m.sectors)) } else { false };
+                    p = p
+                }
+            }
+        };
+        k = k + 1
+    };
+    p
+}
+
+type Freed = { x: Grid, y: Grid, sector: u32, stuck: bool }
+
+// Out of any wall it has been left in. `stuck` if thirty-two pushes were not
+// enough.
+fn pushmove(m: Map, t: Sines, r: Arcs, x: Grid, y: Grid, z: High, sector: u32, b: Bulk) -> Freed
+    requires sector < len(m.sectors)
+    ensures  result.sector == NONE() || result.sector < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let p = Pushed { x: Far(x), y: Far(y), sector: sector, left: 32, moved: true };
+    let up = true;
+    while p.moved && p.left > 0 && p.sector != NONE()
+        invariant p.sector == NONE() || p.sector < len(m.sectors)
+        decreases if p.moved { p.left + 1 } else { 0 }
+    {
+        p = once_round(m, t, r, z, b, up, p);
+        up = !up
+    };
+    Freed { x: grid(p.x), y: grid(p.y), sector: p.sector, stuck: p.moved }
+}
+
+fn once_round(m: Map, t: Sines, r: Arcs, z: High, b: Bulk, up: bool, was: Pushed) -> Pushed
+    requires was.sector < len(m.sectors)
+    ensures  result.left <= was.left, result.moved ==> result.left < was.left,
+             result.sector == NONE() || result.sector < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let ns: list<Near2> = [Near2 { n: was.sector }];
+    let p = Pushed { x: was.x, y: was.y, sector: was.sector, left: was.left, moved: false };
+    let i: u32 = 0;
+    while i < len(ns) && p.left > 0 && p.sector != NONE()
+        invariant i <= len(ns), len(ns) <= 1024, all_in(ns, len(m.sectors)),
+                  p.left <= was.left, p.moved ==> p.left < was.left,
+                  p.sector == NONE() || p.sector < len(m.sectors)
+        decreases if i < len(ns) && p.left > 0 && p.sector != NONE() { 1025 - i } else { 0 }
+    {
+        let n = ns[i].n;
+        p = shoved(m, t, r, n, z, b, up, p, ns);
+        i = i + 1
+    };
+    p
+}
+
+// ── what is above and below ───────────────────────────────────────────
+
+type Room = { ceil: High, over: Hit, floor: High, under: Hit }
+
+fn tighter(r: Room, h: Heights, what: Hit) -> Room
+    uses { }
+{
+    let a = h.ceil > r.ceil;
+    let b = h.floor < r.floor;
+    Room { ceil: if a { h.ceil } else { r.ceil }, over: if a { what } else { r.over },
+           floor: if b { h.floor } else { r.floor }, under: if b { what } else { r.under } }
+}
+
+// The lowest ceiling and the highest floor within `wide`, and what they are.
+fn getzrange(m: Map, ss: list<Sprite>, a: Atlas, t: Sines, x: Grid, y: Grid, z: High,
+             sector: u32, b: Bulk) -> Room
+    requires sector < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let h = heights(m, sector, Far(x), Far(y));
+    let r = Room { ceil: h.ceil, over: Plane(sector), floor: h.floor, under: Plane(sector) };
+    let ns: list<Near2> = [Near2 { n: sector }];
+    let i: u32 = 0;
+    while i < len(ns)
+        invariant i <= len(ns), len(ns) <= 1024, all_in(ns, len(m.sectors))
+        decreases 1024 - i
+    {
+        let n = ns[i].n;
+        r = room_past(m, x, y, z, n, b, r, ns);
+        i = i + 1
+    };
+    i = 0;
+    while i < len(ns)
+        invariant true
+        decreases len(ns) - i
+    {
+        r = room_things(ss, a, t, x, y, z, ns[i].n, b, r);
+        i = i + 1
+    };
+    r
+}
+
+fn room_past(m: Map, x: Grid, y: Grid, z: High, from: u32, b: Bulk, was: Room,
+             ns: &mut list<Near2>) -> Room
+    requires from < len(m.sectors), all_in(ns, len(m.sectors)), len(ns) <= 1024
+    ensures  all_in(ns, len(m.sectors)), len(ns) <= 1024, len(ns) >= old(len(ns))
+    uses     { clock.deadline }
+{
+    let r = was;
+    let had = len(ns);
+    let c = m.sectors[from];
+    let w = b.wide + 1;
+    let outer = Box { x1: x - w - 1024, y1: y - w - 1024, x2: x + w + 1024, y2: y + w + 1024 };
+    let inner = Box { x1: x - w, y1: y - w, x2: x + w, y2: y + w };
+    let i: u32 = 0;
+    while i < c.walls
+        invariant i <= c.walls, sector_ok(c, len(m.walls)),
+                  all_in(ns, len(m.sectors)), len(ns) <= 1024, len(ns) >= had
+        decreases c.walls - i
+    {
+        let v = m.walls[c.wall + i];
+        let n = v.next_sector;
+        if n < len(m.sectors) && v.stat & b.walls == 0 {
+            let q = m.walls[v.point2];
+            let x1 = Grid(v.x);
+            let y1 = Grid(v.y);
+            let x2 = Grid(q.x);
+            let y2 = Grid(q.y);
+            if passes(outer, Far(x), Far(y), x1, y1, x2, y2) && gap(m.sectors[n], z) {
+                enlist(ns, n, len(m.sectors));
+                if passes(inner, Far(x), Far(y), x1, y1, x2, y2) {
+                    r = tighter(r, heights(m, n, Far(x), Far(y)), Plane(n))
+                }
+            }
+        };
+        i = i + 1
+    };
+    r
+}
+
+// Three units of leeway, or a step could be stood under.
+fn gap(s: Sector, z: High) -> bool
+    uses { }
+{
+    let c: i64 = s.ceil_z;
+    let f: i64 = s.floor_z;
+    (has(s.ceil_stat, 1) || z > c + 768) && (has(s.floor_stat, 1) || z < f - 768)
+}
+
+fn room_things(ss: list<Sprite>, a: Atlas, t: Sines, x: Grid, y: Grid, z: High, in_: u32,
+               b: Bulk, was: Room) -> Room
+    uses { clock.deadline }
+{
+    let r = was;
+    let i = len(ss);
+    while i > 0
+        invariant i <= len(ss)
+        decreases i
+    {
+        i = i - 1;
+        let p = ss[i];
+        if p.sector == in_ && p.stat & b.things != 0 {
+            r = room_thing(p, a, t, x, y, z, b, r, i)
+        }
+    };
+    r
+}
+
+fn room_thing(p: Sprite, a: Atlas, t: Sines, x: Grid, y: Grid, z: High, b: Bulk, r: Room,
+              i: u32) -> Room
+    uses { }
+{
+    if p.x < -131072 || p.x > 131072 || p.y < -131072 || p.y > 131072 || p.pic >= 6144 { r } else {
+        let k = a[p.pic];
+        let h = if has(p.stat, 32) { flat_extent(p) } else { extent(k, p) };
+        if !over_it(k, p, t, x, y, z, b) { r } else {
+            let up = z > h.foot && h.foot > r.ceil;
+            let dn = z < h.top && h.top < r.floor;
+            Room { ceil: if up { High(clip(h.foot, 2147483647)) } else { r.ceil },
+                   over: if up { Thing(i) } else { r.over },
+                   floor: if dn { High(clip(h.top, 2147483647)) } else { r.floor },
+                   under: if dn { Thing(i) } else { r.under } }
+        }
+    }
+}
+
+fn flat_extent(p: Sprite) -> Tall2
+    uses { }
+{
+    let z: i64 = p.z;
+    Tall2 { top: z, foot: z }
+}
+
+fn over_it(k: Skin, p: Sprite, t: Sines, x: Grid, y: Grid, z: High, b: Bulk) -> bool
+    requires p.x >= -131072, p.x <= 131072, p.y >= -131072, p.y <= 131072
+    uses     { }
+{
+    let px = Grid(p.x);
+    let py = Grid(p.y);
+    if has(p.stat, 32) {
+        let pz: i64 = p.z;
+        if has(p.stat, 64) && (z > pz) == !has(p.stat, 8) { false } else {
+            let c = lies(k, p, px, py, t);
+            let d = skew(t, Deg((turn_of(p.angle) + 1792) % 2048), low(b.wide + 4, 65536));
+            let x1 = far(c.a.x1 + d.x);
+            let y1 = far(c.a.y1 + d.y);
+            let x2 = far(c.a.x2 - d.y);
+            let y2 = far(c.a.y2 + d.x);
+            let x3 = far(c.b.x1 - d.x);
+            let y3 = far(c.b.y1 - d.y);
+            let x4 = far(c.b.x2 + d.y);
+            let y4 = far(c.b.y2 - d.x);
+            let u = Far(x);
+            let v = Far(y);
+            (edge(x1, y1, x2, y2, u, v) != edge(x2, y2, x3, y3, u, v))
+                != (edge(x3, y3, x4, y4, u, v) != edge(x4, y4, x1, y1, u, v))
+        }
+    } else {
+        if has(p.stat, 16) {
+            let e = ends(k, p, px, py, t);
+            meets(Far(x), Far(y), e.x1, e.y1, e.x2, e.y2, b.wide + 1) != 0
+        } else {
+            let r = b.wide + Rep(p.clip % 256) * 4 + 1;
+            px - x <= r && x - px <= r && py - y <= r && y - py <= r
+        }
+    }
+}
+
+// Whether a ray to the right crosses an edge.
+fn edge(ax: Far, ay: Far, bx: Far, by: Far, x: Far, y: Far) -> bool
+    uses { }
+{
+    let y1 = far(ay - y);
+    let y2 = far(by - y);
+    if (y1 < 0) == (y2 < 0) { false } else {
+        let x1 = far(ax - x);
+        let x2 = far(bx - x);
+        if (x1 < 0) == (x2 < 0) { x1 >= 0 } else {
+            (cross(x1, y2) < cross(x2, y1)) != (y1 < y2)
+        }
+    }
+}

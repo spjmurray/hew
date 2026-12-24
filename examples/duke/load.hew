@@ -6,7 +6,7 @@ use io { Byte, read }
 use bytes { inside, Wide }
 use grp { Grp, grp_open }
 use palette { Palette, palette_open }
-use fixed { Sines, Sine, sines, Deg, Near, clip, Turn, sine, cosine }
+use fixed { Sines, Arcs, sines, arcs, Deg, Near, clip, Turn, sine, cosine }
 use atlas { Atlas, Remaps, atlas, remaps, named }
 use screen { Screen, Word, program, memory, screen }
 use map { Map }
@@ -64,7 +64,7 @@ fn shaders(xs: list<Byte>, at: u32) -> Shaders
     } else { Shaders { ok: false, a: 0, b: 0, c: 0, d: 0, e: 0 } }
 }
 
-type Kit = { grp: Grp, atlas: Atlas, remaps: Remaps, sines: Sines, pal: Palette,
+type Kit = { grp: Grp, atlas: Atlas, remaps: Remaps, sines: Sines, arcs: Arcs, pal: Palette,
              shaders: Shaders }
 
 type Opened = | Ready(Kit) | Short
@@ -92,11 +92,11 @@ fn kit(xs: list<Byte>) -> Opened
         let l = named(xs, g, 1280266059, 1431318084);    // LOOKUP.D
         let t = named(xs, g, 1413562956, 1163079236);    // TABLES.D
         let s = shaders(xs, g.end);
-        if !p.ok || !l.ok || !t.ok || t.size < 4096 || !s.ok { Short } else {
+        if !p.ok || !l.ok || !t.ok || t.size < 5376 || !s.ok { Short } else {
             let pal = palette_open(xs, p.at, p.size);
             if !pal.ok { Short } else {
                 Ready(Kit { grp: g, atlas: atlas(xs, g), remaps: remaps(xs, l.at, l.size),
-                            sines: sines(xs, t.at), pal: pal, shaders: s })
+                            sines: sines(xs, t.at), arcs: arcs(xs, t.at), pal: pal, shaders: s })
             }
         }
     }

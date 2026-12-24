@@ -27,4 +27,15 @@ The offline renderer. The live one in this directory does not share these.
 
 ## In Duke Nukem 3D and Build
 
-None yet.
+Line numbers are the released source's `ENGINE.C`. "Shown" is by running the
+original and this side by side, as `movecheck.py` does; "read" is from the
+source alone.
+
+| # | Where | Fault | How |
+|---|---|---|---|
+| 10 | `clipmove`, 5283 and 5287 | Which way a step runs along a wall is worked out by `dmulscale6`, which keeps 32 bits of a product that needs more. In a corner, a step of over 512 units can take the wrong sign and slide on through the turn | shown: 1.4% of 120,000 random moves end elsewhere, none of them from shorter steps; with that one product in 64 bits every one ends where it does here |
+| 11 | `pushmove` | Every other pass goes round a sector's walls backwards, from one past the last to one short of the first, so it tests a wall of the next sector and never its own first | read, and kept here: with it, every push ends in the same place |
+| 12 | `pushmove` | A push that leaves the map sets the sector to -1 and goes round again, reading `sector[-1]` | shown: 345 of 120,000 |
+| 13 | `addclipline`, 5021 | Writes to `clipit[512]` and never asks whether it is full. `clipsectorlist[512]` is the same | read |
+| 14 | `loadboard`, 1935 | Reads as many sectors, walls and sprites as the file claims into arrays of 1024, 8192 and 4096, then follows whatever links they hold | read |
+| 15 | `drawrooms` | Leaves part of the picture undrawn when the eye is somewhere the walls do not enclose | shown: `framecheck.py`'s poses, E1L4 |
