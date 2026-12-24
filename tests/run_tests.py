@@ -2585,6 +2585,48 @@ shutil.rmtree(d, ignore_errors=True)
 
 # ───────────────────────────────────────────────────────────── summary
 
+# ── the standard library
+import subprocess as _sp                                             # noqa: E402
+import tempfile as _tf                                               # noqa: E402
+import hewc as _hc                                                   # noqa: E402
+_HEW = os.path.join(ROOT, "interpreter", "hew.py")
+_g = _sp.run([sys.executable, os.path.join(ROOT, "tools", "library.py"),
+              "--check"], text=True, capture_output=True)
+case("docs/LIBRARY.md is what std/ says", _g.returncode == 0, _g.stdout)
+_g = _sp.run([sys.executable, _HEW, "check",
+              os.path.join(ROOT, "std", "bytes.hew")], text=True,
+             capture_output=True)
+case("std/bytes is proved", _g.returncode == 0, _g.stdout)
+with _tf.TemporaryDirectory() as _t:
+    _p = os.path.join(_t, "p.hew")
+    with open(_p, "w") as _f:
+        _f.write("""use io { Byte, write }
+use bytes { read_all, le16, le32, put_le32, put_number, put_byte, inside }
+fn main() -> u8 uses { io.read, io.write, clock.deadline }
+{ let input = read_all(); let xs = input.bytes; let out: list<Byte> = [];
+  if inside(0, 8, len(xs)) {
+      put_number(out, le32(xs, 0), 1); put_byte(out, 32);
+      put_number(out, le16(xs, 4), 3); put_byte(out, 32);
+      put_number(out, 18446744073709551615, 20); put_byte(out, 32);
+      put_number(out, 0, 0); put_byte(out, 32);
+      put_le32(out, le32(xs, 4)) };
+  write(out, 0, len(out)); if input.whole { 0 } else { 1 } }""")
+    # A whole file is not copied to give its bytes a name.
+    _c = _hc.compile_c(_p, "main")
+    case("a field read for the last time is moved, not copied",
+         "_copy(&v_xs" not in _c, "")
+    _hc.build(_p, "main", os.path.join(_t, "p"))
+    for _in in (b"\0" * 8, b"\xff" * 8, bytes(range(1, 9))):
+        _a, _b = (int.from_bytes(_in[:4], "little"),
+                  int.from_bytes(_in[4:6], "little"))
+        _want = b"%d %03d 18446744073709551615 0 " % (_a, _b) + _in[4:]
+        for _how, _cmd in (("compiled", [os.path.join(_t, "p")]),
+                           ("interpreted", [sys.executable, _HEW, "run", _p,
+                                            "main"])):
+            _g = _sp.run(_cmd, input=_in, capture_output=True)
+            case(f"std/bytes, {_how}, on {_in.hex()}",
+                 _g.returncode == 0 and _g.stdout == _want, str(_g.stdout))
+
 # ── a choice on loaded data that feeds an index stays a branch
 _src = """type C = { v: u32 }
 fn pick(xs: list<C>, k: u32, x: u32) -> u32 requires k < len(xs)

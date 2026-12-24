@@ -52,6 +52,7 @@ fn sum(r: Row) -> u32 uses { clock.deadline }
 { let t = 0; let i = 0;
   while i < len(r.cs) invariant true decreases len(r.cs) - i
   { t = t + r.cs[i].v; i = i + 1 }; t }
+fn whole(o: Out) -> Out uses { } { o }
 fn same(r: Row) -> Row uses { } { r }
 fn swap(r: &mut Row, k: u32) -> u32 requires k <= 60 uses { }
 { let was = len(r.cs); r = Row { cs: [In { v: Low(k) }], tag: was }; was }
@@ -271,6 +272,7 @@ class Gen:
         return self.pick(
             self.rowplace, lambda: f"grow({self.rowplace()}, {self.num(1)} % 61)",
             lambda: f"same({self.rowplace()})",
+            lambda: f"whole({self.r.choice('op')}).r",
             lambda: f"Row {{ cs: [In {{ v: {self.small()} }}], tag: 1 }}",
             lambda: f"Row {{ cs: append({self.rowplace()}.cs, {self.inplace()}),"
                     f" tag: 2 }}",
@@ -441,6 +443,21 @@ def fuzz(n, seed, verbose=False, first=False):
     return tally, bad
 
 
+def field_alone(live, name, field=None):
+    """A field is dead once nobody reads it by itself again."""
+    return (name, field) in live if field is not None \
+        else hewc_wanted(live, name)
+
+
+def name_alone(live, name, field=None):
+    """A name is dead though one of its fields is still to be read."""
+    return hewc_wanted(live, name, field) if field is not None \
+        else name in live
+
+
+hewc_wanted = hewc.Deaths.wanted
+
+
 def breakages():
     """Backends broken on purpose, one property at a time."""
     E = hewc.Emitter
@@ -489,6 +506,10 @@ def breakages():
             ("a tree is copied by its root", E, "node_type",
              shared_node),
             ("every use of a name is its last", hewc.Deaths, "go", all_last),
+            ("a field dies while its record is wanted", hewc.Deaths, "wanted",
+             staticmethod(field_alone)),
+            ("a record dies while its field is wanted", hewc.Deaths, "wanted",
+             staticmethod(name_alone)),
             ("an operand is dead before the next has run", hewc.Deaths,
              "seq", unheeded),
             ("a recursive call shares its caller's variables", E, "storage",
@@ -502,7 +523,7 @@ def main(argv):
     if "--break" in argv:
         blind = 0
         for label, obj, attr, fn in breakages():
-            keep = getattr(obj, attr)
+            keep = vars(obj)[attr]
             setattr(obj, attr, fn)
             try:
                 _, bad = fuzz(n, seed, first=True)

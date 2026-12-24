@@ -167,6 +167,10 @@ fn now() -> u32
     ensures result >= 1
 ```
 
+**Look in `docs/LIBRARY.md` before writing a helper.** It lists everything in
+`std/` with its contract, and all but what is marked trusted is proved. If
+you find yourself writing something twice, it belongs there.
+
 `std/` holds the ones that ship with hew: `io` for bytes in and out,
 `screen` for a window drawn by the graphics card, `sound` for a
 loudspeaker. `use io { Byte, read, write }`

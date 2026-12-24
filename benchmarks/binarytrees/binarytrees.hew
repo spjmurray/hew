@@ -16,10 +16,10 @@
 // the published one instead.
 
 use io { Byte, read, write }
+use bytes { put_bytes, put_number }
 
 type Tree = | Leaf | Node(Tree, Tree)
 
-type Digit = u8 where this <= 9
 
 fn make(depth: u32) -> Tree
     decreases depth
@@ -79,46 +79,6 @@ fn churn(depth: u32, times: u32) -> u64
     total
 }
 
-fn put(out: &mut list<Byte>, xs: list<u8>) -> bool
-    requires len(out) <= 1000,
-             len(xs) <= 100
-    ensures  len(out) == old(len(out)) + len(xs)
-    uses     { clock.deadline }
-{
-    let i = 0;
-    while i < len(xs)
-        invariant i <= len(xs),
-                  len(out) == old(len(out)) + i
-        decreases len(xs) - i
-    {
-        out = append(out, Byte { b: xs[i] });
-        i = i + 1
-    };
-    true
-}
-
-fn put_number(out: &mut list<Byte>, n: u64) -> bool
-    requires len(out) <= 1000
-    ensures  len(out) <= old(len(out)) + 20
-    uses     { clock.deadline }
-{
-    let p: u64 = 10000000000000000000;
-    let k = 0;
-    while k < 20
-        invariant k <= 20,
-                  p >= 1,
-                  len(out) <= old(len(out)) + k
-        decreases 20 - k
-    {
-        if p <= n || p == 1 {
-            out = append(out, Byte { b: Digit(n / p % 10) + 48 })
-        };
-        p = max(p / 10, 1);
-        k = k + 1
-    };
-    true
-}
-
 // "<before> of depth <depth>\t check: <check>\n"
 fn say(before: list<Byte>, depth: u32, check: u64) -> bool
     requires len(before) <= 100
@@ -128,11 +88,11 @@ fn say(before: list<Byte>, depth: u32, check: u64) -> bool
     let tab: u8 = 9;
     let newline: u8 = 10;
     let out = before;
-    put(out, [space, 111, 102, 32, 100, 101, 112, 116, 104, 32]);
-    put_number(out, depth);
-    put(out, [tab, 32, 99, 104, 101, 99, 107, 58, 32]);
-    put_number(out, check);
-    put(out, [newline]);
+    put_bytes(out, [space, 111, 102, 32, 100, 101, 112, 116, 104, 32]);
+    put_number(out, depth, 1);
+    put_bytes(out, [tab, 32, 99, 104, 101, 99, 107, 58, 32]);
+    put_number(out, check, 1);
+    put_bytes(out, [newline]);
     write(out, 0, len(out))
 }
 
@@ -167,7 +127,7 @@ fn main() -> u8
         let tab: u8 = 9;
 
         let stretch: list<Byte> = [];
-        put(stretch, [s, 116, 114, 101, 116, 99, 104, 32, 116, 114, 101, 101]);
+        put_bytes(stretch, [s, 116, 114, 101, 116, 99, 104, 32, 116, 114, 101, 101]);
         say(stretch, most + 1, churn(most + 1, 1));
 
         let long = make(most);
@@ -180,14 +140,14 @@ fn main() -> u8
         {
             let times = power(most - depth + 4);
             let line: list<Byte> = [];
-            put_number(line, times);
-            put(line, [tab, 32, 116, 114, 101, 101, 115]);
+            put_number(line, times, 1);
+            put_bytes(line, [tab, 32, 116, 114, 101, 101, 115]);
             say(line, depth, churn(depth, times));
             depth = depth + 2
         };
 
         let last: list<Byte> = [];
-        put(last, [l, 111, 110, 103, 32, 108, 105, 118, 101, 100, 32,
+        put_bytes(last, [l, 111, 110, 103, 32, 108, 105, 118, 101, 100, 32,
                    116, 114, 101, 101]);
         say(last, most, nodes(long, power(most + 1)));
         0

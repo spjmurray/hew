@@ -7,32 +7,18 @@
 // range because it is masked by one less than the table's length. It does
 // not know the table keeps free slots, so `add` can report that it did not.
 
-use io { Byte, read, write }
+use io { Byte, write }
+use bytes { put_byte, put_number, read_all }
 
 type Code  = { c: u8 }           where c <= 3        // A C T G
 type Slot  = { key: u64, n: u32 }                    // n == 0: free
 type Table = { at: list<Slot>, used: u32, ok: bool } where len(at) >= 1
 type Index = u32 where this <= 4294967295
-type Digit = u8 where this <= 9
 type Two   = u8 where this <= 3
 
 fact letter(c: u8) -> u8
 {
     if c == 0 { 65 } else { if c == 1 { 67 } else { if c == 2 { 84 } else { 71 } } }
-}
-
-fn slurp() -> list<Byte>
-    uses { io.read, clock.deadline }
-{
-    let buf: list<Byte> = [];
-    let go = true;
-    while go && len(buf) <= 4294967295 - 1048576
-        invariant true
-        decreases if go { 4294967295 - len(buf) } else { 0 }
-    {
-        go = read(buf, 1048576) > 0
-    };
-    buf
 }
 
 // Where the letters of `>THREE` begin, or the end.
@@ -176,44 +162,6 @@ fn frames(cs: list<Code>, k: u32, mask: u64) -> Table
     t
 }
 
-// Output is built a line at a time, so that a line's length has a bound
-// small enough to see.
-fn put(out: &mut list<Byte>, b: u8) -> bool
-    requires len(out) < 4294967295
-    ensures  len(out) == old(len(out)) + 1
-    uses     { }
-{
-    out = append(out, Byte { b: b });
-    true
-}
-
-// Digits, least significant first, then written the other way round.
-fn put_number(out: &mut list<Byte>, v: u64, width: u32) -> bool
-    requires len(out) <= 1000,
-             width <= 20
-    ensures  len(out) <= old(len(out)) + 20
-    uses     { clock.deadline }
-{
-    let ds: list<Byte> = [];
-    let x = v;
-    // No u64 has more than twenty digits, which is not proved: the bound
-    // is what stops the loop if it were ever false.
-    while x > 0 && len(ds) < 20
-        invariant len(ds) <= 20
-        decreases x
-    {
-        ds = append(ds, Byte { b: 48 + Digit(x % 10) });
-        x = x / 10
-    };
-    while len(ds) < width
-        invariant len(ds) <= 20, width <= 20
-        decreases if len(ds) < width { width - len(ds) } else { 0 }
-    {
-        ds = append(ds, Byte { b: 48 })
-    };
-    put_reversed(out, ds)
-}
-
 fn put_reversed(out: &mut list<Byte>, ds: list<Byte>) -> bool
     requires len(out) <= 1000,
              len(ds) <= 1000
@@ -229,7 +177,7 @@ fn put_reversed(out: &mut list<Byte>, ds: list<Byte>) -> bool
         decreases i
     {
         i = i - 1;
-        put(out, ds[i].b)
+        put_byte(out, ds[i].b)
     };
     true
 }
@@ -283,11 +231,11 @@ fn frequencies(cs: list<Code>, k: u32, mask: u64) -> bool
             let milli = (200000 * n + total) / (2 * total);
             let line: list<Byte> = [];
             put_frame(line, t.at[best].key, k);
-            put(line, 32);
+            put_byte(line, 32);
             put_number(line, milli / 1000, 1);
-            put(line, 46);
+            put_byte(line, 46);
             put_number(line, milli % 1000, 3);
-            put(line, 10);
+            put_byte(line, 10);
             write(line, 0, len(line));
             t.at[best].n = 0
         };
@@ -318,16 +266,16 @@ fn occurrences(cs: list<Code>, q: list<Code>, k: u32, mask: u64) -> bool
     let s = seek(t, key);
     let line: list<Byte> = [];
     put_number(line, if t.at[s].key == key { t.at[s].n } else { 0 }, 1);
-    put(line, 9);
+    put_byte(line, 9);
     i = 0;
     while i < k
         invariant i <= k, k <= 18, k <= len(q), len(line) <= 21 + i
         decreases k - i
     {
-        put(line, letter(q[i].c));
+        put_byte(line, letter(q[i].c));
         i = i + 1
     };
-    put(line, 10);
+    put_byte(line, 10);
     write(line, 0, len(line));
     t.ok
 }
@@ -335,7 +283,8 @@ fn occurrences(cs: list<Code>, q: list<Code>, k: u32, mask: u64) -> bool
 fn main() -> u8
     uses { io.read, io.write, clock.deadline }
 {
-    let xs = slurp();
+    let input = read_all();
+    let xs = input.bytes;
     let cs = encode(xs, third(xs));
     // GGTATTTTAATTTATAGT
     let q = [Code { c: 3 }, Code { c: 3 }, Code { c: 2 }, Code { c: 0 },
@@ -350,5 +299,5 @@ fn main() -> u8
     let e = occurrences(cs, q, 6, 4095);
     let f = occurrences(cs, q, 12, 16777215);
     let g = occurrences(cs, q, 18, 68719476735);
-    if a && b && c && d && e && f && g { 0 } else { 1 }
+    if input.whole && a && b && c && d && e && f && g { 0 } else { 1 }
 }

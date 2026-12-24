@@ -136,6 +136,7 @@ python3 tests/fuzzcache.py [N] [SEED] [--break] # look for a proof wrongly kept
 | `interpreter/hewvc.py`, `hewnum.py` | the prover; how it writes numbers for the solver |
 | `interpreter/hewprove.py` | its driver |
 | `interpreter/hewcache.py` | proofs kept, and what each depended on. Trusted |
+| `std/`, `docs/LIBRARY.md` | the library and its index; run `python3 tools/library.py` after changing `std/` |
 | `interpreter/hewc.py` | the C backend |
 | `interpreter/hewmod.py`, `hewlock.py` | the one loader, modules; the variance law |
 | `examples/` | the corpus. `fact.hew` and `recurse.hew` must be refused |
