@@ -1,0 +1,199 @@
+// The films the full game has, `.ANM`: up to 256 pages of 64 KB, each with
+// some of the frames, and each frame what is different from the one before.
+// 320 by 200, along and then down.
+
+use io { Byte }
+use bytes { inside, le16, le32 }
+use small { Pos, U32 }
+
+// Where one is, how many frames it has and how many pages they are on.
+type Reel = { ok: bool, at: u32, size: u32, frames: u32, pages: u32 } where frames <= 65535, pages <= 256
+
+// The picture so far.
+type Sheet = list<Byte> where len(this) == 64000
+
+fn unseen() -> Sheet
+    uses { clock.deadline }
+{
+    let out: list<Byte> = [];
+    while len(out) < 64000
+        invariant len(out) <= 64000
+        decreases 64000 - len(out)
+    {
+        out = append(out, Byte { b: 0 })
+    };
+    Sheet(out)
+}
+
+fn reel(xs: list<Byte>, at: u32, size: u32) -> Reel
+    ensures result.ok ==> inside(at, size, len(xs)) && size >= 2816 && result.at == at && result.size == size
+    uses    { }
+{
+    let none = Reel { ok: false, at: 0, size: 0, frames: 0, pages: 0 };
+    if !inside(at, size, len(xs)) || size < 2816 { none } else {
+        let n = le32(xs, at + 8);
+        let k = le16(xs, at + 6);
+        if le32(xs, at) != 541478988 || n > 65535 || k > 256 { none } else {      // "LPF "
+            Reel { ok: true, at: at, size: size, frames: n, pages: k }
+        }
+    }
+}
+
+// The `n`th colour's red, green or blue, in 64ths.
+fn hue(xs: list<Byte>, r: Reel, n: u32) -> u8
+    requires r.ok, inside(r.at, r.size, len(xs)), r.size >= 2816, n < 768
+    ensures  result <= 63
+    uses     { }
+{
+    xs[r.at + 256 + n / 3 * 4 + 2 - n % 3].b / 4
+}
+
+fn hues(xs: list<Byte>, r: Reel) -> list<Byte>
+    requires r.ok, inside(r.at, r.size, len(xs)), r.size >= 2816
+    ensures  len(result) == 768
+    uses     { clock.deadline }
+{
+    let out: list<Byte> = [];
+    while len(out) < 768
+        invariant len(out) <= 768, r.ok, inside(r.at, r.size, len(xs)), r.size >= 2816
+        decreases 768 - len(out)
+    {
+        out = append(out, Byte { b: hue(xs, r, len(out)) })
+    };
+    out
+}
+
+// Two bytes and one, counted from the start of the film, and 0 past its end.
+fn two(xs: list<Byte>, r: Reel, i: i64) -> u32
+    requires i <= 4300000000
+    ensures  result <= 65535
+    uses     { }
+{
+    one_(xs, r, i) + one_(xs, r, i + 1) * 256
+}
+
+fn one_(xs: list<Byte>, r: Reel, i: i64) -> u32
+    ensures result <= 255
+    uses    { }
+{
+    if i < 0 || i >= Pos(r.size) { 0 } else {
+        let k = U32(i);
+        if r.at > 4294967295 - k { 0 } else { if r.at + k < len(xs) { xs[r.at + k].b } else { 0 } }
+    }
+}
+
+// Which page has a frame.
+fn page(xs: list<Byte>, r: Reel, n: u32) -> u32
+    ensures result <= 256
+    uses    { clock.deadline }
+{
+    let i: u32 = 0;
+    let on = true;
+    while on && i < r.pages
+        invariant i <= r.pages
+        decreases if on { r.pages - i + 1 } else { 0 }
+    {
+        let first = two(xs, r, 1280 + Pos(i) * 6);
+        let many = two(xs, r, 1282 + Pos(i) * 6);
+        if first <= n && first + many > n { on = false } else { i = i + 1; true }
+    };
+    i
+}
+
+// Where a frame's changes start.
+fn start(xs: list<Byte>, r: Reel, n: u32) -> i64
+    requires n <= 65535
+    ensures  result >= 0, result <= 17300000
+    uses     { clock.deadline }
+{
+    let p = 2816 + Pos(page(xs, r, n)) * 65536;
+    let first = two(xs, r, p);
+    let many = two(xs, r, p + 2);
+    let before = if n >= first { n - first } else { 0 };
+    let off: u32 = 0;
+    let i: u32 = 0;
+    while i < before
+        invariant i <= before, before <= 65535, off <= 65535, p >= 2816, p <= 16780032
+        decreases before - i
+    {
+        off = (off + two(xs, r, p + 8 + Pos(i) * 2)) % 65536;
+        i = i + 1
+    };
+    let s = p + 8 + Pos(many) * 2 + Pos(off);
+    if one_(xs, r, s + 1) == 0 { s + 4 } else { let k = Pos(two(xs, r, s + 2)); s + 4 + k + k % 2 }
+}
+
+// `n` pixels from `d` on, all one or as they come from `s`.
+fn painted(px: &mut Sheet, xs: list<Byte>, r: Reel, d: u32, s: i64, n: u32, all_one: bool) -> bool
+    requires n <= 65535, d <= 64000, s >= 0, s <= 4295100000
+    uses     { clock.deadline }
+{
+    let b = one_(xs, r, s);
+    let i: u32 = 0;
+    while i < n && d + i < 64000
+        invariant i <= n, n <= 65535, d <= 64000, s >= 0, s <= 4295100000, b <= 255
+        decreases n - i
+    {
+        let v = if all_one { b } else { one_(xs, r, s + Pos(i)) };
+        px[d + i].b = Small(v);
+        i = i + 1
+    };
+    true
+}
+
+type Small = u8 where this <= 255
+
+type Pen = { s: i64, d: u32, on: bool } where s >= 0, s <= 4295100000, d <= 64000
+
+fn along(d: u32, n: u32) -> u32
+    requires d <= 64000, n <= 65535
+    ensures  result <= 64000
+    uses     { }
+{
+    if d + n > 64000 { 64000 } else { d + n }
+}
+
+// One change: so many as they were, all of one, or as they come.
+fn stroke(px: &mut Sheet, xs: list<Byte>, r: Reel, p: Pen) -> Pen
+    requires p.s < Pos(r.size)
+    ensures  result.s > p.s
+    uses     { clock.deadline }
+{
+    let s = p.s;
+    let c = one_(xs, r, s);
+    if c == 0 {
+        let n = one_(xs, r, s + 1);
+        painted(px, xs, r, p.d, s + 2, n, true);
+        Pen { s: s + 3, d: along(p.d, n), on: true }
+    } else { if c < 128 {
+        painted(px, xs, r, p.d, s + 1, c, false);
+        Pen { s: s + 1 + Pos(c), d: along(p.d, c), on: true }
+    } else { if c > 128 {
+        Pen { s: s + 1, d: along(p.d, c - 128), on: true }
+    } else {
+        let w = two(xs, r, s + 1);
+        if w == 0 { Pen { s: s + 3, d: p.d, on: false } } else {
+        if w < 32768 { Pen { s: s + 3, d: along(p.d, w), on: true } } else {
+        if w < 49152 {
+            painted(px, xs, r, p.d, s + 3, w - 32768, false);
+            Pen { s: s + 3 + Pos(w - 32768), d: along(p.d, w - 32768), on: true }
+        } else {
+            painted(px, xs, r, p.d, s + 3, w - 49152, true);
+            Pen { s: s + 4, d: along(p.d, w - 49152), on: true }
+        } } }
+    } } }
+}
+
+// The changes the `n`th frame makes.
+fn frame(px: &mut Sheet, xs: list<Byte>, r: Reel, n: u32) -> bool
+    requires n <= 65535
+    uses     { clock.deadline }
+{
+    let p = Pen { s: start(xs, r, n), d: 0, on: true };
+    while p.on && p.s < Pos(r.size)
+        decreases if p.s < Pos(r.size) { Pos(r.size) - p.s } else { 0 }
+    {
+        p = stroke(px, xs, r, p)
+    };
+    true
+}

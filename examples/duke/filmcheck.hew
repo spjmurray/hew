@@ -1,0 +1,29 @@
+// A film, unwound: its colours, and then every picture, for `filmcheck.py`.
+//
+//     ./filmcheck < X.ANM
+
+use io { Byte, write }
+use bytes { read_all }
+use film { Reel, Sheet, reel, hues, unseen, frame }
+
+fn main() -> u8
+    uses { io.read, io.write, clock.deadline }
+{
+    let xs = read_all().bytes;
+    let r = reel(xs, 0, len(xs));
+    if !r.ok { 1 } else {
+        let c = hues(xs, r);
+        write(c, 0, len(c));
+        let px = unseen();
+        let i: u32 = 0;
+        while i + 1 < r.frames
+            invariant i <= 65535
+            decreases if i < r.frames { r.frames - i } else { 0 }
+        {
+            frame(px, xs, r, i);
+            write(px, 0, len(px));
+            i = i + 1
+        };
+        0
+    }
+}

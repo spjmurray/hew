@@ -1,0 +1,136 @@
+// Showing a film: when each picture is due, what is heard with it, and
+// putting it on the screen. Clocks are 120ths of a second.
+
+use pics { S_DUKE_GRUNT, S_ENDSEQVOL2SND1, S_ENDSEQVOL3SND2, S_ENDSEQVOL3SND3, S_FLY_BY, S_PIPEBOMB_EXPLODE,
+           S_SQUISHED, S_THUD, S_WIND_AMBIENCE, S_WIND_REPEAT }
+use io { Byte }
+use screen { Screen, Corner, Word, screen, memory, show }
+use small { Pos }
+use fixed { Near, Tall }
+use scene { Pass, Paint, corner, paint_all }
+use overlay { Room }
+use film { Reel, Sheet, reel }
+use bytes { inside }
+use front { Which, Clock }
+use grp { Grp, filed }
+use atlas { Found, named }
+
+fn on_file(xs: list<Byte>, g: Grp, n: Which) -> Reel
+    requires filed(g, len(xs))
+    ensures  result.ok ==> inside(result.at, result.size, len(xs)) && result.size >= 2816 && result.frames >= 2
+    uses     { clock.deadline }
+{
+    let f = if n == 0 { named(xs, g, 1280264015, 776031821) } else {        // LOGO.ANM
+    if n == 1 { named(xs, g, 1128877637, 1331049006) } else {       // CINEOV2.
+    if n == 2 { named(xs, g, 1128877637, 1331049262) } else {       // CINEOV3.
+        named(xs, g, 1380009036, 1330073390) } } };                 // RADLOGO.
+    let r = reel(xs, if f.ok { f.at } else { 0 }, if f.ok { f.size } else { 0 });
+    if r.frames >= 2 { r } else { Reel { ok: false, at: 0, size: 0, frames: 0, pages: 0 } }
+}
+
+fact each(n: Which) -> i64
+    ensures result >= 9, result <= 18
+{
+    if n == 0 { 9 } else { if n == 1 { 18 } else { 10 } }
+}
+
+// Which picture is due, counting from 1.
+fn due(n: Which, clock: Clock) -> i64
+    ensures result >= 0, result <= 477218588
+    uses    { }
+{
+    if clock < 10 { 0 } else { (clock - 10) / each(n) + 1 }
+}
+
+// What is heard with a picture, or 450.
+fn noise(n: Which, i: i64) -> u32
+    ensures result <= 450
+    uses    { }
+{
+    if n == 0 { if i == 1 { S_FLY_BY() } else { if i == 19 { S_PIPEBOMB_EXPLODE() } else { 450 } } } else {
+    if n == 1 {
+        if i == 1 { S_WIND_AMBIENCE() } else { if i == 54 { S_THUD() } else {
+        if i == 26 { S_ENDSEQVOL2SND1() } else { if i == 36 { S_ENDSEQVOL2SND1() + 1 } else {
+        if i == 62 { S_ENDSEQVOL2SND1() + 2 } else { if i == 75 { S_ENDSEQVOL2SND1() + 3 } else {
+        if i == 81 { S_ENDSEQVOL2SND1() + 4 } else { if i == 115 { S_ENDSEQVOL2SND1() + 5 } else {
+        if i == 124 { S_ENDSEQVOL2SND1() + 6 } else { 450 } } } } } } } } }
+    } else {
+        // and the last has the one before's, for want of any of its own
+        if i == 1 { S_WIND_REPEAT() } else { if i == 98 { S_DUKE_GRUNT() } else {
+        if i == 102 { S_THUD() } else { if i == 124 { S_ENDSEQVOL3SND3() } else {
+        if i == 134 { S_ENDSEQVOL3SND2() } else { if i == 158 { S_PIPEBOMB_EXPLODE() } else { 450 } } } } } }
+    } }
+}
+
+fn besides(n: Which, i: i64) -> u32
+    ensures result <= 450
+    uses    { }
+{
+    if n >= 2 && i == 102 { S_SQUISHED() } else { 450 }
+}
+
+// ── on the screen ─────────────────────────────────────────────────────
+
+// The card is given the picture, its colours, and one shade in which every
+// colour is itself, in place of all it had. It is to be given that again.
+fn shows(s: &mut Screen, px: Sheet, hues: list<Byte>) -> bool
+    requires s.programs == 2, s.width >= 16, s.height >= 16, len(hues) == 768
+    ensures  s.programs == 2, s.width == old(s.width), s.height == old(s.height)
+    uses     { screen.screen, clock.deadline }
+{
+    let xs: list<Byte> = px;
+    let i: u32 = 0;
+    while i < 768
+        invariant i <= 768, len(xs) == 64000 + i, len(hues) == 768
+        decreases 768 - i
+    {
+        xs = append(xs, hues[i]);
+        i = i + 1
+    };
+    i = 0;
+    while i < 256
+        invariant i <= 256, len(xs) == 64768 + i
+        decreases 256 - i
+    {
+        xs = append(xs, Byte { b: Small(i) });
+        i = i + 1
+    };
+    memory(s, xs);
+    let r = Room { w: Pos(s.width), h: Pos(s.height) };
+    let cs: list<Corner> = [];
+    filling(cs, r);
+    let none = Word { n: 0 };
+    let ws = [none, none, wide(r.w), wide(r.h), none, none, Word { n: 64768 }, Word { n: 64000 },
+              none, Word { n: 1 }, none, none, none, none, none, none];
+    let ps = [Pass { from: 0, to: len(cs), how: 4 }];
+    paint_all(s, cs, ps, ws);
+    show(s)
+}
+
+type Small = u8 where this <= 255
+
+fn wide(n: i64) -> Word
+    requires n >= 0, n <= 4096
+    uses     { }
+{
+    Word { n: Int(n) }
+}
+
+type Int = i32 where this <= 2147483647
+
+// Rows are where columns are in every other picture.
+fn filling(cs: &mut list<Corner>, r: Room) -> bool
+    requires len(cs) == 0
+    ensures  len(cs) == 6
+    uses     { }
+{
+    let p = Paint { at: 0, wide: 200, stride: 320, over: 512, shade: 0, remap: 0, fog: 0, kind: 8, nearer: 0, lo: 0, hi: r.w - 1 };
+    let z = Tall(0);
+    let x = Near(r.w * 16);
+    let y = Near(r.h * 16);
+    let o = Near(0);
+    let a = corner(o, o, z, 0, 0, p);
+    let c = corner(x, y, z, 409600, 655360, p);
+    cs = [a, corner(x, o, z, 0, 655360, p), c, a, c, corner(o, y, z, 409600, 0, p)];
+    true
+}

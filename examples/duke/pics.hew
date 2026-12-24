@@ -614,3 +614,9 @@ fact S_CAPT_RECOG() -> u32 { 117 }
 fact S_RIPHEADNECK() -> u32 { 284 }
 fact S_WHIPYOURASS() -> u32 { 294 }
 fact S_BOSS4_FIRSTSEE() -> u32 { 371 }
+fact S_ENDSEQVOL2SND1() -> u32 { 295 }
+fact S_ENDSEQVOL3SND2() -> u32 { 29 }
+fact S_ENDSEQVOL3SND3() -> u32 { 30 }
+fact S_ENDSEQVOL3SND5() -> u32 { 289 }
+fact S_WIND_AMBIENCE() -> u32 { 91 }
+fact S_WIND_REPEAT() -> u32 { 308 }

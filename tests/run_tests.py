@@ -3959,11 +3959,12 @@ with tempfile.TemporaryDirectory() as _t:
 # read what a file says or keep something within bounds. Whether it is the
 # same game is `worldcheck.py`'s to say, which needs the original.
 with tempfile.TemporaryDirectory() as _t:
-    for _main in ("duke", "worldcheck", "menucheck", "tallycheck", "tapecheck", "wordcheck"):
+    for _main in ("duke", "worldcheck", "menucheck", "tallycheck", "filmcheck", "tapecheck", "wordcheck"):
         _gd, _gc = hewc.program(os.path.join(DUKE, _main + ".hew"))
         case(f"duke: `{_main}` is well formed", not _gc.errors, f"{_gc.errors[:1]}")
     for _file, _least in (("small", 100), ("seen", 150), ("ears", 450), ("mixer", 550),
                           ("overlay", 150), ("things", 100), ("menu", 240), ("front", 65), ("tally", 115),
+                          ("film", 250), ("cinema", 120),
                           ("tape", 250), ("words", 150), ("chart", 800), ("ink", 550), ("shoulder", 100),
                           ("glass", 240), ("gear", 600), ("keys", 800), ("cheat", 600), ("hud", 1000), ("slime", 1700),
                           ("con", 1000), ("load", 200)):
@@ -3981,6 +3982,8 @@ with tempfile.TemporaryDirectory() as _t:
             ("menu.hew", "ours && e > i + 4", "ours", "text"),
             ("menu.hew", "if a <= 2 && (a == 0 || m.full)", "if a == 0 || m.full", "chosen"),
             ("tally.hew", "n / 1560 % 60", "n / 1560", "timed"),
+            ("film.hew", "while i < n && d + i < 64000", "while i < n", "painted"),
+            ("film.hew", "if d + n > 64000 { 64000 } else { d + n }", "d + n", "along"),
             ("con.hew", "k == 107 && n >= 0 && n <= 3", "k == 107 && n >= 0", "aside"),
             ("words.hew", " || was.n > 5000000000000", "", "typed"),
             ("ink.hew", "&& len(ls) < 2048", "", "flats"),
@@ -4059,6 +4062,64 @@ with tempfile.TemporaryDirectory() as _t:
         _codes.add(subprocess.run([_exe], input=bytes(_b[:_r.randrange(len(_b))] if _k % 3 == 0 else _b),
                                   capture_output=True).returncode)
     case("duke: a damaged one is refused or read", _codes <= {0, 2} and 2 in _codes, f"{_codes}")
+
+# A film: every picture is the one before and what has changed, said in all six
+# ways. That it is what the original makes of it is `filmcheck.py`'s to say.
+def _unwound(b, i, px):
+    """The `i`th picture's changes, as the format has them."""
+    k = next(k for k in range(256) if sum(struct.unpack_from("<2H", b, 1280 + 6 * k)) > i)
+    p = 2816 + 65536 * k
+    first, many = struct.unpack_from("<2H", b, p)
+    sizes = struct.unpack_from(f"<{many}H", b, p + 8)
+    s, d = p + 8 + 2 * many + sum(sizes[:i - first]), 0
+    more = struct.unpack_from("<H", b, s + 2)[0] if b[s + 1] else 0
+    s += 4 + more + more % 2
+    while True:
+        c, s = b[s], s + 1
+        if c == 0:
+            px[d:d + b[s]] = b[s + 1:s + 2] * b[s]
+            d, s = d + b[s], s + 2
+        elif c < 128:
+            px[d:d + c], d, s = b[s:s + c], d + c, s + c
+        elif c > 128:
+            d += c - 128
+        else:
+            w, s = struct.unpack_from("<H", b, s)[0], s + 2
+            if w == 0:
+                return
+            if w < 32768:
+                d += w
+            elif w < 49152:
+                px[d:d + w - 32768], d, s = b[s:s + w - 32768], d + w - 32768, s + w - 32768
+            else:
+                px[d:d + w - 49152], d, s = b[s:s + 1] * (w - 49152), d + w - 49152, s + 1
+
+
+with tempfile.TemporaryDirectory() as _t:
+    sys.path.insert(0, DUKE)
+    import filmcheck
+    _exe = os.path.join(_t, "filmcheck")
+    hewc.build(os.path.join(DUKE, "filmcheck.hew"), "main", _exe)
+    _r, _ways = random.Random(11), set()
+    _film = filmcheck.film(_r, 40, _ways)
+    _px, _want = bytearray(64000), b""
+    for _i in range(39):
+        _unwound(_film, _i, _px)
+        _want += _px
+    _out = subprocess.run([_exe], input=_film, capture_output=True)
+    case("duke: a film is unwound a picture at a time",
+         _out.returncode == 0 and _out.stdout[768:] == _want and len(_px) == 64000 and len(_ways) == 6,
+         f"{_out.returncode} {len(_out.stdout)}")
+    _codes = set()
+    for _k in range(40):
+        _b = bytearray(_film)
+        for _ in range(_r.randrange(1, 40)):
+            _b[_r.choice((_r.randrange(8, 64), _r.randrange(1280, 1400), _r.randrange(2816, len(_b))))] = _r.randrange(256)
+        _b[10:12] = b"\0\0"                             # not sixteen million pictures
+        _b[9] = 0
+        _codes.add(subprocess.run([_exe], input=bytes(_b[:_r.randrange(len(_b))] if _k % 3 == 0 else _b),
+                                  capture_output=True).returncode)
+    case("duke: a damaged one is refused or shown", _codes <= {0, 1} and 0 in _codes, f"{_codes}")
 
 # Typing the words that make it easier, against the original's way of it: a
 # letter at a time, laid beside each word in turn.
