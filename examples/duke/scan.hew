@@ -1,7 +1,7 @@
 // What is in the way of a line: the original's `hitscan` and `neartag`, and
 // what the game asks of them.
 
-use pics { APLAYER, COMMANDER, ORGANTIC, RECON, ROTATEGUN, SHARK }
+use pics { APLAYER }
 use map { Map, Sector, Wall, Sprite, NONE, sector_ok }
 use fixed { Turn, Deg, Near, Sines, clip, low, high, has, sine, cosine, rough_length }
 use atlas { Atlas, Skin }

@@ -1,10 +1,669 @@
-// Shooting.
+// Shooting. The shareware has no freezer, laser trip bomb or devastator, and
+// only the first of the bosses, so neither does this.
 
-use world { World, Book }
+use pics { ACCESSSWITCH, ACCESSSWITCH2, APLAYER, BLOODSPLAT1, BLOODSPLAT2, BLOODSPLAT3,
+            BLOODSPLAT4, BOSS1, BOUNCEMINE, BULLETHOLE, CHAINGUN, COOLEXPLOSION1, DIPSWITCH,
+            DIPSWITCH2, DIPSWITCH3, FIRELASER, GREENSLIME, HANDSWITCH, KNEE, MORTER, ORGANTIC,
+            RECON, ROTATEGUN, RPG, SHARK, SHOTGUN, SHOTSPARK1, SHRINKER, SHRINKSPARK,
+            SMALLSMOKE, SPIT, S_KICK_HIT, S_PISTOL_RICOCHET, S_RPG_SHOOT, WATERBUBBLE,
+            WATERSPLASH2 }
+use map { Map, Sprite, NONE }
+use fixed { Turn, Deg, clip, low, high, has, sine, cosine }
+use space { halve, sector_at }
+use things { Things, Status, first, after, to_sector }
+use world { World, Book, Made, I32, U32, Pos, sh, big, lg, rand, heard, mag, signed, slot, circle,
+            make, far, grid, badguy, with, only, among, shift, sized, rule_cell, limit }
+use stir { way, apart, apart3, from_player, cansee }
+use scan { Ray, Shot, ray, shot, how_far }
+use spawn { spawn }
+use harm { Gun, gun, high_of, tall, splat, facing, takes_a_mark, wall_tagged, hit_wall,
+           hit_ceiling, level_tag, level_floor }
+use hurt { hit_thing, hit_switch, a_door }
 
-fn shoot(w: &mut World, b: Book, i: u32, what: i32) -> bool
+// ── aiming ────────────────────────────────────────────────────────────
+
+fn cross_of(a: i64, c: i64) -> i64
+    requires a >= -16384, a <= 16384, c >= -4294967296, c <= 4294967296
+    ensures  result >= -70368744177664, result <= 70368744177664
+    uses     { }
+{
+    a * c
+}
+
+fn aim_list(k: u32) -> u32
+    ensures result <= 13
+    uses    { }
+{
+    if k == 0 { 10 } else { if k == 1 { 13 } else { if k == 2 { 1 } else { 2 } } }
+}
+
+// What `i` is pointing at, or near enough. Monsters are not helped.
+fn aim(w: World, b: Book, i: u32) -> u32
+    requires i <= 4095
+    ensures  result == NONE() || result <= 4095
+    uses     { clock.deadline }
+{
+    let k: u32 = 0;
+    let got = NONE();
+    while k < 4 && got == NONE()
+        invariant k <= 4, got == NONE() || got <= 4095
+        decreases if got == NONE() { 4 - k } else { 0 }
+    {
+        got = aim_in(w, b, i, aim_list(k), k < 2);
+        k = k + 1
+    };
+    got
+}
+
+fn aim_in(w: World, b: Book, i: u32, list_: u32, any_one: bool) -> u32
+    requires i <= 4095, list_ <= 1024
+    ensures  result == NONE() || result <= 4095
+    uses     { clock.deadline }
+{
+    let j = first(w.o.stats, list_);
+    let left: u32 = 4096;
+    let got = NONE();
+    let near: i64 = 2147483647;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095, got == NONE() || got <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let t = w.o.ss[j];
+        if t.x_repeat > 0 && t.extra >= 0 && has(t.stat, 1) && has(t.stat, 256) && !has(t.stat, 32768)
+            && (any_one || badguy(t.pic)) {
+            let d = lined_up(w, b, i, j);
+            if d > 512 && d < near { near = d; got = j }
+        };
+        j = after(w.o.stats, j)
+    };
+    got
+}
+
+// How far off, if it is close to where `i` faces and can be seen: else 0.
+fn lined_up(w: World, b: Book, i: u32, j: u32) -> i64
+    requires i <= 4095, j <= 4095
+    ensures  result >= -4294967296, result <= 4294967296
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let t = w.o.ss[j];
+    let mine = s.pic == APLAYER();
+    let x = clip(lg(t.x) - s.x, 4294967296);
+    let y = clip(lg(t.y) - s.y, 4294967296);
+    let l = circle(lg(s.angle) - 48);
+    let r = circle(lg(s.angle) + 48);
+    if mine && w.me.weapon == 6 && t.x_repeat < 30 && (badguy(t.pic) || t.pic == APLAYER() || t.pic == SHARK())
+        && !among(t.pic, GREENSLIME(), GREENSLIME() + 7) { 0 } else {
+        if cross_of(sine(b.sines, l), x) <= cross_of(cosine(b.sines, l), y)
+            && cross_of(sine(b.sines, r), x) >= cross_of(cosine(b.sines, r), y) {
+            let a = circle(s.angle);
+            let d = clip(halve(cross_of(cosine(b.sines, a), x), 16384)
+                         + halve(cross_of(sine(b.sines, a), y), 16384), 4294967296);
+            let level_ = if d <= 512 || !mine { true } else {
+                mag(clip((lg(t.z) - s.z) * 10 / d, 1048576) - (clip(w.p.horizon, 1024) + clip(w.p.tilt, 1024) - 100)) < 100
+            };
+            let up: i64 = if t.pic == ORGANTIC() || t.pic == ROTATEGUN() { 0 } else { 8192 };
+            if d > 512 && level_ && cansee(w.m, t.x, t.y, lg(t.z) - up, t.sector, s.x, s.y, lg(s.z) - 8192, s.sector) { d }
+            else { 0 }
+        } else { 0 }
+    }
+}
+
+// ── what it is shot with ──────────────────────────────────────────────
+
+// Which way, and how steeply.
+type Line = { a: i64, vz: i64 } where a >= -65536, a <= 65536, vz >= -2147483648, vz <= 2147483647
+
+fn slope(d: i64, v: i64, l: i64) -> i64
+    requires d >= -17179869184, d <= 17179869184, v >= 1, v <= 1024, l >= 1
+    ensures  result >= -2147483648, result <= 2147483647
+    uses     { }
+{
+    lg(big(paced(d, v) / l))
+}
+
+fn paced(d: i64, v: i64) -> i64
+    requires d >= -17179869184, d <= 17179869184, v >= 1, v <= 1024
+    ensures  result >= -17592186044416, result <= 17592186044416
+    uses     { }
+{
+    d * v
+}
+
+// Where the player is looking, a unit of it worth `by`.
+fn looking(w: World, by: i64) -> i64
+    requires by >= 1, by <= 128
+    ensures  result >= -1048576, result <= 1048576
+    uses     { }
+{
+    clip((100 - clip(w.p.horizon, 2048) - clip(w.p.tilt, 2048)) * by, 1048576)
+}
+
+// At something: `down` is how far below its top.
+fn at_it(w: World, b: Book, g: Gun, j: u32, down: i64, v: i64) -> Line
+    requires j <= 4095, down >= -65536, down <= 65536, v >= 1, v <= 1024
+    uses     { }
+{
+    let t = w.o.ss[j];
+    let d = tall(Pos(t.x_repeat % 256), high_of(b, t.pic)) + down;
+    Line { a: Pos(way(b, lg(t.x) - g.x, lg(t.y) - g.y)), vz: slope(lg(t.z) - g.z - d, v, apart(w, w.you, j)) }
+}
+
+fn squat(p: u32) -> i64
+    ensures result >= 0, result <= 2048
+    uses    { }
+{
+    if among(p, GREENSLIME(), GREENSLIME() + 7) || p == ROTATEGUN() { 2048 } else { 0 }
+}
+
+fn turn_in(v: i64) -> i64
+    ensures result >= -32768, result <= 32767
+    uses    { }
+{
+    lg(sh(v))
+}
+
+// `tracers`: bubbles, from where it hit back to where it was fired.
+fn tracers(w: &mut World, b: Book, h: Shot, g: Gun) -> bool
+    uses { clock.deadline }
+{
+    let gx = lg(big(g.x));
+    let gy = lg(big(g.y));
+    let gz = lg(big(g.z));
+    let dx = clip((gx - h.x) / 9, 1073741824);
+    let dy = clip((gy - h.y) / 9, 1073741824);
+    let dz = clip((gz - h.z) / 9, 1073741824);
+    if mag(gx - h.x) + mag(gy - h.y) < 3084 { false } else {
+        let x = h.x;
+        let y = h.y;
+        let z = h.z;
+        let n: u32 = 8;
+        let at = NONE();
+        while n > 0
+            invariant n <= 8, x >= -17179869184, x <= 17179869184, y >= -17179869184, y <= 17179869184,
+                      z >= -17179869184, z <= 17179869184
+            decreases n
+        {
+            n = n - 1;
+            x = clip(x + dx, 17179869184);
+            y = clip(y + dy, 17179869184);
+            z = clip(z + dz, 17179869184);
+            at = sector_at(w.m, at, far(x), far(y));
+            if at < len(w.m.sectors) { trace(w, b, at, x, y, z) } else { true }
+        };
+        true
+    }
+}
+
+fn trace(w: &mut World, b: Book, n: u32, x: i64, y: i64, z: i64) -> bool
+    requires n < len(w.m.sectors)
+    uses     { }
+{
+    let you = w.you;
+    if w.m.sectors[n].lotag == 2 {
+        let a = Pos(rand(w) % 2048);
+        let high_ = 4 + rand(w) % 4;
+        let wide = 4 + rand(w) % 4;
+        make(w, b, n, x, y, z, Made { pic: WATERBUBBLE(), shade: -32, x_repeat: wide, y_repeat: high_, angle: a,
+                                      x_vel: 0, z_vel: 0, owner: you, status: Status(5) })
+    } else {
+        make(w, b, n, x, y, z, Made { pic: SMALLSMOKE(), shade: -32, x_repeat: 14, y_repeat: 14, angle: 0,
+                                      x_vel: 0, z_vel: 0, owner: you, status: Status(5) })
+    };
+    true
+}
+
+// The far half of a wall split across the middle, if that is what was hit.
+fn lower(m: Map, at: u32, z: i64) -> u32
+    requires at < len(m.walls)
+    ensures  result < len(m.walls)
+    uses     { }
+{
+    let q = m.walls[at];
+    if has(q.stat, 2) && q.next_sector < len(m.sectors) && q.next_wall < len(m.walls) {
+        if z >= m.sectors[q.next_sector].floor_z { q.next_wall } else { at }
+    } else { at }
+}
+
+fn thrower(p: u32) -> bool
+    uses { }
+{
+    among(p, DIPSWITCH(), DIPSWITCH() + 1) || among(p, DIPSWITCH2(), DIPSWITCH2() + 1)
+        || among(p, DIPSWITCH3(), DIPSWITCH3() + 1) || among(p, HANDSWITCH(), HANDSWITCH() + 1)
+}
+
+// ── a boot ────────────────────────────────────────────────────────────
+
+fn boot(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let g = gun(w, b, i);
+    let j = w.you;
+    let z = g.z + (if g.mine { 1536 } else { 0 });
+    let t = w.o.ss[j];
+    let l = if g.mine { Line { a: turn_in(g.a + 15), vz: looking(w, 32) } } else {
+        Line { a: Pos(way(b, lg(t.x) - g.x, lg(t.y) - g.y)), vz: slope(lg(t.z) - g.z, 256, reach_to(w, i)) }
+    };
+    let h = shot(w, b, ray(b, g.x, g.y, lg(big(z)), l.a, l.vz * 64), g.sector);
+    if h.sector >= len(w.m.sectors) || mag(g.x - h.x) + mag(g.y - h.y) >= 1024 { false } else {
+        if h.wall < len(w.m.walls) || h.thing <= 4095 { kicked(w, b, i, g.mine, l.a, h) } else {
+            if g.mine && l.vz > 0 && level_tag(w.m, h.sector) == 1 { splashed(w, b, i, h) } else { false }
+        }
+    }
+}
+
+fn reach_to(w: World, i: u32) -> i64
+    requires i <= 4095
+    ensures  result >= 1
+    uses     { }
+{
+    low(from_player(w, i), 4294967296) + 1
+}
+
+fn kicked(w: &mut World, b: Book, i: u32, mine: bool, a: i64, h: Shot) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let j = make(w, b, h.sector, h.x, h.y, h.z, Made { pic: KNEE(), shade: -15, x_repeat: 0, y_repeat: 0, angle: a,
+                                                      x_vel: 32, z_vel: 0, owner: i, status: Status(4) });
+    if j > 4095 { false } else {
+        harder(w, j, 8);
+        if mine {
+            let k = spawn(w, b, j, SMALLSMOKE());
+            if k <= 4095 { raised(w.o, k, 2048) } else { true };
+            heard(w, S_KICK_HIT(), j)
+        } else { true };
+        if mine && w.me.steroids > 0 && w.me.steroids < 400 {
+            w.o.ss[j].extra = sh(lg(w.o.ss[j].extra) + halve(limit(b, 2), 4))
+        };
+        if h.thing <= 4095 {
+            if keyhole(w.o.ss[h.thing].pic) { true } else {
+                hit_thing(w, b, h.thing, j);
+                if mine { hit_switch(w, b, h.thing, true) } else { true }
+            }
+        } else {
+            if h.wall < len(w.m.walls) {
+                let at = lower(w.m, h.wall, h.z);
+                if keyhole(w.m.walls[at].pic) { true } else {
+                    hit_wall(w, b, j, at, h.x, h.y, h.z, KNEE());
+                    if mine { hit_switch(w, b, at, false) } else { true }
+                }
+            } else { true }
+        }
+    }
+}
+
+fn keyhole(p: u32) -> bool
+    uses { }
+{
+    p == ACCESSSWITCH() || p == ACCESSSWITCH2()
+}
+
+fn harder(w: &mut World, j: u32, n: u32) -> bool
+    requires j <= 4095, n >= 1
+    uses     { }
+{
+    let r = rand(w) % n;
+    w.o.ss[j].extra = sh(lg(w.o.ss[j].extra) + r);
+    true
+}
+
+fn raised(o: &mut Things, k: u32, by: i64) -> bool
+    requires k <= 4095, by >= -65536, by <= 65536
+    uses     { }
+{
+    o.ss[k].z = big(lg(o.ss[k].z) - by);
+    true
+}
+
+// The original means to move the splash, and moves the player.
+fn splashed(w: &mut World, b: Book, i: u32, h: Shot) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let you = w.you;
+    let j = spawn(w, b, you, WATERSPLASH2());
+    if j > 4095 { false } else {
+        w.o.ss[j].x = big(h.x);
+        w.o.ss[j].y = big(h.y);
+        w.o.ss[j].angle = sh(Pos(w.p.angle));
+        w.o.ss[j].x_vel = 0;
+        shift(w, b, i)
+    }
+}
+
+// ── bullets ───────────────────────────────────────────────────────────
+
+fn flashed(o: &mut Things, i: u32) -> bool
     requires i <= 4095
     uses     { }
 {
-    false
+    if o.ss[i].extra >= 0 { o.ss[i].shade = -96 };
+    true
+}
+
+// Not in its own way.
+fn aside(o: &mut Things, i: u32, out: bool) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    o.ss[i].stat = if out { only(o.ss[i].stat, 65278) } else { with(o.ss[i].stat, 257) };
+    true
+}
+
+fn my_bullet(w: &mut World, b: Book, g: Gun, j: u32, pistol: bool) -> Line
+    requires j == NONE() || j <= 4095
+    uses     { }
+{
+    let l = if j <= 4095 { at_it(w, b, g, j, 1280 - squat(w.o.ss[j].pic), 256) }
+            else { Line { a: turn_in(g.a), vz: looking(w, 32) } };
+    if pistol && j <= 4095 { l } else { stray(w, l, 16) }
+}
+
+fn stray(w: &mut World, l: Line, a: u32) -> Line
+    requires a >= 1, a <= 64
+    uses     { }
+{
+    let r = Pos(rand(w) % (a * 2));
+    let v = Pos(rand(w) % 256);
+    Line { a: turn_in(l.a + Pos(a) - r), vz: lg(big(l.vz + 128 - v)) }
+}
+
+fn their_bullet(w: &mut World, b: Book, i: u32, g: Gun) -> Line
+    requires i <= 4095
+    uses     { }
+{
+    let d = lg(big(w.p.z)) - (g.z - 1024);
+    let l = Line { a: turn_in(g.a), vz: slope(d, 256, apart(w, w.you, i)) };
+    if w.o.ss[i].pic != BOSS1() {
+        // up and down before across, here
+        let v = Pos(rand(w) % 256);
+        let r = Pos(rand(w) % 64);
+        Line { a: turn_in(l.a + 32 - r), vz: lg(big(l.vz + 128 - v)) }
+    } else {
+        let v = Pos(rand(w) % 256);
+        let r = Pos(rand(w) % 128);
+        Line { a: turn_in(Pos(way(b, lg(big(w.p.x)) - g.x, lg(big(w.p.y)) - g.y)) + 64 - r),
+               vz: lg(big(l.vz + 128 - v)) }
+    }
+}
+
+fn bullet(w: &mut World, b: Book, i: u32, what: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let g = gun(w, b, i);
+    flashed(w.o, i);
+    let j = if g.mine { aim(w, b, i) } else { NONE() };
+    let l = if g.mine { my_bullet(w, b, g, j, what == SHOTSPARK1()) } else { their_bullet(w, b, i, g) };
+    let z = g.z - (if g.mine { 512 } else { 1024 });
+    aside(w.o, i, true);
+    let h = shot(w, b, ray(b, g.x, g.y, lg(big(z)), l.a, l.vz * 64), g.sector);
+    aside(w.o, i, false);
+    if h.sector >= len(w.m.sectors) { false } else {
+        if rand(w) % 16 == 0 && level_tag(w.m, h.sector) == 2 {
+            tracers(w, b, h, Gun { x: g.x, y: g.y, z: clip(z, 8589934592), a: g.a, sector: g.sector, mine: g.mine })
+        } else { true };
+        let k = make(w, b, h.sector, h.x, h.y, h.z,
+                     Made { pic: SHOTSPARK1(), shade: -15, x_repeat: if g.mine { 10 } else { 24 },
+                            y_repeat: if g.mine { 10 } else { 24 }, angle: l.a, x_vel: 0, z_vel: 0, owner: i,
+                            status: Status(4) });
+        if k > 4095 { false } else {
+            w.o.ss[k].extra = sh(rule_cell(b, what, 0));
+            let done = if g.mine { my_hit(w, b, k, h, l.vz) } else { their_hit(w, b, k, h); false };
+            if done { true } else {
+                if rand(w) % 256 < 4 { heard(w, S_PISTOL_RICOCHET(), k) } else { true }
+            }
+        }
+    }
+}
+
+fn their_hit(w: &mut World, b: Book, k: u32, h: Shot) -> bool
+    requires k <= 4095
+    uses     { clock.deadline }
+{
+    if h.thing <= 4095 {
+        hit_thing(w, b, h.thing, k);
+        if w.o.ss[h.thing].pic != APLAYER() { spawn(w, b, k, SMALLSMOKE()) <= 4095 } else { sized(w, k, 0, 0) }
+    } else {
+        if h.wall < len(w.m.walls) { hit_wall(w, b, k, h.wall, h.x, h.y, h.z, SHOTSPARK1()) } else { true }
+    }
+}
+
+// True if that is the end of it.
+fn my_hit(w: &mut World, b: Book, k: u32, h: Shot, vz: i64) -> bool
+    requires k <= 4095
+    uses     { clock.deadline }
+{
+    harder(w, k, 6);
+    if h.thing <= 4095 {
+        hit_thing(w, b, h.thing, k);
+        spawn(w, b, k, SMALLSMOKE());
+        if thrower(w.o.ss[h.thing].pic) { hit_switch(w, b, h.thing, true); true } else { false }
+    } else {
+        if h.wall < len(w.m.walls) { my_wall(w, b, k, h, h.wall) } else {
+            let n = h.sector;
+            if vz < 0 && n < len(w.m.sectors) {
+                if has(w.m.sectors[n].ceil_stat, 1) { sized(w, k, 0, 0); true } else {
+                    hit_ceiling(w, b, n);
+                    spawn(w, b, k, SMALLSMOKE());
+                    false
+                }
+            } else { spawn(w, b, k, SMALLSMOKE()); false }
+        }
+    }
+}
+
+fn my_wall(w: &mut World, b: Book, k: u32, h: Shot, at: u32) -> bool
+    requires k <= 4095, at < len(w.m.walls)
+    uses     { clock.deadline }
+{
+    spawn(w, b, k, SMALLSMOKE());
+    let p = w.m.walls[at].pic;
+    if !a_door(p) && thrower(p) { hit_switch(w, b, at, false); true } else {
+        if !a_door(p) && !wall_tagged(w.m, at) {
+            if takes_a_mark(w, at, h.sector, false) { hole(w, b, k, at) } else { true }
+        } else { true };
+        let far_side = lower(w.m, at, h.z);
+        hit_wall(w, b, k, far_side, h.x, h.y, h.z, SHOTSPARK1());
+        false
+    }
+}
+
+fn hole(w: &mut World, b: Book, k: u32, at: u32) -> bool
+    requires k <= 4095, at < len(w.m.walls)
+    uses     { clock.deadline }
+{
+    if holed(w, k) { false } else {
+        let j = spawn(w, b, k, BULLETHOLE());
+        if j > 4095 { false } else {
+            w.o.ss[j].x_vel = -1;
+            w.o.ss[j].angle = sh(facing(w.m, b, at) + 512);
+            shift(w, b, j)
+        }
+    }
+}
+
+// Is there one there already, more or less?
+fn holed(w: &mut World, k: u32) -> bool
+    requires k <= 4095
+    uses     { clock.deadline }
+{
+    let i = first(w.o.stats, 5);
+    let left: u32 = 4096;
+    let yes = false;
+    while !yes && i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095
+        decreases if !yes && i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        if w.o.ss[i].pic == BULLETHOLE() {
+            let r = Pos(rand(w) % 8);
+            if apart3(w, i, k) < 12 + r { yes = true }
+        };
+        i = after(w.o.stats, i)
+    };
+    yes
+}
+
+// ── things that fly ───────────────────────────────────────────────────
+
+fn bolt(w: &mut World, b: Book, i: u32, what: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let g0 = gun(w, b, i);
+    flashed(w.o, i);
+    let v: i64 = if what == SPIT() { 292 } else { if what == COOLEXPLOSION1() { 348 } else { 840 } };
+    let g = Gun { x: g0.x, y: g0.y, z: clip(g0.z - (if what == SPIT() { 0 } else { 512 }), 8589934592), a: g0.a,
+                  sector: g0.sector, mine: g0.mine };
+    let j = if g.mine { aim(w, b, i) } else { NONE() };
+    let l = if g.mine {
+        if j <= 4095 { at_it(w, b, g, j, -3072, v) } else { Line { a: turn_in(g.a), vz: looking(w, 98) } }
+    } else {
+        let r = Pos(rand(w) % 32);
+        Line { a: turn_in(g.a + 16 - r), vz: slope(lg(w.me.old_z) - g.z + 768, v, apart(w, w.you, i)) }
+    };
+    let wide: u32 = if g.mine { 7 } else { 18 };
+    let z = g.z - (if what == SPIT() { 2560 } else { 0 });
+    let k = make(w, b, g.sector, g.x, g.y, z,
+                 Made { pic: what, shade: -127, x_repeat: wide, y_repeat: wide, angle: l.a, x_vel: v, z_vel: l.vz,
+                        owner: i, status: Status(4) });
+    if k <= 4095 {
+        harder(w, k, 8);
+        loosed(w.o, k, 4);
+        if what == COOLEXPLOSION1() { w.o.ss[k].shade = 0 }
+    };
+    // for a second one that there never is
+    rand(w);
+    rand(w);
+    true
+}
+
+fn loosed(o: &mut Things, k: u32, wide: u32) -> bool
+    requires k <= 4095
+    uses     { }
+{
+    o.ss[k].stat = 128;
+    o.ss[k].clip = wide;
+    true
+}
+
+fn nudge(b: Book, a: i64, by: i64) -> i64
+    requires a >= -131072, a <= 131072, by >= 256, by <= 4096
+    ensures  result >= -65, result <= 65
+    uses     { }
+{
+    clip(halve(sine(b.sines, circle(a)), by), 65)
+}
+
+fn rocket(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let g = gun(w, b, i);
+    flashed(w.o, i);
+    let j = if g.mine { aim(w, b, i) } else { NONE() };
+    let l = if g.mine { my_rocket(w, b, i, g, j) } else { their_rocket(w, b, i, g) };
+    let dx = clip(sine(b.sines, circle(l.a + 860)) / 448, 64);
+    let dy = clip(sine(b.sines, circle(l.a + 348)) / 448, 64);
+    let k = make(w, b, g.sector, g.x + dx, g.y + dy, g.z - 256,
+                 Made { pic: RPG(), shade: 0, x_repeat: 14, y_repeat: 14, angle: l.a, x_vel: 644, z_vel: l.vz,
+                        owner: i, status: Status(4) });
+    if k > 4095 { false } else {
+        harder(w, k, 8);
+        launched(w.o, k, if g.mine { signed(j) } else { -1 }, g.mine)
+    }
+}
+
+fn launched(o: &mut Things, k: u32, at: i32, mine: bool) -> bool
+    requires k <= 4095
+    uses     { }
+{
+    o.ss[k].y_vel = at;
+    if !mine {
+        let weak = sh(halve(o.ss[k].extra, 4));
+        o.ss[k].x_repeat = 30;
+        o.ss[k].y_repeat = 30;
+        o.ss[k].extra = weak
+    };
+    loosed(o, k, 4)
+}
+
+fn my_rocket(w: &mut World, b: Book, i: u32, g: Gun, j: u32) -> Line
+    requires i <= 4095, j == NONE() || j <= 4095
+    uses     { }
+{
+    let l = if j <= 4095 {
+        let t = at_it(w, b, g, j, 2048, 644);
+        if w.o.ss[j].pic == RECON() { Line { a: turn_in(g.a), vz: t.vz } } else { t }
+    } else { Line { a: turn_in(g.a), vz: looking(w, 81) } };
+    heard(w, S_RPG_SHOOT(), i);
+    l
+}
+
+fn their_rocket(w: &mut World, b: Book, i: u32, g: Gun) -> Line
+    requires i <= 4095
+    uses     { }
+{
+    let s = w.o.ss[i];
+    let vz = slope(lg(w.me.old_z) - g.z, 644, apart(w, w.you, i));
+    let a = Pos(way(b, lg(w.me.old_x) - g.x, lg(w.me.old_y) - g.y));
+    if badguy(s.pic) && s.hitag >= 0 && has(U32(Pos(s.hitag)), 64) {
+        let r = rand(w) % 32;
+        Line { a: turn_in(lg(s.angle) + r - 16), vz: vz }
+    } else { Line { a: a, vz: vz } }
+}
+
+fn mortar(w: &mut World, b: Book, i: u32, what: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    let g = gun(w, b, i);
+    flashed(w.o, i);
+    let x = clip(apart(w, w.you, i), 4294967296);
+    let up = halve(0 - x, 2);
+    let v = halve(x, 16);
+    make(w, b, g.sector, g.x + nudge(b, turn_in(g.a) + 1024, 256), g.y + nudge(b, turn_in(g.a) + 512, 256),
+         g.z + 1536, Made { pic: what, shade: -64, x_repeat: 32, y_repeat: 32, angle: g.a, x_vel: v,
+                            z_vel: if up < -4096 { -2048 } else { up }, owner: i, status: Status(1) }) <= 4095
+}
+
+fn shrink_ray(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let g = gun(w, b, i);
+    flashed(w.o, i);
+    let j = if g.mine { aim(w, b, i) } else { NONE() };
+    let l = if g.mine {
+        if j <= 4095 { at_it(w, b, g, j, 1024, 768) } else { Line { a: turn_in(g.a), vz: looking(w, 98) } }
+    } else {
+        Line { a: turn_in(g.a),
+               vz: if w.o.ss[i].status != 3 { slope(lg(w.me.old_z) - g.z, 512, apart(w, w.you, i)) } else { 0 } }
+    };
+    let k = make(w, b, g.sector, g.x + nudge(b, l.a + 1024, 4096), g.y + nudge(b, l.a + 512, 4096), g.z + 512,
+                 Made { pic: SHRINKSPARK(), shade: -16, x_repeat: 28, y_repeat: 28, angle: l.a, x_vel: 768,
+                        z_vel: l.vz, owner: i, status: Status(4) });
+    if k <= 4095 { loosed(w.o, k, 32) } else { false }
+}
+
+// ── all of them ───────────────────────────────────────────────────────
+
+// `i` shoots with one of these, by the picture it is known by.
+fn shoot(w: &mut World, b: Book, i: u32, what: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    if what == SHOTSPARK1() || what == SHOTGUN() || what == CHAINGUN() { bullet(w, b, i, what) } else {
+    if what == KNEE() { boot(w, b, i) } else {
+    if what == RPG() { rocket(w, b, i) } else {
+    if what == FIRELASER() || what == SPIT() || what == COOLEXPLOSION1() { bolt(w, b, i, what) } else {
+    if what == MORTER() || what == BOUNCEMINE() { mortar(w, b, i, what) } else {
+    if what == SHRINKER() { shrink_ray(w, b, i) } else {
+    if what == BLOODSPLAT1() || what == BLOODSPLAT2() || what == BLOODSPLAT3() || what == BLOODSPLAT4() {
+        splat(w, b, i, what)
+    } else { gun(w, b, i); false } } } } } } }
 }

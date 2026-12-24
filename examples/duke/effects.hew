@@ -1061,7 +1061,7 @@ fn whistle(w: &mut World, b: Book, i: u32, n: u32) -> bool
             if !w.peace && c.floor_pal == 0 && has(c.floor_stat, 1) {
                 if chance(w, 8) && from_player(w, i) < 20480 {
                     w.o.ss[i].angle = signed(way(b, s.x - w.p.x, s.y - w.p.y));
-                    shoot(w, b, i, signed(RPG()));
+                    shoot(w, b, i, RPG());
                     w.o.ss[i].angle = s.angle;
                     true
                 } else { true }
@@ -1445,7 +1445,7 @@ fn gun(w: &mut World, b: Book, i: u32, n: u32) -> bool
     let t = w.hs[i].h.a;
     if t == 0 { true } else {
         let what = w.m.sectors[n].extra;
-        if t == 1 { shoot(w, b, i, what) } else { true };
+        if t == 1 { shoot(w, b, i, U32(tag_bits(what))) } else { true };
         w.hs[i].h.a = if t == 130 { 1 } else { big(lg(t) + 1) };
         true
     }

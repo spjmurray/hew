@@ -1,0 +1,767 @@
+// What breaks, and how: glass, walls, lights, crockery, monsters, and whatever
+// stands too near an explosion. And switches, which are hit much as walls are.
+
+use pics { APLAYER, ATM, ATMBROKE, BIGFORCE, BORNTOBEWILDSCREEN, CHAINGUN, COLAMACHINE,
+            COMMANDER, EXPLODINGBARREL, FANSPRITE, FANSPRITEBROKE, FEMPIC2, FEMPIC3,
+            FORCERIPPLE, GLASS, GLASS2, GLASSPIECES, HEAVYHBOMB, HYDRENT, MIRROR, MIRRORBROKE,
+            MONEY, NEWBEAST, OJ, OOZFILTER, RADIUSEXPLOSION, ROTATEGUN, RPG, SCREENBREAK1,
+            SCREENBREAK10, SCREENBREAK11, SCREENBREAK12, SCREENBREAK13, SCREENBREAK14,
+            SCREENBREAK15, SCREENBREAK16, SCREENBREAK17, SCREENBREAK18, SCREENBREAK19,
+            SCREENBREAK2, SCREENBREAK3, SCREENBREAK4, SCREENBREAK5, SCREENBREAK6, SCREENBREAK7,
+            SCREENBREAK8, SCREENBREAK9, SECTOREFFECTOR, SEENINE, STAINGLASS1, S_GLASS_BREAKING,
+            S_GLASS_HEAVYBREAK, S_SOMETHINGHITFORCE, S_VENT_BUST, TECHLIGHT2, TECHLIGHT4,
+            TECHLIGHTBUST2, TECHLIGHTBUST4, VENDMACHINE, WALLLIGHT1, WALLLIGHT2, WALLLIGHT3,
+            WALLLIGHT4, WALLLIGHTBUST1, WALLLIGHTBUST2, WALLLIGHTBUST3, WALLLIGHTBUST4,
+            W_FORCEFIELD, W_HITTECHWALL1, W_HITTECHWALL10, W_HITTECHWALL15, W_HITTECHWALL16,
+            W_HITTECHWALL2, W_HITTECHWALL3, W_HITTECHWALL4, W_MILKSHELF, W_MILKSHELFBROKE,
+            W_SCREENBREAK, W_TECHWALL1, W_TECHWALL10, W_TECHWALL11, W_TECHWALL12, W_TECHWALL13,
+            W_TECHWALL14, W_TECHWALL15, W_TECHWALL16, W_TECHWALL2, W_TECHWALL3, W_TECHWALL4,
+            W_TECHWALL5, W_TECHWALL6, W_TECHWALL7, W_TECHWALL8, W_TECHWALL9 }
+use map { Map, Wall, Sprite, NONE, sector_ok }
+use fixed { Turn, Near, clip, low, high, has, sine, cosine }
+use space { Grid, High, halve, sector_at }
+use things { Things, Status, first, after, remove, to_sector, to_status }
+use clip { Bulk, pushmove }
+use world { World, Book, Made, I32, U32, Pos, sh, sc, uc, big, lg, rand, sound, heard, say, mag,
+            distance, signed, slot, circle, make, place, far, grid, badguy, with, only, among,
+            chance, shift, sized, tag_bits, rule_cell }
+use stir { Seen, seen, way, apart3, scrap, guts, cansee }
+use scan { Ray, Shot, ray, shot, how_far }
+use spawn { spawn }
+use machine { activate, fields, masters, busy }
+
+// ── pieces ────────────────────────────────────────────────────────────
+
+fn piece(w: &mut World, b: Book, i: u32, x: i64, y: i64, z: i64, n: Made) -> u32
+    requires i <= 4095
+    ensures  result == NONE() || result <= 4095
+    uses     { }
+{
+    let n0 = w.o.ss[i].sector;
+    make(w, b, n0, x, y, z, n)
+}
+
+fn shard(k: u32, a: i64, v: i64, vz: i64, by: u32) -> Made
+    uses { }
+{
+    Made { pic: GLASSPIECES() + k % 3, shade: -32, x_repeat: 36, y_repeat: 36, angle: a, x_vel: v,
+           z_vel: vz, owner: by, status: Status(5) }
+}
+
+// Glass off a thing.
+fn shatter(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 100
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let j = n;
+    while j > 0
+        invariant j <= n
+        decreases j
+    {
+        j = j - 1;
+        let a = lg(s.angle) + 768 + rand(w) % 512;
+        let vz = Pos(rand(w) % 1024);
+        let v = Pos(rand(w) % 64);
+        piece(w, b, i, s.x, s.y, s.z, shard(j, a, 32 + v, 1024 - vz, i))
+    };
+    true
+}
+
+fn shatter_coloured(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 100
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let j = n;
+    while j > 0
+        invariant j <= n
+        decreases j
+    {
+        j = j - 1;
+        let a = Pos(rand(w) % 2048);
+        let vz = Pos(rand(w) % 2048);
+        let v = Pos(rand(w) % 64);
+        let up = Pos(rand(w) % 16384 / 256 * 256);
+        let k = piece(w, b, i, s.x, s.y, lg(s.z) - up, shard(j, a, 32 + v, 1024 - vz, i));
+        let pal = rand(w) % 16;
+        if k <= 4095 { w.o.ss[k].pal = pal }
+    };
+    true
+}
+
+type Along = { x: i64, y: i64, dx: i64, dy: i64 }
+    where x >= -262144, x <= 262144, y >= -262144, y <= 262144,
+          dx >= -262144, dx <= 262144, dy >= -262144, dy <= 262144
+
+fn sign(v: i64) -> i64
+    ensures result >= -1, result <= 1
+    uses    { }
+{
+    if v > 0 { 1 } else { if v < 0 { -1 } else { 0 } }
+}
+
+// A wall in `n` steps, from just this side of it or from on it.
+fn along(m: Map, i: u32, n: u32, off: bool) -> Along
+    requires i < len(m.walls), n >= 1
+    uses     { }
+{
+    let a = m.walls[i];
+    let e = m.walls[a.point2];
+    let dx = grid(e.x) - grid(a.x);
+    let dy = grid(e.y) - grid(a.y);
+    Along { x: grid(a.x) - (if off { sign(dy) } else { 0 }), y: grid(a.y) + (if off { sign(dx) } else { 0 }),
+            dx: clip(dx / Pos(n), 262144), dy: clip(dy / Pos(n), 262144) }
+}
+
+// Glass out of a wall.
+fn smash(w: &mut World, b: Book, i: u32, at: u32, n: u32, coloured: bool) -> bool
+    requires i <= 4095, at < len(w.m.walls), n <= 100
+    uses     { clock.deadline }
+{
+    let g = along(w.m, at, n + 1, !coloured);
+    let j = n;
+    let sector = NONE();
+    while j > 0
+        invariant j <= n
+        decreases j
+    {
+        g = Along { x: clip(g.x + g.dx, 262144), y: clip(g.y + g.dy, 262144), dx: g.dx, dy: g.dy };
+        sector = sector_at(w.m, sector, far(g.x), far(g.y));
+        if sector < len(w.m.sectors) { smashed(w, b, i, sector, g.x, g.y, j, coloured) } else { true };
+        j = j - 1
+    };
+    true
+}
+
+fn smashed(w: &mut World, b: Book, i: u32, sector: u32, x: i64, y: i64, j: u32, coloured: bool) -> bool
+    requires i <= 4095, sector < len(w.m.sectors)
+    uses     { }
+{
+    let s = w.o.ss[i];
+    let z = some_height(w, sector, s.z);
+    let vz = Pos(rand(w) % (if coloured { 2048 } else { 1024 }));
+    let v = Pos(rand(w) % 64);
+    let k = piece(w, b, i, x, y, z, shard(j, lg(s.angle) - 1024, 32 + v, 0 - vz, i));
+    if coloured {
+        let pal = rand(w) % 8;
+        if k <= 4095 { painted(w.o, k, pal) } else { true }
+    } else { true }
+}
+
+fn painted(o: &mut Things, i: u32, pal: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    o.ss[i].pal = pal;
+    true
+}
+
+// Off the floor by some of how tall the sector is, or if that is far from
+// nought, about as high as whatever did it.
+fn some_height(w: &mut World, n: u32, z: i32) -> i64
+    requires n < len(w.m.sectors)
+    ensures  result >= -8589934592, result <= 8589934592
+    uses     { }
+{
+    let floor = lg(w.m.sectors[n].floor_z);
+    let deep = mag(lg(w.m.sectors[n].ceil_z) - floor);
+    let up = floor - masked(rand(w), clip(deep, 4294967295));
+    if up < -8192 || up > 8192 { lg(z) - 8192 + rand(w) % 16384 } else { up }
+}
+
+fn masked(r: u32, by: i64) -> i64
+    requires r <= 65535, by >= 0, by <= 4294967295
+    ensures  result >= 0, result <= 65535
+    uses     { }
+{
+    Pos(only(r, U32(by % 65536)) % 65536)
+}
+
+// Glass from a light in a ceiling. The last wall has none.
+fn rain(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let c = w.m.sectors[n];
+    let k: u32 = 0;
+    while k + 1 < c.walls
+        invariant k <= c.walls, sector_ok(c, 8192)
+        decreases c.walls - k
+    {
+        rained(w, b, i, n, c.wall + k);
+        k = k + 1
+    };
+    true
+}
+
+fn rained(w: &mut World, b: Book, i: u32, n: u32, at: u32) -> bool
+    requires i <= 4095, n < len(w.m.sectors), at < 8191
+    uses     { clock.deadline }
+{
+    let z = lg(w.m.sectors[n].ceil_z);
+    let a = w.m.walls[at];
+    let e = w.m.walls[at + 1];
+    let x = Grid(clip(a.x, 131072));
+    let y = Grid(clip(a.y, 131072));
+    let dx = (grid(e.x) - x) / 11;
+    let dy = (grid(e.y) - y) / 11;
+    let j: u32 = 10;
+    while j > 0
+        invariant j <= 10
+        decreases j
+    {
+        let t = Tenth(11 - Tenth(j));
+        let turn = Pos(rand(w) % 2048);
+        let up = Pos(rand(w) % 16) * 256;
+        let v = Pos(rand(w) % 32);
+        make(w, b, n, x + step(dx, t), y + step(dy, t), z + up, shard(j, turn, v, 0, i));
+        j = j - 1
+    };
+    true
+}
+
+type Tenth = i64 where this >= 0, this <= 11
+
+fn step(d: i64, t: Tenth) -> i64
+    requires d >= -262144, d <= 262144
+    ensures  result >= -2883584, result <= 2883584
+    uses     { }
+{
+    d * t
+}
+
+// Paper, and money.
+fn flutter(w: &mut World, b: Book, i: u32, pic: u32, n: u32) -> bool
+    requires i <= 4095, n <= 100
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let j = n;
+    while j > 0
+        invariant j <= n
+        decreases j
+    {
+        j = j - 1;
+        let a = Pos(rand(w) % 2048);
+        let up = Pos(rand(w) % 12032);
+        let k = piece(w, b, i, s.x, s.y, lg(s.z) - up,
+                      Made { pic: pic, shade: -32, x_repeat: 8, y_repeat: 8, angle: a, x_vel: 0,
+                             z_vel: 0, owner: 0, status: Status(5) });
+        let stat = rand(w) / 4 % 4 * 4;
+        if k <= 4095 { w.o.ss[k].stat = stat }
+    };
+    true
+}
+
+// ── where from ────────────────────────────────────────────────────────
+
+type Gun = { x: i64, y: i64, z: i64, a: i64, sector: u32, mine: bool }
+    where x >= -2147516416, x <= 2147516416, y >= -2147516416, y <= 2147516416,
+          z >= -8589934592, z <= 8589934592, a >= -2147483648, a <= 2147483647
+
+fn high_of(b: Book, pic: u32) -> i64
+    ensures result >= 0, result <= 32768
+    uses    { }
+{
+    if pic < 6144 { b.atlas[pic].h } else { 0 }
+}
+
+// Twice as tall as it is, which is half way up it.
+fn waist(b: Book, s: Sprite) -> i64
+    ensures result >= 0, result <= 16711680
+    uses    { }
+{
+    tall(Pos(s.y_repeat % 256), high_of(b, s.pic))
+}
+
+fn tall(r: i64, h: i64) -> i64
+    requires r >= 0, r <= 255, h >= 0, h <= 32768
+    ensures  result >= 0, result <= 16711680
+    uses     { }
+{
+    r * h * 2
+}
+
+fn gun(w: &mut World, b: Book, i: u32) -> Gun
+    requires i <= 4095
+    uses     { }
+{
+    let s = w.o.ss[i];
+    if s.pic == APLAYER() {
+        w.me.crack = 777;
+        Gun { x: w.p.x, y: w.p.y, z: lg(big(w.p.z)) + lg(big(w.p.sink)) + 1024, a: Pos(w.p.angle),
+              sector: s.sector, mine: true }
+    } else {
+        let z = lg(s.z) - waist(b, s) + 1024 - (if s.pic == ROTATEGUN() { 0 } else { 1792 });
+        if s.pic != ROTATEGUN() && badguy(s.pic) && s.pic != COMMANDER() {
+            let a = lg(s.angle);
+            Gun { x: lg(s.x) + clip(halve(sine(b.sines, circle(a + 1120)), 128), 128),
+                  y: lg(s.y) + clip(halve(sine(b.sines, circle(a + 608)), 128), 128),
+                  z: z, a: a, sector: s.sector, mine: false }
+        } else { Gun { x: s.x, y: s.y, z: z, a: s.angle, sector: s.sector, mine: false } }
+    }
+}
+
+fn level_tag(m: Map, n: u32) -> i32
+    uses { }
+{
+    if n < len(m.sectors) { m.sectors[n].lotag } else { -1 }
+}
+
+fn level_floor(m: Map, n: u32) -> i64
+    ensures result >= -2147483648, result <= 2147483647
+    uses    { }
+{
+    if n < len(m.sectors) { lg(m.sectors[n].floor_z) } else { 0 }
+}
+
+// Somewhere a wall will take a stain: solid or a step up, dry both sides, and
+// not the outside of anything that slides.
+fn takes_a_mark(w: World, at: u32, sector: u32, stepped: bool) -> bool
+    uses { clock.deadline }
+{
+    if at >= len(w.m.walls) { false } else {
+        let q = w.m.walls[at];
+        let dry = level_tag(w.m, sector) == 0;
+        let beyond = q.next_sector;
+        q.over_pic != BIGFORCE() && dry && !has(q.stat, 16)
+            && (if beyond >= len(w.m.sectors) { true } else {
+                level_tag(w.m, beyond) == 0
+                    && (!stepped || level_floor(w.m, sector) - level_floor(w.m, beyond) > 4096)
+                    && !slides(w, beyond) })
+    }
+}
+
+fn slides(w: World, n: u32) -> bool
+    requires n <= 1023
+    uses     { clock.deadline }
+{
+    let i = first(w.o.sects, n);
+    let left: u32 = 4096;
+    let yes = false;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        if w.o.ss[i].status == 3 && w.o.ss[i].lotag == 13 { yes = true };
+        i = after(w.o.sects, i)
+    };
+    yes
+}
+
+fn wall_tagged(m: Map, i: u32) -> bool
+    requires i < len(m.walls)
+    uses     { }
+{
+    let q = m.walls[i];
+    q.hitag != 0 || (if q.next_wall < len(m.walls) { m.walls[q.next_wall].hitag != 0 } else { false })
+}
+
+fn facing(m: Map, b: Book, i: u32) -> i64
+    requires i < len(m.walls)
+    ensures  result >= 0, result <= 2047
+    uses     { }
+{
+    let a = m.walls[i];
+    let e = m.walls[a.point2];
+    Pos(way(b, grid(a.x) - grid(e.x), grid(a.y) - grid(e.y)))
+}
+
+// Blood, thrown at whatever wall is near.
+fn splat(w: &mut World, b: Book, i: u32, pic: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let g = gun(w, b, i);
+    let a = g.a + (if g.mine { 64 } else { 1088 }) - rand(w) % 128;
+    let vz = 1024 - Pos(rand(w) % 2048);
+    let h = shot(w, b, ray(b, g.x, g.y, lg(big(g.z)), a, vz * 64), g.sector);
+    if how_far(h, lg(big(g.x)), lg(big(g.y))) >= 1024 || h.wall >= len(w.m.walls) { false } else {
+        if !takes_a_mark(w, h.wall, h.sector, true) || wall_tagged(w.m, h.wall) { false } else {
+            let k = spawn(w, b, i, pic);
+            if k > 4095 { false } else {
+                let turn = facing(w.m, b, h.wall) + 512;
+                let flip = rand(w) / 4 % 2 * 4;
+                stain(w.o, k, h, turn, flip);
+                stuck(w, b, k);
+                let from = w.o.ss[i].pic;
+                if from == OOZFILTER() || from == NEWBEAST() { painted(w.o, k, 6) } else { true }
+            }
+        }
+    }
+}
+
+fn stain(o: &mut Things, k: u32, h: Shot, turn: i64, flip: u32) -> bool
+    requires k <= 4095
+    uses     { }
+{
+    o.ss[k].x_vel = -12;
+    o.ss[k].angle = sh(turn);
+    o.ss[k].x = big(h.x);
+    o.ss[k].y = big(h.y);
+    o.ss[k].z = big(h.z);
+    o.ss[k].stat = with(o.ss[k].stat, flip);
+    true
+}
+
+fn stuck(w: &mut World, b: Book, k: u32) -> bool
+    requires k <= 4095
+    uses     { clock.deadline }
+{
+    shift(w, b, k);
+    let s = w.o.ss[k];
+    place(w, k, s.x, s.y, s.z)
+}
+
+// ── lights ────────────────────────────────────────────────────────────
+
+fn a_light(pic: u32) -> bool
+    uses { }
+{
+    pic == WALLLIGHT1() || pic == WALLLIGHT2() || pic == WALLLIGHT3() || pic == WALLLIGHT4()
+        || pic == TECHLIGHT2() || pic == TECHLIGHT4()
+}
+
+fn dark(pic: u32) -> u32
+    uses { }
+{
+    if pic == WALLLIGHT1() { WALLLIGHTBUST1() } else {
+    if pic == WALLLIGHT2() { WALLLIGHTBUST2() } else {
+    if pic == WALLLIGHT3() { WALLLIGHTBUST3() } else {
+    if pic == WALLLIGHT4() { WALLLIGHTBUST4() } else {
+    if pic == TECHLIGHT2() { TECHLIGHTBUST2() } else {
+    if pic == TECHLIGHT4() { TECHLIGHTBUST4() } else { pic } } } } } }
+}
+
+// Every light that flickers by this tag starts to.
+fn flicker(w: &mut World, tag: i32, r: u32, shade: i32, shaded: bool) -> bool
+    requires r <= 1
+    uses     { clock.deadline }
+{
+    let i = first(w.o.stats, 3);
+    let left: u32 = 4096;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        if w.o.ss[i].hitag == tag && w.o.ss[i].lotag == 3 {
+            w.hs[i].h.c = if r == 1 { 1 } else { 0 };
+            if shaded { w.hs[i].h.d = shade };
+            w.hs[i].h.e = 1
+        };
+        i = after(w.o.stats, i)
+    };
+    true
+}
+
+// A ceiling that has been hit. Only a light in it cares.
+fn hit_ceiling(w: &mut World, b: Book, n: u32) -> bool
+    requires n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let pic = w.m.sectors[n].ceil_pic;
+    if !a_light(pic) { false } else {
+        let you = w.you;
+        rain(w, b, you, n);
+        heard(w, S_GLASS_BREAKING(), you);
+        ceiling_pic(w.m, n, dark(pic));
+        let tag = w.m.sectors[n].hitag;
+        if tag == 0 { lights_out(w, n) } else { true };
+        let r = rand(w) % 2;
+        flicker(w, tag, r, 0, false)
+    }
+}
+
+fn ceiling_pic(m: &mut Map, n: u32, pic: u32) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    m.sectors[n].ceil_pic = pic;
+    true
+}
+
+fn lights_out(w: &mut World, n: u32) -> bool
+    requires n <= 1023
+    uses     { clock.deadline }
+{
+    let i = first(w.o.sects, n);
+    let left: u32 = 4096;
+    let done = false;
+    while !done && i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095
+        decreases if !done && i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        if w.o.ss[i].pic == SECTOREFFECTOR() && w.o.ss[i].lotag == 12 {
+            done = true;
+            let tag = w.o.ss[i].hitag;
+            put_out(w, tag)
+        } else { true };
+        i = after(w.o.sects, i)
+    };
+    true
+}
+
+fn put_out(w: &mut World, tag: i32) -> bool
+    uses { clock.deadline }
+{
+    let i = first(w.o.stats, 3);
+    let left: u32 = 4096;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        if w.o.ss[i].hitag == tag { w.hs[i].h.d = 1 };
+        i = after(w.o.stats, i)
+    };
+    true
+}
+
+// ── walls ─────────────────────────────────────────────────────────────
+
+fn wall_pic(m: &mut Map, i: u32, pic: u32) -> bool
+    requires i < len(m.walls)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    m.walls[i].pic = pic;
+    true
+}
+
+// What a pane is made of now, and whether it still stops anything.
+fn pane(m: &mut Map, i: u32, over: u32, stat: u32) -> bool
+    requires i < len(m.walls)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    m.walls[i].over_pic = over;
+    m.walls[i].stat = stat;
+    true
+}
+
+fn wall_extra(m: &mut Map, i: u32, v: i32) -> bool
+    requires i < len(m.walls)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    m.walls[i].extra = v;
+    true
+}
+
+fn a_blast(what: u32) -> bool
+    uses { }
+{
+    what == HEAVYHBOMB() || what == RADIUSEXPLOSION() || what == RPG() || what == HYDRENT()
+        || what == SEENINE() || what == OOZFILTER() || what == EXPLODINGBARREL()
+}
+
+// A wall hit there, by `i`, with this.
+fn hit_wall(w: &mut World, b: Book, i: u32, at: u32, x: i64, y: i64, z: i64, what: u32) -> bool
+    requires i <= 4095, at < len(w.m.walls), z >= -8589934592, z <= 8589934592
+    uses     { clock.deadline }
+{
+    let q = w.m.walls[at];
+    if q.over_pic == MIRROR() && a_blast(what) {
+        smash(w, b, i, at, 70, false);
+        pane(w.m, at, MIRRORBROKE(), only(q.stat, 4294967279));
+        heard(w, S_GLASS_HEAVYBREAK(), i)
+    } else {
+        let n = q.next_sector;
+        let open = if n < len(w.m.sectors) {
+            (has(q.stat, 16) || q.over_pic == BIGFORCE()) && w.m.sectors[n].floor_z > z
+                && w.m.sectors[n].floor_z != w.m.sectors[n].ceil_z } else { false };
+        if open && a_pane(q.over_pic) { hit_pane(w, b, i, at, x, y, z, what) } else { hit_face(w, b, i, at) }
+    }
+}
+
+fn a_pane(pic: u32) -> bool
+    uses { }
+{
+    among(pic, W_FORCEFIELD(), W_FORCEFIELD() + 2) || pic == BIGFORCE() || pic == FANSPRITE()
+        || pic == GLASS() || pic == STAINGLASS1()
+}
+
+fn hit_pane(w: &mut World, b: Book, i: u32, at: u32, x: i64, y: i64, z: i64, what: u32) -> bool
+    requires i <= 4095, at < len(w.m.walls), z >= -8589934592, z <= 8589934592
+    uses     { clock.deadline }
+{
+    let q = w.m.walls[at];
+    let back = q.next_wall;
+    if q.over_pic == FANSPRITE() {
+        pane(w.m, at, FANSPRITEBROKE(), only(q.stat, 65470));
+        if back < len(w.m.walls) {
+            let was = w.m.walls[back].stat;
+            pane(w.m, back, FANSPRITEBROKE(), only(was, 65470))
+        }
+        else { true };
+        heard(w, S_VENT_BUST(), i);
+        heard(w, S_GLASS_BREAKING(), i)
+    } else {
+        if q.over_pic != GLASS() && q.over_pic != STAINGLASS1() && q.over_pic != BIGFORCE() {
+            wall_extra(w.m, at, 1)
+        } else { true };
+        let n = sector_at(w.m, NONE(), far(clip(x, 1048576)), far(clip(y, 1048576)));
+        if n >= len(w.m.sectors) { false } else {
+            if q.over_pic == GLASS() { hit_glass(w, b, i, at, n, x, y, z) } else {
+                if q.over_pic == STAINGLASS1() {
+                    smash(w, b, i, at, 80, true);
+                    clear(w.m, at);
+                    heard(w, S_VENT_BUST(), i);
+                    heard(w, S_GLASS_BREAKING(), i)
+                } else { ripple(w, b, i, at, n, x, y, z, what) }
+            }
+        }
+    }
+}
+
+// A pane that no longer stops anything, from either side.
+fn clear(m: &mut Map, i: u32) -> bool
+    requires i < len(m.walls)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    let q = m.walls[i];
+    m.walls[i].stat = 0;
+    if q.next_wall < len(m.walls) { m.walls[q.next_wall].stat = 0; true } else { true }
+}
+
+fn hit_glass(w: &mut World, b: Book, i: u32, at: u32, n: u32, x: i64, y: i64, z: i64) -> bool
+    requires i <= 4095, at < len(w.m.walls), n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let was = w.m.walls[at].stat;
+    pane(w.m, at, GLASS2(), was);
+    smash(w, b, i, at, 10, false);
+    clear(w.m, at);
+    let a = Pos(w.p.angle);
+    let j = make(w, b, n, x, y, z, Made { pic: SECTOREFFECTOR(), shade: 0, x_repeat: 0, y_repeat: 0,
+                                          angle: a, x_vel: 0, z_vel: 0, owner: i, status: Status(3) });
+    if j > 4095 { false } else {
+        w.o.ss[j].lotag = 128;
+        w.hs[j].h.b = 5;
+        w.hs[j].h.c = big(Pos(at));
+        heard(w, S_GLASS_BREAKING(), j)
+    }
+}
+
+fn ripple(w: &mut World, b: Book, i: u32, at: u32, n: u32, x: i64, y: i64, z: i64, what: u32) -> bool
+    requires i <= 4095, at < len(w.m.walls), n < len(w.m.sectors)
+    uses     { }
+{
+    let s = w.o.ss[i];
+    let wide = if what == NONE() { 8 } else { if what == CHAINGUN() { 16 + s.x_repeat % 256 } else { 32 } };
+    let high_ = if what == NONE() { 8 } else { if what == CHAINGUN() { 16 + s.y_repeat % 256 } else { 32 } };
+    let turn = facing(w.m, b, at) - 512;
+    let j = make(w, b, n, x, y, z, Made { pic: FORCERIPPLE(), shade: -127, x_repeat: wide, y_repeat: high_,
+                                          angle: 0, x_vel: 0, z_vel: 0, owner: i, status: Status(5) });
+    if j > 4095 { false } else {
+        w.o.ss[j].stat = with(w.o.ss[j].stat, 146);
+        w.o.ss[j].angle = sh(turn);
+        heard(w, S_SOMETHINGHITFORCE(), j)
+    }
+}
+
+fn a_screen(p: u32) -> bool
+    uses { }
+{
+    p == OJ() || p == FEMPIC2() || p == FEMPIC3() || p == BORNTOBEWILDSCREEN()
+        || p == SCREENBREAK1() || p == SCREENBREAK2() || p == SCREENBREAK3() || p == SCREENBREAK4()
+        || p == SCREENBREAK5() || p == SCREENBREAK6() || p == SCREENBREAK7() || p == SCREENBREAK8()
+        || p == SCREENBREAK9() || p == SCREENBREAK10() || p == SCREENBREAK11() || p == SCREENBREAK12()
+        || p == SCREENBREAK13() || p == SCREENBREAK14() || p == SCREENBREAK15()
+        || p == SCREENBREAK16() || p == SCREENBREAK17() || p == SCREENBREAK18() || p == SCREENBREAK19()
+}
+
+// What a wall that breaks is once broken, or itself.
+fn broken(p: u32) -> u32
+    requires p <= 4294967290
+    uses     { }
+{
+    if p == W_TECHWALL5() || p == W_TECHWALL6() || p == W_TECHWALL7() || p == W_TECHWALL8()
+        || p == W_TECHWALL9() { p + 1 } else {
+    if p == W_MILKSHELF() { W_MILKSHELFBROKE() } else {
+    if p == W_TECHWALL10() { W_HITTECHWALL10() } else {
+    if p == W_TECHWALL1() || p == W_TECHWALL11() || p == W_TECHWALL12() || p == W_TECHWALL13()
+        || p == W_TECHWALL14() { W_HITTECHWALL1() } else {
+    if p == W_TECHWALL15() { W_HITTECHWALL15() } else {
+    if p == W_TECHWALL16() { W_HITTECHWALL16() } else {
+    if p == W_TECHWALL2() { W_HITTECHWALL2() } else {
+    if p == W_TECHWALL3() { W_HITTECHWALL3() } else {
+    if p == W_TECHWALL4() { W_HITTECHWALL4() } else { p } } } } } } } } }
+}
+
+fn break_wall(w: &mut World, b: Book, i: u32, at: u32, pic: u32) -> bool
+    requires i <= 4095, at < len(w.m.walls)
+    uses     { clock.deadline }
+{
+    wall_pic(w.m, at, pic);
+    heard(w, S_VENT_BUST(), i);
+    heard(w, S_GLASS_HEAVYBREAK(), i);
+    smash(w, b, i, at, 10, false)
+}
+
+fn hit_face(w: &mut World, b: Book, i: u32, at: u32) -> bool
+    requires i <= 4095, at < len(w.m.walls)
+    uses     { clock.deadline }
+{
+    let p = w.m.walls[at].pic % 65536;
+    if p == COLAMACHINE() || p == VENDMACHINE() {
+        break_wall(w, b, i, at, p + 2);
+        heard(w, S_VENT_BUST(), i)
+    } else {
+        if broken(p) != p { break_wall(w, b, i, at, broken(p)) } else {
+            if a_screen(p) {
+                smash(w, b, i, at, 30, false);
+                let k = rand(w) % 3;
+                wall_pic(w.m, at, W_SCREENBREAK() + k);
+                heard(w, S_GLASS_HEAVYBREAK(), i)
+            } else {
+                if p == ATM() {
+                    wall_pic(w.m, at, ATMBROKE());
+                    let n = 1 + rand(w) % 8;
+                    flutter(w, b, i, MONEY(), n);
+                    heard(w, S_GLASS_HEAVYBREAK(), i)
+                } else { if a_light(p) { hit_light(w, b, i, at, p) } else { false } }
+            }
+        }
+    }
+}
+
+fn hit_light(w: &mut World, b: Book, i: u32, at: u32, p: u32) -> bool
+    requires i <= 4095, at < len(w.m.walls)
+    uses     { clock.deadline }
+{
+    let loud = chance(w, 128);
+    heard(w, if loud { S_GLASS_HEAVYBREAK() } else { S_GLASS_BREAKING() }, i);
+    smash(w, b, i, at, 30, false);
+    wall_pic(w.m, at, dark(p));
+    let q = w.m.walls[at];
+    let n = q.next_sector;
+    if q.lotag == 0 || n >= len(w.m.sectors) { true } else {
+        let shade = darkest(w.m, n);
+        let r = rand(w) % 2;
+        flicker(w, q.lotag, r, shade, true)
+    }
+}
+
+fn darkest(m: Map, n: u32) -> i32
+    requires n < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let c = m.sectors[n];
+    let k: u32 = 0;
+    let most: i32 = 0;
+    while k < c.walls
+        invariant k <= c.walls, sector_ok(c, len(m.walls))
+        decreases c.walls - k
+    {
+        if m.walls[c.wall + k].shade > most { most = m.walls[c.wall + k].shade };
+        k = k + 1
+    };
+    most
+}

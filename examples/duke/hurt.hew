@@ -1,0 +1,1169 @@
+// What becomes of a thing that is hit, a switch that is thrown, and everything
+// near an explosion.
+
+use pics { ACCESSSWITCH, ACCESSSWITCH2, ALIENSWITCH, ANTENNA, APLAYER, BGRATE1, BLOODSPLAT1,
+            BLOODSPLAT2, BLOODSPLAT3, BLOODSPLAT4, BOSS1, BOSS2, BOSS3, BOSS4, BOTTLE1,
+            BOTTLE10, BOTTLE19, BOTTLE4, BOTTLE5, BOTTLE7, BOTTLE8, BOX, BPANNEL1, BPANNEL3,
+            BROKEFIREHYDRENT, BROKEHYDROPLANT, BROKENCHAIR, BURNING, CACTUS, CACTUSBROKE,
+            CAMERA1, CAMERALIGHT, CHAIR1, CHAIR2, CHAIR3, CIRCLEPANNEL, CIRCLEPANNELBROKE,
+            COMMANDER, CONE, DIPSWITCH, DIPSWITCH2, DIPSWITCH3, DOMELITE, DOORTILE1, DOORTILE10,
+            DOORTILE11, DOORTILE12, DOORTILE14, DOORTILE15, DOORTILE16, DOORTILE17, DOORTILE18,
+            DOORTILE19, DOORTILE2, DOORTILE20, DOORTILE21, DOORTILE22, DOORTILE23, DOORTILE3,
+            DOORTILE4, DOORTILE5, DOORTILE6, DOORTILE7, DOORTILE8, DOORTILE9, DRONE,
+            DUKELYINGDEAD, EXPLOSION2, FANSHADOW, FANSHADOWBROKE, FANSPRITE, FANSPRITEBROKE,
+            FEM1, FEM10, FEM2, FEM3, FEM4, FEM5, FEM6, FEM7, FEM8, FEM9, FETUS, FETUSBROKE,
+            FIRELASER, FORCESPHERE, FRANKENSTINESWITCH, FREEZEBLAST, FUELPOD, GENERICPOLE2,
+            GRATE1, GREENSLIME, HANDSWITCH, HANGLIGHT, HEAVYHBOMB, HYDRENT, HYDROPLANT, INDY,
+            IVUNIT, JIBS1, JIBS2, JIBS3, JIBS4, JIBS5, JIBS6, JURYGUY, LIGHTSWITCH,
+            LIGHTSWITCH2, LOCKSWITCH1, LUKE, MONEY, MONK, MORTER, MOVIECAMERA, MULTISWITCH,
+            OCEANSPRITE1, OCEANSPRITE5, PANNEL1, PANNEL2, PANNEL3, PIPE1, PIPE1B, PIPE2, PIPE2B,
+            PIPE3, PIPE3B, PIPE4, PIPE4B, PIPE5, PIPE5B, PIPE6, PIPE6B, PLAYERONWATER, PODFEM1,
+            POT1, POT2, POT3, POWERSWITCH1, POWERSWITCH2, PULLSWITCH, QUEBALL, RADIUSEXPLOSION,
+            RECON, ROTATEGUN, RPG, SATELITE, SCALE, SCRAP1, SCRAP3, SHARK, SHOTSPARK1,
+            SHRINKSPARK, SLOTDOOR, SMALLSMOKE, SOLARPANNEL, SPACEDOORSWITCH, SPACELIGHTSWITCH,
+            SPACEMARINE, STALL, STALLBROKE, STATUE, STATUEFLASH, STEAM, STRIPEBALL, SUSHIPLATE1,
+            SUSHIPLATE2, SUSHIPLATE3, SUSHIPLATE4, SUSHIPLATE5, S_ALIEN_SWITCH1,
+            S_END_OF_LEVEL_WARN, S_GLASS_BREAKING, S_GLASS_HEAVYBREAK, S_POOLBALLHIT,
+            S_SQUISHED, S_SWITCH_ON, S_VENT_BUST, TANK, TECHSWITCH, TIRE, TOILET, TOILETBROKE,
+            TOILETWATER, TREE1, TREE2, TRIPBOMB, TRIPODCAMERA, VACUUM, VASE, WAITTOBESEATED,
+            WATERFOUNTAIN, WATERFOUNTAINBROKE }
+use map { Map, Sprite, NONE, sector_ok }
+use fixed { clip, low, high, has }
+use space { Grid, High, Far, halve, sector_at }
+use things { Things, Status, first, after, remove, to_sector, to_status }
+use clip { Bulk, pushmove }
+use world { World, Book, Made, I32, U32, Pos, sh, big, lg, rand, sound, heard, say, mag, signed, slot,
+            circle, far, grid, badguy, with, only, among, sized, tag_bits, rule_cell, limit, tagged }
+use stir { Seen, seen, way, apart3, scrap, guts, cansee }
+use spawn { spawn }
+use player { rise }
+use machine { activate, fields, masters, busy }
+use harm { piece, shatter, shatter_coloured, smash, flutter, splat, hit_wall, hit_ceiling, wall_pic,
+           painted }
+
+// ── things ────────────────────────────────────────────────────────────
+
+// Given another picture, and out of the way if `soft`.
+fn become(w: &mut World, i: u32, pic: u32, soft: bool) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    turned_to(w.o, i, pic, soft)
+}
+
+fn turned_to(o: &mut Things, i: u32, pic: u32, soft: bool) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    o.ss[i].pic = pic;
+    if soft { o.ss[i].stat = only(o.ss[i].stat, 65278) };
+    true
+}
+
+type Scatter = { z: i64, drop: u32, pic: u32, kinds: u32, wide: u32, pace: u32, up: i64, rise: u32 }
+    where drop >= 1, kinds >= 1, pace >= 1, rise >= 1, z >= -8589934592, z <= 8589934592,
+          up >= -65536, up <= 65536
+
+// One bit of what it was.
+fn bit(w: &mut World, b: Book, i: u32, k: Scatter) -> u32
+    requires i <= 4095
+    ensures  result == NONE() || result <= 4095
+    uses     { }
+{
+    let s = w.o.ss[i];
+    let vz = Pos(rand(w) % k.rise);
+    let v = Pos(rand(w) % k.pace);
+    let a = Pos(rand(w) % 2048);
+    let p = rand(w) % k.kinds;
+    let dz = if k.drop > 1 { Pos(rand(w) % k.drop) } else { Pos(0) };
+    piece(w, b, i, s.x, s.y, k.z - dz,
+          Made { pic: k.pic % 65536 + p % 65536, shade: -8, x_repeat: k.wide, y_repeat: k.wide, angle: a,
+                 x_vel: v + 64, z_vel: k.up - vz, owner: i, status: Status(5) })
+}
+
+fn bits(w: &mut World, b: Book, i: u32, n: u32, k: Scatter, pal: u32) -> bool
+    requires i <= 4095, n <= 64
+    uses     { clock.deadline }
+{
+    let left = n;
+    while left > 0
+        invariant left <= n
+        decreases left
+    {
+        let j = bit(w, b, i, k);
+        if pal > 0 && j <= 4095 { painted(w.o, j, pal) } else { true };
+        left = left - 1
+    };
+    true
+}
+
+fn scraps(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let n: u32 = 16;
+    while n > 0
+        invariant n <= 16
+        decreases n
+    {
+        n = n - 1;
+        scrap(w, b, i)
+    };
+    true
+}
+
+fn a_hot(p: u32) -> bool
+    uses { }
+{
+    p == RADIUSEXPLOSION() || p == RPG() || p == FIRELASER() || p == HYDRENT() || p == HEAVYHBOMB()
+}
+
+fn burns(p: u32) -> bool
+    uses { }
+{
+    p == TREE1() || p == TREE2() || p == TIRE() || p == CONE() || p == BOX()
+}
+
+fn crockery(p: u32) -> bool
+    uses { }
+{
+    among(p, BOTTLE1(), BOTTLE4()) || among(p, BOTTLE5(), BOTTLE8()) || among(p, BOTTLE10(), BOTTLE19())
+        || p == WATERFOUNTAINBROKE() || p == DOMELITE() || p == SUSHIPLATE1() || p == SUSHIPLATE2()
+        || p == SUSHIPLATE3() || p == SUSHIPLATE4() || p == SUSHIPLATE5() || p == WAITTOBESEATED()
+        || p == VASE() || p == STATUEFLASH() || p == STATUE()
+}
+
+fn gadget(p: u32) -> bool
+    uses { }
+{
+    p == CHAIR3() || p == MOVIECAMERA() || p == SCALE() || p == VACUUM() || p == CAMERALIGHT()
+        || p == IVUNIT() || p == POT1() || p == POT2() || p == POT3() || p == TRIPODCAMERA()
+}
+
+// A grating or a panel, and what it is when kicked in.
+fn panel(p: u32) -> u32
+    uses { }
+{
+    if p == GRATE1() { BGRATE1() } else {
+    if p == CIRCLEPANNEL() { CIRCLEPANNELBROKE() } else {
+    if p == PANNEL1() || p == PANNEL2() { BPANNEL1() } else {
+    if p == PANNEL3() { BPANNEL3() } else { NONE() } } } }
+}
+
+fn burst_pipe(p: u32) -> u32
+    uses { }
+{
+    if p == PIPE1() { PIPE1B() } else {
+    if p == PIPE2() { PIPE2B() } else {
+    if p == PIPE3() { PIPE3B() } else {
+    if p == PIPE4() { PIPE4B() } else {
+    if p == PIPE5() { PIPE5B() } else {
+    if p == PIPE6() { PIPE6B() } else { NONE() } } } } } }
+}
+
+fn a_seer(p: u32) -> bool
+    uses { }
+{
+    p == MONK() || p == LUKE() || p == INDY() || p == JURYGUY()
+}
+
+// `i` has been hit by `j`: the original's `checkhitsprite`.
+fn hit_thing(w: &mut World, b: Book, i: u32, j: u32) -> bool
+    requires i <= 4095, j <= 4095
+    uses     { clock.deadline }
+{
+    let p = w.o.ss[i].pic;
+    let q = w.o.ss[j].pic;
+    if crockery(p) { smash_up(w, b, i, p) } else {
+    if panel(p) != NONE() { become(w, i, panel(p), true); heard(w, S_VENT_BUST(), i) } else {
+    if burst_pipe(p) != NONE() { gush(w, b, i, burst_pipe(p)) } else {
+    if gadget(p) { heard(w, S_GLASS_HEAVYBREAK(), i); scraps(w, b, i); remove(w.o, i) } else {
+    if burns(p) { if a_hot(q) && w.hs[i].h.a == 0 { alight(w, b, i) } else { true } } else {
+    if p == CACTUS() { if a_hot(q) { uproot(w, b, i) } else { true } } else {
+    if p == SATELITE() || p == FUELPOD() || p == SOLARPANNEL() || p == ANTENNA() {
+        if w.o.ss[j].extra != rule_cell(b, SHOTSPARK1(), 0) { blow_up(w, b, i) } else { true } } else {
+    if a_seer(p) || p == SPACEMARINE() { mown(w, b, i, j, p) } else { hit_other(w, b, i, j, p, q) } } } } } } } }
+}
+
+fn smash_up(w: &mut World, b: Book, i: u32, p: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    if p == BOTTLE10() { let n = 4 + rand(w) % 4; flutter(w, b, i, MONEY(), n) } else {
+        if p == STATUE() || p == STATUEFLASH() {
+            shatter_coloured(w, b, i, 40);
+            heard(w, S_GLASS_HEAVYBREAK(), i)
+        } else { if p == VASE() { shatter(w, b, i, 40) } else { true } }
+    };
+    heard(w, S_GLASS_BREAKING(), i);
+    let a = rand(w) % 2048;
+    faces(w.o, i, Pos(a));
+    shatter(w, b, i, 8);
+    remove(w.o, i)
+}
+
+fn faces(o: &mut Things, i: u32, a: i64) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    o.ss[i].angle = sh(a);
+    true
+}
+
+fn gush(w: &mut World, b: Book, i: u32, pic: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    become(w, i, pic, false);
+    let j = spawn(w, b, i, STEAM());
+    let n = w.o.ss[i].sector;
+    if j <= 4095 && n < len(w.m.sectors) { w.o.ss[j].z = big(lg(w.m.sectors[n].floor_z) - 8192); true }
+    else { true }
+}
+
+fn alight(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    w.o.ss[i].stat = only(w.o.ss[i].stat, 65278);
+    w.hs[i].h.a = 1;
+    spawn(w, b, i, BURNING()) <= 4095
+}
+
+fn quarter(v: i32) -> i64
+    ensures result >= -65536, result <= 65536
+    uses    { }
+{
+    clip(0 - halve(v, 4), 65536)
+}
+
+fn uproot(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    bits(w, b, i, 64, Scatter { z: s.z, drop: 12288, pic: SCRAP3(), kinds: 4, wide: 48, pace: 64,
+                                up: quarter(s.z_vel), rise: 4096 }, 8);
+    become(w, i, CACTUSBROKE(), true)
+}
+
+fn blow_up(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let n = w.o.ss[i].sector;
+    let z: i64 = if n < len(w.m.sectors) { lg(w.m.sectors[n].floor_z) } else { 0 };
+    let k: u32 = 0;
+    while k < 15
+        invariant k <= 15, z >= -2147483648, z <= 2147483647
+        decreases 15 - k
+    {
+        bit(w, b, i, Scatter { z: z - 3072 - Pos(k) * 512, drop: 1, pic: SCRAP1(), kinds: 16, wide: 64,
+                               pace: 128, up: -256, rise: 512 });
+        k = k + 1
+    };
+    spawn(w, b, i, EXPLOSION2());
+    remove(w.o, i)
+}
+
+// Somebody harmless, or nearly.
+fn mown(w: &mut World, b: Book, i: u32, j: u32, p: u32) -> bool
+    requires i <= 4095, j <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    if a_seer(p) {
+        sound(w, s.lotag, i);
+        spawn(w, b, i, tag_bits(s.hitag));
+        true
+    } else { true };
+    let left = sh(lg(w.o.ss[i].extra) - w.o.ss[j].extra);
+    w.o.ss[i].extra = left;
+    if left > 0 { true } else {
+        bleeds(w, b, i);
+        bleeds(w, b, i);
+        guts(w, b, i, JIBS1(), 1);
+        guts(w, b, i, JIBS2(), 2);
+        guts(w, b, i, JIBS3(), 3);
+        guts(w, b, i, JIBS4(), 4);
+        guts(w, b, i, JIBS5(), 1);
+        guts(w, b, i, JIBS3(), 6);
+        heard(w, S_SQUISHED(), i);
+        remove(w.o, i)
+    }
+}
+
+fn bleeds(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    any_way(w, b, i, BLOODSPLAT1());
+    any_way(w, b, i, BLOODSPLAT2());
+    any_way(w, b, i, BLOODSPLAT3());
+    any_way(w, b, i, BLOODSPLAT4())
+}
+
+fn any_way(w: &mut World, b: Book, i: u32, pic: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let a = rand(w) % 2048;
+    faces(w.o, i, Pos(a));
+    splat(w, b, i, pic)
+}
+
+fn hit_other(w: &mut World, b: Book, i: u32, j: u32, p: u32, q: u32) -> bool
+    requires i <= 4095, j <= 4095
+    uses     { clock.deadline }
+{
+    if among(p, OCEANSPRITE1(), OCEANSPRITE5()) { spawn(w, b, i, SMALLSMOKE()); remove(w.o, i) } else {
+    if p == QUEBALL() || p == STRIPEBALL() { struck(w, b, i, j, q) } else {
+    if p == HANGLIGHT() || p == GENERICPOLE2() { bring_down(w, b, i) } else {
+    if p == FANSPRITE() { stop_fan(w, b, i) } else {
+    if among(p, WATERFOUNTAIN(), WATERFOUNTAIN() + 3) {
+        become(w, i, WATERFOUNTAINBROKE(), false);
+        spawn(w, b, i, TOILETWATER()) <= 4095
+    } else {
+    if p == HYDRENT() {
+        become(w, i, BROKEFIREHYDRENT(), false);
+        spawn(w, b, i, TOILETWATER());
+        heard(w, S_GLASS_HEAVYBREAK(), i)
+    } else {
+    if p == TOILET() { flood(w, b, i, TOILETBROKE(), S_GLASS_BREAKING()) } else {
+    if p == STALL() { flood(w, b, i, STALLBROKE(), S_GLASS_HEAVYBREAK()) } else {
+    if p == CHAIR1() || p == CHAIR2() { become(w, i, BROKENCHAIR(), false); bare(w.o, i) } else {
+        hit_specimen(w, b, i, j, p) } } } } } } } } }
+}
+
+fn bare(o: &mut Things, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    o.ss[i].stat = 0;
+    true
+}
+
+fn struck(w: &mut World, b: Book, i: u32, j: u32, q: u32) -> bool
+    requires i <= 4095, j <= 4095
+    uses     { clock.deadline }
+{
+    if q == QUEBALL() || q == STRIPEBALL() {
+        let v = lg(w.o.ss[i].x_vel);
+        w.o.ss[j].x_vel = sh(halve(v, 2) + halve(v, 4));
+        w.o.ss[j].angle = sh(lg(w.o.ss[j].angle) - lg(w.o.ss[i].angle) * 2 - 1024);
+        let a = way(b, lg(w.o.ss[i].x) - w.o.ss[j].x, lg(w.o.ss[i].y) - w.o.ss[j].y);
+        faces(w.o, i, Pos(a) - 512);
+        heard(w, S_POOLBALLHIT(), i)
+    } else {
+        if rand(w) % 4 != 0 {
+            w.o.ss[i].x_vel = 164;
+            let a = w.o.ss[j].angle;
+            faces(w.o, i, a)
+        } else {
+            shatter(w, b, i, 3);
+            remove(w.o, i)
+        }
+    }
+}
+
+fn bring_down(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    bits(w, b, i, 6, Scatter { z: lg(s.z) - 2048, drop: 1, pic: SCRAP1(), kinds: 16, wide: 48, pace: 64,
+                               up: quarter(s.z_vel), rise: 4096 }, 0);
+    heard(w, S_GLASS_HEAVYBREAK(), i);
+    remove(w.o, i)
+}
+
+fn stop_fan(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    become(w, i, FANSPRITEBROKE(), true);
+    let n = w.o.ss[i].sector;
+    if n < len(w.m.sectors) { unshadow(w.m, n) } else { true };
+    heard(w, S_GLASS_HEAVYBREAK(), i);
+    scraps(w, b, i)
+}
+
+fn unshadow(m: &mut Map, n: u32) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    if m.sectors[n].floor_pic == FANSHADOW() { m.sectors[n].floor_pic = FANSHADOWBROKE() };
+    true
+}
+
+fn flood(w: &mut World, b: Book, i: u32, pic: u32, noise: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let flip = rand(w) % 2 * 4;
+    w.o.ss[i].stat = with(w.o.ss[i].stat, flip);
+    become(w, i, pic, true);
+    spawn(w, b, i, TOILETWATER());
+    heard(w, noise, i)
+}
+
+fn hit_specimen(w: &mut World, b: Book, i: u32, j: u32, p: u32) -> bool
+    requires i <= 4095, j <= 4095
+    uses     { clock.deadline }
+{
+    if p == FETUS() || p == HYDROPLANT() {
+        become(w, i, if p == FETUS() { FETUSBROKE() } else { BROKEHYDROPLANT() }, false);
+        heard(w, S_GLASS_BREAKING(), i);
+        shatter(w, b, i, 10)
+    } else {
+    if p == FETUSBROKE() || p == BOTTLE7() {
+        if p == FETUSBROKE() { spray(w, b, i) } else { true };
+        heard(w, S_GLASS_BREAKING(), i);
+        shatter(w, b, i, 10);
+        remove(w.o, i)
+    } else {
+    if p == BROKEHYDROPLANT() {
+        if has(w.o.ss[i].stat, 1) {
+            heard(w, S_GLASS_BREAKING(), i);
+            w.o.ss[i].z = big(lg(w.o.ss[i].z) + 4096);
+            bare(w.o, i);
+            shatter(w, b, i, 5)
+        } else { true }
+    } else {
+    if p == FORCESPHERE() { unforce(w, b, i) } else {
+        let k = if p == PLAYERONWATER() { slot(w.o.ss[i].owner) } else { i };
+        if k <= 4095 { wound(w, b, k, j) } else { true }
+    } } } }
+}
+
+fn spray(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let n: u32 = 48;
+    while n > 0
+        invariant n <= 48
+        decreases n
+    {
+        n = n - 1;
+        splat(w, b, i, BLOODSPLAT1());
+        let a = lg(w.o.ss[i].angle) + 333;
+        faces(w.o, i, a)
+    };
+    heard(w, S_GLASS_HEAVYBREAK(), i);
+    heard(w, S_SQUISHED(), i)
+}
+
+fn unforce(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    w.o.ss[i].x_repeat = 0;
+    let k = slot(w.o.ss[i].owner);
+    if k <= 4095 {
+        w.hs[k].h.a = 32;
+        w.hs[k].h.b = if w.hs[k].h.b == 0 { 1 } else { 0 };
+        w.hs[k].h.c = big(lg(w.hs[k].h.c) + 1);
+        true
+    } else { true };
+    spawn(w, b, i, EXPLOSION2()) <= 4095
+}
+
+// ── anything that can be hurt ─────────────────────────────────────────
+
+fn wound(w: &mut World, b: Book, i: u32, j: u32) -> bool
+    requires i <= 4095, j <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let t = w.o.ss[j];
+    if has(s.stat, 16) && s.hitag == 0 && s.lotag == 0 && s.status == 0 { true } else {
+        if (t.pic == FREEZEBLAST() || signed(i) != t.owner) && s.status != 4 {
+            let bad = badguy(s.pic);
+            if bad { rocked(w, b, i, j) } else { true };
+            if bad && (s.x_repeat < 24 || s.pic == SHARK()) && t.pic == SHRINKSPARK() { true } else {
+                counted(w, b, i, j)
+            }
+        } else { true }
+    }
+}
+
+fn tough(p: u32) -> bool
+    uses { }
+{
+    p == TANK() || p == BOSS1() || p == BOSS4() || p == BOSS2() || p == BOSS3() || p == RECON()
+        || p == ROTATEGUN()
+}
+
+// What it looks like for a monster to be hit.
+fn rocked(w: &mut World, b: Book, i: u32, j: u32) -> bool
+    requires i <= 4095, j <= 4095
+    uses     { clock.deadline }
+{
+    let p = w.o.ss[i].pic;
+    let t = w.o.ss[j];
+    if t.pic == RPG() { w.o.ss[j].extra = sh(lg(t.extra) * 2) };
+    if p != DRONE() && p != ROTATEGUN() && p != COMMANDER() && !among(p, GREENSLIME(), GREENSLIME() + 7)
+        && t.pic != FREEZEBLAST() { gib(w, b, j) } else { true };
+    let k = slot(t.owner);
+    if k <= 4095 && p != ROTATEGUN() && p != DRONE() {
+        if w.o.ss[k].pic == APLAYER() && w.me.weapon == 2 {
+            splat(w, b, i, BLOODSPLAT3());
+            splat(w, b, i, BLOODSPLAT1());
+            splat(w, b, i, BLOODSPLAT2());
+            splat(w, b, i, BLOODSPLAT4())
+        } else { true }
+    } else { true };
+    if !tough(p) { shoved(w, b, i, j) } else { true };
+    if w.o.ss[i].status == 2 {
+        to_status(w.o, i, Status(1));
+        w.hs[i].h.sleep = 1536;
+        true
+    } else { true }
+}
+
+fn gib(w: &mut World, b: Book, j: u32) -> bool
+    requires j <= 4095
+    uses     { clock.deadline }
+{
+    let blue = w.o.ss[j].pal == 6;
+    let k = spawn(w, b, j, JIBS6());
+    let r = rand(w) % 64;
+    if k <= 4095 { gibbed(w.o, k, blue, 32 - Pos(r)) } else { true }
+}
+
+fn gibbed(o: &mut Things, k: u32, blue: bool, a: i64) -> bool
+    requires k <= 4095, a >= -2048, a <= 2048
+    uses     { }
+{
+    let z = big(lg(o.ss[k].z) + 1024);
+    let turn = sh(lg(o.ss[k].angle) + a);
+    if blue { o.ss[k].pal = 6 };
+    o.ss[k].z = z;
+    o.ss[k].x_vel = 16;
+    o.ss[k].x_repeat = 24;
+    o.ss[k].y_repeat = 24;
+    o.ss[k].angle = turn;
+    true
+}
+
+fn shoved(w: &mut World, b: Book, i: u32, j: u32) -> bool
+    requires i <= 4095, j <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let t = w.o.ss[j];
+    if s.stat / 16 % 4 == 0 { faces(w.o, i, Pos(circle(lg(t.angle) + 1024))) } else { true };
+    w.o.ss[i].x_vel = sh(0 - lg(t.extra) * 4);
+    let n = s.sector;
+    if n >= len(w.m.sectors) { true } else {
+        let r = pushmove(w.m, b.sines, b.arcs, grid(s.x), grid(s.y), High(s.z), n,
+                         Bulk { wide: 128, head: 1024, foot: 1024, walls: 1, things: 1 });
+        w.o.ss[i].x = big(r.x);
+        w.o.ss[i].y = big(r.y);
+        if r.sector != n && r.sector < len(w.m.sectors) { to_sector(w.o, i, r.sector) } else { true }
+    }
+}
+
+// Added up, to be dealt with when its turn comes.
+fn counted(w: &mut World, b: Book, i: u32, j: u32) -> bool
+    requires i <= 4095, j <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let t = w.o.ss[j];
+    if s.status == 2 { true } else {
+        if t.pic == FREEZEBLAST() && (s.pic == APLAYER() && s.pal == 1
+                                      || limit(b, 25) == 0 && t.owner == signed(i)) { true } else {
+            let sum = sh(lg(w.hs[i].h.extra) + t.extra);
+            blamed(w, i, sh(Pos(t.pic)), t.angle, t.owner);
+            w.hs[i].h.extra = sum;
+            if s.status != 10 { true } else {
+                look_away(w);
+                if s.x_repeat < 24 && t.pic == SHRINKSPARK() { true } else {
+                    // too late: what it took off has been counted already
+                    if !by_a_player(w, t.owner) && w.skill >= 3 {
+                        w.o.ss[j].extra = sh(lg(t.extra) + halve(t.extra, 2))
+                    };
+                    true
+                }
+            }
+        }
+    }
+}
+
+fn blamed(w: &mut World, i: u32, pic: i32, a: i32, by: i32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    w.hs[i].h.pic = pic;
+    w.hs[i].h.angle = a;
+    w.hs[i].h.owner = by;
+    true
+}
+
+fn by_a_player(w: World, owner: i32) -> bool
+    uses { }
+{
+    let k = slot(owner);
+    if k <= 4095 { w.o.ss[k].pic == APLAYER() } else { false }
+}
+
+// Back from looking through a camera.
+fn look_away(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    if w.me.camera == NONE() { false } else {
+        w.me.camera = NONE();
+        w.p.x = grid(w.me.old_x);
+        w.p.y = grid(w.me.old_y);
+        w.p.z = rise(w.me.old_z);
+        w.p.angle = circle(w.me.old_angle);
+        let was = w.p.sector;
+        let n = sector_at(w.m, was, Far(w.p.x), Far(w.p.y));
+        w.p.sector = n;
+        cameras_off(w.o)
+    }
+}
+
+fn cameras_off(o: &mut Things) -> bool
+    uses { clock.deadline }
+{
+    let i = first(o.stats, 1);
+    let left: u32 = 4096;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        if o.ss[i].pic == CAMERA1() { o.ss[i].y_vel = 0 };
+        i = after(o.stats, i)
+    };
+    true
+}
+
+// ── switches ──────────────────────────────────────────────────────────
+
+fn under_it(p: u32) -> u32
+    uses { }
+{
+    if p == 0 { 0 } else { p - 1 }
+}
+
+// One of a row that must all be set right.
+fn a_dip(p: u32) -> bool
+    uses { }
+{
+    among(p, DIPSWITCH(), DIPSWITCH() + 1) || among(p, TECHSWITCH(), TECHSWITCH() + 1)
+        || among(p, ALIENSWITCH(), ALIENSWITCH() + 1)
+}
+
+fn a_key(p: u32) -> bool
+    uses { }
+{
+    p == ACCESSSWITCH() || p == ACCESSSWITCH2()
+}
+
+// The other way up, or NONE if it is not a switch of this sort. A wall never
+// changes for one of these: the original leaves it off that list.
+fn flicked(p: u32, wall: bool) -> u32
+    uses { }
+{
+    if among(p, MULTISWITCH(), MULTISWITCH() + 3) {
+        if p == MULTISWITCH() + 3 { MULTISWITCH() } else { p % 65536 + 1 }
+    } else {
+    if a_key(p) || p == SLOTDOOR() || p == LIGHTSWITCH() || p == SPACELIGHTSWITCH()
+        || p == SPACEDOORSWITCH() || p == FRANKENSTINESWITCH() && !wall || p == LIGHTSWITCH2()
+        || p == POWERSWITCH1() || p == LOCKSWITCH1() || p == POWERSWITCH2() || p == HANDSWITCH()
+        || p == PULLSWITCH() || p == DIPSWITCH2() || p == DIPSWITCH3() { p % 65536 + 1 } else {
+    if p == SLOTDOOR() + 1 || p == LIGHTSWITCH() + 1 || p == SPACELIGHTSWITCH() + 1
+        || p == SPACEDOORSWITCH() + 1 || p == FRANKENSTINESWITCH() + 1 && !wall || p == LIGHTSWITCH2() + 1
+        || p == POWERSWITCH1() + 1 || p == LOCKSWITCH1() + 1 || p == POWERSWITCH2() + 1
+        || p == HANDSWITCH() + 1 || p == PULLSWITCH() + 1 || p == DIPSWITCH2() + 1
+        || p == DIPSWITCH3() + 1 { under_it(p) } else { NONE() } } }
+}
+
+fn a_door(p: u32) -> bool
+    uses { }
+{
+    p == DOORTILE1() || p == DOORTILE2() || p == DOORTILE3() || p == DOORTILE4() || p == DOORTILE5()
+        || p == DOORTILE6() || p == DOORTILE7() || p == DOORTILE8() || p == DOORTILE9()
+        || p == DOORTILE10() || p == DOORTILE11() || p == DOORTILE12() || p == DOORTILE14()
+        || p == DOORTILE15() || p == DOORTILE16() || p == DOORTILE17() || p == DOORTILE18()
+        || p == DOORTILE19() || p == DOORTILE20() || p == DOORTILE21() || p == DOORTILE22()
+        || p == DOORTILE23()
+}
+
+type Row = { right: u32, of: u32 } where right <= 16384, of <= 16384
+
+// A dip switch, one of a row: `this` one is the one being thrown.
+fn dip(r: Row, p: u32, want: i32, this: bool) -> Row
+    uses { }
+{
+    let on = p % 65536 != DIPSWITCH() && p != TECHSWITCH() && p != ALIENSWITCH();
+    let good = !this && want == (if on { 1 } else { 0 });
+    Row { right: if good && r.right < 16384 { r.right + 1 } else { r.right },
+          of: if r.of < 16384 { r.of + 1 } else { r.of } }
+}
+
+fn thrown(p: u32) -> u32
+    uses { }
+{
+    if p == DIPSWITCH() || p == TECHSWITCH() || p == ALIENSWITCH() { p % 65536 + 1 } else { under_it(p) }
+}
+
+fn throw_things(w: &mut World, tag: i32, at: u32, was: Row) -> Row
+    uses { clock.deadline }
+{
+    let i = first(w.o.stats, 0);
+    let left: u32 = 4096;
+    let r = was;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        if w.o.ss[i].lotag == tag {
+            let p = w.o.ss[i].pic;
+            if a_dip(p) {
+                r = dip(r, p, w.o.ss[i].hitag, i == at);
+                if i == at { w.o.ss[i].pic = thrown(p) };
+                true
+            } else {
+                let q = flicked(p, false);
+                if q != NONE() { w.o.ss[i].pic = q };
+                true
+            }
+        } else { true };
+        i = after(w.o.stats, i)
+    };
+    r
+}
+
+fn throw_walls(m: &mut Map, tag: i32, at: u32, was: Row) -> Row
+    ensures len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses    { clock.deadline }
+{
+    let i: u32 = 0;
+    let r = was;
+    while i < len(m.walls)
+        invariant i <= len(m.walls), len(m.sectors) == old(len(m.sectors)),
+                  len(m.walls) == old(len(m.walls))
+        decreases len(m.walls) - i
+    {
+        if m.walls[i].lotag == tag {
+            let p = m.walls[i].pic;
+            if a_dip(p) {
+                r = dip(r, p, m.walls[i].hitag, i == at);
+                if i == at { wall_pic(m, i, thrown(p)) } else { true }
+            } else {
+                let q = flicked(p, true);
+                if q != NONE() { wall_pic(m, i, q) } else { true }
+            }
+        } else { true };
+        i = i + 1
+    };
+    r
+}
+
+// Which key it wants, and whether it is being held out.
+fn unlock(w: &mut World, at: u32, thing: bool, pal: u32) -> bool
+    uses { }
+{
+    let bit = if pal == 0 { 1 } else { if pal == 21 { 2 } else { if pal == 23 { 4 } else { 8 } } };
+    if bit == 8 { false } else {
+        if has(w.me.access, bit) {
+            w.me.reaching = 1;
+            if thing { w.me.reach_thing = at } else { w.me.reach_wall = at };
+            true
+        } else { say(w, if bit == 1 { 70 } else { if bit == 2 { 71 } else { 72 } }); false }
+    }
+}
+
+type Lever = { tag: i32, hitag: i32, pic: u32, pal: u32 }
+
+fn lever(w: World, at: u32, thing: bool) -> Lever
+    uses { }
+{
+    let none = Lever { tag: 0, hitag: 0, pic: 0, pal: 0 };
+    if thing {
+        if at > 4095 { none } else {
+            let s = w.o.ss[at];
+            Lever { tag: s.lotag, hitag: s.hitag, pic: s.pic, pal: s.pal }
+        }
+    } else {
+        if at >= len(w.m.walls) { none } else {
+            let q = w.m.walls[at];
+            Lever { tag: q.lotag, hitag: q.hitag, pic: q.pic, pal: q.pal }
+        }
+    }
+}
+
+// Something with a tag on it has been hit or used: `checkhitswitch`. False if
+// it does nothing.
+fn hit_switch(w: &mut World, b: Book, at: u32, thing: bool) -> bool
+    uses { clock.deadline }
+{
+    let v = lever(w, at, thing);
+    let p = v.pic;
+    if v.tag == 0 { false } else {
+        if a_key(p) && w.me.reaching == 0 { unlock(w, at, thing, v.pal); false } else {
+            let plain = !a_dip(p) && flicked(p, false) != NONE();
+            if !a_dip(p) && !plain && !a_door(p) || plain && busy(w, v.tag) { false } else {
+                let r1 = throw_things(w, v.tag, if thing { at } else { NONE() }, Row { right: 1, of: 0 });
+                let r = throw_walls(w.m, v.tag, if thing { NONE() } else { at }, r1);
+                if v.tag == -1 { w.me.over = 1; true } else { thrown_over(w, b, at, thing, v, r) }
+            }
+        }
+    }
+}
+
+fn thrown_over(w: &mut World, b: Book, at: u32, thing: bool, v: Lever, r: Row) -> bool
+    uses { clock.deadline }
+{
+    let p = v.pic;
+    let from = if thing { at } else { w.you };
+    if a_dip(p) {
+        heard(w, if among(p, ALIENSWITCH(), ALIENSWITCH() + 1) { S_ALIEN_SWITCH1() } else { S_SWITCH_ON() },
+              from)
+    } else { true };
+    if a_dip(p) && r.right != r.of { false } else {
+        let you = w.you;
+        if a_dip(p) { heard(w, S_END_OF_LEVEL_WARN(), you) } else { true };
+        let more = if among(p, MULTISWITCH(), MULTISWITCH() + 3) { Pos(p) - MULTISWITCH() } else { Pos(0) };
+        let tag = sh(lg(v.tag) + more);
+        effectors_told(w, tag);
+        activate(w, b, tag, true);
+        fields(w, you, tag);
+        masters(w, tag);
+        if a_dip(p) { true } else {
+            if v.hitag == 0 {
+                if !a_door(p) { heard(w, S_SWITCH_ON(), from) } else { true }
+            } else { sound(w, v.hitag, from) };
+            true
+        }
+    }
+}
+
+fn effectors_told(w: &mut World, tag: i32) -> bool
+    uses { clock.deadline }
+{
+    let i = first(w.o.stats, 3);
+    let left: u32 = 4096;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        if w.o.ss[i].hitag == tag { effector_told(w, i) } else { true };
+        i = after(w.o.stats, i)
+    };
+    true
+}
+
+fn effector_told(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    let k = w.o.ss[i].lotag;
+    if k == 12 {
+        let n = w.o.ss[i].sector;
+        if n < len(w.m.sectors) { unstained(w.m, n) } else { true };
+        let a = lg(w.hs[i].h.a) + 1;
+        w.hs[i].h.a = big(if a == 2 { 3 } else { a });
+        true
+    } else {
+        if k == 24 || k == 34 || k == 25 {
+            let on = w.hs[i].h.e == 0;
+            w.hs[i].h.e = if on { 1 } else { 0 };
+            say(w, if on { 15 } else { 2 })
+        } else { if k == 21 { say(w, 2) } else { true } }
+    }
+}
+
+fn unstained(m: &mut Map, n: u32) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    m.sectors[n].floor_pal = 0;
+    true
+}
+
+// ── explosions ────────────────────────────────────────────────────────
+
+// How hard, by how near.
+type Blast = { r: i64, h1: i64, h2: i64, h3: i64, h4: i64 }
+    where r >= 0, r <= 1048576, h1 >= -65536, h1 <= 65536, h2 >= -65536, h2 <= 65536,
+          h3 >= -65536, h3 <= 65536, h4 >= -65536, h4 <= 65536
+
+// Everything near `i`: `hitradius`.
+fn blast(w: &mut World, b: Book, i: u32, k: Blast) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    if s.pic == RPG() && s.x_repeat < 11 || s.pic == SHRINKSPARK() { true } else { walls_blown(w, b, i, k.r) };
+    let q = Pos(rand(w) % 8192) - 4096;
+    let g = k;
+    let x: u32 = 0;
+    while x < 7
+        invariant x <= 7, q >= -4096, q <= 4096
+        decreases 7 - x
+    {
+        g = list_blown(w, b, i, g, x, q);
+        x = x + 1
+    };
+    true
+}
+
+fn nearly(x: i32, y: i32, s: Sprite) -> i64
+    ensures result >= 0
+    uses    { }
+{
+    mag(lg(x) - s.x) + mag(lg(y) - s.y)
+}
+
+fn walls_blown(w: &mut World, b: Book, i: u32, r: i64) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    if s.sector >= len(w.m.sectors) { false } else {
+        let ns = [Seen { n: s.sector }];
+        let k: u32 = 0;
+        let at = NONE();
+        while k < len(ns) && k < 1024
+            invariant k <= 1024, len(ns) <= 1025
+            decreases 1024 - k
+        {
+            let n = ns[k].n;
+            if n < len(w.m.sectors) {
+                ceiling_blown(w, b, n, r, s);
+                at = sector_blown(w, b, i, n, r, s, ns, at)
+            };
+            k = k + 1
+        };
+        true
+    }
+}
+
+fn ceiling_blown(w: &mut World, b: Book, n: u32, r: i64, s: Sprite) -> bool
+    requires n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let c = w.m.sectors[n];
+    if halve(lg(c.ceil_z) - s.z, 256) >= r || c.wall >= len(w.m.walls) { false } else {
+        let a = w.m.walls[c.wall];
+        let p = w.m.walls[a.point2].point2;
+        let e = w.m.walls[p];
+        if nearly(a.x, a.y, s) < r || nearly(e.x, e.y, s) < r { hit_ceiling(w, b, n) } else { false }
+    }
+}
+
+// Each wall near enough; returns the last place looked, which the original
+// goes on from.
+fn sector_blown(w: &mut World, b: Book, i: u32, n: u32, r: i64, s: Sprite, ns: &mut list<Seen>, was: u32) -> u32
+    requires i <= 4095, n < len(w.m.sectors), len(ns) <= 1025
+    ensures  len(ns) <= 1025
+    uses     { clock.deadline }
+{
+    let c = w.m.sectors[n];
+    let k: u32 = 0;
+    let at = was;
+    while k < c.walls
+        invariant k <= c.walls, sector_ok(c, 8192), len(ns) <= 1025
+        decreases c.walls - k
+    {
+        let j = c.wall + k;
+        let q = w.m.walls[j];
+        if nearly(q.x, q.y, s) < r {
+            let to = q.next_sector;
+            if to < len(w.m.sectors) && len(ns) < 1025 && !seen(ns, to) { ns = append(ns, Seen { n: to }) };
+            at = wall_blown(w, b, i, j, s, at)
+        };
+        k = k + 1
+    };
+    at
+}
+
+fn wall_blown(w: &mut World, b: Book, i: u32, j: u32, s: Sprite, was: u32) -> u32
+    requires i <= 4095, j < len(w.m.walls)
+    uses     { clock.deadline }
+{
+    let q = w.m.walls[j];
+    let e = w.m.walls[q.point2];
+    let x = halve(halve(lg(q.x) + e.x, 2) + s.x, 2);
+    let y = halve(halve(lg(q.y) + e.y, 2) + s.y, 2);
+    let at = sector_at(w.m, was, far(clip(x, 4294967296)), far(clip(y, 4294967296)));
+    if at < len(w.m.sectors) {
+        if cansee(w.m, big(x), big(y), lg(s.z), at, s.x, s.y, lg(s.z), s.sector) {
+            hit_wall(w, b, i, j, lg(q.x), lg(q.y), lg(s.z), s.pic)
+        } else { true }
+    } else { true };
+    at
+}
+
+fn on_list(x: u32) -> u32
+    ensures result <= 12
+    uses    { }
+{
+    if x == 0 { 0 } else { if x == 1 { 1 } else { if x == 2 { 6 } else { if x == 3 { 10 } else {
+        if x == 4 { 12 } else { if x == 5 { 2 } else { 5 } } } } } }
+}
+
+fn list_blown(w: &mut World, b: Book, i: u32, k: Blast, x: u32, q: i64) -> Blast
+    requires i <= 4095, q >= -4096, q <= 4096
+    uses     { clock.deadline }
+{
+    let j = first(w.o.stats, on_list(x));
+    let left: u32 = 4096;
+    let g = k;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let next = after(w.o.stats, j);
+        let p = w.o.ss[j].pic;
+        if x == 0 || x >= 5 || burns(p) { scenery_blown(w, b, i, j, g.r, q) } else {
+            if w.o.ss[j].extra >= 0 && i != j && hurtable(w.o.ss[j]) && !spared(w, i, j) {
+                g = one_blown(w, b, i, j, g)
+            };
+            true
+        };
+        j = next
+    };
+    g
+}
+
+fn hurtable(s: Sprite) -> bool
+    uses { }
+{
+    s.pic == TRIPBOMB() || badguy(s.pic) || s.pic == QUEBALL() || s.pic == STRIPEBALL()
+        || has(s.stat, 1) || has(s.stat, 256) || s.pic == DUKELYINGDEAD()
+}
+
+fn spared(w: World, i: u32, j: u32) -> bool
+    requires i <= 4095, j <= 4095
+    uses     { }
+{
+    let s = w.o.ss[i];
+    let t = w.o.ss[j];
+    s.pic == SHRINKSPARK() && t.pic != SHARK() && (signed(j) == s.owner || t.x_repeat < 24)
+        || s.pic == MORTER() && signed(j) == s.owner
+}
+
+fn scenery_blown(w: &mut World, b: Book, i: u32, j: u32, r: i64, q: i64) -> bool
+    requires i <= 4095, j <= 4095, q >= -4096, q <= 4096
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let t = w.o.ss[j];
+    if s.pic == SHRINKSPARK() && !has(t.stat, 1) && !has(t.stat, 256) || apart3(w, i, j) >= r { false } else {
+        if badguy(t.pic) && !cansee(w.m, t.x, t.y, lg(t.z) + q, t.sector, s.x, s.y, lg(s.z) + q, s.sector) { false }
+        else { hit_thing(w, b, j, i) }
+    }
+}
+
+// As far as the player's eyes, not their feet.
+fn from_blast(w: &mut World, i: u32, j: u32) -> i64
+    requires i <= 4095, j <= 4095
+    ensures  result >= 0
+    uses     { }
+{
+    let t = w.o.ss[j];
+    if t.pic == APLAYER() {
+        w.o.ss[j].z = big(lg(t.z) - 9728);
+        let d = apart3(w, i, j);
+        w.o.ss[j].z = t.z;
+        high(d, 0)
+    } else { high(apart3(w, i, j), 0) }
+}
+
+fn one_blown(w: &mut World, b: Book, i: u32, j: u32, k: Blast) -> Blast
+    requires i <= 4095, j <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let t = w.o.ss[j];
+    let d = from_blast(w, i, j);
+    if d >= k.r || !cansee(w.m, t.x, t.y, lg(t.z) - 2048, t.sector, s.x, s.y, lg(s.z) - 3072, s.sector) { k } else {
+        let a = way(b, lg(t.x) - s.x, lg(t.y) - s.y);
+        w.hs[j].h.angle = sh(Pos(a));
+        w.hs[j].h.pic = sh(Pos(if s.pic == RPG() && t.extra > 0 { RPG() } else {
+                               if s.pic == SHRINKSPARK() { SHRINKSPARK() } else { RADIUSEXPLOSION() } }));
+        let g = if s.pic != SHRINKSPARK() { battered(w, b, i, j, d, k) } else {
+            if s.extra == 0 { w.hs[j].h.extra = 0 };
+            k
+        };
+        owed(w, j, s.owner);
+        g
+    }
+}
+
+// Whose doing it was, if they are still about.
+fn owed(w: &mut World, j: u32, by: i32) -> bool
+    requires j <= 4095
+    uses     { clock.deadline }
+{
+    let k = slot(by);
+    if w.o.ss[j].pic == RADIUSEXPLOSION() || k > 4095 { false } else {
+        if w.o.ss[k].status >= 1024 { false } else {
+            if w.o.ss[j].pic == APLAYER() { look_away(w) } else { true };
+            w.hs[j].h.owner = by;
+            true
+        }
+    }
+}
+
+fn some_of(w: &mut World, from: i64, to: i64) -> i32
+    requires from >= -65536, from <= 65536, to >= -65537, to <= 65537
+    uses     { }
+{
+    let r = Pos(rand(w));
+    let n = to - from;
+    sh(from + (if n == 0 { r } else { r % n }))
+}
+
+fn battered(w: &mut World, b: Book, i: u32, j: u32, d: i64, k: Blast) -> Blast
+    requires i <= 4095, j <= 4095, d >= 0
+    uses     { clock.deadline }
+{
+    let third = k.r / 3;
+    let g = k;
+    if d < third {
+        let to = if k.h4 == k.h3 { clip(k.h4 + 1, 65536) } else { k.h4 };
+        g = Blast { r: k.r, h1: k.h1, h2: k.h2, h3: k.h3, h4: to };
+        w.hs[j].h.extra = some_of(w, k.h3, to);
+        true
+    } else {
+        if d < k.r * 2 / 3 {
+            let to = if k.h3 == k.h2 { clip(k.h3 + 1, 65536) } else { k.h3 };
+            g = Blast { r: k.r, h1: k.h1, h2: k.h2, h3: to, h4: k.h4 };
+            w.hs[j].h.extra = some_of(w, k.h2, to);
+            true
+        } else {
+            let to = if k.h2 == k.h1 { clip(k.h2 + 1, 65536) } else { k.h2 };
+            g = Blast { r: k.r, h1: k.h1, h2: to, h3: k.h3, h4: k.h4 };
+            w.hs[j].h.extra = some_of(w, k.h1, to);
+            true
+        }
+    };
+    let p = w.o.ss[j].pic;
+    if !tough(p) {
+        let v = high(w.o.ss[j].x_vel, 0) + lg(w.o.ss[i].extra) * 4;
+        w.o.ss[j].x_vel = sh(v)
+    };
+    if a_woman(p) || p == STATUE() || p == STATUEFLASH() || p == SPACEMARINE() || p == QUEBALL()
+        || p == STRIPEBALL() { hit_thing(w, b, j, i) } else { true };
+    g
+}
+
+fn a_woman(p: u32) -> bool
+    uses { }
+{
+    p == PODFEM1() || p == FEM1() || p == FEM2() || p == FEM3() || p == FEM4() || p == FEM5()
+        || p == FEM6() || p == FEM7() || p == FEM8() || p == FEM9() || p == FEM10()
+}
