@@ -404,7 +404,7 @@ fn bursts(w: &mut World, b: Book, i: u32, flat: bool, from: From) -> bool
         let k = spawn(w, b, i, EXPLOSION2());
         if k <= 4095 { set_off(w, i, k, flat, from) } else { true };
         if flat && s.x_repeat >= 10 && w.o.ss[i].z_vel > 0 { spawn(w, b, i, EXPLOSION2BOT()); true } else { true };
-        heard(w, S_RPG_EXPLODE(), NONE());
+        heard(w, S_RPG_EXPLODE(), i);
         let r = limit(b, 7);
         if s.x_repeat >= 10 { blasts(w, b, i, r, lg(s.extra), true) } else {
             let more = Pos(w.luck % 4);

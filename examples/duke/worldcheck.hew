@@ -8,12 +8,13 @@
 
 use io { Byte, write }
 use bytes { inside, le32, long }
-use map { Map, Level, Sector, Wall, NONE, map_open }
-use fixed { clip }
+use map { Map, Level, Sector, Wall, Sprite, NONE, map_open }
+use fixed { clip, has }
 use load { Kit, Opened, kit, slurp }
 use atlas { Found, named, four }
 use con { con_open }
-use world { faces, World, Book, Mind, signed }
+use world { faces, World, Book, Mind, signed, slot }
+use pose { View, pose }
 use level { book, begin }
 use player { Wish }
 use tick { tick }
@@ -252,7 +253,7 @@ fn play(o: &mut Out, w: &mut World, b: Book, xs: list<Byte>, tail: u32, ss: u32,
     let k: u32 = 0;
     let t: i32 = 0;
     let over = false;
-    shows(o, w, at_, t, ss, ws);
+    shows(o, w, b, at_, t, ss, ws);
     while !over && k < n && k < 1000000
         invariant k <= 1000000
         decreases 1000000 - k
@@ -260,7 +261,7 @@ fn play(o: &mut Out, w: &mut World, b: Book, xs: list<Byte>, tail: u32, ss: u32,
         if from + k * 20 + 20 <= len(xs) {
             tick(w, b, wish(xs, from + k * 20, told));
             t = if t < 1000000 { t + 1 } else { t };
-            shows(o, w, at_, t, ss, ws);
+            shows(o, w, b, at_, t, ss, ws);
             over = at_ == t || w.me.over != 0
         } else { over = true };
         k = k + 1
@@ -285,8 +286,52 @@ fn said(o: &mut Out, w: World) -> bool
     true
 }
 
-fn shows(o: &mut Out, w: World, at_: i32, t: i32, ss: u32, ws: u32) -> bool
+// How everything looks, every sixteenth tick.
+fn poses(o: &mut Out, w: &mut World, b: Book, t: i32) -> bool
     uses { clock.deadline }
 {
-    if at_ == -2 { said(o, w) } else { if at_ < 0 { line(o, w, ss, ws) } else { if at_ == t { whole(o, w, ss, ws) } else { true } } }
+    let i: u32 = if t >= 0 && t % 16 == 0 { 0 } else { 4096 };
+    let n = clip(Small(Wide(t)), 1000000);
+    let v = View { x: clip(w.p.x, 262144), y: clip(w.p.y, 262144), angle: w.p.angle,
+                   clock: slot(clip(n, 1000000) * 4), part: thirds(n) };
+    while i < 4096
+        invariant i <= 4096
+        decreases 4096 - i
+    {
+        let s = w.o.ss[i];
+        if s.status < 1024 && !has(s.stat, 32768) && s.x_repeat != 0 && s.y_repeat != 0 {
+            let p = pose(w, b, v, i);
+            w.hs[i].h.looks = p.looks;
+            int(o, t);
+            num(o, i);
+            if p.t.x_repeat == 0 || p.t.y_repeat == 0 { int(o, 0) } else {
+                int(o, if p.dark { 2 } else { 1 });
+                posed(o, p.t);
+                if p.dark { posed(o, p.shadow) } else { true }
+            }
+        } else { true };
+        i = i + 1
+    };
+    true
+}
+
+fn thirds(n: i64) -> i64
+    requires n >= -1000000, n <= 1000000
+    ensures  result >= 0, result <= 65536
+    uses     { }
+{
+    if n < 0 { 0 } else { n % 3 * 32768 }
+}
+
+fn posed(o: &mut Out, s: Sprite) -> bool
+    uses { }
+{
+    int(o, s.x); int(o, s.y); int(o, s.z); short(o, s.stat); num(o, s.pic); int(o, s.shade); num(o, s.pal);
+    num(o, s.x_repeat); num(o, s.y_repeat); int(o, s.angle); int(o, s.x_off); int(o, s.y_off)
+}
+
+fn shows(o: &mut Out, w: &mut World, b: Book, at_: i32, t: i32, ss: u32, ws: u32) -> bool
+    uses { clock.deadline }
+{
+    if at_ == -3 { poses(o, w, b, t) } else { if at_ == -2 { said(o, w) } else { if at_ < 0 { line(o, w, ss, ws) } else { if at_ == t { whole(o, w, ss, ws) } else { true } } } }
 }

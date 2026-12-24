@@ -109,6 +109,9 @@ def theirs(prog, path, level, skill, peace, play, dump):
     env = dict(os.environ)
     env.pop("DUMP", None)
     env.pop("SND", None)
+    env.pop("POSE", None)
+    if dump == -3:
+        env["POSE"] = "1"
     if dump == -2:
         env["SND"] = "1"
     if dump >= 0:
@@ -138,6 +141,18 @@ def cues(b):
     while i < len(b):
         out.append([(n, by if by < 4096 else -1) for n, by in zip(b[i + 1:i + 1 + 2 * b[i]:2], b[i + 2:i + 2 + 2 * b[i]:2])])
         i += 1 + 2 * b[i]
+    return out
+
+
+POSE = "x y z stat pic shade pal x_repeat y_repeat angle x_off y_off".split()
+
+
+def poses(b):
+    out, i, b = {}, 0, ints(b)
+    while i < len(b):
+        n = 3 + 12 * b[i + 2]
+        out[b[i:i + 2]] = b[i + 3:i + n]
+        i += n
     return out
 
 
@@ -174,6 +189,21 @@ def main():
         level, skill, play = recording(os.environ["DEMO"])
         plays = [(level, skill, 2, play)]
     for level, skill, peace, play in plays:
+        if os.environ.get("POSES"):
+            a = poses(ours(prog, grp, level, skill, peace, play, -3)[1])
+            b = poses(theirs(ref, path, level, skill, peace, play, -3))
+            same = sum(a.get(k) == v for k, v in b.items())
+            good, total = good + same, total + len(b)
+            print(f"E1L{level + 1}: {same} of {len(b)} looks the same")
+            why = {}
+            for k, v in b.items():
+                u = a.get(k, ())
+                if u != v:
+                    f = [("shadow " if n >= 12 else "") + POSE[n % 12] for n in range(min(len(u), len(v))) if u[n] != v[n]]
+                    why.setdefault(", ".join(f) or f"{len(u) // 12} drawn not {len(v) // 12}", []).append((k, u, v))
+            for f, v in sorted(why.items(), key=lambda q: -len(q[1]))[:show]:
+                print(f"      {f}: {len(v)}, as {v[0]}")
+            continue
         if os.environ.get("SOUNDS"):
             a = cues(ours(prog, grp, level, skill, peace, play, -2)[1])
             b = cues(theirs(ref, path, level, skill, peace, play, -2))

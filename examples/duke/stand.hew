@@ -586,7 +586,7 @@ fn car(w: &mut World, b: Book, i: u32) -> bool
     w.hs[i].h.a = t;
     if t == 4 { heard(w, S_WAR_AMBIENCE2(), i) } else { true };
     if t > 208 {
-        heard(w, S_RPG_EXPLODE(), i);
+        heard(w, S_RPG_EXPLODE(), NONE());
         many(w, b, i, 32);
         w.quake = 16;
         remove(w.o, i)

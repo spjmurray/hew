@@ -1,0 +1,481 @@
+// What a thing looks like from where the eye is: which of its pictures, how
+// lit, and where between two ticks. The original's `animatesprites`. Nothing
+// here moves anything.
+
+use pics { APLAYER, ARMJIB1, ATOMICHEALTH, BLIMP, BLOODPOOL, BLOODSPLAT1, BLOODSPLAT4,
+            BULLETHOLE, BURNING, BURNING2, CAMERA1, CHAINGUN, CHAIR3, COMMANDER, COOLEXPLOSION1,
+            CRACK1, CRACK4, CRANEPOLE, CRYSTALAMMO, DOMELITE, DRONE, DUKEGUN, DUKELEG,
+            DUKELYINGDEAD, DUKETORSO, EXPLOSION2, EXPLOSION2BOT, FIRE, FIRE2, FIRELASER,
+            FLOORFLAME, FLOORSLIME, FOOTPRINTS, FOOTPRINTS2, FOOTPRINTS3, FOOTPRINTS4,
+            FORCESPHERE, FRAMEEFFECT1, FRAMEEFFECT1_13, FREEZEBLAST, GREENSLIME, GROWSPARK,
+            HANGLIGHT, HEADJIB1, HOTMEAT, JIBS1, JIBS2, JIBS3, JIBS4, JIBS5, JIBS6, LASERLINE,
+            LEGJIB1, LIZMANARM1, LIZMANHEAD1, LIZMANLEG1, MAIL, MIRROR, MONEY, NATURALLIGHTNING,
+            NEON1, NEON2, NEON3, NEON4, NEON5, NEON6, PAPER, PLAYERONWATER, PUKE, RAT, REACTOR2,
+            RECON, RESPAWNMARKERGREEN, RESPAWNMARKERRED, RESPAWNMARKERYELLOW, RPG, SCRAP1,
+            SCRAP2, SCRAP3, SCRAP4, SCRAP5, SCRAP6, SECTOREFFECTOR, SHELL, SHOTGUNSHELL,
+            SHRINKEREXPLOSION, SHRINKSPARK, TREE1, TREE2, TRIPBOMB, VIEWSCREEN, VIEWSCREEN2,
+            WATERBUBBLE, WATERSPLASH2 }
+use map { Sprite, NONE }
+use fixed { Deg, clip, high, low, has, sine, cosine }
+use world { World, Book, Mind, U32, Pos, sh, sc, big, lg, signed, slot, circle, with, only, among, badguy,
+            ruled, rule_cell, limit }
+use space { halve }
+use stir { way }
+use act { through }
+
+// `part` is how far on from the last tick, in 65536ths.
+type View = { x: i64, y: i64, angle: Deg, clock: u32, part: i64 }
+    where x >= -262144, x <= 262144, y >= -262144, y <= 262144, part >= 0, part <= 65536
+
+// `more` is that its own rules and shadow are still to come.
+type Look = { t: Sprite, more: bool }
+
+type Seen = { t: Sprite, dark: bool, shadow: Sprite, looks: i32 }
+
+fn dim(t: Sprite, shade: i64) -> Sprite
+    uses { }
+{
+    let r = t;
+    r.shade = sc(shade);
+    r
+}
+
+fn hidden(t: Sprite) -> Sprite
+    uses { }
+{
+    let r = t;
+    r.x_repeat = 0;
+    r.y_repeat = 0;
+    r
+}
+
+fn coloured(t: Sprite, pal: u32) -> Sprite
+    uses { }
+{
+    let r = t;
+    if pal != 0 { r.pal = pal };
+    r
+}
+
+// One of the pictures drawn of it from all round. Of `n` they turn at
+// `half`, and past that are the same ones the other way about.
+fn turned(t: Sprite, base: u32, k: i64, half: i64, n: i64) -> Sprite
+    requires k >= 0, k <= 4096, n >= 0, n <= 4096, half >= 0
+    uses     { }
+{
+    let r = t;
+    let back = k > half;
+    r.stat = if back { with(t.stat, 4) } else { only(t.stat, 65531) };
+    r.pic = picture(Pos(base) + (if back { n - k } else { k }));
+    r
+}
+
+fn picture(n: i64) -> u32
+    uses { }
+{
+    let m = clip(n, 65535);
+    if m < 0 { 0 } else { U32(m) }
+}
+
+// Which eighth of a turn, or twelfth, it is seen from.
+fn eighth(angle: i32, from: Deg) -> i64
+    ensures  result >= 0, result <= 7
+    uses     { }
+{
+    Pos(circle(lg(angle) + 3200 - Pos(from)) / 256)
+}
+
+fn twelfth(angle: i32, from: Deg) -> i64
+    ensures  result >= 0, result <= 12
+    uses     { }
+{
+    Pos(circle(lg(angle) + 3200 - Pos(from)) / 170)
+}
+
+// ── how it is lit where it stands ─────────────────────────────────────
+
+fn feet_mark(p: u32) -> bool
+    uses { }
+{
+    p == BLOODPOOL() || p == PUKE() || p == FOOTPRINTS() || p == FOOTPRINTS2()
+        || p == FOOTPRINTS3() || p == FOOTPRINTS4()
+}
+
+fn lit_by(w: World, v: View, i: u32) -> Sprite
+    requires i <= 4095
+    uses     { }
+{
+    let s = w.o.ss[i];
+    let p = s.pic;
+    let red = among(p, BLOODSPLAT1(), BLOODSPLAT4());
+    if red && s.pal == 6 { dim(s, -127) } else {
+    if red || p == BULLETHOLE() || among(p, CRACK1(), CRACK4()) { dim(s, 16) } else {
+    if p == NEON1() || p == NEON2() || p == NEON3() || p == NEON4() || p == NEON5() || p == NEON6()
+        || p == RESPAWNMARKERRED() || p == RESPAWNMARKERYELLOW() || p == RESPAWNMARKERGREEN() { s } else {
+    if feet_mark(p) && s.shade == 127 { s } else {
+    let always = feet_mark(p) || p == CHAIR3() || among(p, GREENSLIME(), GREENSLIME() + 7);
+    if !always && (has(s.stat, 16) || badguy(p) && s.extra > 0 || s.status == 10) { s } else {
+        let t = if p == CHAIR3() { turned(s, p, eighth(s.angle, v.angle), 4, 8) } else { s };
+        if s.sector >= len(w.m.sectors) { t } else {
+            let c = w.m.sectors[s.sector];
+            dim(t, clip(lg(if has(c.ceil_stat, 1) { c.ceil_shade } else { c.floor_shade }), 127))
+        }
+    } } } } }
+}
+
+// ── between two ticks ─────────────────────────────────────────────────
+
+type Rest = i64 where this >= 0, this <= 65536
+
+fn back(now: i32, was: i32, rest: Rest) -> i32
+    uses { }
+{
+    big(lg(now) - halve(clip(lg(now) - was, 16777216) * rest, 65536))
+}
+
+fn midway(w: World, v: View, i: u32, t: Sprite) -> Sprite
+    requires i <= 4095
+    uses     { }
+{
+    let s = w.o.ss[i];
+    let h = w.hs[i].h;
+    let r = t;
+    let rest = Rest(65536 - v.part);
+    if s.status != 1 && s.pic == APLAYER() && w.me.camera == NONE() && s.owner >= 0 {
+        r.x = back(s.x, big(lg(s.x) - w.p.x + w.me.old_x), rest);
+        r.y = back(s.y, big(lg(s.y) - w.p.y + w.me.old_y), rest);
+        r.z = big(lg(back(big(w.p.z), w.me.old_z, rest)) + 10240)
+    } else {
+        if s.status == 0 && s.pic != CRANEPOLE() || s.status == 10 || s.status == 6 || s.status == 4
+            || s.status == 5 || s.status == 1 {
+            r.x = back(s.x, h.was_x, rest);
+            r.y = back(s.y, h.was_y, rest);
+            r.z = back(s.z, h.was_z, rest)
+        }
+    };
+    r
+}
+
+// ── its picture ───────────────────────────────────────────────────────
+
+fn scrap(p: u32) -> bool
+    uses { }
+{
+    among(p, SCRAP6(), SCRAP6() + 7) || p == SCRAP1() || p == SCRAP2() || p == SCRAP3()
+        || p == SCRAP4() || p == SCRAP5() || a_jib(p)
+}
+
+fn a_jib(p: u32) -> bool
+    uses { }
+{
+    p == JIBS1() || p == JIBS2() || p == JIBS3() || p == JIBS4() || p == JIBS5() || p == JIBS6()
+        || p == HEADJIB1() || p == LEGJIB1() || p == ARMJIB1() || p == LIZMANHEAD1()
+        || p == LIZMANARM1() || p == LIZMANLEG1() || p == DUKELEG() || p == DUKEGUN()
+        || p == DUKETORSO()
+}
+
+fn floor_pal(w: World, s: Sprite) -> u32
+    uses { }
+{
+    if s.sector < len(w.m.sectors) { w.m.sectors[s.sector].floor_pal } else { 0 }
+}
+
+fn floor_lies(w: World, s: Sprite, pic: u32) -> bool
+    uses { }
+{
+    if s.sector < len(w.m.sectors) { w.m.sectors[s.sector].floor_pic == pic } else { false }
+}
+
+fn lifted(t: Sprite, by: i64) -> Sprite
+    requires by >= -65536, by <= 65536
+    uses     { }
+{
+    let r = t;
+    r.z = big(lg(t.z) + by);
+    r
+}
+
+fn burning(w: World, b: Book, v: View, s: Sprite, t: Sprite) -> Sprite
+    uses { }
+{
+    let k = slot(lg(s.owner));
+    if k > 4095 { t } else {
+        if w.o.ss[k].status != 10 { t } else {
+            let r = t;
+            if w.o.ss[k].y_vel == 0 { r.x_repeat = 0 };
+            r
+        }
+    }
+}
+
+fn player_like(w: World, i: u32, v: View, t: Sprite) -> Look
+    requires i <= 4095
+    uses     { }
+{
+    let s = w.o.ss[i];
+    let u = if t.pal == 1 { lifted(t, -4608) } else { t };
+    if s.owner == -1 {
+        let k = eighth(s.angle, v.angle);
+        let wet = if s.sector < len(w.m.sectors) { w.m.sectors[s.sector].lotag == 2 } else { false };
+        let high_ = lg(w.hs[i].h.floor) - s.z > 16384;
+        let r = turned(u, u.pic, k, 4, 8);
+        r.pic = picture(Pos(r.pic) + (if wet { 390 } else { if high_ { 60 } else { 0 } }));
+        r.pal = 0;
+        Look { t: coloured(r, floor_pal(w, s)), more: false }
+    } else {
+        if w.me.camera == NONE() { Look { t: hidden(u), more: false } } else {
+            let r = coloured(u, floor_pal(w, s));
+            if r.z > w.hs[i].h.floor && r.x_repeat < 32 { r.z = w.hs[i].h.floor };
+            Look { t: r, more: true }
+        }
+    }
+}
+
+fn dressed(w: World, b: Book, v: View, i: u32, t: Sprite) -> Look
+    requires i <= 4095
+    uses     { }
+{
+    let s = w.o.ss[i];
+    let h = w.hs[i].h;
+    let p = s.pic;
+    if p == APLAYER() { player_like(w, i, v, t) } else {
+    if p == TRIPBOMB() || p == FORCESPHERE() { Look { t: t, more: false } } else {
+    if p == CRYSTALAMMO() {
+        Look { t: dim(t, halve(sine(b.sines, circle(Pos(v.clock) * 16)), 1024)), more: false }
+    } else {
+        let from = way(b, lg(s.x) - v.x, lg(s.y) - v.y);
+        let r = if p == DUKELYINGDEAD() { lifted(t, 6144) } else {
+            if feet_mark(p) { if p != PUKE() && t.pal == 6 { dim(t, -127) } else { t } } else {
+            if among(p, MONEY(), MONEY() + 1) || among(p, MAIL(), MAIL() + 1)
+                || among(p, PAPER(), PAPER() + 1) || p == VIEWSCREEN() || p == VIEWSCREEN2() { t } else {
+            if p == BURNING() || p == BURNING2() { burning(w, b, v, s, t) } else {
+            if p == ATOMICHEALTH() { lifted(t, -1024) } else {
+            if p == SHRINKSPARK() || p == GROWSPARK() {
+                let q = t;
+                q.pic = p + v.clock / 16 % 4;
+                q
+            } else {
+            if p == RPG() { turned(t, p, twelfth(s.angle, from), 6, 12) } else {
+            if p == RECON() {
+                let up: u32 = if lg(h.d) > 64 || lg(h.d) < -64 { 7 } else { 0 };
+                turned(t, p + up, twelfth(s.angle, from), 6, 12)
+            } else {
+            if scrap(p) {
+                let q = if a_jib(p) && t.pal == 6 { dim(t, -120) } else { t };
+                q.pic = if h.pic == signed(BLIMP()) && p == SCRAP1() && s.y_vel >= 0 { picture(lg(s.y_vel)) }
+                        else { picture(Pos(t.pic) + h.a) };
+                coloured(dim(q, lg(q.shade) - 6), floor_pal(w, s))
+            } else {
+            if p == WATERBUBBLE() && floor_lies(w, s, FLOORSLIME()) {
+                let q = t;
+                q.pal = 7;
+                q
+            } else { coloured(t, floor_pal(w, s)) } } } } } } } } } };
+        Look { t: r, more: true }
+    } } }
+}
+
+// The picture its script has got to, from the side it is seen.
+fn acting(w: World, b: Book, v: View, i: u32, t: Sprite) -> Sprite
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let h = w.hs[i].h;
+    let away = s.pic == APLAYER() && w.me.camera != NONE();
+    let e = if away { rule_cell(b, APLAYER(), 1) } else { h.e };
+    if !ruled(b, s.pic) || e == 0 { t } else {
+        let n = through(b, e, 2);
+        let on = lg(if away { 0 } else { h.d }) * clip(n, 65536);
+        let base = picture(Pos(t.pic) + lg(through(b, e, 0)) + clip(on, 1048576));
+        let from = way(b, lg(s.x) - v.x, lg(s.y) - v.y);
+        let r = if n == 5 { turned(t, base, eighth(s.angle, from), 4, 8) } else {
+            if n == 7 { turned(t, base, twelfth(s.angle, from), 6, 12) } else {
+            if n == 3 || n == 4 { turned(t, base, Pos(circle(lg(s.angle) + 3200 - Pos(v.angle)) / 128 % 8), 3, 7) } else {
+            if n == 8 { turned(t, base, eighth(s.angle, v.angle), 7, 8) } else {
+                let q = t;
+                q.pic = picture(Pos(base) + (if n == 2 { eighth(s.angle, v.angle) % 2 } else { 0 }));
+                q
+            } } } };
+        r.pic = drawn(b, r.pic, n);
+        r
+    }
+}
+
+// The nearest one back that there is.
+fn drawn(b: Book, pic: u32, by: i32) -> u32
+    uses { clock.deadline }
+{
+    let p = pic;
+    let step: u32 = if by > 0 && by <= 64 { slot(lg(by)) } else { 0 };
+    while step > 0 && p >= step && p > 0 && blank(b, p)
+        invariant true
+        decreases p
+    {
+        p = p - step
+    };
+    p
+}
+
+fn blank(b: Book, p: u32) -> bool
+    uses { }
+{
+    if p < 6144 { b.atlas[p].w == 0 } else { true }
+}
+
+// ── last touches ──────────────────────────────────────────────────────
+
+fn glows(p: u32) -> bool
+    uses { }
+{
+    p == LASERLINE() || p == EXPLOSION2() || p == EXPLOSION2BOT() || p == FREEZEBLAST()
+        || p == ATOMICHEALTH() || p == FIRELASER() || p == SHRINKSPARK() || p == GROWSPARK()
+        || p == CHAINGUN() || p == SHRINKEREXPLOSION() || p == RPG() || p == FLOORFLAME()
+}
+
+fn shell(t: Sprite, a: i32) -> Sprite
+    uses { }
+{
+    let r = t;
+    r.stat = if a > 2 { only(t.stat, 65523) } else { if a > 1 { with(only(t.stat, 65531), 8) } else { with(t.stat, 12) } };
+    r
+}
+
+fn framed(w: World, s: Sprite, t: Sprite) -> Sprite
+    uses { }
+{
+    let k = slot(lg(s.owner));
+    if k > 4095 { t } else {
+        let o = w.o.ss[k];
+        if o.status >= 1024 { t } else {
+        if o.pic == APLAYER() { hidden(t) } else {
+        if has(o.stat, 32768) { t } else {
+            let r = t;
+            r.pic = picture(lg(w.hs[k].h.looks));
+            r.pal = o.pal;
+            r.shade = o.shade;
+            r.angle = o.angle;
+            r.stat = with(o.stat, 2);
+            r
+        } } }
+    }
+}
+
+fn finished(w: World, i: u32, v: View, t: Sprite) -> Sprite
+    requires i <= 4095
+    uses     { }
+{
+    let s = w.o.ss[i];
+    let h = w.hs[i].h;
+    let p = s.pic;
+    let k = slot(lg(s.owner));
+    if glows(p) {
+        let r = t;
+        if p == LASERLINE() {
+            if s.sector < len(w.m.sectors) { if w.m.sectors[s.sector].lotag == 2 { r.pal = 8 } };
+            if k <= 4095 { r.z = big(lg(w.o.ss[k].z) - 768) }
+        };
+        dim(r, -127)
+    } else {
+    if p == FIRE() || p == FIRE2() || p == BURNING() || p == BURNING2() {
+        let r = t;
+        let tree = if k <= 4095 { w.o.ss[k].pic == TREE1() || w.o.ss[k].pic == TREE2() } else { false };
+        if !tree && s.sector < len(w.m.sectors) { r.z = w.m.sectors[s.sector].floor_z };
+        dim(r, -127)
+    } else {
+    if p == COOLEXPLOSION1() {
+        let r = t;
+        r.pic = picture(Pos(t.pic) + halve(lg(s.shade), 2));
+        dim(r, -127)
+    } else {
+    if p == PLAYERONWATER() {
+        let r = turned(t, p + (if h.a < 4 { 5 } else { 0 }), eighth(t.angle, v.angle), 4, 8);
+        if k <= 4095 { r.shade = w.o.ss[k].shade };
+        r
+    } else {
+    if p == WATERSPLASH2() || p == REACTOR2() {
+        let r = t;
+        r.pic = picture(Pos(p) + lg(if p == REACTOR2() { h.c } else { h.b }));
+        r
+    } else {
+    if p == SHELL() {
+        let r = shell(t, h.a);
+        r.pic = p + tag_low(h.a);
+        r
+    } else {
+    if p == SHOTGUNSHELL() { shell(t, h.a) } else {
+    if p == FRAMEEFFECT1() || p == FRAMEEFFECT1_13() { framed(w, s, t) } else {
+    if p == CAMERA1() || p == RAT() { turned(t, p, eighth(t.angle, v.angle), 4, 8) } else { t } } } } } } } } }
+}
+
+fn tag_low(a: i32) -> u32
+    ensures result <= 1
+    uses    { }
+{
+    if a % 2 != 0 { 1 } else { 0 }
+}
+
+fn casts(w: World, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    let s = w.o.ss[i];
+    let p = s.pic;
+    (s.status == 13 || badguy(p) || p == APLAYER() && s.owner >= 0)
+        && p != EXPLOSION2() && p != HANGLIGHT() && p != DOMELITE() && p != HOTMEAT()
+}
+
+// Where its shadow falls.
+fn ground_of(w: World, i: u32) -> i32
+    requires i <= 4095
+    uses     { }
+{
+    let s = w.o.ss[i];
+    let under = w.hs[i].h.floor;
+    if s.sector >= len(w.m.sectors) { under } else {
+        let c = w.m.sectors[s.sector];
+        if lg(c.lotag) % 256 > 2 || lg(c.lotag) < 0 || s.status == 4 || s.status == 5 || s.pic == DRONE()
+            || s.pic == COMMANDER() { c.floor_z } else { under }
+    }
+}
+
+// Its shadow: itself, black, an eighth as tall, and seen through.
+fn shadow(t: Sprite, z: i32) -> Sprite
+    uses { }
+{
+    let r = t;
+    r.y_repeat = t.y_repeat / 8;
+    r.shade = 127;
+    r.stat = with(t.stat, 2);
+    r.z = z;
+    r.pal = 4;
+    r
+}
+
+fn pose(w: World, b: Book, v: View, i: u32) -> Seen
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let h = w.hs[i].h;
+    let t = lit_by(w, v, i);
+    if s.pic == SECTOREFFECTOR() { Seen { t: hidden(t), dark: false, shadow: t, looks: h.looks } } else {
+        let u = midway(w, v, i, if s.pic == NATURALLIGHTNING() { dim(t, -127) } else { t });
+        let l = dressed(w, b, v, i, u);
+        if !l.more { Seen { t: l.t, dark: false, shadow: t, looks: h.looks } } else {
+            let r = acting(w, b, v, i, l.t);
+            if casts(w, i) && h.looks < 0 {
+                Seen { t: r, dark: false, shadow: t, looks: h.looks + 1 }
+            } else {
+                let z = ground_of(w, i);
+                let dark = casts(w, i) && lg(s.z) - z < 2048 && w.p.z < z;
+                let q = r;
+                if dark && r.y_repeat < 4 { q.y_repeat = 4 };
+                if casts(w, i) && w.me.heat > 0 && w.me.heat_on { q.pal = 6; q.shade = 0 };
+                let e = finished(w, i, v, q);
+                Seen { t: if floor_lies(w, s, MIRROR()) { hidden(e) } else { e },
+                       dark: dark, shadow: shadow(r, z), looks: signed(e.pic) }
+            }
+        }
+    }
+}

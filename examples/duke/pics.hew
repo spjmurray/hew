@@ -387,9 +387,12 @@ fact GREENSLIME() -> u32 { 2370 }
 fact WATERDRIPSPLASH() -> u32 { 2380 }
 fact SCRAP6() -> u32 { 2390 }
 fact SCRAP1() -> u32 { 2400 }
+fact SCRAP2() -> u32 { 2404 }
 fact SCRAP3() -> u32 { 2408 }
+fact SCRAP4() -> u32 { 2412 }
 fact SCRAP5() -> u32 { 2416 }
 fact ORGANTIC() -> u32 { 2420 }
+fact GROWSPARK() -> u32 { 2448 }
 fact DUKECAR() -> u32 { 2491 }
 fact KNEE() -> u32 { 2521 }
 fact SHELL() -> u32 { 2533 }
@@ -444,6 +447,7 @@ fact PUKE() -> u32 { 4389 }
 fact DOORTILE23() -> u32 { 4391 }
 fact SPEAKER() -> u32 { 4397 }
 fact MAIL() -> u32 { 4410 }
+fact HOTMEAT() -> u32 { 4427 }
 fact TRIPODCAMERA() -> u32 { 4444 }
 fact PAPER() -> u32 { 4460 }
 fact GENERICPOLE2() -> u32 { 4465 }
