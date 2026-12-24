@@ -11,9 +11,11 @@ use map { Map, Sprite, NONE }
 use fixed { Turn, Deg, clip, low, high, has, sine, cosine }
 use space { halve, sector_at }
 use things { Things, Status, first, after, to_sector }
-use world { faces, World, Book, Made, I32, U32, Pos, sh, big, lg, rand, heard, mag, signed, slot, circle,
-            make, far, grid, badguy, with, only, among, shift, sized, rule_cell, limit }
-use stir { way, apart, apart3, from_player, cansee }
+use small { I32, U32, Pos, sh, big, lg, mag, signed, slot, circle, far, grid, with, only }
+use world { faces, World, Book, Made, rand, heard, make, badguy, among, shift, sized, rule_cell,
+            limit, sound_at }
+use seen { cansee }
+use stir { way, apart, apart3, from_player }
 use scan { Ray, Shot, ray, shot, how_far }
 use spawn { spawn }
 use harm { Gun, gun, high_of, tall, splat, facing, takes_a_mark, wall_tagged, hit_wall,
@@ -414,7 +416,7 @@ fn bullet(w: &mut World, b: Book, i: u32, what: u32) -> bool
             w.o.ss[k].extra = sh(rule_cell(b, what, 0));
             let done = if g.mine { my_hit(w, b, k, h, l.vz) } else { their_hit(w, b, k, h); false };
             if done { true } else {
-                if rand(w) % 256 < 4 { heard(w, S_PISTOL_RICOCHET(), k) } else { true }
+                if rand(w) % 256 < 4 { sound_at(w, Pos(S_PISTOL_RICOCHET()), k, big(h.x), big(h.y), big(h.z)) } else { true }
             }
         }
     }
@@ -594,7 +596,7 @@ fn launched(o: &mut Things, k: u32, at: i32, mine: bool) -> bool
 
 fn my_rocket(w: &mut World, b: Book, i: u32, g: Gun, j: u32) -> Line
     requires i <= 4095, j == NONE() || j <= 4095
-    uses     { }
+    uses     { clock.deadline }
 {
     let l = if j <= 4095 {
         let t = at_it(w, b, g, j, 2048, 644);

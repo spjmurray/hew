@@ -7,8 +7,9 @@ use fixed { Deg, Turn, Sines, Arcs, Across, angle_of, clip, low, high, sine, cos
 use things { Things, Status, first, after, remove, to_sector }
 use space { Grid, Far, High, Heights, halve, heights, sector_at }
 use player { Player, Tick, rise, tick }
-use world { World, Book, Made, I32, U32, Pos, sh, sc, uc, big, lg, rand, sound, say, mag, distance,
-            distance3, signed, slot, circle, make, place, far, grid, badguy, with, put_at }
+use small { I32, U32, Pos, sh, sc, uc, big, lg, mag, distance, distance3, signed, slot, circle, far,
+            grid, with }
+use world { World, Book, Made, rand, sound, say, make, place, badguy, put_at }
 
 // The way one place is from another.
 fn way(b: Book, dx: i64, dy: i64) -> Deg
@@ -293,127 +294,4 @@ fn drag_back(m: &mut Map, i: u32, x: i64, y: i64) -> bool
         } else { left = 0 }
     };
     true
-}
-
-// ── seeing ────────────────────────────────────────────────────────────
-
-type Seen = { n: u32 }
-
-fn seen(ns: list<Seen>, n: u32) -> bool
-    uses { clock.deadline }
-{
-    let i: u32 = 0;
-    let yes = false;
-    while i < len(ns)
-        invariant i <= len(ns)
-        decreases len(ns) - i
-    {
-        if ns[i].n == n { yes = true };
-        i = i + 1
-    };
-    yes
-}
-
-type Eye = { x: Grid, y: Grid, z: i64, dx: i64, dy: i64, dz: i64 }
-    where z >= -2147483648, z <= 2147483647, dx >= -262144, dx <= 262144, dy >= -262144, dy <= 262144,
-          dz >= -4294967296, dz <= 4294967296
-
-fn by(a: i64, c: i64) -> i64
-    requires a >= -262144, a <= 262144, c >= -262144, c <= 262144
-    ensures  result >= -68719476736, result <= 68719476736
-    uses     { }
-{
-    a * c
-}
-
-// How far along the line a wall is, out of 2^24: -1 if it is not in the way.
-fn crossed(e: Eye, a: Wall, c: Wall) -> i64
-    ensures result >= -1, result < 16777216
-    uses    { }
-{
-    let ax = clip(clip(a.x, 131072) - e.x, 262144);
-    let ay = clip(clip(a.y, 131072) - e.y, 262144);
-    let wx = clip(clip(a.x, 131072) - clip(c.x, 131072), 262144);
-    let wy = clip(clip(a.y, 131072) - clip(c.y, 131072), 262144);
-    let bot = by(e.dy, wx) - by(e.dx, wy);
-    if bot <= 0 { -1 } else {
-        let u = by(e.dy, ax) - by(e.dx, ay);
-        let t = by(ay, wx) - by(ax, wy);
-        if u < 0 || u >= bot || t < 0 || t >= bot { -1 } else { clip(t * 16777216 / bot, 16777215) }
-    }
-}
-
-fn some(d: i64, t: i64) -> i64
-    requires d >= -4294967296, d <= 4294967296, t >= 0, t < 16777216
-    ensures  result >= -4294967296, result <= 4294967296
-    uses     { }
-{
-    clip(halve(d * t, 16777216), 4294967296)
-}
-
-fn gap(m: Map, n: u32, x: i64, y: i64, z: i64) -> bool
-    requires n < len(m.sectors)
-    uses     { clock.deadline }
-{
-    let h = heights(m, n, Far(clip(x, 1048576)), Far(clip(y, 1048576)));
-    z > h.ceil && z < h.floor
-}
-
-// Can it be seen from there: nothing solid between, sector by sector.
-fn cansee(m: Map, x1: i32, y1: i32, z1: i64, s1: u32, x2: i32, y2: i32, z2: i64, s2: u32) -> bool
-    requires z1 >= -8589934592, z1 <= 8589934592, z2 >= -8589934592, z2 <= 8589934592
-    uses     { clock.deadline }
-{
-    if x1 == x2 && y1 == y2 { s1 == s2 } else {
-        if s1 >= len(m.sectors) { false } else {
-            let x = grid(x1);
-            let y = grid(y1);
-            let a = lg(big(z1));
-            let e = Eye { x: x, y: y, z: a, dx: clip(grid(x2) - x, 262144), dy: clip(grid(y2) - y, 262144),
-                          dz: clip(lg(big(z2)) - a, 4294967296) };
-            let ns = [Seen { n: s1 }];
-            let i: u32 = 0;
-            let clear = true;
-            while clear && i < len(ns) && i < 1024
-                invariant i <= 1024, len(ns) >= 1, len(ns) <= 1024 + 1
-                decreases if clear { 1024 - i } else { 0 }
-            {
-                let n = ns[i].n;
-                clear = if n < len(m.sectors) { looked(m, e, n, ns) } else { false };
-                i = i + 1
-            };
-            clear && seen(ns, s2)
-        }
-    }
-}
-
-// Past every wall of one sector, adding where it leads. False if one stops it.
-fn looked(m: Map, e: Eye, n: u32, ns: &mut list<Seen>) -> bool
-    requires n < len(m.sectors), len(ns) >= 1, len(ns) <= 1025
-    ensures  len(ns) >= 1, len(ns) <= 1025
-    uses     { clock.deadline }
-{
-    let c = m.sectors[n];
-    let k: u32 = 0;
-    let clear = true;
-    while clear && k < c.walls
-        invariant k <= c.walls, sector_ok(c, len(m.walls)), len(ns) >= 1, len(ns) <= 1025
-        decreases if clear { c.walls - k } else { 0 }
-    {
-        let q = m.walls[c.wall + k];
-        let t = crossed(e, q, m.walls[q.point2]);
-        if t >= 0 {
-            let to = q.next_sector;
-            if to >= len(m.sectors) || has(q.stat, 32) { clear = false; true } else {
-                let x = e.x + some(e.dx, t);
-                let y = e.y + some(e.dy, t);
-                let z = e.z + some(e.dz, t);
-                clear = gap(m, n, x, y, z) && gap(m, to, x, y, z);
-                if clear && len(ns) < 1025 && !seen(ns, to) { ns = append(ns, Seen { n: to }) };
-                true
-            }
-        } else { true };
-        k = k + 1
-    };
-    clear
 }

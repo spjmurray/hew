@@ -30,10 +30,12 @@ use things { Status, first, after, remove, to_sector, to_status }
 use clip { Bulk, Hit, Vect, clipmove }
 use player { tick, rise }
 use machine { operate, activate, masters, fields, busy }
-use world { faces, turns_to, World, Book, Mind, Made, I32, U32, Pos, sh, sc, uc, big, lg, rand, chance, heard, mag, signed, slot, circle,
-            far, grid, badguy, with, only, among, sense, sized, tag_bits, kind_of, limit, floor_at, place, starry,
-            make, shift, go, drop_litter, makeitfall, numbered }
-use stir { way, turning, cansee, floor_under, guts, flash, scrap, from_player, apart, apart3 }
+use small { I32, U32, Pos, sh, sc, uc, big, lg, mag, signed, slot, circle, far, grid, with, only }
+use world { faces, turns_to, World, Book, Mind, Made, rand, chance, heard, badguy, among, sense,
+            sized, tag_bits, kind_of, limit, floor_at, place, starry, make, shift, go, drop_litter,
+            makeitfall, numbered, sounding, once }
+use seen { cansee }
+use stir { way, turning, floor_under, guts, flash, scrap, from_player, apart, apart3 }
 use scan { hits, faced }
 use spawn { spawn }
 use harm { hit_wall, facing }
@@ -144,13 +146,13 @@ fn counts(w: &mut World, i: u32) -> bool
 
 fn splashes(w: &mut World, i: u32) -> bool
     requires i <= 4095
-    uses     { }
+    uses     { clock.deadline }
 {
     let t = big(lg(w.hs[i].h.a) + 1);
     w.hs[i].h.a = t;
     let tag = tag_at(w, i);
     if t == 1 && tag != 1 && tag != 2 { remove(w.o, i) } else {
-        if t == 1 { heard(w, S_ITEM_SPLASH(), i) } else { true };
+        if t == 1 && sounding(w, Pos(S_ITEM_SPLASH())) == 0 { heard(w, S_ITEM_SPLASH(), i) } else { true };
         if t == 3 { w.hs[i].h.a = 0; w.hs[i].h.b = big(lg(w.hs[i].h.b) + 1) };
         if w.hs[i].h.b == 5 { remove(w.o, i) } else { true }
     }
@@ -404,14 +406,14 @@ fn spreads(w: &mut World, i: u32) -> bool
 
 fn wets(w: &mut World, i: u32) -> bool
     requires i <= 4095
-    uses     { }
+    uses     { clock.deadline }
 {
     let s = w.o.ss[i];
     let you = w.you;
     if s.pal == 0 {
         if rand(w) % 256 < 16 && s.pic != PUKE() {
             if w.me.boots > 0 { w.me.boots = w.me.boots - 1; true } else {
-                heard(w, S_DUKE_LONGTERM_PAIN(), you);
+                once(w, Pos(S_DUKE_LONGTERM_PAIN()), you);
                 w.o.ss[you].extra = sh(lg(w.o.ss[you].extra) - 1);
                 flash(w, 16, 0, 0, 32)
             }
@@ -829,7 +831,7 @@ fn patrols(w: &mut World, b: Book, i: u32) -> bool
     if t >= 4 { strafes(w, b, i) } else { if t == 2 || t == 3 { bears(w, b, i, t) } else { true } };
     let u = w.hs[i].h.a;
     let on = if u != 2 && u != 3 { tours(w, b, i, j, x) } else { true };
-    if on { heard(w, S_RECO_ROAM(), i); shift(w, b, i) } else { remove(w.o, i) }
+    if on { once(w, Pos(S_RECO_ROAM()), i); shift(w, b, i) } else { remove(w.o, i) }
 }
 
 fn strafes(w: &mut World, b: Book, i: u32) -> bool
@@ -1302,7 +1304,7 @@ fn crane_works(w: &mut World, b: Book, i: u32, n: u32, t: i32) -> bool
 
 fn crane_lowers(w: &mut World, i: u32, n: u32, t: i32) -> bool
     requires i <= 4095, n < len(w.m.sectors)
-    uses     { }
+    uses     { clock.deadline }
 {
     let z = big(lg(w.o.ss[i].z) + 1536);
     w.o.ss[i].z = z;
@@ -1822,7 +1824,7 @@ fn drips(w: &mut World, b: Book, i: u32) -> bool
 
 fn dripped(w: &mut World, i: u32) -> bool
     requires i <= 4095
-    uses     { }
+    uses     { clock.deadline }
 {
     let s = w.o.ss[i];
     w.o.ss[i].stat = with(s.stat, 32768);
@@ -1865,7 +1867,7 @@ fn dims(m: &mut Map, n: u32, v: i32) -> bool
 
 fn bolts(w: &mut World, i: u32, n: u32) -> bool
     requires i <= 4095, n < len(w.m.sectors)
-    uses     { }
+    uses     { clock.deadline }
 {
     if from_player(w, i) > 20480 { true } else {
         if w.hs[i].h.d == 0 { w.hs[i].h.d = w.m.sectors[n].floor_shade };
@@ -1890,7 +1892,7 @@ fn waits(w: &mut World, i: u32, n: u32) -> bool
 // Put out for a while, unless the while is no time at all.
 fn unlit(w: &mut World, i: u32, n: u32) -> bool
     requires i <= 4095, n < len(w.m.sectors)
-    uses     { }
+    uses     { clock.deadline }
 {
     let s = w.o.ss[i];
     let t = w.luck / 4 % 2;
@@ -1902,7 +1904,7 @@ fn unlit(w: &mut World, i: u32, n: u32) -> bool
 
 fn sparks(w: &mut World, i: u32, n: u32) -> bool
     requires i <= 4095, n < len(w.m.sectors)
-    uses     { }
+    uses     { clock.deadline }
 {
     let s = w.o.ss[i];
     let hot = w.m.sectors[n].floor_pic == HURTRAIL();

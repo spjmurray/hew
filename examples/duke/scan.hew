@@ -8,9 +8,11 @@ use atlas { Atlas, Skin }
 use space { Grid, Far, High, halve, heights, within_sector }
 use things { Things, first, after }
 use clip { Ends, Corners, extent, ends, lies, edge }
-use world { World, Book, Pos, I32, U32, big, lg, sh, mag, distance, grid, far, circle, badguy, rand,
-            signed }
-use stir { Seen, seen, apart, turning, cansee }
+use small { Pos, I32, U32, big, lg, sh, mag, distance, grid, far, circle, signed }
+use world { World, Book, badguy, rand }
+use seen { cansee }
+use stir { apart, turning }
+use seen { Seen, seen }
 
 // From somewhere, a way.
 type Ray = { x: Grid, y: Grid, z: i64, vx: Turn, vy: Turn, vz: i64 }

@@ -1,6 +1,7 @@
 // A level made ready to play: the original's `prelevel`, and the player put
 // in it.
 
+use ears { File, ears }
 use pics { APLAYER, BIGFORCE, CYCLER, DIPSWITCH, DIPSWITCH2, FANSHADOW, FANSPRITE, FEMPIC1,
             FEMPIC2, FEMPIC3, FLOORPLASMA, FLOORSLIME, FRANKENSTINESWITCH, GPSPEED, HANDSWITCH,
             HURTRAIL, LIGHTSWITCH, LIGHTSWITCH2, LOCKSWITCH1, MIRROR, POWERSWITCH1,
@@ -12,12 +13,12 @@ use map { Map, Sector, Wall, Sprite, NONE, sector_ok, wall_ok }
 use fixed { Deg, clip, has }
 use space { sector_at }
 use things { Things, Status, first, after, remove, things }
-use con { Con }
+use con { Con, Noise }
 use load { Kit }
 use player { Player, Tick, born }
-use world { say, World, Book, Drive, Way, Me, Arm, Head, Mind, Made, Heard, Cycler, Moving, Corner2, Slot, Pos, I32, U32,
-            with, only, make, signed, sh, lg, big, far, among, blank_mind, floor_at, ceil_at, tagged,
-            limit }
+use small { Pos, I32, U32, with, only, signed, sh, lg, big, far }
+use world { say, World, Book, Drive, Way, Me, Arm, Head, Mind, Made, Heard, Cycler, Moving, Corner2,
+            Slot, make, among, blank_mind, floor_at, ceil_at, tagged, limit }
 use spawn { wake, tag_with }
 
 // The map, filled out to as many sectors and walls as there can be. The rest
@@ -207,9 +208,11 @@ fn begin(b: Book, at: Map, number: u32, skill: i32, peace: bool, k: Kept) -> Wor
     let none: list<Cycler> = [];
     let still: list<Moving> = [];
     let quiet: list<Heard> = [];
+    let mute: list<Noise> = [];
+    let absent: list<File> = [];
     let w = World { m: m, o: things(m), hs: minds(), p: born(m), you: 0, seed: 17,
                     skill: skill, peace: peace, cyclers: none, movers: still, corners: corners(), used: 0,
-                    litter: litter(), dropped: 0, kills: 0, dead: 0, secrets: 0, noise: quiet, exit_x: 0,
+                    litter: litter(), dropped: 0, kills: 0, dead: 0, secrets: 0, noise: quiet, ears: ears(b.arcs, mute, absent, false), exit_x: 0,
                     exit_y: 0, me: brought(b, k), arms: k.arms, drives: drives(), driving: 0,
                     sky: NONE(), under: 0, luck: 0, quake: 0, ticks: 0, showing: NONE() };
     w.me.glance = if number % 2 == 1 { 512 } else { -512 };

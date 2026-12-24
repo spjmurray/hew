@@ -2,6 +2,7 @@
 // to another: the original's `movefta`, `moveweapons`, `movetransports`,
 // `movefallers`, `movedummyplayers`, `movefx`, `animatewalls`, `movecyclers`.
 
+use ears { volume, marked, room_for, its_stops }
 use pics { APLAYER, BOSS2, BULLETHOLE, BURNING, BURNING2, CANWITHSOMETHING, CANWITHSOMETHING2,
             CANWITHSOMETHING3, CANWITHSOMETHING4, CEILINGSTEAM, COMMANDER, COOLEXPLOSION1,
             EXPLODINGBARREL, EXPLOSION2, EXPLOSION2BOT, FEMPIC2, FEMPIC3, FIRE, FIRE2,
@@ -20,11 +21,14 @@ use fixed { Turn, clip, low, high, has, sine, cosine }
 use space { Grid, High, halve, sector_at }
 use things { Status, first, after, remove, to_sector, to_status }
 use player { Fast, Tick, tick, rise }
-use world { faces, turns_to, World, Book, Mind, Made, I32, U32, Pos, sh, sc, uc, big, lg, rand, chance, sound, heard, mag, signed,
-            slot, circle, far, grid, badguy, with, only, sense, tag_bits, limit, place, put_at, sized, starry, make,
-            shift, dart, distance, makeitfall }
+use small { I32, U32, Pos, sh, sc, uc, big, lg, mag, signed, slot, circle, far, grid, with, only,
+            distance }
+use world { faces, turns_to, World, Book, Mind, Made, rand, chance, sound, heard, badguy, sense,
+            tag_bits, limit, place, put_at, sized, starry, make, shift, dart, makeitfall, sounding,
+            once, hush_all, how_heard, rehum }
 use machine { shaded }
-use stir { way, cansee, guts, flash, scrap, from_player, apart, apart3 }
+use seen { cansee }
+use stir { way, guts, flash, scrap, from_player, apart, apart3 }
 use spawn { spawn, cries }
 use harm { hit_wall, hit_ceiling, facing }
 use hurt { blast, Blast, hit_thing }
@@ -95,7 +99,7 @@ fn a_prop(p: u32) -> bool
 
 fn wakes(w: &mut World, i: u32) -> bool
     requires i <= 4095
-    uses     { }
+    uses     { clock.deadline }
 {
     w.hs[i].h.sleep = 0;
     if a_prop(w.o.ss[i].pic) { shade_here(w, i); to_status(w.o, i, Status(6)) } else {
@@ -224,7 +228,7 @@ fn streaks(w: &mut World, b: Book, i: u32) -> bool
 {
     let s = w.o.ss[i];
     let from = From { x: s.x, y: s.y, z: s.z };
-    if s.pic == COOLEXPLOSION1() { heard(w, S_WIERDSHOT_FLY(), i) } else { true };
+    if s.pic == COOLEXPLOSION1() && sounding(w, Pos(S_WIERDSHOT_FLY())) == 0 { heard(w, S_WIERDSHOT_FLY(), i) } else { true };
     let wet = tag_at(w, i) == 2;
     let v = if s.pic == RPG() && wet { halve(lg(s.x_vel), 2) } else { lg(sh(s.x_vel)) };
     let vz = if s.pic == RPG() && wet { halve(lg(s.z_vel), 2) } else { lg(sh(s.z_vel)) };
@@ -352,7 +356,7 @@ fn spat_on(w: &mut World) -> bool
     w.p.horizon = tick(w.p.horizon + 32);
     w.p.centring = 8;
     if w.me.spat != 0 { true } else {
-        heard(w, S_DUKE_LONGTERM_PAIN(), you);
+        once(w, Pos(S_DUKE_LONGTERM_PAIN()), you);
         let left = 6 + 2 * (rand(w) % 4);
         w.me.spat = 96;
         while left > 0
@@ -581,6 +585,7 @@ fn dives(w: &mut World, b: Book, g: Gate, j: u32) -> bool
     let c = w.m.sectors[g.n];
     let e = w.m.sectors[g.to];
     if g.floored && g.tag == 1 && p.grounded && p.z > lg(c.floor_z) - 4096 && (has(w.me.button, 2) || p.vz > 2048) {
+        hush_all(w);
         if w.o.ss[w.you].extra > 0 { heard(w, S_DUKE_UNDERWATER(), j) } else { true };
         let vx = eddy(w);
         let vy = eddy(w);
@@ -589,6 +594,7 @@ fn dives(w: &mut World, b: Book, g: Gate, j: u32) -> bool
         through(w, b, g, j, lg(e.ceil_z) + 1792)
     } else {
         if g.floored && g.tag == 2 && p.z < lg(c.ceil_z) + 1536 {
+            hush_all(w);
             heard(w, S_DUKE_GASP(), j);
             w.p.jumped = true;
             w.p.jump = 0;
@@ -878,13 +884,102 @@ fn hums(w: &mut World, b: Book, i: u32) -> bool
             true
         }
     } else {
-        if s.pic == MUSICANDSFX() && s.lotag >= 1000 && s.lotag < 2000 {
-            let x = apart(w, w.you, i);
-            if x < lg(s.hitag) && w.hs[i].h.a == 0 { w.hs[i].h.a = 1 } else {
-                if x >= lg(s.hitag) && w.hs[i].h.a == 1 { w.hs[i].h.a = 0 }
-            };
+        if s.pic == MUSICANDSFX() { hum(w, i, s) } else { true }
+    }
+}
+
+fn hum(w: &mut World, i: u32, s: Sprite) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    if w.ears.on && w.hs[i].h.b != 1 { w.hs[i].h.b = 1; w.hs[i].h.a = 0 };
+    if s.lotag >= 1000 && s.lotag < 2000 {
+        let x = apart(w, w.you, i);
+        if x < lg(s.hitag) && w.hs[i].h.a == 0 {
+            w.hs[i].h.a = 1;
+            w.ears.echo = volume(lg(s.lotag) - 1000)
+        } else {
+            if x >= lg(s.hitag) && w.hs[i].h.a == 1 { w.hs[i].h.a = 0; w.ears.echo = 0; w.ears.delay = 256 }
+        };
+        true
+    } else {
+        if !w.ears.on || s.lotag < 0 || s.lotag >= 450 || s.sector >= len(w.m.sectors) { false } else {
+            let c = w.m.sectors[s.sector];
+            let how = lg(how_heard(w, s.lotag));
+            if c.lotag < 0 || c.lotag >= 9 || c.floor_z == c.ceil_z { false } else {
+                if marked(how, 2) { nears(w, i, s) } else { true };
+                if marked(how, 16) { at_times(w, i, s) } else { true }
+            }
+        }
+    }
+}
+
+// It starts when the player comes near enough, and stops when they go.
+fn nears(w: &mut World, i: u32, s: Sprite) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let x = apart3(w, w.you, i);
+    let n = lg(s.lotag);
+    let rank = if n >= 0 && n < len(w.ears.noises) { sh(lg(w.ears.noises[U32(n)].priority) - 1) } else { 0 };
+    if x < lg(s.hitag) && w.hs[i].h.a == 0 && room_for(w.ears, rank) {
+        let room = if w.ears.around == 16 { gives_way(w, i, x) } else { true };
+        if room { sound(w, n, i); w.hs[i].h.a = 1; true } else { false }
+    } else {
+        if x >= lg(s.hitag) && w.hs[i].h.a == 1 {
+            w.hs[i].h.a = 0;
+            hush_one(w, n, i)
+        } else { false }
+    }
+}
+
+fn hush_one(w: &mut World, n: i64, i: u32) -> bool
+    uses { clock.deadline }
+{
+    if n < 0 || n >= 450 { false } else {
+        its_stops(w.ears, w.m, w.o, U32(n), i);
+        rehum(w)
+    }
+}
+
+// With sixteen places humming, one further off is stopped for it.
+fn gives_way(w: &mut World, i: u32, x: i64) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let j = first(w.o.stats, 11);
+    let done = false;
+    let left: u32 = 4096;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let s = w.o.ss[j];
+        if s.pic == MUSICANDSFX() && j != i && s.lotag < 999 && w.hs[j].h.a == 1 && apart3(w, j, w.you) > x {
+            hush_one(w, s.lotag, j);
+            done = true;
+            j = NONE()
+        } else { j = after(w.o.stats, j) }
+    };
+    done
+}
+
+// It makes one of a few noises every so often, while the player is there.
+fn at_times(w: &mut World, i: u32, s: Sprite) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let t = w.hs[i].h.e;
+    if t > 0 { w.hs[i].h.e = t - 1; true } else {
+        if w.p.sector != s.sector { false } else {
+            let luck = lg(sh(Pos(w.luck)));
+            let of = lg(s.hitag) + 1;
+            let n = lg(s.lotag) + (if of >= 1 { (if luck < 0 { luck + 4294967296 } else { luck }) % of } else { 0 });
+            sound(w, n, NONE());
+            w.hs[i].h.e = I32(1040 + luck % 1040);
             true
-        } else { true }
+        }
     }
 }
 

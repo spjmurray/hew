@@ -7,22 +7,23 @@ use pics { ACTIVATOR, BIGFORCE, BLOODPOOL, CACTUS, CAMERA1, CHAINGUN, FEM1, FEM1
             FOOTPRINTS2, FOOTPRINTS3, FOOTPRINTS4, HEAVYHBOMB, HURTRAIL, JIBS6, KNEE,
             MASTERSWITCH, MIRROR, NAKED1, NUKEBUTTON, PLAYERONWATER, PLUG, PODFEM1, PURPLELAVA,
             RPG, SHELL, SHOTGUN, SHOTGUNSHELL, SHOTSPARK1, STALL, STATUE, S_CHAINGUN_FIRE,
-            S_DUKE_CRACK_FIRST, S_DUKE_DRINKING, S_DUKE_HARTBEAT, S_DUKE_JETPACK_OFF,
-            S_DUKE_LONGTERM_PAIN, S_DUKE_ONWATER, S_DUKE_PISSRELIEF, S_DUKE_SEARCH,
-            S_DUKE_SEARCH2, S_DUKE_UNDERWATER, S_DUKE_URINATE, S_EJECT_CLIP, S_FLUSH_TOILET,
-            S_INSERT_CLIP, S_MONITOR_ACTIVE, S_NITEVISION_ONOFF, S_PIPEBOMB_EXPLODE,
-            S_PISTOL_FIRE, S_SHORT_CIRCUIT, S_SHOTGUN_COCK, S_SHOTGUN_FIRE, S_SQUISHED,
-            S_TELEPORTER, TOILET, TOUGHGAL, VIEWSCREEN, VIEWSCREEN2, WATERBUBBLE, WATERFOUNTAIN,
-            W_FORCEFIELD }
+            S_DUKE_CRACK_FIRST, S_DUKE_DRINKING, S_DUKE_HARTBEAT, S_DUKE_JETPACK_IDLE,
+            S_DUKE_JETPACK_OFF, S_DUKE_LONGTERM_PAIN, S_DUKE_ONWATER, S_DUKE_PISSRELIEF,
+            S_DUKE_SCREAM, S_DUKE_SEARCH, S_DUKE_SEARCH2, S_DUKE_UNDERWATER, S_DUKE_URINATE,
+            S_EJECT_CLIP, S_FLUSH_TOILET, S_INSERT_CLIP, S_MONITOR_ACTIVE, S_NITEVISION_ONOFF,
+            S_PIPEBOMB_EXPLODE, S_PISTOL_FIRE, S_SHORT_CIRCUIT, S_SHOTGUN_COCK, S_SHOTGUN_FIRE,
+            S_SQUISHED, S_TELEPORTER, TOILET, TOUGHGAL, VIEWSCREEN, VIEWSCREEN2, WATERBUBBLE,
+            WATERFOUNTAIN, W_FORCEFIELD }
 use map { Map, Sprite, NONE }
 use fixed { Turn, Deg, clip, low, high, has, sine, cosine, rough_length, Near }
 use space { Grid, High, halve, heights, sector_at }
 use things { Status, first, after, remove, to_sector }
 use clip { Bulk, Hit, Moved, Vect, clipmove, pushmove }
 use player { Player, Wish, Cue, Ground, Fall, Feet, Fast, Seed, Tick, tick, rise, ground, tilted, swim, upright, walk, look, pull }
-use world { faces, turns_to, grip, World, Book, Made, I32, U32, Pos, sh, sc, big, lg, rand, chance, sound, heard, say, mag, signed,
-            slot, circle, far, grid, badguy, with, only, sized, tag_bits, kind_of, shut, locked, limit,
-            place, starry, make, shift, gone, makeitfall, tagged }
+use small { I32, U32, Pos, sh, sc, big, lg, mag, signed, slot, circle, far, grid, with, only }
+use world { faces, turns_to, grip, World, Book, Made, rand, chance, sound, heard, say, badguy,
+            sized, tag_bits, kind_of, shut, locked, limit, place, starry, make, shift, gone,
+            makeitfall, tagged, once, hush, no_scream, no_jet, hush_all }
 use stir { way, turning, guts, flash, quickkill, apart3 }
 use scan { shot, ray, hits, faced, walled, neartag, how_far, Tag }
 use spawn { spawn }
@@ -161,13 +162,13 @@ fn hurts(w: &mut World, b: Book, h: Hit) -> bool
 }
 
 fn stings(w: &mut World) -> bool
-    uses { }
+    uses { clock.deadline }
 {
     hurt_by(w, 5);
     w.me.stung = 16;
     flash(w, 32, 0, 0, 32);
     let you = w.you;
-    heard(w, S_DUKE_LONGTERM_PAIN(), you)
+    once(w, Pos(S_DUKE_LONGTERM_PAIN()), you)
 }
 
 fn shocks(w: &mut World, b: Book, s: u32) -> bool
@@ -196,7 +197,7 @@ fn shocks(w: &mut World, b: Book, s: u32) -> bool
 // ── the end ───────────────────────────────────────────────────────────
 
 fn dying(w: &mut World) -> bool
-    uses { }
+    uses { clock.deadline }
 {
     let i = w.you;
     if w.o.ss[i].pal != 1 {
@@ -210,6 +211,8 @@ fn dying(w: &mut World) -> bool
         if !has(w.o.ss[i].stat, 32768) { w.o.ss[i].stat = 0 }
     };
     w.me.jet = 0;
+    hush(w, Pos(S_DUKE_JETPACK_IDLE()));
+    no_scream(w);
     w.me.decoy = NONE();
     true
 }
@@ -357,6 +360,7 @@ fn heard_all(w: &mut World, cs: list<Cue>) -> bool
         decreases len(cs) - i
     {
         heard(w, cs[i].n, you);
+        if cs[i].n == S_DUKE_SCREAM() { w.ears.scream = w.ears.handles };
         i = i + 1
     };
     true
@@ -395,7 +399,7 @@ fn falls(w: &mut World, b: Book, g: Ground, k: Wish) -> bool
         p.seed = Seed(w.seed);
         let f = swim(b.sines, p, g, k);
         let me = w.you;
-        heard(w, S_DUKE_UNDERWATER(), me);
+        once(w, Pos(S_DUKE_UNDERWATER()), me);
         fallen(w, f);
         bubbles(w, b);
         true
@@ -411,6 +415,7 @@ fn falls(w: &mut World, b: Book, g: Ground, k: Wish) -> bool
             let f = upright(w.m, b.sines, p, g, k, cs);
             fallen(w, f);
             heard_all(w, cs);
+            if f.falling == 0 { no_scream(w) } else { true };
             if f.grounded { w.me.warped = 0 };
             if f.dead { quickkill(w, b) } else {
                 if f.hurt > 0 { hurt_by(w, f.hurt); flash(w, 16, 0, 0, 32) } else { true }
@@ -420,12 +425,15 @@ fn falls(w: &mut World, b: Book, g: Ground, k: Wish) -> bool
 }
 
 fn flies(w: &mut World, b: Book, g: Ground, k: Wish) -> bool
-    uses { }
+    uses { clock.deadline }
 {
     let sway = (w.p.sway + 32) % 2048;
     let j = w.me.jet;
     let lift: i64 = if j < 11 { (lg(sh(j)) + 1) * 128 } else { 0 };
-    if j < 11 { w.me.jet = j + 1 };
+    let you = w.you;
+    if j < 11 { w.me.jet = j + 1; true } else {
+        if j == 11 { once(w, Pos(S_DUKE_JETPACK_IDLE()), you) } else { true }
+    };
     let up: i64 = if has(k.keys, 1) { 2048 } else { 0 };
     let down: i64 = if has(k.keys, 2) { 2048 } else { 0 };
     let z = w.p.z - lift - up + down;
@@ -462,12 +470,12 @@ fn boots_off(w: &mut World, n: i32) -> bool
 
 fn sears(w: &mut World, odds: u32, red: i32, green: i32, blue: i32) -> bool
     requires odds <= 255
-    uses     { }
+    uses     { clock.deadline }
 {
     if !chance(w, odds) { false } else {
         if w.me.boots > 0 { say(w, 75); boots_off(w, 2); false } else {
             let you = w.you;
-            heard(w, S_DUKE_LONGTERM_PAIN(), you);
+            once(w, Pos(S_DUKE_LONGTERM_PAIN()), you);
             flash(w, red, green, blue, 32);
             let r = rand(w);
             hurt_by(w, 1 + Pos(r % 4));
@@ -478,7 +486,7 @@ fn sears(w: &mut World, odds: u32, red: i32, green: i32, blue: i32) -> bool
 
 fn burns(w: &mut World, g: Ground, was: i64) -> bool
     requires was >= 0, was <= 4611686018427387904
-    uses     { }
+    uses     { clock.deadline }
 {
     let you = w.you;
     let n = w.o.ss[you].sector;
@@ -486,14 +494,14 @@ fn burns(w: &mut World, g: Ground, was: i64) -> bool
         let c = w.m.sectors[n];
         if c.floor_pic == PURPLELAVA() || c.ceil_pic == PURPLELAVA() {
             if w.me.boots > 0 { w.me.icon = 7; boots_off(w, 1) } else {
-                heard(w, S_DUKE_LONGTERM_PAIN(), you);
+                once(w, Pos(S_DUKE_LONGTERM_PAIN()), you);
                 flash(w, 0, 8, 0, 32);
                 hurt_by(w, 1)
             }
         } else { true };
         if !w.p.grounded || was > 13824 { true } else {
             if c.floor_pic == HURTRAIL() {
-                if sears(w, 32, 64, 64, 64) { heard(w, S_SHORT_CIRCUIT(), you) } else { true }
+                if sears(w, 32, 64, 64, 64) { once(w, Pos(S_SHORT_CIRCUIT()), you) } else { true }
             } else {
                 if c.floor_pic == FLOORSLIME() { sears(w, 16, 0, 8, 0) } else {
                     if c.floor_pic == FLOORPLASMA() { sears(w, 32, 8, 0, 0) } else { true }
@@ -556,7 +564,7 @@ fn goes(w: &mut World, b: Book, g: Ground, was: i64) -> bool
             let d = w.p.sector;
             if d < len(w.m.sectors) {
                 if was < 9728 && w.p.grounded && g.kind != 1 && w.m.sectors[d].lotag == 1 {
-                    heard(w, S_DUKE_ONWATER(), you)
+                    once(w, Pos(S_DUKE_ONWATER()), you)
                 } else { true };
                 if w.o.ss[you].sector != d { to_sector(w.o, you, d) } else { true }
             } else { true };
@@ -666,15 +674,10 @@ fn squeezed(w: &mut World, b: Book, g: Ground) -> bool
 // ── the clock in every pocket ─────────────────────────────────────────
 
 fn runs_down(w: &mut World) -> bool
-    uses { }
+    uses { clock.deadline }
 {
-    let you = w.you;
     if w.me.tips > 0 { w.me.tips = w.me.tips - 1 };
-    if w.me.relieved > 0 {
-        w.me.relieved = w.me.relieved - 1;
-        if w.me.relieved == 5694 { heard(w, S_FLUSH_TOILET(), you); heard(w, S_DUKE_PISSRELIEF(), you) } else { true };
-        if w.me.relieved == 5668 { w.me.holstered = false; w.me.raised = 10 }
-    };
+    flushes(w);
     if w.me.crack > 0 {
         w.me.crack = w.me.crack - 1;
         if w.me.crack == 0 { w.me.knuckles = 1; w.me.crack = 777 }
@@ -682,8 +685,20 @@ fn runs_down(w: &mut World) -> bool
     drugs(w)
 }
 
+fn flushes(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    let you = w.you;
+    if w.me.relieved > 0 {
+        w.me.relieved = w.me.relieved - 1;
+        if w.me.relieved == 5694 { heard(w, S_FLUSH_TOILET(), you); heard(w, S_DUKE_PISSRELIEF(), you) } else { true };
+        if w.me.relieved == 5668 { w.me.holstered = false; w.me.raised = 10 }
+    };
+    true
+}
+
 fn drugs(w: &mut World) -> bool
-    uses { }
+    uses { clock.deadline }
 {
     let you = w.you;
     let n = w.me.steroids;
@@ -700,7 +715,7 @@ fn drugs(w: &mut World) -> bool
 }
 
 fn toys(w: &mut World) -> bool
-    uses { }
+    uses { clock.deadline }
 {
     let you = w.you;
     if w.me.decoy != NONE() {
@@ -709,7 +724,7 @@ fn toys(w: &mut World) -> bool
     } else { true };
     if w.me.jet != 0 && w.me.jet_fuel > 0 {
         w.me.jet_fuel = w.me.jet_fuel - 1;
-        if w.me.jet_fuel <= 0 { w.me.jet = 0; pocket(w); heard(w, S_DUKE_JETPACK_OFF(), you) } else { true }
+        if w.me.jet_fuel <= 0 { w.me.jet = 0; pocket(w); heard(w, S_DUKE_JETPACK_OFF(), you); no_jet(w) } else { true }
     } else { true }
 }
 
@@ -748,7 +763,7 @@ fn keyed(w: &mut World, pal: u32) -> bool
 }
 
 fn breathes(w: &mut World) -> bool
-    uses { }
+    uses { clock.deadline }
 {
     let n = w.p.sector;
     let you = w.you;
@@ -758,7 +773,7 @@ fn breathes(w: &mut World) -> bool
             if w.me.air > 0 { w.me.air = w.me.air - 1; true } else {
                 w.me.drown = sh(lg(w.me.drown) + 32);
                 let h = w.me.last_health;
-                if h < 50 && h % 4 == 0 { heard(w, S_DUKE_LONGTERM_PAIN(), you) } else { true }
+                if h < 50 && h % 4 == 0 { once(w, Pos(S_DUKE_LONGTERM_PAIN()), you) } else { true }
             }
         }
     } else {
@@ -1117,7 +1132,7 @@ fn watches(w: &mut World, b: Book, keys: u32) -> bool
 
 // Leaving, by the button or because it is time. True when there is no more to do.
 fn leaves(w: &mut World) -> bool
-    uses { }
+    uses { clock.deadline }
 {
     if w.me.spat > 0 { w.me.spat = w.me.spat - 1 };
     let n = w.me.pressed;
@@ -1130,7 +1145,7 @@ fn leaves(w: &mut World) -> bool
         if w.me.leaving > 1 && w.me.last_health > 0 {
             w.me.leaving = w.me.leaving - 1;
             let p = w.me.parting;
-            if w.me.leaving == 130 && p >= 0 { sound(w, p, you); say(w, 102) } else { true };
+            if w.me.leaving == 130 { hush_all(w); if p >= 0 { sound(w, p, NONE()); say(w, 102) } else { true } } else { true };
             if w.me.leaving == 1 { w.me.over = 1; true } else { false }
         } else { false }
     }
@@ -1217,7 +1232,7 @@ fn turns_about(w: &mut World) -> bool
 }
 
 fn empties(w: &mut World) -> bool
-    uses { }
+    uses { clock.deadline }
 {
     if w.me.empty > 0 {
         w.me.empty = w.me.empty - 1;
@@ -1375,10 +1390,10 @@ fn comes_back(w: &mut World) -> bool
 
 fn relieves(w: &mut World, b: Book, t: u32) -> bool
     requires t <= 4095
-    uses     { }
+    uses     { clock.deadline }
 {
     let you = w.you;
-    if w.me.relieved != 0 { heard(w, S_FLUSH_TOILET(), t) } else {
+    if w.me.relieved != 0 { once(w, Pos(S_FLUSH_TOILET()), t) } else {
         heard(w, S_DUKE_URINATE(), you);
         w.me.relieved = 5720;
         w.me.hold = 58;
@@ -1457,7 +1472,7 @@ fn ends_it(w: &mut World, b: Book, t: u32) -> bool
 
 fn drinks(w: &mut World, b: Book, t: u32) -> bool
     requires t <= 4095
-    uses     { }
+    uses     { clock.deadline }
 {
     if w.hs[t].h.a == 1 { true } else {
         let you = w.you;
@@ -1545,7 +1560,7 @@ fn uses_it(w: &mut World, b: Book) -> bool
     let h = walled(w, b);
     let q = h.wall;
     if a_mirror(w, h.far_, q) {
-        if q < len(w.m.walls) { let n = lg(w.m.walls[q].lotag); sound(w, n, you) } else { true }
+        if q < len(w.m.walls) { let n = lg(w.m.walls[q].lotag); once(w, n, you) } else { true }
     } else {
         if a_pane(w, q) { true } else {
             let f = finds(w, b);

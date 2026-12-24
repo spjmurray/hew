@@ -1,6 +1,7 @@
 // What becomes of a thing that is hit, a switch that is thrown, and everything
 // near an explosion.
 
+use ears { marked }
 use pics { ACCESSSWITCH, ACCESSSWITCH2, ALIENSWITCH, ANTENNA, APLAYER, BGRATE1, BLOODSPLAT1,
             BLOODSPLAT2, BLOODSPLAT3, BLOODSPLAT4, BOSS1, BOSS2, BOSS3, BOSS4, BOTTLE1,
             BOTTLE10, BOTTLE19, BOTTLE4, BOTTLE5, BOTTLE7, BOTTLE8, BOX, BPANNEL1, BPANNEL3,
@@ -32,9 +33,11 @@ use fixed { clip, low, high, has }
 use space { Grid, High, Far, halve, sector_at }
 use things { Things, Status, first, after, remove, to_sector, to_status }
 use clip { Bulk, pushmove }
-use world { turns_to, World, Book, Made, I32, U32, Pos, sh, big, lg, rand, sound, heard, say, mag, signed, slot,
-            circle, far, grid, badguy, with, only, among, sized, tag_bits, rule_cell, limit, tagged }
-use stir { Seen, seen, way, apart3, scrap, guts, cansee }
+use small { I32, U32, Pos, sh, big, lg, mag, signed, slot, circle, far, grid, with, only }
+use world { turns_to, World, Book, Made, rand, sound, heard, say, badguy, among, sized, tag_bits,
+            rule_cell, limit, tagged, sounding, sound_at, how_heard }
+use seen { cansee, Seen, seen }
+use stir { way, apart3, scrap, guts }
 use spawn { spawn }
 use player { rise }
 use machine { activate, fields, masters, busy }
@@ -353,7 +356,7 @@ fn struck(w: &mut World, b: Book, i: u32, j: u32, q: u32) -> bool
         w.o.ss[j].angle = sh(lg(w.o.ss[j].angle) - lg(w.o.ss[i].angle) * 2 - 1024);
         let a = way(b, lg(w.o.ss[i].x) - w.o.ss[j].x, lg(w.o.ss[i].y) - w.o.ss[j].y);
         faces(w.o, i, Pos(a) - 512);
-        heard(w, S_POOLBALLHIT(), i)
+        if sounding(w, Pos(S_POOLBALLHIT())) < 2 { heard(w, S_POOLBALLHIT(), i) } else { true }
     } else {
         if rand(w) % 4 != 0 {
             w.o.ss[i].x_vel = 164;
@@ -782,21 +785,21 @@ fn unlock(w: &mut World, at: u32, thing: bool, pal: u32) -> bool
     }
 }
 
-type Lever = { tag: i32, hitag: i32, pic: u32, pal: u32 }
+type Lever = { tag: i32, hitag: i32, pic: u32, pal: u32, x: i32, y: i32 }
 
 fn lever(w: World, at: u32, thing: bool) -> Lever
     uses { }
 {
-    let none = Lever { tag: 0, hitag: 0, pic: 0, pal: 0 };
+    let none = Lever { tag: 0, hitag: 0, pic: 0, pal: 0, x: 0, y: 0 };
     if thing {
         if at > 4095 { none } else {
             let s = w.o.ss[at];
-            Lever { tag: s.lotag, hitag: s.hitag, pic: s.pic, pal: s.pal }
+            Lever { tag: s.lotag, hitag: s.hitag, pic: s.pic, pal: s.pal, x: s.x, y: s.y }
         }
     } else {
         if at >= len(w.m.walls) { none } else {
             let q = w.m.walls[at];
-            Lever { tag: q.lotag, hitag: q.hitag, pic: q.pic, pal: q.pal }
+            Lever { tag: q.lotag, hitag: q.hitag, pic: q.pic, pal: q.pal, x: q.x, y: q.y }
         }
     }
 }
@@ -820,18 +823,26 @@ fn hit_switch(w: &mut World, b: Book, at: u32, thing: bool) -> bool
     }
 }
 
+// Heard from the switch, but as high as the player's eyes.
+fn clicks(w: &mut World, n: i64, from: u32, v: Lever) -> bool
+    uses { clock.deadline }
+{
+    let z = big(w.p.z);
+    sound_at(w, n, from, v.x, v.y, z)
+}
+
 fn thrown_over(w: &mut World, b: Book, at: u32, thing: bool, v: Lever, r: Row) -> bool
     uses { clock.deadline }
 {
     let p = v.pic;
     let from = if thing { at } else { w.you };
     if a_dip(p) {
-        heard(w, if among(p, ALIENSWITCH(), ALIENSWITCH() + 1) { S_ALIEN_SWITCH1() } else { S_SWITCH_ON() },
-              from)
+        clicks(w, Pos(if among(p, ALIENSWITCH(), ALIENSWITCH() + 1) { S_ALIEN_SWITCH1() } else { S_SWITCH_ON() }),
+               from, v)
     } else { true };
     if a_dip(p) && r.right != r.of { false } else {
         let you = w.you;
-        if a_dip(p) { heard(w, S_END_OF_LEVEL_WARN(), you) } else { true };
+        if a_dip(p) { clicks(w, Pos(S_END_OF_LEVEL_WARN()), you, v) } else { true };
         let more = if among(p, MULTISWITCH(), MULTISWITCH() + 3) { Pos(p) - MULTISWITCH() } else { Pos(0) };
         let tag = sh(lg(v.tag) + more);
         effectors_told(w, tag);
@@ -840,8 +851,11 @@ fn thrown_over(w: &mut World, b: Book, at: u32, thing: bool, v: Lever, r: Row) -
         masters(w, tag);
         if a_dip(p) { true } else {
             if v.hitag == 0 {
-                if !a_door(p) { heard(w, S_SWITCH_ON(), from) } else { true }
-            } else { sound(w, v.hitag, from) };
+                if !a_door(p) { clicks(w, Pos(S_SWITCH_ON()), from, v) } else { true }
+            } else {
+                if thing && !marked(lg(how_heard(w, v.hitag)), 4) { clicks(w, v.hitag, at, v) }
+                else { sound(w, v.hitag, you) }
+            };
             true
         }
     }

@@ -111,6 +111,9 @@ def theirs(prog, path, level, skill, peace, play, dump):
     env.pop("SND", None)
     env.pop("POSE", None)
     env.pop("HUD", None)
+    env.pop("PCM", None)
+    if dump == -5:
+        env["PCM"] = "1"
     if dump == -4:
         env["HUD"] = "1"
     if dump == -3:
@@ -164,6 +167,20 @@ def huds(b):
     while i < len(b):
         out.append([b[i + 1 + 8 * k:i + 9 + 8 * k] for k in range(b[i])])
         i += 1 + 8 * b[i]
+    return out
+
+
+def tapes(b, wide):
+    """A line for the state before, then for each tick a line and its sound."""
+    out, at = [(ints(b[:LINE * 4]), b"")], LINE * 4
+    while at + LINE * 4 + 4 <= len(b):
+        row = ints(b[at:at + LINE * 4])
+        at += LINE * 4
+        n = struct.unpack_from("<i", b, at)[0]
+        at += 4
+        size = n * (4 if wide else 2)
+        out.append((row, struct.unpack(f"<{n}{'i' if wide else 'h'}", b[at:at + size])))
+        at += size
     return out
 
 
@@ -235,6 +252,21 @@ def main():
             print(f"E1L{level + 1}: {sum(map(len, b[1:]))} sounds, {same} of {len(b) - 1} ticks the same")
             for t in wrong[:show]:
                 print(f"      {t}: {a[t]} not {b[t]}")
+            continue
+        if os.environ.get("TAPE"):
+            a = tapes(ours(prog, grp, level, skill, peace, play, -5)[1], True)
+            b = tapes(theirs(ref, path, level, skill, peace, play, -5), False)
+            m = min(len(a), len(b))
+            heard = [t for t in range(m) if a[t][1] != b[t][1]]
+            state = next((t for t in range(m) if any(a[t][0][k] != b[t][0][k] for k in FIELD)), None)
+            same = sum(x == y for t in range(m) for x, y in zip(a[t][1], b[t][1]))
+            loud = sum(1 for t in range(m) if any(b[t][1]))
+            good, total = good + same, total + sum(len(t[1]) for t in b)
+            print(f"E1L{level + 1}: {same} of {sum(len(t[1]) for t in b)} samples the same, {len(heard)} of {len(b)} "
+                  f"ticks not, {loud} with sound in them" + ("" if state is None else f"; the world differs at {state}"))
+            for t in heard[:show]:
+                k = next((k for k in range(min(len(a[t][1]), len(b[t][1]))) if a[t][1][k] != b[t][1][k]), -1)
+                print(f"      {t}: from {k}, {a[t][1][k:k + 8]} not {b[t][1][k:k + 8]}")
             continue
         a = ours(prog, grp, level, skill, peace, play, -1)
         b = theirs(ref, path, level, skill, peace, play, -1)

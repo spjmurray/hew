@@ -18,8 +18,8 @@ use fixed { Deg, clip, sine, cosine }
 use space { Grid, High, Far, sector_at }
 use things { Things, things }
 use scan { Ray, hitscan, neartag }
-use stir { cansee }
-use world { Pos, big }
+use seen { cansee }
+use small { Pos, big }
 use clip { Bulk, Hit, Moved, Vect, Freed, Room, clipmove, pushmove, getzrange }
 
 type Eighth = u8 where this <= 255

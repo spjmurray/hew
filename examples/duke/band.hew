@@ -1,0 +1,269 @@
+// Everyone who plays, and the desk they go through: a song sixty-four frames
+// at a time.
+
+use io { Byte }
+use midi { Sf2 }
+use dsp { Tables, Frame, Q24, Biquad, tables, sum2, scale }
+use font { readable }
+use echo { silence }
+use room { Dry, Room, room, impulse, energy, square_root, reverberate }
+use voice { Slice }
+use song { Player, Channels, Voices, Seat, channels, events, sing, hush, inside_all }
+use strip { Role, Strip, Desk, Bus, desk, strip, role_of, voiced, placed,
+            sent, bus, mastered }
+
+// ── mixing ────────────────────────────────────────────────────────────
+
+// `quiet` is how many slices since anything sounded. After four seconds the
+// echoes have gone too, and the strip can rest.
+type Lane = { s: Strip, quiet: u32, role: Role } where quiet <= 4000
+
+type Lanes = list<Lane> where len(this) == 16
+
+fn lanes() -> Lanes
+    uses { clock.deadline }
+{
+    let ls: list<Lane> = [];
+    while len(ls) < 16
+        invariant len(ls) <= 16
+        decreases 16 - len(ls)
+    {
+        ls = append(ls, Lane { s: strip(), quiet: 4000, role: Other })
+    };
+    Lanes(ls)
+}
+
+type Part = list<Frame> where len(this) == 64
+
+fn part() -> Part
+    uses { clock.deadline }
+{
+    Part(silence(64))
+}
+
+fn clear(p: &mut Part) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < 64
+        invariant i <= 64
+        decreases 64 - i
+    {
+        p[i].l = Q24(0);
+        p[i].r = Q24(0);
+        i = i + 1
+    };
+    true
+}
+
+fn onto(p: &mut Part, i: u32, f: Frame) -> bool
+    requires i < 64
+    uses     { }
+{
+    let was = p[i];
+    let now = sum2(was, f);
+    p[i].l = now.l;
+    p[i].r = now.r;
+    true
+}
+
+// One channel's slice of the stems, through its strip, to the bus and the
+// room.
+fn lane(t: Tables, k: Desk, n: &mut Lane, stems: Slice, chan: u32, up: Q24,
+        dry: &mut Part, send: &mut Part) -> bool
+    requires chan <= 15
+    uses     { clock.deadline }
+{
+    let share = sent(n.role);
+    let role = n.role;
+    let i: u32 = 0;
+    while i < 64
+        invariant i <= 64, chan <= 15
+        decreases 64 - i
+    {
+        let f = stems[chan * 64 + i];
+        let x = Frame { l: scale(f.l, up), r: scale(f.r, up) };
+        let v = voiced(t, k, n.s, role, x);
+        let y = placed(role, chan, v);
+        onto(dry, i, y);
+        onto(send, i, Frame { l: scale(y.l, share), r: scale(y.r, share) });
+        i = i + 1
+    };
+    true
+}
+
+fn sounding(vs: Voices, chan: u32) -> bool
+    uses { clock.deadline }
+{
+    let yes = false;
+    let i: u32 = 0;
+    while !yes && i < len(vs)
+        invariant true
+        decreases if !yes && i < len(vs) { len(vs) - i } else { 0 }
+    {
+        yes = vs[i].v.live && vs[i].v.chan == chan;
+        i = i + 1
+    };
+    yes
+}
+
+fn mix(t: Tables, k: Desk, ls: &mut Lanes, cs: Channels, vs: Voices,
+       stems: Slice, up: Q24, dry: &mut Part, send: &mut Part) -> bool
+    uses { clock.deadline }
+{
+    let c: u32 = 0;
+    while c < 16
+        invariant c <= 16
+        decreases 16 - c
+    {
+        if sounding(vs, c) {
+            ls[c].role = role_of(c, cs[c].prog);
+            ls[c].quiet = 0
+        } else { ls[c].quiet = min(ls[c].quiet + 1, 4000) };
+        if ls[c].quiet < 2800 { lane(t, k, ls[c], stems, c, up, dry, send) }
+        else { true };
+        c = c + 1
+    };
+    true
+}
+
+// ── the room ──────────────────────────────────────────────────────────
+
+fn soft() -> Biquad
+    uses { }
+{
+    Biquad { b0: 30079590, b1: 60159180, b2: 30079590,
+             a1: -229777932, a2: 81660837 }
+}
+
+fn bright() -> Biquad
+    uses { }
+{
+    Biquad { b0: 263611458, b1: -527222916, b2: 263611458,
+             a1: -527136218, a2: 258874158 }
+}
+
+// Eight slices make the room's block. What comes back out of a place in the
+// block is what went into it one block ago, with the room around it.
+type Hall = { left: Room, right: Room, block: Dry, at: u32 } where at <= 7
+
+fn hall(t: Tables) -> Hall
+    uses { clock.deadline }
+{
+    let a = impulse(t, 7, soft(), bright());
+    let b = impulse(t, 8, soft(), bright());
+    let size = square_root(max(energy(a), energy(b)));
+    Hall { left: room(t, a, size), right: room(t, b, size),
+           block: Dry(silence(512)), at: 0 }
+}
+
+fn around(t: Tables, h: &mut Hall, send: Part, dry: &mut Part) -> bool
+    uses { clock.deadline }
+{
+    let from = h.at * 64;
+    let i: u32 = 0;
+    while i < 64
+        invariant i <= 64, from <= 448
+        decreases 64 - i
+    {
+        let w = h.block[from + i];
+        onto(dry, i, Frame { l: scale(w.l, Q24(15099494)), r: scale(w.r, Q24(15099494)) });
+        h.block[from + i].l = send[i].l;
+        h.block[from + i].r = send[i].r;
+        i = i + 1
+    };
+    if h.at < 7 { h.at = h.at + 1; true } else {
+        h.at = 0;
+        reverberate(t, h.left, h.block, false);
+        reverberate(t, h.right, h.block, true)
+    }
+}
+
+// ── out ───────────────────────────────────────────────────────────────
+
+type Octet = i64 where this >= 0, this <= 255
+type Small = u8 where this <= 255
+
+fn put(out: &mut list<Byte>, v: Q24) -> bool
+    requires len(out) <= 2000000
+    ensures  len(out) == old(len(out)) + 2
+    uses     { }
+{
+    let x: i64 = v;
+    let r = (x + 256) / 512;
+    let w = if r > 32767 { 32767 } else { if r < -32768 { -32768 } else { r } };
+    let u = if w < 0 { w + 65536 } else { w };
+    out = append(out, Byte { b: Small(Octet(u % 256)) });
+    out = append(out, Byte { b: Small(Octet(u / 256)) });
+    true
+}
+
+fn emit(t: Tables, k: Desk, b: &mut Bus, dry: Part, out: &mut list<Byte>) -> bool
+    requires len(out) <= 1000000, len(out) % 4 == 0
+    ensures  len(out) == old(len(out)) + 256
+    uses     { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < 64
+        invariant i <= 64, len(out) == old(len(out)) + i * 4
+        decreases 64 - i
+    {
+        let f = mastered(t, k, b, dry[i]);
+        put(out, f.l);
+        put(out, f.r);
+        i = i + 1
+    };
+    true
+}
+
+// ── playing ───────────────────────────────────────────────────────────
+
+// What does not depend on the song, and what of it is sounding.
+type Rig = { t: Tables, k: Desk, lanes: Lanes, hall: Hall, bus: Bus, cs: Channels, vs: Voices,
+             stems: Slice, dry: Part, send: Part }
+
+fn rig() -> Rig
+    uses { clock.deadline }
+{
+    let t = tables();
+    let h = hall(t);
+    let seats: list<Seat> = [];
+    Rig { t: t, k: desk(), lanes: lanes(), hall: h, bus: bus(), cs: channels(), vs: Voices(seats),
+          stems: Slice(silence(1024)), dry: part(), send: part() }
+}
+
+// The next slice of a song, on the end of `out`. At its end it goes back to
+// the `first` of it. `up` is how much louder than written.
+fn strike(xs: list<Byte>, sf: Sf2, r: &mut Rig, p: &mut Player, first: Player, up: Q24, out: &mut list<Byte>) -> bool
+    requires readable(xs, sf), inside_all(p, len(xs)), inside_all(first, len(xs)), len(out) <= 1000000,
+             len(out) % 4 == 0
+    ensures  inside_all(p, len(xs)), len(out) == old(len(out)) + 256
+    uses     { clock.deadline }
+{
+    if !events(xs, sf, r.t, p, r.cs, r.vs) { p = first };
+    hush(r.stems);
+    sing(xs, sf, r.t, r.cs, r.vs, r.stems);
+    clear(r.dry);
+    clear(r.send);
+    mix(r.t, r.k, r.lanes, r.cs, r.vs, r.stems, up, r.dry, r.send);
+    around(r.t, r.hall, r.send, r.dry);
+    emit(r.t, r.k, r.bus, r.dry, out)
+}
+
+// ── how loud each song is ─────────────────────────────────────────────
+
+// How much each of the shareware's songs must come up for all seven to be as
+// loud as GRABBAG, from BS.1770 over the first minute of each. They were
+// written for cards that each had their own idea of loud.
+fn trim(n: u64) -> Q24
+    uses { }
+{
+    if n == 4919430837600996428 { Q24(44128574) } else {    // DETHTOLL, 8.4 dB
+    if n == 6002807144870653517 { Q24(23972863) } else {    // SNAKE1, 3.1 dB
+    if n == 6004495999127867950 { Q24(44128574) } else {    // STALKER, 8.4 dB
+    if n == 6004514660661089070 { Q24(48946303) } else {    // STREETS, 9.3 dB
+    if n == 6073180252669758510 { Q24(52446909) } else {    // THECALL, 9.9 dB
+    if n == 6287399267414590513 { Q24(57506892) } else {    // WATRWLD1, 10.7 dB
+        Q24(16777216)
+    } } } } } } 
+}

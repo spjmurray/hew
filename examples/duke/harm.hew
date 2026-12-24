@@ -22,10 +22,12 @@ use fixed { Turn, Near, clip, low, high, has, sine, cosine }
 use space { Grid, High, halve, sector_at }
 use things { Things, Status, first, after, remove, to_sector, to_status }
 use clip { Bulk, pushmove }
-use world { faces, World, Book, Made, I32, U32, Pos, sh, sc, uc, big, lg, rand, sound, heard, say, mag,
-            distance, signed, slot, circle, make, place, far, grid, badguy, with, only, among,
-            chance, shift, sized, tag_bits, rule_cell }
-use stir { Seen, seen, way, apart3, scrap, guts, cansee }
+use small { I32, U32, Pos, sh, sc, uc, big, lg, mag, distance, signed, slot, circle, far, grid,
+            with, only }
+use world { faces, World, Book, Made, rand, sound, heard, say, make, place, badguy, among, chance,
+            shift, sized, tag_bits, rule_cell }
+use seen { cansee, Seen, seen }
+use stir { way, apart3, scrap, guts }
 use scan { Ray, Shot, ray, shot, how_far }
 use spawn { spawn }
 use machine { activate, fields, masters, busy }
@@ -651,7 +653,7 @@ fn hit_glass(w: &mut World, b: Book, i: u32, at: u32, n: u32, x: i64, y: i64, z:
 
 fn ripple(w: &mut World, b: Book, i: u32, at: u32, n: u32, x: i64, y: i64, z: i64, what: u32) -> bool
     requires i <= 4095, at < len(w.m.walls), n < len(w.m.sectors)
-    uses     { }
+    uses     { clock.deadline }
 {
     let s = w.o.ss[i];
     let wide = if what == NONE() { 8 } else { if what == CHAINGUN() { 16 + s.x_repeat % 256 } else { 32 } };

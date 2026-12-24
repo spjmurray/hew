@@ -1,9 +1,10 @@
 // One tick of the world, everything in the order the original has it.
 
+use ears { swivel }
 use map { NONE }
 use things { first, after }
 use player { Wish }
-use world { World, Book, Heard, rand }
+use world { World, Book, Heard, rand, listener, rehum }
 use machine { drives }
 use effects { effectors }
 use keys { keys }
@@ -41,6 +42,17 @@ fn all_of(w: &mut World, b: Book, k: List) -> bool
     true
 }
 
+// Everything heard from where it is now.
+fn turned_about(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    if !w.ears.on { false } else {
+        let l = listener(w);
+        swivel(w.ears, w.m, w.o, l);
+        rehum(w)
+    }
+}
+
 fn tick(w: &mut World, b: Book, k: Wish) -> bool
     uses { clock.deadline }
 {
@@ -65,5 +77,5 @@ fn tick(w: &mut World, b: Book, k: Wish) -> bool
     all_of(w, b, List(6));
     drives(w);
     all_of(w, b, List(11));
-    if w.ticks % 2 == 0 { screens(w); breathes(w, b) } else { true }
+    if w.ticks % 2 == 0 { screens(w); breathes(w, b); turned_about(w) } else { true }
 }

@@ -10,11 +10,13 @@ use fixed { Deg, Near, Sines, clip, low, high, sine, cosine, has, rough_length }
 use things { Things, first, after, remove }
 use space { halve, sector_at, meets }
 use player { rise }
-use world { faces, turns_to, World, Book, Mind, I32, U32, Pos, sh, sc, uc, big, lg, rand, chance, sound, heard, mag, distance,
-            signed, slot, circle, place, put_at, far, grid, among, badguy, a_switch, shift, part, makeitfall,
-            kind_of, tag_bits, shut, with, only, call, floor_at, ceil_at }
-use stir { way, turning, apart, from_player, guts_flung, quickkill, scrap, carried, rotated, drag,
-           cansee }
+use small { I32, U32, Pos, sh, sc, uc, big, lg, mag, distance, signed, slot, circle, far, grid,
+            with, only }
+use world { faces, turns_to, World, Book, Mind, rand, chance, sound, heard, place, put_at, among,
+            badguy, a_switch, shift, part, makeitfall, kind_of, tag_bits, shut, call, floor_at,
+            ceil_at, hush, sounding }
+use seen { cansee }
+use stir { way, turning, apart, from_player, guts_flung, quickkill, scrap, carried, rotated, drag }
 use machine { CEILING, moving, activate, activate_sector, fields, shaded, walls_shaded, wall_lit }
 use spawn { spawn }
 use fire { shoot }
@@ -1035,6 +1037,10 @@ fn rolling(w: &mut World, b: Book, i: u32, n: u32, to: u32) -> bool
     w.hs[i].h.c = big(lg(w.hs[i].h.c) + q);
     w.o.ss[i].angle = sh(lg(s.angle) + q);
     whistle(w, b, i, n);
+    if s.x_vel <= 64 && !has(w.m.sectors[n].floor_stat, 1) && !has(w.m.sectors[n].ceil_stat, 1) {
+        let k = lg(w.hs[i].h.last_x);
+        hush(w, k)
+    } else { true };
     if cramped(w, n) && s.x_vel >= 192 { run_down(w, b, i, n, false) } else { true };
     let d = stride(w, b, i);
     let c = if w.p.sector < len(w.m.sectors) { w.m.sectors[w.p.sector].lotag } else { 0 };
@@ -1057,7 +1063,7 @@ fn whistle(w: &mut World, b: Book, i: u32, n: u32) -> bool
     if s.x_vel != c.extra { true } else {
         if !has(c.floor_stat, 1) && !has(c.ceil_stat, 1) {
             let n = w.hs[i].h.last_x;
-            sound(w, n, i)
+            if sounding(w, n) == 0 { sound(w, n, i) } else { true }
         } else {
             if !w.peace && c.floor_pal == 0 && has(c.floor_stat, 1) {
                 if chance(w, 8) && from_player(w, i) < 20480 {

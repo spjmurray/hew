@@ -5,7 +5,8 @@ use map { NONE }
 use fixed { clip }
 use things { Things }
 use space { halve }
-use world { World, Book, I32, U32, Pos, sh, big, lg, heard, limit }
+use small { I32, U32, Pos, sh, big, lg }
+use world { World, Book, heard, limit }
 
 type Kind = u32 where this <= 11
 
@@ -62,7 +63,7 @@ fn lg_of(k: Kind) -> i64
 }
 
 fn arm(w: &mut World, k: Kind) -> bool
-    uses { }
+    uses { clock.deadline }
 {
     w.arms[k].got = true;
     if k == 6 { w.arms[11].got = true };

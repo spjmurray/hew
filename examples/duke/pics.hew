@@ -520,6 +520,7 @@ fact S_DUKE_HARTBEAT() -> u32 { 39 }
 fact S_DUKE_ONWATER() -> u32 { 40 }
 fact S_DUKE_UNDERWATER() -> u32 { 48 }
 fact S_DUKE_JETPACK_ON() -> u32 { 49 }
+fact S_DUKE_JETPACK_IDLE() -> u32 { 50 }
 fact S_DUKE_JETPACK_OFF() -> u32 { 51 }
 fact S_SQUISHED() -> u32 { 69 }
 fact S_TELEPORTER() -> u32 { 70 }
@@ -554,6 +555,7 @@ fact S_DUKE_PISSRELIEF() -> u32 { 218 }
 fact S_SELECT_WEAPON() -> u32 { 219 }
 fact S_DUKE_GOTHEALTHATLOW() -> u32 { 229 }
 fact S_WAR_AMBIENCE2() -> u32 { 232 }
+fact S_DUKE_SCREAM() -> u32 { 245 }
 fact S_SHRINKER_HIT() -> u32 { 246 }
 fact S_RATTY() -> u32 { 247 }
 fact S_ALIEN_SWITCH1() -> u32 { 272 }

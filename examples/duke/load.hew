@@ -27,6 +27,22 @@ fn slurp() -> list<Byte>
     buf
 }
 
+// Only so much of it.
+fn sip(most: u32) -> list<Byte>
+    ensures len(result) <= most
+    uses    { io.read, clock.deadline }
+{
+    let buf: list<Byte> = [];
+    let go = true;
+    while go && len(buf) < most
+        invariant len(buf) <= most
+        decreases if go { most - len(buf) } else { 0 }
+    {
+        go = read(buf, most - len(buf)) > 0
+    };
+    buf
+}
+
 // The four shaders end to end, each ended by a line of four dashes.
 type Shaders = { ok: bool, a: u32, b: u32, c: u32, d: u32, e: u32 }
     where ok ==> a < b && b < c && c < d && d < e

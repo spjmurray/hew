@@ -46,9 +46,11 @@ use map { Map, Sector, Wall, Sprite, NONE, sector_ok, wall_ok }
 use fixed { Deg, Across, sine, cosine, angle_of, clip, high, low, has }
 use space { heights, halve, sector_at }
 use things { Things, Status, first, after, remove, to_sector, to_status }
-use world { heard, tag_bits, faces, with, only, World, Book, Head, Mind, Made, Pos, I32, U32, Corner2, make, sized, gone, place, drop_litter,
-            badguy, a_switch, among, rule_cell, ruled, limit, signed, slot, sh, sc, uc, big, lg, far,
-            circle, rand, chance, makeitfall, sense, shift, next_height, floor_at, ceil_at, tagged, call, distance, mag }
+use small { with, only, Pos, I32, U32, signed, slot, sh, sc, uc, big, lg, far, circle, distance, mag
+            }
+use world { heard, tag_bits, faces, World, Book, Head, Mind, Made, Corner2, make, sized, gone,
+            place, drop_litter, badguy, a_switch, among, rule_cell, ruled, limit, rand, chance,
+            makeitfall, sense, shift, next_height, floor_at, ceil_at, tagged, call }
 
 // `from` made it, or NONE if it was in the map.
 fn spawn(w: &mut World, b: Book, from: u32, pic: u32) -> u32
@@ -524,7 +526,7 @@ fn killable(w: &mut World) -> u32
 // The original's `check_fta_sounds`: a monster that has just seen the player.
 fn cries(w: &mut World, i: u32) -> bool
     requires i <= 4095
-    uses     { }
+    uses     { clock.deadline }
 {
     let s = w.o.ss[i];
     let p = s.pic;

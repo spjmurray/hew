@@ -1,0 +1,133 @@
+// Small numbers, kept as small as the original kept them, and distances as it
+// reckoned them.
+
+use map { NONE }
+use fixed { Deg, clip, low, high }
+use space { Far, Grid }
+
+type I32 = i32 where this >= -2147483648, this <= 2147483647
+type U32 = u32 where this <= 4294967295
+type Pos = i64 where this >= 0, this <= 4294967295
+
+// The low sixteen bits, as the original's shorts keep them.
+fn sh(v: i64) -> i32
+    ensures result >= -32768, result <= 32767, v >= -32768 && v <= 32767 ==> result == v
+    uses    { }
+{
+    let r = v % 65536;
+    I32(if r > 32767 { r - 65536 } else { if r < -32768 { r + 65536 } else { r } })
+}
+
+fn sc(v: i64) -> i32
+    ensures result >= -128, result <= 127, v >= -128 && v <= 127 ==> result == v
+    uses    { }
+{
+    let r = v % 256;
+    I32(if r > 127 { r - 256 } else { if r < -128 { r + 256 } else { r } })
+}
+
+fn uc(v: i64) -> u32
+    ensures result <= 255
+    uses    { }
+{
+    let r = v % 256;
+    U32(if r < 0 { r + 256 } else { r })
+}
+
+fn big(v: i64) -> i32
+    ensures v >= -2147483648 && v <= 2147483647 ==> result == v
+    uses    { }
+{
+    let r = v % 4294967296;
+    I32(if r > 2147483647 { r - 4294967296 } else { if r < -2147483648 { r + 4294967296 } else { r } })
+}
+
+// Bits put in, and all but some taken out.
+fn with(a: u32, b: u32) -> u32
+    uses { }
+{
+    a | b
+}
+
+fn only(a: u32, b: u32) -> u32
+    uses { }
+{
+    a & b
+}
+
+// An index out of a number that may be none.
+fn slot(n: i64) -> u32
+    ensures result == NONE() || result <= 4095
+    uses    { }
+{
+    if n >= 0 && n <= 4095 { U32(n) } else { NONE() }
+}
+
+fn signed(n: u32) -> i32
+    uses { }
+{
+    if n == NONE() { -1 } else { I32(clip(Pos(n), 2147483647)) }
+}
+
+fn circle(a: i64) -> Deg
+    uses { }
+{
+    let r = a % 2048;
+    Deg(if r < 0 { r + 2048 } else { r })
+}
+
+fn mag(v: i64) -> i64
+    requires v >= -4611686018427387904, v <= 4611686018427387904
+    ensures  result >= 0, result <= 4611686018427387904, result == v || result == 0 - v
+    uses     { }
+{
+    if v < 0 { 0 - v } else { v }
+}
+
+// A distance as the game reckons it, without a square root.
+fn distance(dx: i64, dy: i64) -> i64
+    requires dx >= -8589934592, dx <= 8589934592, dy >= -8589934592, dy <= 8589934592
+    ensures  result >= 0, result <= 17179869184
+    uses     { }
+{
+    let a = mag(dx);
+    let b = mag(dy);
+    let x = high(a, b);
+    let y = low(a, b);
+    let t = y + y / 2;
+    x - x / 32 - x / 128 + t / 4 + t / 64
+}
+
+fn distance3(dx: i64, dy: i64, dz: i64) -> i64
+    requires dx >= -8589934592, dx <= 8589934592, dy >= -8589934592, dy <= 8589934592,
+             dz >= -8589934592, dz <= 8589934592
+    ensures  result >= 0, result <= 17179869184
+    uses     { }
+{
+    let a = mag(dx);
+    let b = mag(dy);
+    let c = mag(dz);
+    let x = high(high(a, b), c);
+    let t = low(a, b) + low(high(a, b), c);
+    x - x / 16 + t / 4 + t / 8
+}
+
+// An i32 with room to add to.
+fn lg(v: i32) -> i64
+    ensures result == v
+    uses    { }
+{
+    v
+}
+
+fn far(v: i64) -> Far
+    uses { }
+{
+    Far(clip(v, 1048576))
+}
+
+fn grid(v: i64) -> Grid
+    uses { }
+{
+    Grid(clip(v, 131072))
+}

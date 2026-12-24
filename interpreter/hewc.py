@@ -1522,10 +1522,29 @@ HOST = {
     (void)s;
     return hew_screen_now();
 }""",
+    "sound.speaker": """static RET NAME(uint32_t rate) {
+    hew_sound_open(rate);
+    return (RET){ .m_rate = rate };
+}""",
+    "sound.silence": """static bool NAME(T0 s) {
+    (void)s;
+    hew_sound_close();
+    return true;
+}""",
+    "sound.ahead": """static uint32_t NAME(T0 *restrict s) {
+    (void)s;
+    return hew_sound_ahead();
+}""",
+    "sound.queue": """static bool NAME(T0 *restrict s, const T1 *a) {
+    (void)s;
+    _Static_assert(sizeof *a->at == 1, "bytes");
+    hew_sound_queue(a->at, a->len);
+    return true;
+}""",
 }
 
 # The modules of `std/` that are C as well, and what each is linked with.
-LINK = {"screen": ["-lSDL2", "-lGL"]}
+LINK = {"screen": ["-lSDL2", "-lGL"], "sound": ["-lSDL2"]}
 
 
 def library(lib):

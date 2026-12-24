@@ -8,7 +8,8 @@ use map { NONE }
 use fixed { has, high }
 use player { Wish, Tick, rise }
 use things { Status, first, after }
-use world { faces, World, Book, Made, I32, U32, Pos, sh, big, lg, say, heard, limit, signed, slot, make }
+use small { I32, U32, Pos, sh, big, lg, signed, slot }
+use world { faces, World, Book, Made, say, heard, limit, make, no_scream, no_jet, unheard }
 use gear { Kind, kind, arm, pocket }
 use you { health }
 
@@ -114,7 +115,7 @@ fn empty_handed(w: &mut World, k: Kind) -> bool
 }
 
 fn chosen(w: &mut World, k: Kind, trigger: bool) -> bool
-    uses { }
+    uses { clock.deadline }
 {
     if !w.arms[k].got || w.me.weapon == I32(Pos(k)) { false } else {
         if k == 10 {
@@ -181,7 +182,7 @@ fn arms_up(w: &mut World, keys: u32) -> bool
 // ── pockets ───────────────────────────────────────────────────────────
 
 fn sees_hot(w: &mut World) -> bool
-    uses { }
+    uses { clock.deadline }
 {
     let you = w.you;
     if w.me.heat <= 0 { false } else {
@@ -194,7 +195,7 @@ fn sees_hot(w: &mut World) -> bool
 }
 
 fn doses(w: &mut World) -> bool
-    uses { }
+    uses { clock.deadline }
 {
     let you = w.you;
     if w.me.steroids != 400 { false } else {
@@ -214,7 +215,7 @@ fn doubles(w: &mut World, b: Book) -> bool
         w.me.decoy = NONE();
         say(w, 48)
     } else {
-        if w.me.holo <= 0 { heard(w, S_TELEPORTER(), NONE()); say(w, 49) } else {
+        if w.me.holo <= 0 { unheard(w, S_TELEPORTER()); say(w, 49) } else {
             w.me.icon = 3;
             let p = w.p;
             let i = make(w, b, p.sector, p.x, p.y, p.z + 7680,
@@ -234,7 +235,7 @@ fn doubles(w: &mut World, b: Book) -> bool
 }
 
 fn patches(w: &mut World, b: Book) -> bool
-    uses { }
+    uses { clock.deadline }
 {
     let you = w.you;
     let top = limit(b, 2);
@@ -256,13 +257,14 @@ fn patches(w: &mut World, b: Book) -> bool
 }
 
 fn takes_off(w: &mut World) -> bool
-    uses { }
+    uses { clock.deadline }
 {
     let you = w.you;
     if w.me.jet_fuel <= 0 { say(w, 50) } else {
         if w.me.jet == 0 {
             w.me.jet = 1;
             w.me.icon = 4;
+            no_scream(w);
             heard(w, S_DUKE_JETPACK_ON(), you);
             say(w, 52)
         } else {
@@ -270,6 +272,7 @@ fn takes_off(w: &mut World) -> bool
             w.p.landed = 0;
             w.p.vz = Tick(0);
             heard(w, S_DUKE_JETPACK_OFF(), you);
+            no_jet(w);
             say(w, 53)
         }
     }

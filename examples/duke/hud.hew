@@ -14,7 +14,8 @@ use fixed { Sines, clip, low, high, has, sine }
 use space { halve }
 use atlas { Atlas }
 use con { Quote }
-use world { World, Book, U32, Pos, lg, mag, slot, circle, signed }
+use small { U32, Pos, lg, mag, slot, circle, signed }
+use world { World, Book }
 
 // `x`, `y` and `size` are 65536ths; `turn` is out of 2048. Of `stat`, 1 is
 // seen through, 4 is upside down, 16 is placed by its corner and not its

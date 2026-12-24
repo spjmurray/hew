@@ -65,6 +65,15 @@ source alone.
 | 39 | `ACTORS.C`, `SIDEBOLT1`, 2170 | Flips on `l`, which nothing here has set: it is whatever the thing before left in it | read |
 | 40 | `SECTOR.C`, `cheatkeys`, 2585 | Next or last weapon with nothing loaded takes out the foot, and then takes the step, 1 or -1, for a weapon's number: "next" draws the empty pistol | shown: a wild player, E1L1 tick 1206; kept here |
 | 41 | `SECTOR.C`, `cheatkeys`, the holoduke | With none left it still plays the sound, at `sprite[-1]` | shown: kept here, less the reading |
+| 42 | `SOUNDS.C`, `xyzsound`, 429 | A sound that goes round is started with its distance where its loudness belongs, and only on the left: the further off, the louder, until the next look round puts it right | shown: `TAPE=1 worldcheck.py`, sample for sample; kept here |
+| 43 | `SOUNDS.C`, `pan3dsound`, 625 | One of several like sounds that has gone out of hearing stops the last of them to begin, not itself | shown the same way; kept here |
+| 44 | `SOUNDS.C`, `TestCallBack`, 672 | When one of several like sounds ends, the last to begin is forgotten, whichever it was, so what is left is heard from where another was | shown the same way; kept here |
+| 45 | `PLAYER.C`, 2482, and `SECTOR.C`, 2858 | Stopping the scream counts it out once in the mixer and once again by hand | read |
+
+JFDuke, which the comparisons run, has one of its own: `MV_16BitReverb` in
+`mix.c` was assembler, and its C takes the sign with the top byte, so an echo
+reads the next table down for anything below zero. It is put right in the copy
+compared with.
 
 The demos the game came with (`DEMO=file worldcheck.py`) play the same here as
 in the released source, every tick. In two of the three the player dies early

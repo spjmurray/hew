@@ -29,7 +29,7 @@ type Con = {
     labels: list<Label>,
     keys: list<Name>,
     actors: list<Cell>,                   // where each picture's rules start, or -1
-    quotes: list<Quote>, noises: list<Noise>, stages: list<Stage>,
+    quotes: list<Quote>, noises: list<Noise>, stages: list<Stage>, songs: list<Name>,
     limits: list<Cell>,                   // `gamestartup`'s numbers
     actor: i32,                           // where the one being read starts, or -1
     state: bool, ifs: u32, open: i32,
@@ -37,7 +37,7 @@ type Con = {
 }
 where ptr <= len(code), len(code) <= 131072, len(labels) <= 6000, len(keys) == 112,
       len(actors) == 6144, len(quotes) == 128, len(noises) == 450, len(stages) == 44,
-      len(limits) <= 30, ifs <= 1000000, open >= -1000000, open <= 1000000
+      len(limits) <= 30, len(songs) <= 11, ifs <= 1000000, open >= -1000000, open <= 1000000
 
 fn KEYS() -> list<Name>
     ensures len(result) == 112
@@ -803,15 +803,16 @@ fn aside(xs: list<Byte>, c: &mut Con, k: i64) -> bool
     if k == 20 || k == 76 { back(c, 1); line(xs, c); true } else {
     if k == 39 { back(c, 1); unbracketed(xs, c) } else {
     if k == 107 || k == 108 { back(c, 1); number(xs, c, 1); back(c, 1); line(xs, c); true } else {
-    if k == 54 { back(c, 1); number(xs, c, 1); back(c, 1); tunes(xs, c) } else {
+    if k == 54 { back(c, 1); let v = number(xs, c, 1); back(c, 1); tunes(xs, c, v == 1) } else {
     if k == 0 { back(c, 1); staged(xs, c) } else {
     if k == 79 { back(c, 1); quoted(xs, c) } else {
     if k == 57 { back(c, 1); sounded(xs, c) } else {
     if k == 60 { back(c, 1); started(xs, c) } else { numbers(xs, c, operands(k)) } } } } } } } }
 }
 
-// The names of a list of tunes, which `music.hew` finds for itself.
-fn tunes(xs: list<Byte>, c: &mut Con) -> bool
+// The names of a list of tunes; those of the first episode are kept, a song
+// for each of its levels.
+fn tunes(xs: list<Byte>, c: &mut Con, keep: bool) -> bool
     uses    { clock.deadline }
 {
     let left: u32 = 11;
@@ -821,6 +822,7 @@ fn tunes(xs: list<Byte>, c: &mut Con) -> bool
     {
         let a = past(xs, c.at, c.end, 0);
         c.at = past(xs, a, c.end, 1);
+        if keep && len(c.songs) < 11 { c.songs = append(c.songs, spelt(xs, a, c.at)) };
         left = left - 1
     };
     true
@@ -1026,8 +1028,9 @@ fn blank_con(at: u32, end: u32) -> Con
         stages = append(stages, Stage { file: none, title: none, par: 0 })
     };
     let limits: list<Cell> = [];
+    let songs: list<Name> = [];
     Con { at: at, end: end, ptr: 0, code: code, labels: labels, keys: KEYS(), actors: actors,
-          quotes: quotes, noises: noises, stages: stages, limits: limits, actor: -1, state: false,
+          quotes: quotes, noises: noises, stages: stages, songs: songs, limits: limits, actor: -1, state: false,
           ifs: 0, open: 0, fault: 0, whence: 0 }
 }
 

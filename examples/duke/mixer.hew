@@ -1,0 +1,430 @@
+// The noise itself: sixteen voices mixed 256 frames at a time, each reading
+// its file as it goes. Nearest sample, no smoothing, and clipped as each
+// voice is added, as the original's mixer does it.
+
+use io { Byte }
+use bytes { inside }
+use grp { Grp, filed }
+use con { Noise, Name, spelt }
+use fixed { clip, low, high }
+use map { Map }
+use things { Things }
+use small { I32, Pos, U32, lg, sh }
+use ears { Ears, Reel, File, ended, less }
+
+type Level = { n: i32 } where n >= -32768, n <= 32767
+
+// What each of 256 samples is at each of 64 volumes, and how far a cent or
+// four is up the octave.
+type Tables = { loud: list<Level>, notes: list<Ratio> }
+    where len(loud) == 16384, len(notes) == 300
+
+type Ratio = { n: u32 } where n >= 65536, n <= 131071
+
+// Both ears, one after the other, and what went before for the echo.
+type Mix = { now: list<Level>, past: list<Level> }
+    where len(now) == 512, len(past) == 2048
+
+fn loudness(master: u32) -> list<Level>
+    requires master <= 255
+    ensures  len(result) == 16384
+    uses     { clock.deadline }
+{
+    let out: list<Level> = [];
+    while len(out) < 16384
+        invariant len(out) <= 16384
+        decreases 16384 - len(out)
+    {
+        let at = len(out);
+        out = append(out, Level { n: sh(as_loud(Pos(at % 256), Pos(at / 256), Pos(master))) })
+    };
+    out
+}
+
+fn as_loud(sample: i64, volume: i64, master: i64) -> i64
+    requires sample >= 0, sample <= 255, volume >= 0, volume <= 63, master >= 0, master <= 255
+    uses     { }
+{
+    let level: i64 = Sixty(clip(volume * master / 255, 63));
+    (sample * 256 - 32768) * level / 63
+}
+
+type Sixty = i64 where this >= -63, this <= 63
+
+// Three hundred steps to the octave, each the one before times its root.
+fn notes() -> list<Ratio>
+    ensures len(result) == 300
+    uses    { clock.deadline }
+{
+    let out: list<Ratio> = [];
+    let r: u64 = 274877906944;
+    while len(out) < 300
+        invariant len(out) <= 300, r >= 274877906944, r <= 549755813887
+        decreases 300 - len(out)
+    {
+        out = append(out, Ratio { n: U32(r / 4194304) });
+        let next = r + (r * 19869909 + 4294967296) / 8589934592;
+        r = if next > 549755813887 { 549755813887 } else { next }
+    };
+    out
+}
+
+fn silence(n: u32) -> list<Level>
+    requires n <= 2048
+    ensures  len(result) == n
+    uses     { clock.deadline }
+{
+    let out: list<Level> = [];
+    while len(out) < n
+        invariant len(out) <= n, n <= 2048
+        decreases n - len(out)
+    {
+        out = append(out, Level { n: 0 })
+    };
+    out
+}
+
+fn mix() -> Mix
+    uses { clock.deadline }
+{
+    Mix { now: silence(512), past: silence(2048) }
+}
+
+type Wide = u64 where this <= 4294967295
+
+fn doubled(v: i64, times: i64) -> i64
+    requires v >= 0, v <= 4294967295
+    ensures  result >= 0, result <= 4294967295
+    uses     { clock.deadline }
+{
+    let r = v;
+    let k = clip(times, 32);
+    while k > 0
+        invariant r >= 0, r <= 4294967295, k <= 32, k >= -32
+        decreases if k > 0 { k } else { 0 }
+    {
+        r = r * 2 % 4294967296;
+        k = k - 1
+    };
+    while k < 0
+        invariant r >= 0, r <= 4294967295, k <= 0, k >= -32
+        decreases if k < 0 { 0 - k } else { 0 }
+    {
+        r = r / 2;
+        k = k + 1
+    };
+    r
+}
+
+// How much faster `pitch` hundredths of a semitone is, out of 65536.
+fn scale(t: Tables, pitch: i32) -> i64
+    ensures result >= 0, result <= 4294967295
+    uses    { clock.deadline }
+{
+    let p = lg(pitch);
+    let shift = (p % 1200 + 1200) % 1200;
+    doubled(Pos(t.notes[U32(shift / 4)].n), (p - shift) / 1200)
+}
+
+fn byte(xs: list<Byte>, at: u32) -> i64
+    ensures result >= 0, result <= 255
+    uses    { }
+{
+    if at < len(xs) { Pos(xs[at].b) } else { 0 }
+}
+
+fn past(at: u32, by: i64) -> u32
+    requires by >= 0, by <= 4294967295
+    uses     { }
+{
+    U32(low(Pos(at) + by, 4294967295))
+}
+
+// ── one voice's file ──────────────────────────────────────────────────
+
+// On to more of the block it is in, or the block after. False at the end.
+fn onward(v: &mut Reel, xs: list<Byte>, f: File, t: Tables) -> bool
+    uses    { clock.deadline }
+{
+    if v.left_over > 0 {
+        v.pos = high(v.pos - Pos(v.size) * 65536, 0);
+        v.at = past(v.at, if v.wide { Pos(v.size) * 2 } else { Pos(v.size) });
+        let n = v.left_over;
+        chunk(v, n)
+    } else {
+        if v.going && v.round {
+            v.pos = 0;
+            v.at = v.start;
+            let n = v.whole;
+            chunk(v, n)
+        } else { block(v, xs, f, t) }
+    }
+}
+
+fn chunk(v: &mut Reel, left: u32) -> bool
+    uses    { }
+{
+    let n = if left < 32768 { left } else { 32768 };
+    v.size = n;
+    v.left_over = left - n;
+    true
+}
+
+fn block(v: &mut Reel, xs: list<Byte>, f: File, t: Tables) -> bool
+    uses    { clock.deadline }
+{
+    let at = if v.going { v.next } else { past(f.at, byte(xs, past(f.at, 20)) + byte(xs, past(f.at, 21)) * 256) };
+    let end = past(f.at, Pos(f.size));
+    let k: u32 = 0;
+    let found = false;
+    while !found && k < 256 && at < end && at < len(xs)
+        invariant k <= 256
+        decreases if found { 0 } else { 256 - k }
+    {
+        let sort = byte(xs, at);
+        let n = byte(xs, past(at, 1)) + byte(xs, past(at, 2)) * 256 + byte(xs, past(at, 3)) * 65536;
+        let body = past(at, 4);
+        let next = past(body, n);
+        if sort == 0 || sort > 9 { k = 256 } else {
+            k = k + 1;
+            if sort == 1 && n >= 2 && byte(xs, past(body, 1)) == 0 {
+                begun(v, past(body, 2), n - 2, false, 256000000 / (65536 - byte(xs, body) * 256), next, t);
+                found = true
+            } else {
+                if sort == 2 { begun(v, body, n, false, lg(v.rate), next, t); found = true } else {
+                    if sort == 9 && n >= 12 && byte(xs, past(body, 5)) == 1 {
+                        let rate = byte(xs, body) + byte(xs, past(body, 1)) * 256 + byte(xs, past(body, 2)) * 65536;
+                        begun(v, past(body, 12), n - 12, byte(xs, past(body, 4)) == 16, rate, next, t);
+                        found = true
+                    }
+                }
+            };
+            at = next
+        }
+    };
+    if !found { v.size = 0; false } else { true }
+}
+
+fn begun(v: &mut Reel, at: u32, bytes: i64, wide: bool, rate: i64, next: u32, t: Tables) -> bool
+    requires bytes >= 0, bytes <= 16777215, rate >= -2147483648, rate <= 2147483647
+    uses     { clock.deadline }
+{
+    let n = U32(if wide { bytes / 2 } else { bytes });
+    let r = low(high(rate, 0), 16777215);
+    v.rate = I32(r);
+    v.step = r * scale(t, v.pitch) % 4294967296 / 44100;
+    v.wide = wide;
+    v.next = next;
+    v.start = at;
+    v.whole = n;
+    v.at = at;
+    v.pos = 0;
+    v.going = true;
+    chunk(v, n)
+}
+
+// ── mixing ────────────────────────────────────────────────────────────
+
+fn loud(t: Tables, volume: u32, sample: i64) -> i64
+    requires volume <= 63, sample >= 0, sample <= 255
+    ensures  result >= -32768, result <= 32767
+    uses     { }
+{
+    lg(t.loud[volume * 256 + U32(sample)].n)
+}
+
+fn heard_at(xs: list<Byte>, v: Reel, t: Tables, volume: u32) -> i64
+    requires volume <= 63
+    ensures  result >= -131072, result <= 131072
+    uses     { }
+{
+    let n = v.pos / 65536;
+    if v.wide {
+        let at = past(v.at, low(n * 2, 4294967295));
+        wide_at(t, volume, byte(xs, at), byte(xs, past(at, 1)))
+    } else { loud(t, volume, byte(xs, past(v.at, low(n, 4294967295)))) }
+}
+
+// A sixteen-bit sample through the table a byte at a time.
+fn wide_at(t: Tables, volume: u32, lo: i64, hi: i64) -> i64
+    requires volume <= 63, lo >= 0, lo <= 255, hi >= 0, hi <= 255
+    ensures  result >= -32896, result <= 33023
+    uses     { }
+{
+    let l = (loud(t, volume, lo) + 32768) / 256 - 128;
+    l + loud(t, volume, (hi + 128) % 256) + 128
+}
+
+fn clipped(v: i64) -> i32
+    ensures result >= -32768, result <= 32767
+    uses { }
+{
+    I32(low(high(v, -32768), 32767))
+}
+
+// Add one voice to the block. False when it is over.
+fn adds(b: &mut Mix, v: &mut Reel, left: u32, right: u32, xs: list<Byte>, f: File, t: Tables) -> bool
+    requires left <= 63, right <= 63
+    uses     { clock.deadline }
+{
+    let on = if v.size == 0 { onward(v, xs, f, t) } else { true };
+    let i: u32 = 0;
+    while on && i < 256
+        invariant i <= 256
+        decreases if on { 256 - i } else { 0 }
+    {
+        if v.pos >= Pos(v.size) * 65536 { on = onward(v, xs, f, t); i = 256; true } else {
+            if left > 0 {
+                b.now[i * 2].n = clipped(lg(b.now[i * 2].n) + heard_at(xs, v, t, left))
+            };
+            if right > 0 || v.wide && left == 0 {
+                b.now[i * 2 + 1].n = clipped(lg(b.now[i * 2 + 1].n) + heard_at(xs, v, t, right))
+            };
+            v.pos = low(v.pos + v.step, 1099511627776);
+            i = i + 1;
+            if v.pos >= Pos(v.size) * 65536 { on = onward(v, xs, f, t) };
+            true
+        }
+    };
+    on
+}
+
+// What was heard `delay` frames ago, fainter.
+fn echoed(b: &mut Mix, t: Tables, level: u32, delay: u32) -> bool
+    requires level <= 63, delay >= 256, delay <= 1024
+    uses     { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < 512
+        invariant i <= 512
+        decreases 512 - i
+    {
+        b.now[i].n = if level == 0 { 0 } else {
+            let s = (lg(b.past[2048 - delay * 2 + i].n) + 65536) % 65536;
+            sh(wide_at(t, level, s % 256, s / 256))
+        };
+        i = i + 1
+    };
+    true
+}
+
+fn remembered(b: &mut Mix) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < 1536
+        invariant i <= 1536
+        decreases 1536 - i
+    {
+        b.past[i].n = b.past[i + 512].n;
+        i = i + 1
+    };
+    let k: u32 = 0;
+    while k < 512
+        invariant k <= 512
+        decreases 512 - k
+    {
+        b.past[1536 + k].n = b.now[k].n;
+        k = k + 1
+    };
+    true
+}
+
+// The next 256 frames.
+fn mixed(b: &mut Mix, e: &mut Ears, m: Map, o: Things, xs: list<Byte>, t: Tables) -> bool
+    uses { clock.deadline }
+{
+    echoed(b, t, e.echo, e.delay);
+    let i: u32 = 0;
+    let turns: u32 = 16;
+    while turns > 0
+        invariant true
+        decreases turns
+    {
+        turns = turns - 1;
+        if i < len(e.voices) {
+            let v = e.voices[i];
+            let f = if v.n < len(e.files) { e.files[v.n] } else { File { at: 0, size: 0 } };
+            let r = v.reel;
+            if adds(b, r, v.left, v.right, xs, f, t) { e.voices[i].reel = r; i = i + 1; true } else {
+                e.voices = less(e.voices, i);
+                ended(e, m, o, v.n);
+                true
+            }
+        } else { true }
+    };
+    remembered(b)
+}
+
+// ── the archive ───────────────────────────────────────────────────────
+
+fn capital(c: u64) -> u64
+    requires c <= 255
+    ensures  result <= 255
+    uses     { }
+{
+    if c >= 97 && c <= 122 { c - 32 } else { c }
+}
+
+fn four_up(v: u64) -> u64
+    requires v <= 4294967295
+    ensures  result <= 4294967295
+    uses     { }
+{
+    capital(v % 256) + capital(v / 256 % 256) * 256 + capital(v / 65536 % 256) * 65536
+        + capital(v / 16777216) * 16777216
+}
+
+// In capitals, as the archive has them.
+fn capitals(v: u64) -> u64
+    uses { }
+{
+    four_up(v % 4294967296) + four_up(v / 4294967296) * 4294967296
+}
+
+// Where each sound the game can make is, among the files that came.
+fn voices(xs: list<Byte>, g: Grp, ns: list<Noise>) -> list<File>
+    requires filed(g, len(xs))
+    uses     { clock.deadline }
+{
+    let out: list<File> = [];
+    let i: u32 = 0;
+    while i < len(ns) && i < 450
+        invariant i <= 450, len(out) == i
+        decreases 450 - i
+    {
+        out = append(out, voice_at(xs, g, ns[i].file));
+        i = i + 1
+    };
+    out
+}
+
+fn voice_at(xs: list<Byte>, g: Grp, n: Name) -> File
+    requires filed(g, len(xs))
+    ensures  result.size > 0 ==> inside(result.at, result.size, len(xs))
+    uses     { clock.deadline }
+{
+    let r = File { at: 0, size: 0 };
+    let a = capitals(n.a);
+    let b = capitals(n.b);
+    let i: u32 = 0;
+    while n.n > 0 && n.n <= 12 && r.size == 0 && i < len(g.files)
+        invariant i <= len(g.files), r.size > 0 ==> inside(r.at, r.size, len(xs))
+        decreases len(g.files) - i
+    {
+        let at = g.files[i].name;
+        let f = spelt(xs, at, at + n.n);
+        if f.a == a && f.b == b && (n.n == 12 || byte(xs, at + n.n) == 0) {
+            r = File { at: g.files[i].at, size: g.files[i].size }
+        };
+        i = i + 1
+    };
+    r
+}
+
+fn tables(master: u32) -> Tables
+    requires master <= 255
+    uses     { clock.deadline }
+{
+    Tables { loud: loudness(master), notes: notes() }
+}

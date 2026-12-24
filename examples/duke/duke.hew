@@ -1,26 +1,36 @@
 // Duke Nukem 3D.
 //
-//     (cat DUKE3D.GRP duke.glsl; printf 'E1L1.MAP\0\0\0\0\2\0\0\0\0\0\0\0') | ./duke
+//     (SIZE; cat DUKE3D.GRP duke.glsl; printf 'E1L1.MAP\0\0\0\0\2\0\0\0\0\0\0\0'; cat DUKE3D.GRP FONT.sf2) | ./duke
 //
-// `duke.py` does the piping. After the name of the level come the skill, 1 to
-// 4, and how many frames to run for, playing by itself, before writing out
-// when each was shown, in milliseconds; 0 is to play. Escape leaves.
+// `duke.py` does the piping. SIZE is four bytes: how much there is before the
+// second archive, which is there for its songs and may be left out with the
+// font. After the name of the level come the skill, 1 to 4, and how many
+// frames to run for, playing by itself, before writing out when each was
+// shown, in milliseconds; 0 is to play. Escape leaves.
 
 use pics { FLOORSLIME }
 use io { Byte, write }
 use bytes { inside, le32, Wide }
 use screen { Screen, Corner, Event, Word, screen, open, close, show, event, now }
 use map { Map, map_open }
-use load { Kit, Opened, Backdrop, slurp, kit, dress, backdrop, told, Size, word }
-use grp { filed }
+use load { Kit, Opened, Backdrop, slurp, sip, kit, dress, backdrop, told, Size, word }
+use grp { Grp, grp_open, filed }
+use midi { Sf2, sf2_open }
+use sound { Speaker, speaker, silence }
+use font { readable }
+use song { inside_all }
+use mixer { voices }
+use ears { ears, passed_on }
+use amp { Amp, amp, tune, fill }
 use atlas { named, four }
-use con { Con, con_open }
+use con { Con, Name, con_open }
 use fixed { clip }
 use sight { Eye, look }
 use props { props }
 use scene { Pass, whole, world, passes_ok, paint_all }
 use player { Player, Wish }
-use world { World, Book, with, only, lg, circle, slot, signed }
+use small { with, only, lg, circle, slot, signed }
+use world { World, Book }
 use level { afresh, kept, book, begin }
 use tick { tick }
 use pose { View }
@@ -223,7 +233,8 @@ type Game = {
     was: Player, before: Map,          // as they were a tick ago
     sky: Backdrop, level: u32,
     back: u32,                         // the level to go on to after a secret one
-    held: Held, ticks: u32, over: bool
+    held: Held, ticks: u32, over: bool,
+    begun: bool                        // the level is new, and its song has not been struck up
 }
 where level >= 1, level <= 6, back <= 6
 
@@ -279,9 +290,11 @@ fn enter(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, to: u32, on: b
         match map_open(xs, f.at, f.size) {
             Refused(why, which) => { r.over = true; r },
             Loaded(m) => {
+                let e = w.ears;
                 w = begin(b, m, 48 + to, w.skill, w.peace, if on { kept(w) } else { afresh(b) });
+                w.ears = passed_on(e);
                 Game { was: w.p, before: w.m, sky: backdrop(m), level: to, back: g.back, held: g.held,
-                       ticks: g.ticks, over: false }
+                       ticks: g.ticks, over: false, begun: true }
             },
         }
     }
@@ -344,13 +357,25 @@ fn catch_up(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, owed: u32, 
 
 type Stamp = { at: u32 }
 
+// The second archive, and the font after it.
+type Disc = { g: Grp, sf: Sf2 }
+
+fn struck_up(a: &mut Amp, fs: list<Byte>, d: Disc, c: Con, level: u32) -> bool
+    requires filed(d.g, len(fs))
+    ensures  a.on ==> readable(fs, a.sf) && inside_all(a.first, len(fs)) && inside_all(a.now, len(fs))
+    uses     { clock.deadline }
+{
+    let none = Name { a: 0, b: 0, c: 0, n: 0 };
+    tune(a, fs, d.g, d.sf, if level >= 1 && level - 1 < len(c.songs) { c.songs[level - 1] } else { none })
+}
+
 // The game. A frame is drawn whenever the display will take one, and the
 // world goes on thirty times a second regardless.
-fn play(s: &mut Screen, w: &mut World, first: Game, b: Book, c: Con, k: Kit, xs: list<Byte>, frames: u32)
-        -> list<Stamp>
-    requires s.programs == 2, s.width >= 16, s.height >= 16, filed(k.grp, len(xs))
+fn play(s: &mut Screen, p: &mut Speaker, a: &mut Amp, w: &mut World, first: Game, b: Book, c: Con, k: Kit, xs: list<Byte>,
+        d: Disc, fs: list<Byte>, frames: u32) -> list<Stamp>
+    requires s.programs == 2, s.width >= 16, s.height >= 16, filed(k.grp, len(xs)), filed(d.g, len(fs)), !a.on
     ensures  s.programs == 2
-    uses     { screen.screen, clock.deadline }
+    uses     { screen.screen, sound.sound, clock.deadline }
 {
     let g = first;
     let out: list<Stamp> = [];
@@ -358,7 +383,8 @@ fn play(s: &mut Screen, w: &mut World, first: Game, b: Book, c: Con, k: Kit, xs:
     let start = now(s);
     while left > 0 && !g.held.quit && !g.over
         invariant s.programs == 2, s.width >= 16, s.height >= 16,
-                  s.width == old(s.width), s.height == old(s.height)
+                  s.width == old(s.width), s.height == old(s.height),
+                  a.on ==> readable(fs, a.sf) && inside_all(a.first, len(fs)) && inside_all(a.now, len(fs))
         decreases if g.held.quit || g.over { 0 } else { left }
     {
         left = left - 1;
@@ -366,6 +392,8 @@ fn play(s: &mut Screen, w: &mut World, first: Game, b: Book, c: Con, k: Kit, xs:
         let t = now(s);
         let gone = if t > start { t - start } else { 0 };
         g = catch_up(w, g, b, k, xs, thirtieths(gone), frames != 0);
+        if g.begun { struck_up(a, fs, d, c, g.level); g.begun = false };
+        fill(p, a, w, xs, fs);
         frame(s, w, b, xs, c, k, g, Part(Wide(gone % 100 * 3 % 100) * 65536 / 100));
         if frames != 0 && len(out) < 1000000 {
             let at = now(s);
@@ -403,9 +431,10 @@ fn stamped(ts: list<Stamp>) -> list<Byte>
 type Eighth = u8 where this <= 255
 
 fn main() -> u8
-    uses { io.read, io.write, screen.screen, clock.deadline }
+    uses { io.read, io.write, screen.screen, sound.sound, clock.deadline }
 {
-    let xs = slurp();
+    let n = sip(4);
+    let xs = sip(if len(n) == 4 { le32(n, 0) } else { 0 });
     match kit(xs) {
         Short => 1,
         Ready(k) => if len(xs) < 20 { 3 } else {
@@ -414,27 +443,33 @@ fn main() -> u8
             if !f.ok { 3 } else {
                 match map_open(xs, f.at, f.size) {
                     Refused(why, which) => 2,
-                    Loaded(m) => started(xs, k, m, xs[tail + 3].b, le32(xs, tail + 12), le32(xs, tail + 16)),
+                    Loaded(m) => started(xs, slurp(), k, m, xs[tail + 3].b, le32(xs, tail + 12), le32(xs, tail + 16)),
                 }
             }
         },
     }
 }
 
-fn started(xs: list<Byte>, k: Kit, m: Map, letter: u8, skill: u32, frames: u32) -> u8
+fn started(xs: list<Byte>, fs: list<Byte>, k: Kit, m: Map, letter: u8, skill: u32, frames: u32) -> u8
     requires len(xs) >= 1, len(xs) <= 16777216, k.shaders.ok, k.shaders.e <= len(xs),
              filed(k.grp, len(xs))
-    uses     { io.write, screen.screen, clock.deadline }
+    uses     { io.write, screen.screen, sound.sound, clock.deadline }
 {
     let c = con_open(xs, k.grp);
     let b = book(k, c);
     let level = if letter >= 49 && letter <= 54 { Number(letter - 48) } else { Number(1) };
     let w = begin(b, m, 48 + level, signed(skill % 16), false, afresh(b));
+    w.ears = ears(k.arcs, c.noises, voices(xs, k.grp, c.noises), true);
     let g = Game { was: w.p, before: w.m, sky: backdrop(m), level: level, back: 0, held: nobody(),
-                   ticks: 0, over: false };
+                   ticks: 0, over: false, begun: true };
+    let gg = grp_open(fs);
+    let d = Disc { g: gg, sf: sf2_open(fs, if gg.end <= len(fs) { gg.end } else { 0 }) };
+    let a = amp(d.sf);
     let s = open(1280, 800, true);
+    let p = speaker(44100);
     dress(s, xs, k);
-    let ts = play(s, w, g, b, c, k, xs, frames);
+    let ts = play(s, p, a, w, g, b, c, k, xs, d, fs, frames);
+    silence(p);
     close(s);
     let out = stamped(ts);
     write(out, 0, len(out));

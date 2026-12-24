@@ -1,0 +1,674 @@
+// What is being heard: sixteen voices, whose each sound is, and how loud and
+// from where. This decides; `mixer` makes the noise. The original lets go of
+// the wrong owner when one of several like sounds ends, and that decides what
+// is heard next, so it is done here the same way.
+
+use pics { APLAYER, MUSICANDSFX, S_LASERTRIP_EXPLODE, S_PIPEBOMB_EXPLODE, S_RPG_EXPLODE }
+use map { Map, Sprite, NONE }
+use fixed { Arcs, Across, angle_of, clip, low, high, has }
+use things { Things }
+use con { Noise, Name }
+use small { Pos, U32, big, lg, mag, circle, distance3 }
+use space { halve }
+use seen { cansee }
+
+// How far through its file a voice is: the next block, and the one being
+// played.
+type Reel = { round: bool, pitch: i32, going: bool, next: u32, start: u32, whole: u32, at: u32, size: u32,
+              left_over: u32, wide: bool, pos: i64, rate: i32, step: i64 }
+    where size <= 32768, pos >= 0, pos <= 1099511627776, rate >= 0, rate <= 16777215, step >= 0,
+          step <= 97391
+
+// `left` and `right` are out of 63.
+type Voice = { n: u32, handle: u32, priority: i32, left: u32, right: u32, reel: Reel }
+    where left <= 63, right <= 63
+
+type Few = list<Voice> where len(this) <= 16
+
+type Owner = { n: u32, by: u32, handle: u32 }
+type Silent = { by: u32 }
+
+// Where in the archive a sound is, or a size of 0: the shareware has not got
+// them all.
+type File = { at: u32, size: u32 }
+
+// `around` is how many of the places that hum are doing so; `silent`, those
+// that have stopped since anybody looked. `echo` is out of 63, and `delay` in
+// frames.
+type Ears = { on: bool, noises: list<Noise>, files: list<File>, arcs: Arcs, voices: Few, owners: list<Owner>,
+              handles: u32, dice: u32, around: u32, silent: list<Silent>, echo: u32, delay: u32,
+              scream: u32 }
+    where len(owners) <= 64, len(silent) <= 4096, dice <= 2147483647,
+          handles <= 4294967294, echo <= 63, delay >= 256, delay <= 1024
+
+type Listener = { x: i32, y: i32, z: i32, sector: u32, angle: i64, leaving: i32 }
+
+fn ears(arcs: Arcs, noises: list<Noise>, files: list<File>, on: bool) -> Ears
+    uses { }
+{
+    let vs: list<Voice> = [];
+    let os: list<Owner> = [];
+    let ss: list<Silent> = [];
+    Ears { on: on, noises: noises, files: files, arcs: arcs, voices: Few(vs), owners: os, handles: 0, dice: 1, around: 0,
+           silent: ss, echo: 0, delay: 768, scream: 0 }
+}
+
+// The same ears on the next level: quiet, but the echo is never as long again
+// once a place that echoes has been left.
+fn passed_on(e: Ears) -> Ears
+    uses { }
+{
+    let r = ears(e.arcs, e.noises, e.files, e.on);
+    r.delay = e.delay;
+    r.handles = e.handles;
+    r.dice = e.dice;
+    r
+}
+
+type Dice = u64 where this <= 2147483647
+
+// Chance that changes nothing but the pitch of things, so it is kept apart
+// from the chance the game is played with.
+fn dice(e: &mut Ears) -> i64
+    ensures result >= 0, result <= 32767
+    uses    { }
+{
+    let d = Dice(e.dice) * 1103515245 + 12345;
+    e.dice = U32(d % 2147483648);
+    Pos(e.dice / 65536)
+}
+
+fn volume(v: i64) -> u32
+    ensures result <= 63
+    uses    { }
+{
+    U32(low(high(v, 0), 255) / 4)
+}
+
+// ── voices ────────────────────────────────────────────────────────────
+
+fn quiet() -> Noise
+    uses { }
+{
+    let none = Name { a: 0, b: 0, c: 0, n: 0 };
+    Noise { file: none, low: 0, high: 0, priority: 0, how: 0, volume: 0 }
+}
+
+fn noise(e: Ears, n: u32) -> Noise
+    uses { }
+{
+    if n < len(e.noises) { e.noises[n] } else { quiet() }
+}
+
+fn how(e: Ears, n: u32) -> i64
+    uses { }
+{
+    lg(noise(e, n).how)
+}
+
+fn marked(h: i64, bit: i64) -> bool
+    requires bit >= 1, bit <= 128
+    uses     { }
+{
+    h > 0 && h / bit % 2 == 1
+}
+
+fn owned(e: Ears, n: u32) -> u32
+    ensures result <= len(e.owners)
+    uses    { clock.deadline }
+{
+    let k: u32 = 0;
+    let i: u32 = 0;
+    while i < len(e.owners)
+        invariant i <= len(e.owners), k <= i
+        decreases len(e.owners) - i
+    {
+        if e.owners[i].n == n { k = k + 1 };
+        i = i + 1
+    };
+    k
+}
+
+// Where in the list the `k`th owner of `n` is.
+fn owner(e: Ears, n: u32, k: u32) -> u32
+    ensures result <= len(e.owners)
+    uses    { clock.deadline }
+{
+    let at = len(e.owners);
+    let left = k;
+    let i: u32 = 0;
+    while i < len(e.owners)
+        invariant at <= len(e.owners)
+        decreases len(e.owners) - i
+    {
+        if e.owners[i].n == n && at == len(e.owners) {
+            if left == 0 { at = i } else { left = left - 1 }
+        };
+        i = i + 1
+    };
+    at
+}
+
+fn without(os: list<Owner>, k: u32) -> list<Owner>
+    requires len(os) <= 64
+    ensures  len(result) <= len(os), k < len(os) ==> len(result) < len(os)
+    uses     { clock.deadline }
+{
+    let out: list<Owner> = [];
+    let i: u32 = 0;
+    while i < len(os)
+        invariant i <= len(os), len(out) <= i, i > k ==> len(out) < i
+        decreases len(os) - i
+    {
+        if i != k { out = append(out, os[i]) };
+        i = i + 1
+    };
+    out
+}
+
+fn a_hum(m: Map, o: Things, i: u32) -> bool
+    uses { }
+{
+    if i > 4095 { false } else {
+        let s = o.ss[i];
+        s.pic == MUSICANDSFX() && s.lotag < 999 && s.sector < len(m.sectors)
+            && tag_at(m, s.sector) < 3
+    }
+}
+
+fn tag_at(m: Map, n: u32) -> i64
+    uses { }
+{
+    if n < len(m.sectors) { lg(m.sectors[n].lotag) } else { 0 }
+}
+
+// Some sound `n` is over. Whose it was is not asked: the first that hums, or
+// the last to begin.
+fn ended(e: &mut Ears, m: Map, o: Things, n: u32) -> bool
+    uses { clock.deadline }
+{
+    let k = owned(e, n);
+    if k == 0 { false } else {
+        let last = owner(e, n, k - 1);
+        if !marked(how(e, n), 16) { hum_over(e, m, o, n, k, last) } else { true };
+        e.owners = without(e.owners, last);
+        true
+    }
+}
+
+fn hum_over(e: &mut Ears, m: Map, o: Things, n: u32, k: u32, last: u32) -> bool
+    ensures len(e.owners) == old(len(e.owners))
+    uses    { clock.deadline }
+{
+    let total = len(e.owners);
+    let go = true;
+    let i: u32 = 0;
+    while go && i < k
+        invariant len(e.owners) == total
+        decreases if go && i < k { k - i } else { 0 }
+    {
+        let at = owner(e, n, i);
+        if at < len(e.owners) {
+            let who = e.owners[at].by;
+            if a_hum(m, o, who) {
+                go = false;
+                if len(e.silent) < 4096 { e.silent = append(e.silent, Silent { by: who }) };
+                if i + 1 < k && last < len(e.owners) {
+                    let l = e.owners[last];
+                    e.owners[at].by = l.by;
+                    e.owners[at].handle = l.handle
+                }
+            }
+        };
+        i = i + 1
+    };
+    true
+}
+
+fn less(vs: Few, k: u32) -> Few
+    ensures k < len(vs) ==> len(result) < len(vs), len(result) <= len(vs)
+    uses    { clock.deadline }
+{
+    let out: list<Voice> = [];
+    let i: u32 = 0;
+    while i < len(vs)
+        invariant i <= len(vs), len(vs) <= 16, len(out) <= i, i > k ==> len(out) < i
+        decreases len(vs) - i
+    {
+        if i != k { out = append(out, vs[i]) };
+        i = i + 1
+    };
+    Few(out)
+}
+
+fn voice(e: Ears, handle: u32) -> u32
+    ensures result <= len(e.voices)
+    uses    { clock.deadline }
+{
+    let at = len(e.voices);
+    let i: u32 = 0;
+    while i < len(e.voices)
+        invariant at <= len(e.voices)
+        decreases len(e.voices) - i
+    {
+        if e.voices[i].handle == handle { at = i };
+        i = i + 1
+    };
+    at
+}
+
+fn stops(e: &mut Ears, m: Map, o: Things, handle: u32) -> bool
+    uses { clock.deadline }
+{
+    let k = voice(e, handle);
+    if k >= len(e.voices) { false } else {
+        let n = e.voices[k].n;
+        e.voices = less(e.voices, k);
+        ended(e, m, o, n)
+    }
+}
+
+// The oldest of the lowest rank: the list is highest first, and oldest first
+// among equals.
+fn weakest(vs: Few) -> u32
+    ensures result <= len(vs), len(vs) >= 1 ==> result < len(vs)
+    uses    { clock.deadline }
+{
+    let at: u32 = 0;
+    let i: u32 = 0;
+    while i < len(vs)
+        invariant i <= len(vs), at <= i, len(vs) >= 1 ==> at < len(vs)
+        decreases len(vs) - i
+    {
+        if vs[i].priority < vs[at].priority { at = i };
+        i = i + 1
+    };
+    at
+}
+
+// It gives way to whatever is no lower.
+fn room_for(e: Ears, priority: i32) -> bool
+    uses { clock.deadline }
+{
+    if len(e.voices) < 16 { true } else { priority >= e.voices[weakest(e.voices)].priority }
+}
+
+fn placed(vs: Few, v: Voice) -> Few
+    requires len(vs) <= 15
+    uses     { clock.deadline }
+{
+    let out: list<Voice> = [];
+    let put = false;
+    let i: u32 = 0;
+    while i < len(vs)
+        invariant i <= len(vs), len(vs) <= 15, len(out) <= i + 1, !put ==> len(out) <= i
+        decreases len(vs) - i
+    {
+        if !put && v.priority > vs[i].priority { out = append(out, v); put = true };
+        out = append(out, vs[i]);
+        i = i + 1
+    };
+    if !put { out = append(out, v) };
+    Few(out)
+}
+
+// A handle, or 0 if there was no room.
+fn starts(e: &mut Ears, m: Map, o: Things, v: Voice) -> u32
+    uses { clock.deadline }
+{
+    if !room_for(e, v.priority) { 0 } else {
+        let k = weakest(e.voices);
+        if len(e.voices) >= 16 {
+            let h = e.voices[k].handle;
+            stops(e, m, o, h)
+        } else { true };
+        if len(e.voices) > 15 || e.handles >= 4294967294 { 0 } else {
+            e.handles = e.handles + 1;
+            let r = v;
+            r.handle = e.handles;
+            e.voices = placed(e.voices, r);
+            e.handles
+        }
+    }
+}
+
+// ── where from ────────────────────────────────────────────────────────
+
+type Pan = { left: u32, right: u32 } where left <= 63, right <= 63
+
+// `angle` is out of 32, clockwise from ahead, and `far` out of 255.
+fn panned(angle: u32, far: i64) -> Pan
+    uses { }
+{
+    let k = angle % 32;
+    let level = 255 * (63 - Pos(volume(far))) / 63;
+    let a: u32 = if k <= 8 { k } else { if k <= 16 { 16 - k } else { if k <= 22 { k - 16 } else {
+                 if k <= 24 { 8 } else { 31 - k } } } };
+    let ramp = eased(level, a);
+    if k < 16 { Pan { left: volume(ramp), right: volume(level) } } else {
+        Pan { left: volume(level), right: volume(ramp) }
+    }
+}
+
+fn eased(level: i64, a: u32) -> i64
+    requires level >= 0, level <= 255, a <= 8
+    ensures  result >= -2, result <= 255
+    uses     { }
+{
+    let b: i64 = Eighths(a);
+    level - level * b / 8
+}
+
+type Eighths = i64 where this >= 0, this <= 8
+
+fn bearing(e: Ears, l: Listener, x: i32, y: i32) -> u32
+    ensures result <= 2047
+    uses    { }
+{
+    let g = angle_of(e.arcs, Across(clip(lg(l.x) - x, 4194304)), Across(clip(lg(l.y) - y, 4194304)));
+    circle(2048 + clip(l.angle, 1048576) - Pos(g))
+}
+
+fn off(l: Listener, x: i32, y: i32, z: i32) -> i64
+    ensures result >= 0, result <= 17179869184
+    uses    { }
+{
+    distance3(lg(l.x) - x, lg(l.y) - y, halve(lg(l.z) - z, 16))
+}
+
+// A place that hums is heard as far as it says it is.
+fn stretched(m: Map, o: Things, i: u32, how: i64, d: i64) -> i64
+    requires d >= 0, d <= 17179869184
+    ensures  result >= -2147483648, result <= 17179869184
+    uses     { }
+{
+    if i > 4095 { d } else {
+        let s = o.ss[i];
+        let t = tag_at(m, s.sector);
+        if marked(how, 16) || s.pic != MUSICANDSFX() || s.lotag >= 999 || (t % 256 + 256) % 256 >= 9 { d } else {
+            let by = lg(s.hitag) + 1;
+            if by >= 1 { lg(big(d * 16384 / by)) } else { 0 }
+        }
+    }
+}
+
+fn a_blast(n: u32) -> bool
+    uses { }
+{
+    n == S_PIPEBOMB_EXPLODE() || n == S_LASERTRIP_EXPLODE() || n == S_RPG_EXPLODE()
+}
+
+// Round a corner it is a little further.
+fn round_corners(m: Map, o: Things, l: Listener, i: u32, d: i64) -> i64
+    requires d >= 0, d <= 4398046511104
+    ensures  result >= 0, result <= 5497558138880
+    uses     { clock.deadline }
+{
+    if d == 0 || i > 4095 { d } else {
+        let s = o.ss[i];
+        if s.pic == MUSICANDSFX() { d } else {
+            if cansee(m, l.x, l.y, lg(l.z) - 6144, l.sector, s.x, s.y, lg(s.z) - 6144, s.sector) { d }
+            else { d + d / 32 }
+        }
+    }
+}
+
+fn the_player(o: Things, i: u32) -> bool
+    uses { }
+{
+    if i > 4095 { false } else { o.ss[i].pic == APLAYER() && o.ss[i].y_vel == 0 }
+}
+
+fn humming(o: Things, i: u32) -> bool
+    uses { }
+{
+    if i > 4095 { false } else { o.ss[i].pic == MUSICANDSFX() }
+}
+
+// ── being asked for ───────────────────────────────────────────────────
+
+fn pitched(e: &mut Ears, k: Noise) -> i64
+    ensures result >= -2147516416, result <= 2147516416
+    uses    { }
+{
+    let a = lg(k.low);
+    let b = lg(k.high);
+    let j = mag(b - a);
+    if j == 0 { a } else {
+        let r = dice(e) % j;
+        clip((if a < b { a } else { b }) + r, 2147516416)
+    }
+}
+
+fn fresh_voice(n: u32, k: Noise, pitch: i64, left: u32, right: u32) -> Voice
+    requires left <= 63, right <= 63
+    uses     { }
+{
+    Voice { n: n, handle: 0, priority: k.priority, left: left, right: right,
+            reel: Reel { round: marked(lg(k.how), 1), pitch: Low16(clip(pitch, 32767)), going: false, next: 0,
+                         start: 0, whole: 0, at: 0, size: 0, left_over: 0, wide: false, pos: 0, rate: 0,
+                         step: 0 } }
+}
+
+type Low16 = i32 where this >= -32767, this <= 32767
+
+// One that comes from nowhere: `sound`.
+fn plain(e: &mut Ears, m: Map, o: Things, n: u32) -> bool
+    uses { clock.deadline }
+{
+    let k = noise(e, n);
+    if n >= len(e.noises) || !room_for(e, k.priority) { false } else {
+        let pitch = pitched(e, k);
+        let p = panned(0, 105);
+        let v = if marked(lg(k.how), 1) { fresh_voice(n, k, pitch, 37, 37) }
+                else { fresh_voice(n, k, pitch, p.left, p.right) };
+        if there(e, n) { starts(e, m, o, v) != 0 } else { false }
+    }
+}
+
+fn a_voice(e: Ears) -> bool
+    uses { clock.deadline }
+{
+    let yes = false;
+    let i: u32 = 0;
+    while i < len(e.owners)
+        invariant true
+        decreases len(e.owners) - i
+    {
+        if marked(how(e, e.owners[i].n), 4) { yes = true };
+        i = i + 1
+    };
+    yes
+}
+
+fn last_stops(e: &mut Ears, m: Map, o: Things, n: u32) -> bool
+    uses { clock.deadline }
+{
+    let k = owned(e, n);
+    if k == 0 { false } else {
+        let at = owner(e, n, k - 1);
+        if at < len(e.owners) {
+            let h = e.owners[at].handle;
+            stops(e, m, o, h)
+        } else { false }
+    }
+}
+
+// The one that this thing makes.
+fn its_stops(e: &mut Ears, m: Map, o: Things, n: u32, i: u32) -> bool
+    uses { clock.deadline }
+{
+    let h: u32 = 0;
+    let k: u32 = 0;
+    while k < len(e.owners)
+        invariant true
+        decreases len(e.owners) - k
+    {
+        if h == 0 && e.owners[k].n == n && e.owners[k].by == i { h = e.owners[k].handle };
+        k = k + 1
+    };
+    if h == 0 { false } else { stops(e, m, o, h) }
+}
+
+fn all_stop(e: &mut Ears, m: Map, o: Things) -> bool
+    uses { clock.deadline }
+{
+    let left: u32 = 16;
+    while left > 0
+        invariant true
+        decreases left
+    {
+        left = left - 1;
+        if len(e.voices) > 0 {
+            let h = e.voices[0].handle;
+            stops(e, m, o, h)
+        } else { false }
+    };
+    true
+}
+
+fn making(e: Ears, i: u32, n: u32) -> bool
+    uses { clock.deadline }
+{
+    let yes = false;
+    let k: u32 = 0;
+    while k < len(e.owners)
+        invariant true
+        decreases len(e.owners) - k
+    {
+        if e.owners[k].by == i && e.owners[k].n == n { yes = true };
+        k = k + 1
+    };
+    yes
+}
+
+// From somewhere, made by something: `xyzsound`. `dying` is that it is a
+// monster with no life left. A handle, or 0.
+fn placed_sound(e: &mut Ears, m: Map, o: Things, l: Listener, n: u32, i: u32, x: i32, y: i32, z: i32,
+                dying: bool) -> u32
+    uses { clock.deadline }
+{
+    let k = noise(e, n);
+    let h = lg(k.how);
+    if n >= len(e.noises) || owned(e, n) > 3 || !room_for(e, k.priority) || l.leaving > 0 && l.leaving <= 78 {
+        0
+    } else {
+        if marked(h, 128) { plain(e, m, o, n); 0 } else {
+            if marked(h, 4) && a_voice(e) { 0 } else {
+                let pitch = pitched(e, k);
+                let d = clip(high(stretched(m, o, i, h, off(l, x, y, z)) + lg(k.volume), 0), 4398046511104);
+                let far = round_corners(m, o, l, i, d);
+                let wet = tag_at(m, l.sector) == 2;
+                if a_blast(n) {
+                    begins(e, m, o, l, n, i, x, y, dying, low(far, 6144), if wet { pitch - 1024 } else { pitch })
+                } else {
+                    if far > 31444 && !humming(o, i) { 0 } else {
+                        begins(e, m, o, l, n, i, x, y, dying, far, if wet && !marked(h, 4) { -768 } else { pitch })
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn begins(e: &mut Ears, m: Map, o: Things, l: Listener, n: u32, i: u32, x: i32, y: i32, dying: bool, far: i64,
+          pitch: i64) -> u32
+    requires far >= 0, far <= 5497558138880, pitch >= -2147517440, pitch <= 2147516416
+    uses     { clock.deadline }
+{
+    let k = noise(e, n);
+    let c = owned(e, n);
+    if c > 0 && !humming(o, i) {
+        let at = owner(e, n, 0);
+        let same = if at < len(e.owners) { e.owners[at].by == i } else { false };
+        if same || c > 1 || dying { last_stops(e, m, o, n) } else { true }
+    } else { true };
+    let own = the_player(o, i);
+    let angle: u32 = if own { 0 } else { bearing(e, l, x, y) };
+    if !there(e, n) { 0 } else { set_off(e, m, o, n, i, angle, pitch, high(if own || marked(lg(k.how), 16) { 0 } else { far }, 6720) / 64) }
+}
+
+fn there(e: Ears, n: u32) -> bool
+    uses { }
+{
+    if n < len(e.files) { e.files[n].size > 0 } else { false }
+}
+
+// The original gives one that goes round its distance where its loudness
+// should be, in the left ear, until the next tick puts it right.
+fn set_off(e: &mut Ears, m: Map, o: Things, n: u32, i: u32, angle: u32, pitch: i64, d: i64) -> u32
+    requires angle <= 2047, pitch >= -2147517440, pitch <= 2147516416
+    uses     { clock.deadline }
+{
+    let k = noise(e, n);
+    if marked(lg(k.how), 1) {
+        if owned(e, n) > 0 { 0 } else { owns(e, m, o, fresh_voice(n, k, pitch, volume(d), 0), i) }
+    } else {
+        let p = panned(angle / 64, d);
+        owns(e, m, o, fresh_voice(n, k, pitch, p.left, p.right), i)
+    }
+}
+
+fn owns(e: &mut Ears, m: Map, o: Things, v: Voice, i: u32) -> u32
+    uses { clock.deadline }
+{
+    let h = starts(e, m, o, v);
+    if h != 0 && len(e.owners) < 64 { e.owners = append(e.owners, Owner { n: v.n, by: i, handle: h }) };
+    h
+}
+
+// ── each tick ─────────────────────────────────────────────────────────
+
+// Everything where it is now: `pan3dsound`. What has gone out of hearing
+// stops, though it may be another of the same that does.
+fn swivel(e: &mut Ears, m: Map, o: Things, l: Listener) -> bool
+    uses { clock.deadline }
+{
+    e.around = 0;
+    let n: u32 = 0;
+    while n < 450
+        invariant n <= 450
+        decreases 450 - n
+    {
+        let k: u32 = 0;
+        while k < owned(e, n) && k < 4
+            invariant k <= 4
+            decreases 4 - k
+        {
+            let at = owner(e, n, k);
+            if at < len(e.owners) {
+                let w = e.owners[at];
+                turn_one(e, m, o, l, w)
+            } else { false };
+            k = k + 1
+        };
+        n = n + 1
+    };
+    true
+}
+
+fn turn_one(e: &mut Ears, m: Map, o: Things, l: Listener, w: Owner) -> bool
+    uses { clock.deadline }
+{
+    let i = w.by;
+    if i > 4095 { false } else {
+        let s = o.ss[i];
+        let h = how(e, w.n);
+        let own = the_player(o, i);
+        let away = if own { 0 } else { stretched(m, o, i, h, off(l, s.x, s.y, s.z)) };
+        let d = clip(high(away + lg(noise(e, w.n).volume), 0), 4398046511104);
+        let far = round_corners(m, o, l, i, d);
+        if s.pic == MUSICANDSFX() && s.lotag < 999 && e.around < 64 { e.around = e.around + 1 };
+        if !a_blast(w.n) && far > 31444 && !humming(o, i) { last_stops(e, m, o, w.n) } else {
+            let near = if marked(h, 16) { 0 } else { if a_blast(w.n) { low(far, 6144) } else { far } };
+            let angle: u32 = if own { 0 } else { bearing(e, l, s.x, s.y) };
+            let p = panned(angle / 64, high(near, 6720) / 64);
+            let v = voice(e, w.handle);
+            if v < len(e.voices) {
+                e.voices[v].left = p.left;
+                e.voices[v].right = p.right
+            };
+            true
+        }
+    }
+}

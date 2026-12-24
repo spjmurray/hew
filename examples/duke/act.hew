@@ -4,6 +4,7 @@
 // scripts never use are taken, as the original takes ones it does not know,
 // to be the end of the thing that said them.
 
+use ears { making }
 use pics { ACTIVATOR, APLAYER, ATOMICHEALTH, BLOODPOOL, CANWITHSOMETHING, COMMANDER, DRONE, EGG,
             EXPLODINGBARREL, FEM1, FEM10, FEM2, FEM3, FEM4, FEM5, FEM6, FEM7, FEM8, FEM9,
             FIREBARREL, FREEZEBLAST, GLASSPIECES, HEAVYHBOMB, HORSEONSIDE, HYDRENT, JIBS6,
@@ -18,10 +19,11 @@ use space { Grid, High, halve, heights, sector_at }
 use things { Status, first, after, remove, to_sector, to_status }
 use clip { Bulk, pushmove }
 use player { Fast, Player, tick, rise }
-use world { grip, World, Book, Mind, Made, I32, U32, Pos, sh, sc, big, lg, rand, chance, sound, heard, say, mag, signed,
-            slot, circle, far, grid, badguy, with, only, among, sense, sized, tag_bits, kind_of, shut, locked,
-            limit, floor_at, place, go, starry }
-use stir { way, turning, cansee, guts, flash }
+use small { I32, U32, Pos, sh, sc, big, lg, mag, signed, slot, circle, far, grid, with, only }
+use world { grip, World, Book, Mind, Made, rand, chance, sound, heard, say, badguy, among, sense,
+            sized, tag_bits, kind_of, shut, locked, limit, floor_at, place, go, starry, once, hush }
+use seen { cansee }
+use stir { way, turning, guts, flash }
 use scan { Ray, ray, shot, hits, faced, neartag }
 use spawn { spawn }
 use machine { operate, respawns }
@@ -533,15 +535,16 @@ fn deed(w: &mut World, b: Book, i: u32, k: i32, at: u32) -> u32
     if k == 7 { acting(w, i, v); 0 } else {
     if k == 11 { w.o.ss[i].extra = sh(v); 0 } else {
     if k == 95 { recoloured(w, i); 0 } else {
-    if k == 97 { let n = w.o.ss[i].y_vel; sound(w, n, i); 0 } else {
+    if k == 97 { let n = w.o.ss[i].y_vel; once(w, n, i); 0 } else {
     if k == 96 { if w.o.ss[i].pic != APLAYER() && w.me.kicked == 0 { w.me.kicked = 14 }; 0 } else {
     if k == 28 { resized(w, b, i, v, u); 0 } else {
     if k == 13 { shoot(w, b, i, tag_bits(v)); 0 } else {
-    if k == 87 || k == 15 { sound(w, v, i); 0 } else {
+    if k == 87 { once(w, v, i); 0 } else {
+    if k == 15 { sound(w, v, i); 0 } else {
     if k == 92 { let you = w.you; sound(w, v, you); 0 } else {
     if k == 84 { w.me.tips = 26; 0 } else {
     if k == 16 { falls(w, b, i); 0 } else {
-    if k == 2 || k == 23 { armed(w, b, v, u, k == 23) } else { deed2(w, b, i, k, at) } } } } } } } } } } } } }
+    if k == 2 || k == 23 { armed(w, b, v, u, k == 23) } else { deed2(w, b, i, k, at) } } } } } } } } } } } } } }
 }
 
 fn deed2(w: &mut World, b: Book, i: u32, k: i32, at: u32) -> u32
@@ -596,7 +599,7 @@ fn deed3(w: &mut World, b: Book, i: u32, k: i32, at: u32) -> u32
     if k == 38 { underfoot(w, i); 0 } else {
     if k == 80 { say(w, v); 0 } else {
     if k == 83 { bring_back(w, b, i); 0 } else {
-    if k == 89 { 0 } else { 1 } } } } } } } } } } }
+    if k == 89 { if making(w.ears, i, slot(v)) { hush(w, v) } else { false }; 0 } else { 1 } } } } } } } } } } }
 }
 
 fn few(v: i32) -> u32
@@ -686,7 +689,7 @@ fn resized(w: &mut World, b: Book, i: u32, x: i32, y: i32) -> bool
 
 // Ammunition, or a weapon with some in it. No room for more leaves it lying.
 fn armed(w: &mut World, b: Book, v: i32, n: i32, whole: bool) -> u32
-    uses { }
+    uses { clock.deadline }
 {
     let k = kind(v);
     let had = w.arms[k].got;
@@ -1202,15 +1205,16 @@ fn alters(w: &mut World, b: Book, i: u32, a: u32) -> bool
     w.o.ss[i].x_vel = sh(lg(s.x_vel) + (lg(through(b, m, 0)) - s.x_vel) / 5);
     if s.z_vel < 648 { w.o.ss[i].z_vel = sh(lg(s.z_vel) + (lg(through(b, m, 1)) * 16 - s.z_vel) / 5) };
     if has(a, 512) { after_you(w, b, i, age) } else { true };
-    if age < 1 && has(a, 1024) {
-        let to = furthest(w, b, i);
-        w.o.ss[i].angle = sh(to);
-        w.o.ss[i].owner = signed(w.you)
-    };
-    if age < 1 && has(a, 128) {
-        let to = furthest(w, b, i);
-        w.o.ss[i].angle = sh(to)
-    };
+    if age < 1 && has(a, 1024) { flees(w, b, i); w.o.ss[i].owner = signed(w.you) };
+    if age < 1 && has(a, 128) { flees(w, b, i) } else { true }
+}
+
+fn flees(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let to = furthest(w, b, i);
+    w.o.ss[i].angle = sh(to);
     true
 }
 

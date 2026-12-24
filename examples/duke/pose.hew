@@ -17,8 +17,8 @@ use pics { APLAYER, ARMJIB1, ATOMICHEALTH, BLIMP, BLOODPOOL, BLOODSPLAT1, BLOODS
             WATERBUBBLE, WATERSPLASH2 }
 use map { Sprite, NONE }
 use fixed { Deg, clip, high, low, has, sine, cosine }
-use world { World, Book, Mind, U32, Pos, sh, sc, big, lg, signed, slot, circle, with, only, among, badguy,
-            ruled, rule_cell, limit }
+use small { U32, Pos, sh, sc, big, lg, signed, slot, circle, with, only }
+use world { World, Book, Mind, among, badguy, ruled, rule_cell, limit }
 use space { halve }
 use stir { way }
 use act { through }

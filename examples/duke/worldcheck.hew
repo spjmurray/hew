@@ -14,12 +14,15 @@ use load { Kit, Opened, kit, slurp }
 use grp { filed }
 use atlas { Found, named, four }
 use con { Quote, con_open }
-use world { faces, World, Book, Mind, signed, slot }
+use small { signed, slot }
+use world { faces, World, Book, Mind, rehum }
 use pose { View, pose }
 use hud { Mark, hud }
 use level { afresh, kept, book, begin }
 use player { Wish }
 use tick { tick }
+use ears { ears, passed_on }
+use mixer { Mix, Tables, mix, mixed, tables, voices }
 
 type Eighth = u8 where this <= 255
 type Word = u32 where this <= 4294967295
@@ -27,6 +30,8 @@ type Wide = i64 where this >= -9223372036854775808
 type Count = u32 where this <= 4294967295
 
 // Where numbers go: written out, or added into a sum.
+type Tape = { b: Mix, t: Tables, frames: u32 }
+
 type Out = { xs: list<Byte>, sum: u32, whole: bool }
 
 fn byte(o: &mut Out, b: u32) -> bool
@@ -212,6 +217,8 @@ fn main() -> u8
                         let c = con_open(xs, k.grp);
                         let w = begin(book(k, c), m, digit(xs, tail + 3), skill(le32(xs, tail + 8)),
                                       le32(xs, tail + 12) % 2 == 1, afresh(book(k, c)));
+                        let loud = le32(xs, tail + 16) == 4294967291;
+                        w.ears = ears(k.arcs, c.noises, voices(xs, k.grp, c.noises), loud);
                         let none: list<Byte> = [];
                         let o = Out { xs: none, sum: 0, whole: true };
                         play(o, w, book(k, c), k, xs, c.quotes, tail, len(m.sectors), len(m.walls));
@@ -265,11 +272,39 @@ fn goes_on(w: &mut World, b: Book, k: Kit, xs: list<Byte>, tail: u32, was: Exten
         match map_open(xs, f.at, f.size) {
             Refused(why, which) => was,
             Loaded(m) => {
+                let e = w.ears;
                 w = begin(b, m, to, w.skill, w.peace, kept(w));
+                w.ears = passed_on(e);
                 Extent { ss: len(m.sectors), ws: len(m.walls) }
             },
         }
     }
+}
+
+// What is heard in a thirtieth of a second, in whole blocks.
+fn taped(o: &mut Out, r: &mut Tape, w: &mut World, xs: list<Byte>) -> bool
+    uses { clock.deadline }
+{
+    let was = r.frames % 256;
+    r.frames = was + 1470;
+    let left = (was + 1470) / 256;
+    num(o, left * 512);
+    while left > 0
+        invariant left <= 6
+        decreases left
+    {
+        left = left - 1;
+        mixed(r.b, w.ears, w.m, w.o, xs, r.t);
+        let i: u32 = 0;
+        while i < 512
+            invariant i <= 512
+            decreases 512 - i
+        {
+            int(o, r.b.now[i].n);
+            i = i + 1
+        }
+    };
+    rehum(w)
 }
 
 fn play(o: &mut Out, w: &mut World, b: Book, kit: Kit, xs: list<Byte>, qs: list<Quote>, tail: u32, ss: u32, ws: u32) -> bool
@@ -284,6 +319,7 @@ fn play(o: &mut Out, w: &mut World, b: Book, kit: Kit, xs: list<Byte>, qs: list<
     let t: i32 = 0;
     let over = false;
     let e = Extent { ss: ss, ws: ws };
+    let r = Tape { b: mix(), t: tables(220), frames: 0 };
     shows(o, w, b, xs, qs, at_, t, ss, ws);
     while !over && k < n && k < 1000000
         invariant k <= 1000000
@@ -294,6 +330,7 @@ fn play(o: &mut Out, w: &mut World, b: Book, kit: Kit, xs: list<Byte>, qs: list<
             tick(w, b, wish(xs, from + k * 20, told));
             t = if t < 1000000 { t + 1 } else { t };
             shows(o, w, b, xs, qs, at_, t, e.ss, e.ws);
+            if at_ == -5 { taped(o, r, w, xs) } else { true };
             over = at_ == t || w.me.over != 0
         } else { over = true };
         k = k + 1

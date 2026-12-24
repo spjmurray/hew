@@ -1,0 +1,151 @@
+// What comes out of the speaker: the effects, and the band behind them.
+
+use io { Byte }
+use bytes { inside }
+use grp { Grp, filed }
+use midi { Sf2 }
+use dsp { Q24 }
+use font { readable }
+use sound { Speaker, sound, ahead, queue }
+use song { Player as Song, Cursor, Seat, Voices, open_song, channels, inside_all }
+use band { Rig, rig, strike, trim, put }
+use con { Name }
+use small { lg }
+use world { World, rehum }
+use mixer { Mix, Tables, mix, mixed, tables, voice_at, capitals }
+
+// `on` is that there is a font, and a song to play on it. The script says 200
+// out of 255 for music and 220 for everything else.
+type Amp = { b: Mix, t: Tables, r: Rig, sf: Sf2, on: bool, first: Song, now: Song, up: Q24 }
+
+fn MUSIC() -> i64
+    ensures result == 200
+    uses    { }
+{
+    200
+}
+
+fn amp(sf: Sf2) -> Amp
+    ensures !result.on
+    uses    { clock.deadline }
+{
+    let none: list<Cursor> = [];
+    let p = Song { cursors: none, now: 0, division: 1, uspq: 1 };
+    Amp { b: mix(), t: tables(220), r: rig(), sf: sf, on: false, first: p, now: p, up: Q24(0) }
+}
+
+// Strike up another song. With none of that name, or no font, nothing plays.
+fn tune(a: &mut Amp, fs: list<Byte>, g: Grp, sf: Sf2, n: Name) -> bool
+    requires filed(g, len(fs))
+    ensures  a.on ==> readable(fs, a.sf) && inside_all(a.first, len(fs)) && inside_all(a.now, len(fs))
+    uses     { clock.deadline }
+{
+    a.on = false;
+    let f = voice_at(fs, g, n);
+    if !sf.ok || !readable(fs, sf) || f.size == 0 { false } else {
+        match open_song(fs, f.at, f.size) {
+            NotMusic => false,
+            Playing(p) => {
+                let seats: list<Seat> = [];
+                a.r.cs = channels();
+                a.r.vs = Voices(seats);
+                a.up = trim(capitals(n.a));
+                a.sf = sf;
+                a.first = p;
+                a.now = p;
+                a.on = true;
+                true
+            },
+        }
+    }
+}
+
+type Low = u32 where this <= 255
+
+// 256 frames of both.
+fn block(a: &mut Amp, w: &mut World, xs: list<Byte>, fs: list<Byte>) -> list<Byte>
+    requires a.on ==> readable(fs, a.sf) && inside_all(a.first, len(fs)) && inside_all(a.now, len(fs))
+    ensures  a.on ==> readable(fs, a.sf) && inside_all(a.first, len(fs)) && inside_all(a.now, len(fs)),
+             len(result) == 1024
+    uses     { clock.deadline }
+{
+    mixed(a.b, w.ears, w.m, w.o, xs, a.t);
+    rehum(w);
+    let ms = behind(a, fs);
+    let out: list<Byte> = [];
+    let i: u32 = 0;
+    while i < 512
+        invariant i <= 512, len(out) == i * 2, len(ms) == 1024
+        decreases 512 - i
+    {
+        let m = signed16(ms[i * 2].b, ms[i * 2 + 1].b);
+        put(out, Q24((lg(a.b.now[i].n) + m * MUSIC() / 255) * 512));
+        i = i + 1
+    };
+    out
+}
+
+type Two = i64 where this >= 0, this <= 255
+
+fn signed16(lo: u8, hi: u8) -> i64
+    ensures result >= -32768, result <= 32767
+    uses    { }
+{
+    let a: i64 = Two(lo);
+    let b: i64 = Two(hi);
+    let v = a + b * 256;
+    if v > 32767 { v - 65536 } else { v }
+}
+
+fn behind(a: &mut Amp, fs: list<Byte>) -> list<Byte>
+    requires a.on ==> readable(fs, a.sf) && inside_all(a.first, len(fs)) && inside_all(a.now, len(fs))
+    ensures  a.on ==> readable(fs, a.sf) && inside_all(a.first, len(fs)) && inside_all(a.now, len(fs)),
+             a.on == old(a.on), len(result) == 1024
+    uses     { clock.deadline }
+{
+    let out: list<Byte> = [];
+    let i: u32 = 0;
+    while i < 4
+        invariant i <= 4, len(out) == i * 256, a.on == old(a.on),
+                  a.on ==> readable(fs, a.sf) && inside_all(a.first, len(fs)) && inside_all(a.now, len(fs))
+        decreases 4 - i
+    {
+        if a.on { strike(fs, a.sf, a.r, a.now, a.first, a.up, out) } else { rests(out) };
+        i = i + 1
+    };
+    out
+}
+
+fn rests(out: &mut list<Byte>) -> bool
+    requires len(out) <= 1000000
+    ensures  len(out) == old(len(out)) + 256
+    uses     { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < 256
+        invariant i <= 256, len(out) == old(len(out)) + i
+        decreases 256 - i
+    {
+        out = append(out, Byte { b: 0 });
+        i = i + 1
+    };
+    true
+}
+
+// Keep the speaker a twentieth of a second ahead.
+fn fill(p: &mut Speaker, a: &mut Amp, w: &mut World, xs: list<Byte>, fs: list<Byte>) -> bool
+    requires a.on ==> readable(fs, a.sf) && inside_all(a.first, len(fs)) && inside_all(a.now, len(fs))
+    ensures  a.on ==> readable(fs, a.sf) && inside_all(a.first, len(fs)) && inside_all(a.now, len(fs))
+    uses     { sound.sound, clock.deadline }
+{
+    let left: u32 = 12;
+    while left > 0
+        invariant left <= 12,
+                  a.on ==> readable(fs, a.sf) && inside_all(a.first, len(fs)) && inside_all(a.now, len(fs))
+        decreases left
+    {
+        left = left - 1;
+        if ahead(p) < 2205 { queue(p, block(a, w, xs, fs)) } else { left = 0; true }
+    };
+    true
+}

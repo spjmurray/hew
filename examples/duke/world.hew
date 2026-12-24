@@ -10,7 +10,9 @@ use pics { ACCESSSWITCH, ACCESSSWITCH2, ALIENSWITCH, APLAYER, BIGORBIT1, BOSS1, 
             LIZTROOPRUNNING, LIZTROOPSHOOT, LIZTROOPSTAYPUT, LOCKSWITCH1, MOONSKY1, MULTISWITCH,
             MUSICANDSFX, OCTABRAIN, ORGANTIC, PIGCOP, PIGCOPDIVE, PIGCOPSTAYPUT, POWERSWITCH1,
             POWERSWITCH2, PULLSWITCH, RAT, RECON, ROTATEGUN, SHARK, SLOTDOOR, SPACEDOORSWITCH,
-            SPACELIGHTSWITCH, TECHSWITCH }
+            SPACELIGHTSWITCH, S_DUKE_JETPACK_IDLE, S_DUKE_JETPACK_ON, TECHSWITCH }
+use ears { Ears, Listener, Silent, all_stop, last_stops, making, marked, owned, placed_sound, plain, stops }
+use small { U32, big, sh, signed, lg, I32, circle, Pos, far, grid }
 use map { Map, Sector, Wall, Sprite, NONE, sector_ok, wall_ok }
 use fixed { Turn, Near, Deg, Sines, Arcs, Across, angle_of, clip, low, high, has, sine, cosine }
 use atlas { Atlas }
@@ -87,6 +89,7 @@ type World = {
     litter: list<Slot>, dropped: u32,           // the oldest goes when there is no room
     kills: u32, dead: u32, secrets: u32,   // how many monsters, and how many gone
     noise: list<Heard>,                         // sounds made this tick
+    ears: Ears,
     exit_x: i32, exit_y: i32,
     me: Me, arms: list<Arm>,
     drives: list<Drive>, driving: u32,
@@ -99,78 +102,7 @@ where len(arms) == 12, under >= -2147483648, under <= 2147483647, len(drives) ==
       kills <= 65535,
       used <= 2048, len(cyclers) <= 256, len(movers) <= 512, len(noise) <= 512
 
-// ── small numbers ─────────────────────────────────────────────────────
-
-type I32 = i32 where this >= -2147483648, this <= 2147483647
-type U32 = u32 where this <= 4294967295
-type Pos = i64 where this >= 0, this <= 4294967295
-
-// The low sixteen bits, as the original's shorts keep them.
-fn sh(v: i64) -> i32
-    ensures result >= -32768, result <= 32767, v >= -32768 && v <= 32767 ==> result == v
-    uses    { }
-{
-    let r = v % 65536;
-    I32(if r > 32767 { r - 65536 } else { if r < -32768 { r + 65536 } else { r } })
-}
-
-fn sc(v: i64) -> i32
-    ensures result >= -128, result <= 127, v >= -128 && v <= 127 ==> result == v
-    uses    { }
-{
-    let r = v % 256;
-    I32(if r > 127 { r - 256 } else { if r < -128 { r + 256 } else { r } })
-}
-
-fn uc(v: i64) -> u32
-    ensures result <= 255
-    uses    { }
-{
-    let r = v % 256;
-    U32(if r < 0 { r + 256 } else { r })
-}
-
-fn big(v: i64) -> i32
-    ensures v >= -2147483648 && v <= 2147483647 ==> result == v
-    uses    { }
-{
-    let r = v % 4294967296;
-    I32(if r > 2147483647 { r - 4294967296 } else { if r < -2147483648 { r + 4294967296 } else { r } })
-}
-
-// Bits put in, and all but some taken out.
-fn with(a: u32, b: u32) -> u32
-    uses { }
-{
-    a | b
-}
-
-fn only(a: u32, b: u32) -> u32
-    uses { }
-{
-    a & b
-}
-
-// An index out of a number that may be none.
-fn slot(n: i64) -> u32
-    ensures result == NONE() || result <= 4095
-    uses    { }
-{
-    if n >= 0 && n <= 4095 { U32(n) } else { NONE() }
-}
-
-fn signed(n: u32) -> i32
-    uses { }
-{
-    if n == NONE() { -1 } else { I32(clip(Pos(n), 2147483647)) }
-}
-
-fn circle(a: i64) -> Deg
-    uses { }
-{
-    let r = a % 2048;
-    Deg(if r < 0 { r + 2048 } else { r })
-}
+// ── saying and doing ──────────────────────────────────────────────────
 
 fn rand(w: &mut World) -> u32
     ensures result <= 65535
@@ -201,56 +133,114 @@ fn chance(w: &mut World, odds: u32) -> bool
     rand(w) / 256 >= 255 - odds
 }
 
-fn sound(w: &mut World, n: i64, by: u32) -> bool
-    uses    { }
+// Where the player's ears are.
+fn listener(w: World) -> Listener
+    uses { }
 {
-    if len(w.noise) < 512 {
-        w.noise = append(w.noise, Heard { n: big(n), by: by });
-        true
-    } else { false }
+    Listener { x: w.me.old_x, y: w.me.old_y, z: w.me.old_z, sector: w.p.sector,
+               angle: Pos(w.p.angle) + w.me.glance, leaving: w.me.leaving }
+}
+
+// What hummed and has stopped may start again.
+fn rehum(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < len(w.ears.silent)
+        invariant true
+        decreases len(w.ears.silent) - i
+    {
+        let k = w.ears.silent[i].by;
+        if k <= 4095 { w.hs[k].h.a = 0 };
+        i = i + 1
+    };
+    let none: list<Silent> = [];
+    w.ears.silent = none;
+    true
+}
+
+// A sound, made by something or by nothing.
+fn sound(w: &mut World, n: i64, by: u32) -> bool
+    uses { clock.deadline }
+{
+    let s = if by <= 4095 { w.o.ss[by] } else { w.o.ss[0] };
+    sound_at(w, n, by, s.x, s.y, s.z)
+}
+
+fn sound_at(w: &mut World, n: i64, by: u32, x: i32, y: i32, z: i32) -> bool
+    uses { clock.deadline }
+{
+    if len(w.noise) < 512 { w.noise = append(w.noise, Heard { n: big(n), by: by }) };
+    if !w.ears.on || n < 0 || n >= 450 { false } else {
+        if by > 4095 { plain(w.ears, w.m, w.o, U32(n)); rehum(w) } else {
+            let l = listener(w);
+            let s = w.o.ss[by];
+            placed_sound(w.ears, w.m, w.o, l, U32(n), by, x, y, z, badguy(s.pic) && s.extra <= 0);
+            rehum(w)
+        }
+    }
+}
+
+// One that is asked for and that nobody can hear.
+fn unheard(w: &mut World, n: u32) -> bool
+    uses { }
+{
+    if len(w.noise) < 512 { w.noise = append(w.noise, Heard { n: signed(n), by: NONE() }) };
+    true
+}
+
+// Unless it is making that one already.
+fn once(w: &mut World, n: i64, by: u32) -> bool
+    uses { clock.deadline }
+{
+    if n >= 0 && n < 450 && making(w.ears, by, U32(n)) { false } else { sound(w, n, by) }
+}
+
+// How many of a sound are being made, by anything.
+fn sounding(w: World, n: i64) -> u32
+    uses { clock.deadline }
+{
+    if n >= 0 && n < 450 { owned(w.ears, U32(n)) } else { 0 }
+}
+
+// The last of a sound to begin stops, whoever is making it.
+fn hush(w: &mut World, n: i64) -> bool
+    uses { clock.deadline }
+{
+    if n < 0 || n >= 450 { false } else {
+        last_stops(w.ears, w.m, w.o, U32(n));
+        rehum(w)
+    }
+}
+
+fn no_jet(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    hush(w, Pos(S_DUKE_JETPACK_IDLE()));
+    hush(w, Pos(S_DUKE_JETPACK_ON()))
+}
+
+// The scream on the way down, by which one it was.
+fn no_scream(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    let h = w.ears.scream;
+    w.ears.scream = 0;
+    if h == 0 { false } else { stops(w.ears, w.m, w.o, h); rehum(w) }
+}
+
+fn hush_all(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    all_stop(w.ears, w.m, w.o);
+    rehum(w)
 }
 
 // One of the game's own, by name.
 fn heard(w: &mut World, n: u32, by: u32) -> bool
-    uses { }
+    uses { clock.deadline }
 {
     sound(w, Pos(n), by)
-}
-
-fn mag(v: i64) -> i64
-    requires v >= -4611686018427387904, v <= 4611686018427387904
-    ensures  result >= 0, result <= 4611686018427387904, result == v || result == 0 - v
-    uses     { }
-{
-    if v < 0 { 0 - v } else { v }
-}
-
-// A distance as the game reckons it, without a square root.
-fn distance(dx: i64, dy: i64) -> i64
-    requires dx >= -8589934592, dx <= 8589934592, dy >= -8589934592, dy <= 8589934592
-    ensures  result >= 0, result <= 17179869184
-    uses     { }
-{
-    let a = mag(dx);
-    let b = mag(dy);
-    let x = high(a, b);
-    let y = low(a, b);
-    let t = y + y / 2;
-    x - x / 32 - x / 128 + t / 4 + t / 64
-}
-
-fn distance3(dx: i64, dy: i64, dz: i64) -> i64
-    requires dx >= -8589934592, dx <= 8589934592, dy >= -8589934592, dy <= 8589934592,
-             dz >= -8589934592, dz <= 8589934592
-    ensures  result >= 0, result <= 17179869184
-    uses     { }
-{
-    let a = mag(dx);
-    let b = mag(dy);
-    let c = mag(dz);
-    let x = high(high(a, b), c);
-    let t = low(a, b) + low(high(a, b), c);
-    x - x / 16 + t / 4 + t / 8
 }
 
 // ── things ────────────────────────────────────────────────────────────
@@ -360,14 +350,6 @@ fn put_at(o: &mut Things, i: u32, x: i32, y: i32, z: i32) -> bool
     true
 }
 
-// An i32 with room to add to.
-fn lg(v: i32) -> i64
-    ensures result == v
-    uses    { }
-{
-    v
-}
-
 fn sized(w: &mut World, i: u32, x: u32, y: u32) -> bool
     requires i <= 4095
     uses     { }
@@ -384,18 +366,6 @@ fn gone(w: &mut World, i: u32) -> bool
 {
     sized(w, i, 0, 0);
     to_status(w.o, i, Status(5))
-}
-
-fn far(v: i64) -> Far
-    uses { }
-{
-    Far(clip(v, 1048576))
-}
-
-fn grid(v: i64) -> Grid
-    uses { }
-{
-    Grid(clip(v, 131072))
 }
 
 // Put it somewhere, and find what sector that is. False if none.
@@ -886,21 +856,30 @@ fn call(w: &mut World, sector: u32, by: u32) -> i32
     said
 }
 
+fn how_heard(w: World, n: i64) -> i32
+    uses { }
+{
+    if n >= 0 && n < len(w.ears.noises) { w.ears.noises[U32(n)].how } else { 0 }
+}
+
 fn called(w: &mut World, i: u32, by: u32) -> bool
     requires i <= 4095
-    uses     { }
+    uses     { clock.deadline }
 {
     let s = w.o.ss[i];
-    if w.hs[i].h.a == 0 {
+    let how = lg(how_heard(w, s.lotag));
+    if w.hs[i].h.a == 0 && !marked(how, 16) {
         if s.lotag != 0 {
             sound(w, s.lotag, by);
+            if s.hitag != 0 && s.lotag != s.hitag && s.hitag < 450 { hush(w, s.hitag) } else { true };
             w.hs[i].h.f = signed(by)
         };
         let tag = if s.sector < len(w.m.sectors) { w.m.sectors[s.sector].lotag } else { 0 };
         if (tag % 256 + 256) % 256 != 22 { w.hs[i].h.a = 1 }
     } else {
-        if s.hitag < 450 {
+        if w.hs[i].h.a != 0 && s.hitag < 450 {
             if s.hitag != 0 { sound(w, s.hitag, by) } else { true };
+            if marked(how, 1) || s.hitag != 0 && s.hitag != s.lotag { hush(w, s.lotag) } else { true };
             w.hs[i].h.f = signed(by);
             w.hs[i].h.a = 0
         }

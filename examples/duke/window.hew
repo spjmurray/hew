@@ -10,7 +10,8 @@ use load { Kit, Size, eye }
 use player { Player }
 use pose { View, pose }
 use stir { moved_to }
-use world { World, Book, Pos, lg, big, slot, circle, far }
+use small { Pos, lg, big, slot, circle, far }
+use world { World, Book }
 
 // How far on it is, out of 65536.
 type Part = i64 where this >= 0, this <= 65536
