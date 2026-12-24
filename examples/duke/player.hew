@@ -5,6 +5,7 @@ use map { Map, Sector, Sprite, NONE }
 use fixed { Turn, Near, Deg, Sines, Arcs, clip, low, high, has, sine, cosine, rough_length }
 use atlas { Atlas }
 use space { Grid, Far, High, heights, halve, sector_at }
+use things { Things }
 use clip { Bulk, Hit, Vect, Freed, clipmove, pushmove, getzrange }
 
 type Rise = i64 where this >= -16777216, this <= 16777216
@@ -100,26 +101,26 @@ type Ground = {
     bridged: bool
 }
 
-fn ground(m: Map, a: Atlas, t: Sines, p: Player) -> Ground
+fn ground(m: Map, o: Things, a: Atlas, t: Sines, p: Player) -> Ground
     requires p.sector < len(m.sectors)
     uses     { clock.deadline }
 {
-    let r = getzrange(m, m.sprites, a, t, p.x, p.y, High(p.z), p.sector,
+    let r = getzrange(m, o, a, t, p.x, p.y, High(p.z), p.sector,
                       Bulk { wide: 163, head: 0, foot: 0, walls: 1, things: 1 });
     let h = heights(m, p.sector, Far(p.x), Far(p.y));
     let under = rise(h.floor);
     let tag = m.sectors[p.sector].lotag;
     let on_plane = match r.under { Plane(n) => true, Clear => false, Side(n) => false, Thing(n) => false };
-    let deck = match r.under { Thing(n) => decked(m, n), Clear => false, Side(n) => false, Plane(n) => false };
+    let deck = match r.under { Thing(n) => decked(o, n), Clear => false, Side(n) => false, Plane(n) => false };
     let dry = tag == 1 && on_plane && mag(p.z - under) > EYE() + 4096;
     Ground { ceil: rise(r.ceil), floor: rise(r.floor), under: under,
              kind: if deck || dry { 0 } else { tag }, bridged: deck }
 }
 
-fn decked(m: Map, n: u32) -> bool
+fn decked(o: Things, n: u32) -> bool
     uses { }
 {
-    if n < len(m.sprites) { has(m.sprites[n].stat, 1) && has(m.sprites[n].stat, 32) } else { false }
+    if n <= 4095 { has(o.ss[n].stat, 1) && has(o.ss[n].stat, 32) } else { false }
 }
 
 fn ebb(v: Tick) -> Tick
@@ -433,11 +434,11 @@ fn tread(m: Map, t: Sines, p: Player, g: Ground, f: Fall, luck: Seed, bob: Deg,
 }
 
 // One tick. Sounds to make are added to `out`.
-fn step(m: Map, a: Atlas, t: Sines, r: Arcs, p: Player, w: Wish, out: &mut list<Cue>) -> Player
+fn step(m: Map, o: Things, a: Atlas, t: Sines, r: Arcs, p: Player, w: Wish, out: &mut list<Cue>) -> Player
     requires p.sector < len(m.sectors)
     uses     { clock.deadline }
 {
-    let g = ground(m, a, t, p);
+    let g = ground(m, o, a, t, p);
     let tilt = tilted(m, t, p, g, w);
     let speed = low(rough_length(Near(p.x - p.was_x), Near(p.y - p.was_y)), 65536);
     let bob = Deg((p.bob + (if p.grounded { clip(speed, 65536) / 2 } else { 0 })) % 2048);
@@ -445,7 +446,7 @@ fn step(m: Map, a: Atlas, t: Sines, r: Arcs, p: Player, w: Wish, out: &mut list<
     let b = scald(m, p, g, f, out);
     let v = walk(m, t, p, g, w, f, b.seed, bob, out);
     let foot: i64 = if g.kind == 1 || g.bridged { 1024 } else { 5120 };
-    let c = clipmove(m, m.sprites, a, t, p.x, p.y, High(f.z), p.sector, Vect(v.vx), Vect(v.vy),
+    let c = clipmove(m, o, a, t, p.x, p.y, High(f.z), p.sector, Vect(v.vx), Vect(v.vy),
                      Bulk { wide: 164, head: 1024, foot: foot, walls: 1, things: 1 });
     let on = c.sector < len(m.sectors);
     if on && mag(p.z - g.under) < EYE() && f.grounded && g.kind != 1 {

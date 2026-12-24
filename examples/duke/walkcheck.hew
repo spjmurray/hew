@@ -15,6 +15,7 @@ use load { Kit, Opened, slurp, kit }
 use atlas { Found, named, four }
 use fixed { Deg, clip, has }
 use space { Grid }
+use things { Things, things }
 use player { Player, Wish, Cue, Rise, step, born }
 
 type Eighth = u8 where this <= 255
@@ -117,7 +118,7 @@ fn wish(xs: list<Byte>, p: u32) -> Wish
            keys: k % 1073741824, aiming: k >= 1073741824 }
 }
 
-fn one_walk(xs: list<Byte>, k: Kit, m: Map, at: u32, n: u32, out: &mut list<Byte>) -> bool
+fn one_walk(xs: list<Byte>, k: Kit, m: Map, o: Things, at: u32, n: u32, out: &mut list<Byte>) -> bool
     requires n <= 100000, len(xs) <= 1000000000, at <= len(xs),
              at + 24 + n * 20 <= len(xs), len(out) <= 1000000000
     ensures  len(out) <= old(len(out)) + n * 72
@@ -142,7 +143,7 @@ fn one_walk(xs: list<Byte>, k: Kit, m: Map, at: u32, n: u32, out: &mut list<Byte
     {
         let cs: list<Cue> = [];
         if p.sector < len(m.sectors) && !p.dead {
-            p = step(m, k.atlas, k.sines, k.arcs, p, wish(xs, at + 24 + i * 20), cs)
+            p = step(m, o, k.atlas, k.sines, k.arcs, p, wish(xs, at + 24 + i * 20), cs)
         };
         said_of(out, p, mixed(cs));
         i = i + 1
@@ -150,7 +151,7 @@ fn one_walk(xs: list<Byte>, k: Kit, m: Map, at: u32, n: u32, out: &mut list<Byte
     true
 }
 
-fn walks(xs: list<Byte>, k: Kit, m: Map, from: u32, end: u32) -> list<Byte>
+fn walks(xs: list<Byte>, k: Kit, m: Map, o: Things, from: u32, end: u32) -> list<Byte>
     requires from <= end, end <= len(xs), len(xs) <= 1000000000
     uses     { clock.deadline }
 {
@@ -163,7 +164,7 @@ fn walks(xs: list<Byte>, k: Kit, m: Map, from: u32, end: u32) -> list<Byte>
     {
         let n = le32(xs, at + 20);
         if n <= 100000 && at + 24 + n * 20 <= end && len(out) <= 1000000000 {
-            one_walk(xs, k, m, at, n, out);
+            one_walk(xs, k, m, o, at, n, out);
             at = at + 24 + n * 20;
             go = true
         } else { go = false }
@@ -184,7 +185,7 @@ fn main() -> u8
             if !f.ok || n > tail { 3 } else {
                 match map_open(xs, f.at, f.size) {
                     Refused(why, which) => 2,
-                    Loaded(m) => said(walks(xs, k, m, tail - n, tail)),
+                    Loaded(m) => said(walks(xs, k, m, things(m), tail - n, tail)),
                 }
             }
         },

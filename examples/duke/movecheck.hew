@@ -16,6 +16,7 @@ use load { Kit, Opened, slurp, kit }
 use atlas { Found, named, four }
 use fixed { clip }
 use space { Grid, High, Far }
+use things { Things, things }
 use clip { Bulk, Hit, Moved, Vect, Freed, Room, clipmove, pushmove, getzrange }
 
 type Eighth = u8 where this <= 255
@@ -69,6 +70,7 @@ fn moves(xs: list<Byte>, k: Kit, m: Map, at: u32, n: u32) -> list<Byte>
     uses     { clock.deadline }
 {
     let out: list<Byte> = [];
+    let o = things(m);
     let i: u32 = 0;
     while i < n
         invariant i <= n, n <= 1000000, inside(at, n * 40, len(xs)), len(out) == 20 * i
@@ -83,7 +85,7 @@ fn moves(xs: list<Byte>, k: Kit, m: Map, at: u32, n: u32) -> list<Byte>
             let b = bulk(long(xs, p + 28), long(xs, p + 32), long(xs, p + 36));
             let ask = le32(xs, p);
             if ask == 0 {
-                let r = clipmove(m, m.sprites, k.atlas, k.sines, x, y, z, s,
+                let r = clipmove(m, o, k.atlas, k.sines, x, y, z, s,
                                  Vect(long(xs, p + 20)), Vect(long(xs, p + 24)), b);
                 five(out, High(r.x), High(r.y), z, r.sector, code(r.hit))
             } else {
@@ -91,7 +93,7 @@ fn moves(xs: list<Byte>, k: Kit, m: Map, at: u32, n: u32) -> list<Byte>
                     let r = pushmove(m, k.sines, k.arcs, x, y, z, s, b);
                     five(out, High(r.x), High(r.y), z, r.sector, if r.stuck { -1 } else { 0 })
                 } else {
-                    let r = getzrange(m, m.sprites, k.atlas, k.sines, x, y, z, s, b);
+                    let r = getzrange(m, o, k.atlas, k.sines, x, y, z, s, b);
                     five(out, High(r.ceil), High(r.floor), High(clip(code(r.over), 2147483647)), s,
                          code(r.under))
                 }

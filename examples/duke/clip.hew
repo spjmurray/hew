@@ -6,6 +6,7 @@
 // whether they are full. Here a list that is full stops growing.
 
 use map { Map, Sector, Wall, Sprite, NONE, sector_ok, wall_ok }
+use things { Things, Links, first, after }
 use fixed { Turn, Near, Deg, Sines, Arcs, Across, angle_of, sine, cosine, clip, low, high, has, length }
 use space { Grid, Far, High, Heights, cross, halve, within_sector, sector_at,
             anywhere, heights, meets, blocked }
@@ -417,22 +418,24 @@ fn gather_thing(bs: &mut list<Bar>, a: Atlas, p: Sprite, b: Bulk, s: Step, x: Bo
 }
 
 // Every sprite in one sector that stops this mover, last first.
-fn gather_things(bs: &mut list<Bar>, ss: list<Sprite>, a: Atlas, in_: u32, b: Bulk, s: Step,
+fn gather_things(bs: &mut list<Bar>, o: Things, a: Atlas, in_: u32, b: Bulk, s: Step,
                  x: Box, c: Spot, r: i64, t: Sines) -> bool
     requires len(bs) <= BARS(), r >= 0, r <= 262144
     ensures  len(bs) <= BARS()
     uses     { clock.deadline }
 {
-    let i = len(ss);
-    while i > 0
-        invariant i <= len(ss), len(bs) <= BARS()
-        decreases i
+    let i = first(o.sects, if in_ <= 1024 { in_ } else { 1024 });
+    let left: u32 = 4096;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095, len(bs) <= BARS()
+        decreases if i != NONE() { left } else { 0 }
     {
-        i = i - 1;
-        let p = ss[i];
-        if p.sector == in_ && p.stat & b.things != 0 {
+        left = left - 1;
+        let p = o.ss[i];
+        if p.stat & b.things != 0 {
             gather_thing(bs, a, p, b, s, x, c, r, t, i)
-        } else { false }
+        } else { false };
+        i = after(o.sects, i)
     };
     true
 }
@@ -647,7 +650,7 @@ fn slip(bs: list<Bar>, s: Slid, vx: Vect, vy: Vect) -> Slid
 }
 
 // Move by `vx`, `vy` 16384ths, sliding along whatever is in the way.
-fn clipmove(m: Map, ss: list<Sprite>, a: Atlas, t: Sines, x: Grid, y: Grid, z: High,
+fn clipmove(m: Map, o: Things, a: Atlas, t: Sines, x: Grid, y: Grid, z: High,
             sector: u32, vx: Vect, vy: Vect, b: Bulk) -> Moved
     requires sector < len(m.sectors)
     ensures  result.sector == NONE() || result.sector < len(m.sectors)
@@ -672,7 +675,7 @@ fn clipmove(m: Map, ss: list<Sprite>, a: Atlas, t: Sines, x: Grid, y: Grid, z: H
         {
             let n = ns[i].n;
             gather_walls(m, b, s, box, n, bs, ns);
-            gather_things(bs, ss, a, n, b, s, box, c, r, t);
+            gather_things(bs, o, a, n, b, s, box, c, r, t);
             i = i + 1
         };
         let w = Slid { x: Far(x), y: Far(y), gx: far(x + gx), gy: far(y + gy), first: NONE(),
@@ -934,7 +937,7 @@ fn tighter(r: Room, h: Heights, what: Hit) -> Room
 }
 
 // The lowest ceiling and the highest floor within `wide`, and what they are.
-fn getzrange(m: Map, ss: list<Sprite>, a: Atlas, t: Sines, x: Grid, y: Grid, z: High,
+fn getzrange(m: Map, o: Things, a: Atlas, t: Sines, x: Grid, y: Grid, z: High,
              sector: u32, b: Bulk) -> Room
     requires sector < len(m.sectors)
     uses     { clock.deadline }
@@ -956,7 +959,7 @@ fn getzrange(m: Map, ss: list<Sprite>, a: Atlas, t: Sines, x: Grid, y: Grid, z: 
         invariant true
         decreases len(ns) - i
     {
-        r = room_things(ss, a, t, x, y, z, ns[i].n, b, r);
+        r = room_things(o, a, t, x, y, z, ns[i].n, b, r);
         i = i + 1
     };
     r
@@ -1009,21 +1012,21 @@ fn gap(s: Sector, z: High) -> bool
     (has(s.ceil_stat, 1) || z > c + 768) && (has(s.floor_stat, 1) || z < f - 768)
 }
 
-fn room_things(ss: list<Sprite>, a: Atlas, t: Sines, x: Grid, y: Grid, z: High, in_: u32,
+fn room_things(o: Things, a: Atlas, t: Sines, x: Grid, y: Grid, z: High, in_: u32,
                b: Bulk, was: Room) -> Room
     uses { clock.deadline }
 {
     let r = was;
-    let i = len(ss);
-    while i > 0
-        invariant i <= len(ss)
-        decreases i
+    let i = first(o.sects, if in_ <= 1024 { in_ } else { 1024 });
+    let left: u32 = 4096;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095
+        decreases if i != NONE() { left } else { 0 }
     {
-        i = i - 1;
-        let p = ss[i];
-        if p.sector == in_ && p.stat & b.things != 0 {
-            r = room_thing(p, a, t, x, y, z, b, r, i)
-        }
+        left = left - 1;
+        let p = o.ss[i];
+        if p.stat & b.things != 0 { r = room_thing(p, a, t, x, y, z, b, r, i) };
+        i = after(o.sects, i)
     };
     r
 }

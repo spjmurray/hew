@@ -16,6 +16,7 @@ use fixed { Deg, Sines, clip, low, high }
 use sight { Eye, look }
 use props { props }
 use scene { Pass, world, passes_ok, paint_all }
+use things { Things, things }
 use player { Player, Wish, Cue, step, born }
 
 type Held = {
@@ -163,7 +164,7 @@ fn eyes(k: Kit, m: Map, was: Player, p: Player, part: i64, s: Room) -> Eye
 type Wide = i64 where this >= 0, this <= 4294967295
 type Room = { w: Size, h: Size }
 
-fn frame(s: &mut Screen, k: Kit, m: Map, e: Eye, b: Backdrop) -> bool
+fn frame(s: &mut Screen, k: Kit, m: Map, o: Things, e: Eye, b: Backdrop) -> bool
     requires s.programs == 2, e.sector < len(m.sectors)
     ensures  s.programs == 2, s.width == old(s.width), s.height == old(s.height)
     uses     { screen.screen, clock.deadline }
@@ -172,7 +173,7 @@ fn frame(s: &mut Screen, k: Kit, m: Map, e: Eye, b: Backdrop) -> bool
     let ps: list<Pass> = [];
     let vs = look(m, e);
     world(cs, ps, m, e, k.atlas, k.remaps, 0, vs, b.h);
-    props(cs, ps, m, m.sprites, e, k.atlas, k.remaps, k.sines, 0, vs);
+    props(cs, ps, m, o.ss, e, k.atlas, k.remaps, k.sines, 0, vs);
     paint_all(s, cs, ps, told(k, e, b, 0));
     show(s)
 }
@@ -180,7 +181,7 @@ fn frame(s: &mut Screen, k: Kit, m: Map, e: Eye, b: Backdrop) -> bool
 type Game = { was: Player, now: Player, held: Held, ticks: u32 }
 
 // As many ticks as are owed. Behind by more than eight, it lets them go.
-fn catch_up(k: Kit, m: Map, g: Game, owed: u32, alone: bool) -> Game
+fn catch_up(k: Kit, m: Map, o: Things, g: Game, owed: u32, alone: bool) -> Game
     requires g.now.sector < len(m.sectors)
     ensures  result.now.sector < len(m.sectors)
     uses     { clock.deadline }
@@ -193,19 +194,19 @@ fn catch_up(k: Kit, m: Map, g: Game, owed: u32, alone: bool) -> Game
         decreases 8 - n
     {
         n = n + 1;
-        r = turn(k, m, r, alone)
+        r = turn(k, m, o, r, alone)
     };
     Game { was: r.was, now: r.now, held: r.held, ticks: owed }
 }
 
-fn turn(k: Kit, m: Map, g: Game, alone: bool) -> Game
+fn turn(k: Kit, m: Map, o: Things, g: Game, alone: bool) -> Game
     requires g.now.sector < len(m.sectors)
     ensures  result.now.sector < len(m.sectors)
     uses     { clock.deadline }
 {
     let cs: list<Cue> = [];
     let h = if alone { by_itself(g.ticks) } else { g.held };
-    let p = step(m, k.atlas, k.sines, k.arcs, g.now, wish(h), cs);
+    let p = step(m, o, k.atlas, k.sines, k.arcs, g.now, wish(h), cs);
     let ticks = if g.ticks < 4294967295 { g.ticks + 1 } else { 0 };
     if p.sector < len(m.sectors) && !p.dead {
         Game { was: g.now, now: p, held: used(g.held), ticks: ticks }
@@ -219,7 +220,7 @@ type Stamp = { at: u32 }
 
 // The game. A frame is drawn whenever the display will take one, and the
 // world goes on thirty times a second regardless.
-fn play(s: &mut Screen, k: Kit, m: Map, frames: u32) -> list<Stamp>
+fn play(s: &mut Screen, k: Kit, m: Map, o: Things, frames: u32) -> list<Stamp>
     requires s.programs == 2, s.width >= 16, s.height >= 16
     ensures  s.programs == 2
     uses     { screen.screen, clock.deadline }
@@ -240,8 +241,8 @@ fn play(s: &mut Screen, k: Kit, m: Map, frames: u32) -> list<Stamp>
         g.held = listen(s, g.held);
         let t = now(s);
         let gone = if t > start { t - start } else { 0 };
-        g = catch_up(k, m, g, gone / 33, frames != 0);
-        frame(s, k, m, eyes(k, m, g.was, g.now, Wide(gone % 33),
+        g = catch_up(k, m, o, g, gone / 33, frames != 0);
+        frame(s, k, m, o, eyes(k, m, g.was, g.now, Wide(gone % 33),
                             Room { w: Size(s.width), h: Size(s.height) }), b);
         if frames != 0 && len(out) < 1000000 {
             let at = now(s);
@@ -297,7 +298,7 @@ fn started(xs: list<Byte>, k: Kit, m: Map, frames: u32) -> u8
 {
     let s = open(1280, 800, true);
     dress(s, xs, k);
-    let ts = play(s, k, m, frames);
+    let ts = play(s, k, m, things(m), frames);
     close(s);
     let out = stamped(ts);
     write(out, 0, len(out));
