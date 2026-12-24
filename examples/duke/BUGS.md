@@ -40,3 +40,7 @@ source alone.
 | 14 | `loadboard`, 1935 | Reads as many sectors, walls and sprites as the file claims into arrays of 1024, 8192 and 4096, then follows whatever links they hold | read |
 | 15 | `drawrooms` | Leaves part of the picture undrawn when the eye is somewhere the walls do not enclose | shown: `framecheck.py`'s poses, E1L4 |
 | 16 | `processinput`, the step sounds | An `else` under the wrong `if`: off the ground, the flag that a step has sounded is never put down again, so the first step after a jump can be silent | shown: `walkcheck.py` parts from it otherwise, and it is kept here |
+| 17 | `GAMEDEF.C`, `include` | A script that includes itself is read again for ever, each time in new memory | read; `con.hew` stops at two hundred deep |
+| 18 | `GAMEDEF.C`, 854 and 913 | `actorscrptr[picture]` is written with whatever number the script gives | read |
+| 19 | `GAMEDEF.C`, 1223 and 1251 | A quotation or sound numbered too high is reported and then written all the same, past the end of its array | read |
+| 20 | `GAMEDEF.C`, words and labels | Copied into fixed buffers with no regard for how long they are | read |

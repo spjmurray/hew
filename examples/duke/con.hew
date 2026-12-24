@@ -1,0 +1,1051 @@
+// The game's rules: `GAME.CON` and what it includes, compiled to the numbers
+// the original compiles them to, cell for cell. `concheck.py` holds it to
+// that. The original runs off the end of its arrays on a long name, too many
+// labels or a file that includes itself; here each is a fault, and says where.
+
+use io { Byte }
+use fixed { clip, low }
+use grp { Grp, Entry }
+use atlas { Found }
+
+// A word as numbers: eight letters in each, the first highest. Longer words
+// than twenty-four are told apart by looking at them again.
+type Name = { a: u64, b: u64, c: u64, n: u32 }
+
+type Cell = { n: i32 }
+
+// What a name stands for. `kind` is the original's: 1 a number, 2 a state,
+// 4 an actor, 8 an action, 16 an ai, 32 a move.
+type Label = { name: Name, at: u32, code: i32, kind: u32 }
+
+// A stretch of the text: a quotation, or a file's name.
+type Quote = { at: u32, n: u32 }
+type Noise = { file: Name, low: i32, high: i32, priority: i32, how: i32, volume: i32 }
+type Stage = { file: Quote, title: Quote, par: i32 }
+
+type Con = {
+    at: u32, end: u32,                    // where in the text, and where it stops
+    ptr: u32, code: list<Cell>,
+    labels: list<Label>,
+    keys: list<Name>,
+    actors: list<Cell>,                   // where each picture's rules start, or -1
+    quotes: list<Quote>, noises: list<Noise>, stages: list<Stage>,
+    limits: list<Cell>,                   // `gamestartup`'s numbers
+    actor: i32,                           // where the one being read starts, or -1
+    state: bool, ifs: u32, open: i32,
+    fault: u32, whence: u32               // 0 for none, and where it was
+}
+where ptr <= len(code), len(code) <= 131072, len(labels) <= 6000, len(keys) == 112,
+      len(actors) == 6144, len(quotes) == 128, len(noises) == 450, len(stages) == 44,
+      len(limits) <= 30, ifs <= 1000000, open >= -1000000, open <= 1000000
+
+fn KEYS() -> list<Name>
+    ensures len(result) == 112
+    uses    { }
+{
+    [Name { a: 7234300979450309733, b: 33325563634609509, c: 0, n: 15 },
+     Name { a: 418280402802, b: 0, c: 0, n: 5 },
+     Name { a: 27413455035002223, b: 0, c: 0, n: 7 },
+     Name { a: 452690341476, b: 0, c: 0, n: 5 },
+     Name { a: 1701733473, b: 0, c: 0, n: 4 },
+     Name { a: 7594867091722954085, b: 0, c: 0, n: 8 },
+     Name { a: 7594872623741756769, b: 7368558, c: 0, n: 11 },
+     Name { a: 107079782723438, b: 0, c: 0, n: 6 },
+     Name { a: 7594881398175134828, b: 0, c: 0, n: 8 },
+     Name { a: 7594881398175134823, b: 0, c: 0, n: 8 },
+     Name { a: 1701606245, b: 0, c: 0, n: 4 },
+     Name { a: 8319400191629685864, b: 0, c: 0, n: 8 },
+     Name { a: 422826041707, b: 0, c: 0, n: 5 },
+     Name { a: 495673372532, b: 0, c: 0, n: 5 },
+     Name { a: 31632315594731373, b: 0, c: 0, n: 7 },
+     Name { a: 495791205988, b: 0, c: 0, n: 5 },
+     Name { a: 1717660780, b: 0, c: 0, n: 4 },
+     Name { a: 495873782885, b: 0, c: 0, n: 5 },
+     Name { a: 1701733491, b: 0, c: 0, n: 4 },
+     Name { a: 110386672660069, b: 0, c: 0, n: 6 },
+     Name { a: 12079, b: 0, c: 0, n: 2 },
+     Name { a: 1768317289, b: 0, c: 0, n: 4 },
+     Name { a: 118100534782324, b: 0, c: 0, n: 6 },
+     Name { a: 7017844583314845807, b: 110, c: 0, n: 9 },
+     Name { a: 24937, b: 0, c: 0, n: 2 },
+     Name { a: 7017844553300664684, b: 29800, c: 0, n: 10 },
+     Name { a: 115888491946340, b: 0, c: 0, n: 6 },
+     Name { a: 7594884752745263976, b: 25956, c: 0, n: 10 },
+     Name { a: 126896862229615, b: 0, c: 0, n: 6 },
+     Name { a: 123, b: 0, c: 0, n: 1 },
+     Name { a: 125, b: 0, c: 0, n: 1 },
+     Name { a: 495806674798, b: 0, c: 0, n: 5 },
+     Name { a: 1836021349, b: 0, c: 0, n: 4 },
+     Name { a: 7594889082039657825, b: 7368558, c: 0, n: 11 },
+     Name { a: 7594864901389643630, b: 0, c: 0, n: 8 },
+     Name { a: 7594864901389643630, b: 427071729268, c: 0, n: 13 },
+     Name { a: 8243121572552991604, b: 7597412469748100724, c: 0, n: 16 },
+     Name { a: 110386606139763, b: 0, c: 0, n: 6 },
+     Name { a: 123641177009520, b: 0, c: 0, n: 6 },
+     Name { a: 12074, b: 0, c: 0, n: 2 },
+     Name { a: 427138769268, b: 0, c: 0, n: 5 },
+     Name { a: 115888643602021, b: 0, c: 0, n: 6 },
+     Name { a: 8243121572553976929, b: 7955826, c: 0, n: 11 },
+     Name { a: 7594880341846881381, b: 114, c: 0, n: 9 },
+     Name { a: 7594873744777114725, b: 114, c: 0, n: 9 },
+     Name { a: 7594867091722954863, b: 8031171997388465524, c: 0, n: 16 },
+     Name { a: 29667449812381300, b: 0, c: 0, n: 7 },
+     Name { a: 8243121572553125749, b: 28276, c: 0, n: 10 },
+     Name { a: 7017844523337672046, b: 1953460857, c: 0, n: 12 },
+     Name { a: 7594864901390037614, b: 8031170979197186165, c: 116, n: 17 },
+     Name { a: 7523672687108188533, b: 115, c: 0, n: 9 },
+     Name { a: 6907504, b: 0, c: 0, n: 3 },
+     Name { a: 427071729268, b: 0, c: 0, n: 5 },
+     Name { a: 29667441021054834, b: 0, c: 0, n: 7 },
+     Name { a: 470121933155, b: 0, c: 0, n: 5 },
+     Name { a: 29676245855069285, b: 0, c: 0, n: 7 },
+     Name { a: 7594884765579570791, b: 29800, c: 0, n: 10 },
+     Name { a: 7234300979450311535, b: 7695972, c: 0, n: 11 },
+     Name { a: 1735750771, b: 0, c: 0, n: 4 },
+     Name { a: 7594884748115668581, b: 6578809, c: 0, n: 11 },
+     Name { a: 7449355541143642482, b: 7632240, c: 0, n: 11 },
+     Name { a: 8602266076353159545, b: 25970, c: 0, n: 10 },
+     Name { a: 29667466757044844, b: 0, c: 0, n: 7 },
+     Name { a: 7594872623741497441, b: 25445, c: 0, n: 10 },
+     Name { a: 7594880371862497636, b: 101, c: 0, n: 9 },
+     Name { a: 7594878172705089904, b: 465491813746, c: 0, n: 13 },
+     Name { a: 31367303427880037, b: 0, c: 0, n: 7 },
+     Name { a: 7594873744710984035, b: 101, c: 0, n: 9 },
+     Name { a: 431197680999, b: 0, c: 0, n: 5 },
+     Name { a: 7308889674891092333, b: 101, c: 0, n: 9 },
+     Name { a: 7594866078076659060, b: 1852137842, c: 0, n: 12 },
+     Name { a: 7594883601660928375, b: 110, c: 0, n: 9 },
+     Name { a: 7594870437518996068, b: 1769174124, c: 0, n: 12 },
+     Name { a: 7594867108818479470, b: 113680963564652, c: 0, n: 14 },
+     Name { a: 8318274309003243617, b: 108, c: 0, n: 9 },
+     Name { a: 7594881419734050158, b: 1953460857, c: 0, n: 12 },
+     Name { a: 7090201150177242469, b: 0, c: 0, n: 8 },
+     Name { a: 109269931552626, b: 0, c: 0, n: 6 },
+     Name { a: 7594881415286713460, b: 26732, c: 0, n: 10 },
+     Name { a: 7234300979450311029, b: 7304293, c: 0, n: 11 },
+     Name { a: 487301543013, b: 0, c: 0, n: 5 },
+     Name { a: 7594873744644207717, b: 125840132236133, c: 0, n: 14 },
+     Name { a: 7594879246580674422, b: 6909543, c: 0, n: 11 },
+     Name { a: 8243121619480309352, b: 1769234791, c: 0, n: 12 },
+     Name { a: 7629168, b: 0, c: 0, n: 3 },
+     Name { a: 7594884748399965285, b: 7364972, c: 0, n: 11 },
+     Name { a: 470020941177, b: 0, c: 0, n: 5 },
+     Name { a: 8317996153768472163, b: 101, c: 0, n: 9 },
+     Name { a: 7017844531843066995, b: 0, c: 0, n: 8 },
+     Name { a: 8319396940423853422, b: 100, c: 0, n: 9 },
+     Name { a: 7594864986971268722, b: 122515944991852, c: 0, n: 14 },
+     Name { a: 7594867091722954085, b: 127961880028532, c: 0, n: 14 },
+     Name { a: 7452453951723303791, b: 7695972, c: 0, n: 11 },
+     Name { a: 7813591917650143084, b: 6386547, c: 0, n: 11 },
+     Name { a: 7594871549999932769, b: 482905842533, c: 0, n: 13 },
+     Name { a: 7450489167394600048, b: 24940, c: 0, n: 10 },
+     Name { a: 482838405995, b: 0, c: 0, n: 5 },
+     Name { a: 30796682445942372, b: 0, c: 0, n: 7 },
+     Name { a: 8463219666693878895, b: 114, c: 0, n: 9 },
+     Name { a: 126896862224756, b: 0, c: 0, n: 6 },
+     Name { a: 7017844566387746158, b: 6780008, c: 0, n: 11 },
+     Name { a: 27992966382776178, b: 0, c: 0, n: 7 },
+     Name { a: 1835100524, b: 0, c: 0, n: 4 },
+     Name { a: 482671093106, b: 0, c: 0, n: 5 },
+     Name { a: 8390051570576089456, b: 28526, c: 0, n: 10 },
+     Name { a: 8317134098199243117, b: 101, c: 0, n: 9 },
+     Name { a: 121450609274736, b: 0, c: 0, n: 6 },
+     Name { a: 7234300979450312303, b: 7815273010782367077, c: 0, n: 16 },
+     Name { a: 7234300979450311531, b: 29674085518765413, c: 0, n: 15 },
+     Name { a: 7594879246564029806, b: 25715, c: 0, n: 10 },
+     Name { a: 7164217038681502580, b: 0, c: 0, n: 8 },
+     Name { a: 7594864948415850854, b: 26220, c: 0, n: 10 }]
+}
+
+type Int = i32 where this >= -2147483648, this <= 2147483647
+type Pos = i64 where this >= 0, this <= 4294967295
+
+fact NOWHERE() -> u32
+{
+    4294967295
+}
+
+// What went wrong. 1 a word that means nothing, 2 a name that is not one,
+// 3 a word of the language used as a name, 4 a state nobody has written,
+// 5 brackets that do not match, 6 a rule inside a rule, 7 an `else` with no
+// `if`, 8 no such file, 9 nested too deep, 10 too much, 11 a number out of
+// range, 12 a comment without an end.
+fn faulty(c: &mut Con, why: u32) -> bool
+    uses    { }
+{
+    if c.fault == 0 {
+        c.fault = why;
+        c.whence = c.at
+    };
+    false
+}
+
+// ── text ──────────────────────────────────────────────────────────────
+
+fn peek(xs: list<Byte>, at: u32, end: u32) -> u32
+    ensures result <= 255, result != 0 ==> at < end
+    uses    { }
+{
+    if at < end && at < len(xs) { xs[at].b } else { 0 }
+}
+
+fn alnum(b: u32) -> bool
+    uses { }
+{
+    b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122
+}
+
+// Part of a word of the language: letters, digits, and { } / * - _ .
+fn wordy(b: u32) -> bool
+    uses { }
+{
+    alnum(b) || b == 123 || b == 125 || b == 47 || b == 42 || b == 45 || b == 95 || b == 46
+}
+
+// Which bytes a search passes over: 0 what is not wordy, 1 what is, 2 what
+// is not a letter or digit, 3 anything but a space or a line's end, 4 spaces,
+// 5 anything but a line's end, 6 digits.
+fn passes(how: u32, b: u32) -> bool
+    ensures b == 0 ==> !result
+    uses    { }
+{
+    if b == 0 { false } else {
+    if how == 0 { !wordy(b) } else {
+    if how == 1 { wordy(b) } else {
+    if how == 2 { !alnum(b) } else {
+    if how == 3 { b != 32 && b != 10 && b != 13 } else {
+    if how == 4 { b == 32 } else {
+    if how == 5 { b != 10 && b != 13 } else { b >= 48 && b <= 57 } } } } } } }
+}
+
+fn past(xs: list<Byte>, at: u32, end: u32, how: u32) -> u32
+    ensures result >= at, result <= end || result == at
+    uses    { clock.deadline }
+{
+    let i = at;
+    while passes(how, peek(xs, i, end))
+        invariant i >= at, i <= end || i == at
+        decreases if i < end { end - i } else { 0 }
+    {
+        i = i + 1
+    };
+    i
+}
+
+fn shifted(v: u64, b: u32) -> u64
+    requires b <= 255
+    uses     { }
+{
+    v % 72057594037927936 * 256 + b
+}
+
+fn spelt(xs: list<Byte>, at: u32, end: u32) -> Name
+    uses { clock.deadline }
+{
+    let r = Name { a: 0, b: 0, c: 0, n: if end > at { end - at } else { 0 } };
+    let i: u32 = 0;
+    while i < r.n && i < 24
+        invariant i <= 24, at + r.n <= end || r.n == 0
+        decreases 24 - i
+    {
+        let ch = peek(xs, at + i, end);
+        if i < 8 { r.a = shifted(r.a, ch) } else {
+            if i < 16 { r.b = shifted(r.b, ch) } else { r.c = shifted(r.c, ch) } };
+        i = i + 1
+    };
+    r
+}
+
+fn alike(x: Name, y: Name) -> bool
+    uses { }
+{
+    x.n == y.n && x.a == y.a && x.b == y.b && x.c == y.c
+}
+
+// The same text, where the first twenty-four letters have already agreed.
+fn same_rest(xs: list<Byte>, a: u32, b: u32, n: u32) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 24;
+    let same = true;
+    while same && i < n
+        invariant i >= 24
+        decreases if same && i < n { n - i } else { 0 }
+    {
+        if a > 4294967295 - i || b > 4294967295 - i { same = false } else {
+            same = peek(xs, a + i, NOWHERE()) == peek(xs, b + i, NOWHERE())
+        };
+        i = i + 1
+    };
+    same
+}
+
+// ── what is built ─────────────────────────────────────────────────────
+
+fn emit(c: &mut Con, v: i32) -> bool
+    uses    { }
+{
+    let p = c.ptr;
+    if p < len(c.code) {
+        c.code[p].n = v;
+        c.ptr = p + 1;
+        true
+    } else {
+        if len(c.code) < 131072 {
+            c.code = append(c.code, Cell { n: v });
+            c.ptr = p + 1;
+            true
+        } else { faulty(c, 10) }
+    }
+}
+
+fn back(c: &mut Con, n: u32) -> bool
+    uses    { }
+{
+    c.ptr = if c.ptr >= n { c.ptr - n } else { 0 };
+    true
+}
+
+// The last cell written.
+fn last(c: Con) -> i32
+    uses { }
+{
+    if c.ptr > 0 { c.code[c.ptr - 1].n } else { 0 }
+}
+
+fn poke(c: &mut Con, at: u32, v: i32) -> bool
+    uses    { }
+{
+    if at < len(c.code) { c.code[at].n = v; true } else { false }
+}
+
+// A place in the code as a number no picture or strength could be.
+fn placed(at: u32) -> i32
+    uses { }
+{
+    Int(low(Pos(at), 131072) - 2147483648)
+}
+
+fn either(a: i32, b: i32) -> i32
+    uses { }
+{
+    if a >= 0 && b >= 0 { Int(Pos(Bits(a) | Bits(b))) } else { b }
+}
+
+type Bits = u32 where this <= 2147483647
+
+fn known(xs: list<Byte>, c: Con, w: Name, at: u32) -> u32
+    ensures result == NOWHERE() || result < len(c.labels)
+    uses    { clock.deadline }
+{
+    let i: u32 = 0;
+    let got = NOWHERE();
+    while got == NOWHERE() && i < len(c.labels)
+        invariant got == NOWHERE() || got < len(c.labels)
+        decreases if got == NOWHERE() && i < len(c.labels) { len(c.labels) - i } else { 0 }
+    {
+        let l = c.labels[i];
+        if alike(l.name, w) {
+            if w.n <= 24 || same_rest(xs, l.at, at, w.n) { got = i }
+        };
+        i = i + 1
+    };
+    got
+}
+
+fn key(c: Con, w: Name) -> i64
+    ensures result >= -1, result <= 111
+    uses    { clock.deadline }
+{
+    let i: u32 = 0;
+    let got: i64 = -1;
+    while got < 0 && i < 112
+        invariant got >= -1, got <= 111, i <= 112
+        decreases if got < 0 { 112 - i } else { 0 }
+    {
+        if alike(c.keys[i], w) { got = Pos(i) };
+        i = i + 1
+    };
+    got
+}
+
+// ── words ─────────────────────────────────────────────────────────────
+
+// The next word's number, without taking it: -1 if it is not one of the
+// language's, 0 at the end of the text.
+fn ahead(xs: list<Byte>, c: Con) -> i64
+    ensures result >= -1, result <= 111
+    uses    { clock.deadline }
+{
+    let a = past(xs, c.at, c.end, 0);
+    if peek(xs, a, c.end) == 0 { 0 } else { key(c, spelt(xs, a, past(xs, a, c.end, 1))) }
+}
+
+// Take the next word and write its number down.
+fn word(xs: list<Byte>, c: &mut Con) -> i64
+    ensures result >= -1, result <= 111
+    uses    { clock.deadline }
+{
+    let a = past(xs, c.at, c.end, 0);
+    let b = past(xs, a, c.end, 1);
+    c.at = b;
+    if b == a { -1 } else {
+        let k = key(c, spelt(xs, a, b));
+        if k < 0 { faulty(c, 1) } else { emit(c, Int(k)) };
+        k
+    }
+}
+
+fn valued(xs: list<Byte>, at: u32, end: u32) -> i32
+    uses { clock.deadline }
+{
+    let minus = peek(xs, at, end) == 45;
+    let i = if minus { at + 1 } else { at };
+    let v: i64 = 0;
+    while passes(6, peek(xs, i, end))
+        invariant v >= 0, v <= 2147483647
+        decreases if i < end { end - i } else { 0 }
+    {
+        v = clip(v * 10 + Pos(peek(xs, i, end)) - 48, 2147483647);
+        v = if v < 0 { 0 } else { v };
+        i = i + 1
+    };
+    Int(if minus { 0 - v } else { v })
+}
+
+// Take a number, or a name for one of the kinds allowed.
+fn number(xs: list<Byte>, c: &mut Con, kinds: u32) -> i32
+    requires kinds <= 63
+    uses     { clock.deadline }
+{
+    let a = past(xs, c.at, c.end, 0);
+    let b = past(xs, a, c.end, 1);
+    let w = spelt(xs, a, b);
+    let l = known(xs, c, w, a);
+    c.at = b;
+    let v: i32 = 0;
+    if key(c, w) >= 0 { faulty(c, 3) } else {
+        if l != NOWHERE() {
+            // of the wrong kind, it is nothing
+            if c.labels[l].kind & kinds != 0 { v = c.labels[l].code };
+            true
+        } else {
+            let f = peek(xs, a, b);
+            if f >= 48 && f <= 57 || f == 45 { v = valued(xs, a, b); true } else { faulty(c, 2) }
+        }
+    };
+    emit(c, v);
+    v
+}
+
+type Called = { at: u32, name: Name, old: u32 }
+
+// Take a name being given to something.
+fn naming(xs: list<Byte>, c: &mut Con) -> Called
+    ensures result.old == NOWHERE() || result.old < len(c.labels)
+    uses    { clock.deadline }
+{
+    let a = past(xs, c.at, c.end, 2);
+    let b = past(xs, a, c.end, 3);
+    let w = spelt(xs, a, b);
+    c.at = b;
+    if key(c, w) >= 0 { faulty(c, 3) } else { true };
+    Called { at: a, name: w, old: known(xs, c, w, a) }
+}
+
+fn learn(c: &mut Con, w: Called, code: i32, kind: u32) -> bool
+    uses    { }
+{
+    if w.old != NOWHERE() { true } else {
+        if len(c.labels) < 6000 {
+            c.labels = append(c.labels, Label { name: w.name, at: w.at, code: code, kind: kind });
+            true
+        } else { faulty(c, 10) }
+    }
+}
+
+// Numbers up to the next word of the language, or'd together.
+fn gathered(xs: list<Byte>, c: &mut Con) -> i32
+    uses    { clock.deadline }
+{
+    let v: i32 = 0;
+    let left: u32 = 1000;
+    while left > 0 && c.fault == 0 && ahead(xs, c) == -1
+        invariant true
+        decreases left
+    {
+        v = either(v, number(xs, c, 1));
+        back(c, 1);
+        left = left - 1
+    };
+    v
+}
+
+fn flagged(xs: list<Byte>, c: &mut Con) -> bool
+    uses    { clock.deadline }
+{
+    let v = gathered(xs, c);
+    emit(c, v)
+}
+
+// Up to `most` numbers, and noughts for those not given.
+fn several(xs: list<Byte>, c: &mut Con, most: u32) -> bool
+    requires most <= 5
+    uses     { clock.deadline }
+{
+    let i: u32 = 0;
+    let more = true;
+    while i < most
+        invariant i <= most
+        decreases most - i
+    {
+        more = more && ahead(xs, c) == -1;
+        if more { number(xs, c, 1); true } else { emit(c, 0) };
+        i = i + 1
+    };
+    true
+}
+
+// To the end of the line, less the spaces before it.
+fn line(xs: list<Byte>, c: &mut Con) -> Quote
+    uses    { clock.deadline }
+{
+    let a = past(xs, c.at, c.end, 4);
+    let b = past(xs, a, c.end, 5);
+    c.at = b;
+    Quote { at: a, n: b - a }
+}
+
+fn unbracketed(xs: list<Byte>, c: &mut Con) -> bool
+    uses    { clock.deadline }
+{
+    let i = c.at;
+    while peek(xs, i, c.end) != 0
+        && !(peek(xs, i, c.end) == 42 && peek(xs, if i < 4294967295 { i + 1 } else { i }, c.end) == 47)
+        invariant c.end == old(c.end), i >= old(c.at)
+        decreases if i < c.end { c.end - i } else { 0 }
+    {
+        i = i + 1
+    };
+    let shut = peek(xs, i, c.end) != 0 && i <= 4294967293;
+    c.at = if shut { i + 2 } else { i };
+    if shut { true } else { faulty(c, 12) }
+}
+
+// Comments, before the thing an `if` is about.
+fn uncommented(xs: list<Byte>, c: &mut Con) -> bool
+    uses    { clock.deadline }
+{
+    let left: u32 = 1000;
+    let k = ahead(xs, c);
+    while left > 0 && (k == 20 || k == 39)
+        invariant true
+        decreases left
+    {
+        word(xs, c);
+        back(c, 1);
+        if k == 20 { line(xs, c); true } else { unbracketed(xs, c) };
+        k = ahead(xs, c);
+        left = left - 1
+    };
+    true
+}
+
+// ── what is not nested ────────────────────────────────────────────────
+
+fn inside_one(c: Con) -> bool
+    uses { }
+{
+    c.actor >= 0 || c.state
+}
+
+fn stated(xs: list<Byte>, c: &mut Con) -> bool
+    uses    { clock.deadline }
+{
+    let w = naming(xs, c);
+    if !inside_one(c) {
+        back(c, 1);
+        // the original keeps both of two with one name, and finds the first
+        learn(c, Called { at: w.at, name: w.name, old: NOWHERE() }, placed(c.ptr), 2);
+        c.state = true;
+        true
+    } else {
+        if w.old == NOWHERE() { faulty(c, 4) } else {
+            let l = c.labels[w.old];
+            if l.kind == 2 { emit(c, l.code) } else {
+                back(c, 1);
+                emit(c, 106)
+            }
+        }
+    }
+}
+
+fn moved(xs: list<Byte>, c: &mut Con) -> bool
+    uses    { clock.deadline }
+{
+    if inside_one(c) {
+        number(xs, c, 32);
+        flagged(xs, c)
+    } else {
+        back(c, 1);
+        let w = naming(xs, c);
+        learn(c, w, placed(c.ptr), 32);
+        several(xs, c, 2)
+    }
+}
+
+fn acting(xs: list<Byte>, c: &mut Con) -> bool
+    uses    { clock.deadline }
+{
+    if inside_one(c) { number(xs, c, 8); true } else {
+        back(c, 1);
+        let w = naming(xs, c);
+        learn(c, w, placed(c.ptr), 8);
+        several(xs, c, 5)
+    }
+}
+
+fn minded(xs: list<Byte>, c: &mut Con) -> bool
+    uses    { clock.deadline }
+{
+    if inside_one(c) { number(xs, c, 16); true } else {
+        back(c, 1);
+        let w = naming(xs, c);
+        learn(c, w, placed(c.ptr), 16);
+        if ahead(xs, c) >= 0 { emit(c, 0); emit(c, 0); emit(c, 0) } else {
+            // the first is only passed over: nothing is written for it
+            if ahead(xs, c) >= 0 { emit(c, 0); emit(c, 0) } else {
+                number(xs, c, 8);
+                if ahead(xs, c) >= 0 { emit(c, 0) } else {
+                    number(xs, c, 32);
+                    flagged(xs, c)
+                }
+            }
+        }
+    }
+}
+
+fn ruled(xs: list<Byte>, c: &mut Con, user: bool) -> bool
+    uses    { clock.deadline }
+{
+    if inside_one(c) { faulty(c, 6) } else { true };
+    c.open = 0;
+    back(c, 1);
+    let from = c.ptr;
+    if user { number(xs, c, 1); back(c, 1) } else { true };
+    let pic = number(xs, c, 1);
+    back(c, 1);
+    c.actor = Int(clip(Pos(from), 131072));
+    if pic >= 0 && pic < 6144 { c.actors[Bits(pic)].n = c.actor; true } else { faulty(c, 11) };
+    let i: u32 = 0;
+    let more = true;
+    while i < 3 && more
+        invariant i <= 3
+        decreases if more { 3 - i } else { 0 }
+    {
+        if ahead(xs, c) >= 0 { more = false } else {
+            number(xs, c, if i == 0 { 1 } else { if i == 1 { 8 } else { 33 } });
+            i = i + 1;
+            more = true
+        }
+    };
+    if more { flagged(xs, c) } else {
+        while i < 4
+            invariant i <= 4
+            decreases 4 - i
+        {
+            emit(c, 0);
+            i = i + 1
+        };
+        true
+    };
+    c.ifs = 0;
+    true
+}
+
+fn sounded(xs: list<Byte>, c: &mut Con) -> bool
+    uses    { clock.deadline }
+{
+    let k = number(xs, c, 1);
+    let a = past(xs, c.at, c.end, 4);
+    let b = past(xs, a, c.end, 3);
+    c.at = b;
+    let f = spelt(xs, a, b);
+    let low = number(xs, c, 1);
+    let high = number(xs, c, 1);
+    let priority = number(xs, c, 1);
+    let how = number(xs, c, 1);
+    let volume = number(xs, c, 1);
+    back(c, 6);
+    if k < 0 || k >= 450 || b - a > 13 { faulty(c, 11) } else {
+        let n = Bits(k);
+        c.noises[n].file = f;
+        c.noises[n].low = low;
+        c.noises[n].high = high;
+        c.noises[n].priority = priority;
+        c.noises[n].how = how;
+        c.noises[n].volume = volume;
+        true
+    }
+}
+
+fn staged(xs: list<Byte>, c: &mut Con) -> bool
+    uses    { clock.deadline }
+{
+    let j = number(xs, c, 1);
+    let k = number(xs, c, 1);
+    back(c, 2);
+    let a = past(xs, c.at, c.end, 4);
+    let b = past(xs, a, c.end, 3);
+    let t = past(xs, b, c.end, 4);
+    let u = past(xs, t, c.end, 3);
+    let v = past(xs, u, c.end, 4);
+    let w = past(xs, v, c.end, 3);
+    c.at = w;
+    let title = line(xs, c);
+    if j < 0 || j > 3 || k < 0 || k > 10 { faulty(c, 11) } else {
+        let n = Bits(j) * 11 + Bits(k);
+        c.stages[n].file = Quote { at: a, n: b - a };
+        c.stages[n].title = title;
+        true
+    }
+}
+
+fn started(xs: list<Byte>, c: &mut Con) -> bool
+    uses    { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < 30 && ahead(xs, c) == -1
+        invariant i <= 30
+        decreases 30 - i
+    {
+        let v = number(xs, c, 1);
+        back(c, 1);
+        if len(c.limits) < 30 { c.limits = append(c.limits, Cell { n: v }) };
+        i = i + 1
+    };
+    if i == 26 || i == 30 { true } else { faulty(c, 11) }
+}
+
+fn quoted(xs: list<Byte>, c: &mut Con) -> bool
+    uses    { clock.deadline }
+{
+    let k = number(xs, c, 1);
+    back(c, 1);
+    let q = line(xs, c);
+    if k < 0 || k >= 128 || q.n > 64 { faulty(c, 11) } else {
+        c.quotes[Bits(k)] .at = q.at;
+        c.quotes[Bits(k)] .n = q.n;
+        true
+    }
+}
+
+// `ends` and `enda`.
+fn ended(c: &mut Con, state: bool) -> bool
+    uses    { }
+{
+    if c.open != 0 || (if state { !c.state } else { c.actor < 0 }) { faulty(c, 5) } else { true };
+    c.state = c.state && !state;
+    c.actor = if state { c.actor } else { Int(-1) };
+    true
+}
+
+fn numbers(xs: list<Byte>, c: &mut Con, n: u32) -> bool
+    requires n <= 5
+    uses     { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < n
+        invariant i <= n
+        decreases n - i
+    {
+        number(xs, c, 1);
+        i = i + 1
+    };
+    true
+}
+
+// How many numbers follow a word that does nothing else.
+fn operands(k: i64) -> u32
+    ensures result <= 5
+    uses    { }
+{
+    if k == 50 { 5 } else {
+    if k == 2 || k == 23 || k == 28 || k == 99 || k == 37 || k == 48 || k == 58 { 2 } else {
+    if k == 15 || k == 92 || k == 87 || k == 89 || k == 93 || k == 11 || k == 13 || k == 25
+        || k == 31 || k == 40 || k == 52 || k == 69 || k == 74 || k == 77 || k == 80 || k == 86
+        || k == 88 || k == 68 || k == 100 || k == 101 || k == 102 || k == 103 || k == 105
+        || k == 110 { 1 } else { 0 } } }
+}
+
+fn plain(xs: list<Byte>, c: &mut Con, k: i64) -> bool
+    uses    { clock.deadline }
+{
+    if k == 17 { stated(xs, c) } else {
+    if k == 18 || k == 4 { ended(c, k == 18) } else {
+    if k == 19 {
+        let w = naming(xs, c);
+        let v = number(xs, c, 1);
+        learn(c, w, v, 1);
+        back(c, 2)
+    } else {
+    if k == 14 { several(xs, c, 4) } else {
+    if k == 32 { moved(xs, c) } else {
+    if k == 7 { acting(xs, c) } else {
+    if k == 24 { minded(xs, c) } else {
+    if k == 1 || k == 98 { ruled(xs, c, k == 98) } else { aside(xs, c, k) } } } } } } } }
+}
+
+// What says something about the game, and leaves no code.
+fn aside(xs: list<Byte>, c: &mut Con, k: i64) -> bool
+    uses    { clock.deadline }
+{
+    if k == 20 || k == 76 { back(c, 1); line(xs, c); true } else {
+    if k == 39 { back(c, 1); unbracketed(xs, c) } else {
+    if k == 107 || k == 108 { back(c, 1); number(xs, c, 1); back(c, 1); line(xs, c); true } else {
+    if k == 54 { back(c, 1); number(xs, c, 1); back(c, 1); tunes(xs, c) } else {
+    if k == 0 { back(c, 1); staged(xs, c) } else {
+    if k == 79 { back(c, 1); quoted(xs, c) } else {
+    if k == 57 { back(c, 1); sounded(xs, c) } else {
+    if k == 60 { back(c, 1); started(xs, c) } else { numbers(xs, c, operands(k)) } } } } } } } }
+}
+
+// The names of a list of tunes, which `music.hew` finds for itself.
+fn tunes(xs: list<Byte>, c: &mut Con) -> bool
+    uses    { clock.deadline }
+{
+    let left: u32 = 11;
+    while left > 0 && ahead(xs, c) == -1
+        invariant true
+        decreases left
+    {
+        let a = past(xs, c.at, c.end, 0);
+        c.at = past(xs, a, c.end, 1);
+        left = left - 1
+    };
+    true
+}
+
+// ── what is ───────────────────────────────────────────────────────────
+
+// What to read inside a word, and what to do after: `times` 0 for nothing,
+// 1 for one thing, 2 until something ends it.
+type Nest = { times: u32, hole: u32, at: u32, end: u32, ifs: u32 }
+
+fn asks(k: i64) -> u32
+    ensures result <= 2
+    uses    { }
+{
+    if k == 75 { 2 } else {
+    if k == 3 || k == 8 || k == 9 || k == 21 || k == 33 || k == 34 || k == 35 || k == 41
+        || k == 46 || k == 53 || k == 56 || k == 59 || k == 62 || k == 72 || k == 73 || k == 78
+        || k == 85 || k == 94 || k == 111 { 1 } else { 0 } }
+}
+
+fn conditional(k: i64) -> bool
+    uses { }
+{
+    asks(k) > 0 || k == 43 || k == 44 || k == 49 || k == 5 || k == 6 || k == 27 || k == 26
+        || k == 45 || k == 51 || k == 63 || k == 64 || k == 65 || k == 67 || k == 70 || k == 71
+        || k == 81 || k == 82 || k == 90 || k == 91 || k == 109
+}
+
+fn enter(xs: list<Byte>, g: Grp, c: &mut Con, k: i64) -> Nest
+    uses { clock.deadline }
+{
+    let none = Nest { times: 0, hole: NOWHERE(), at: c.at, end: c.end, ifs: c.ifs };
+    if k == 29 {
+        c.open = if c.open < 1000000 { c.open + 1 } else { c.open };
+        none.times = 2;
+        none
+    } else {
+    if k == 10 {
+        if c.ifs == 0 { faulty(c, 7); none } else {
+            c.ifs = c.ifs - 1;
+            let hole = c.ptr;
+            emit(c, 0);
+            Nest { times: 1, hole: hole, at: c.at, end: c.end, ifs: c.ifs }
+        }
+    } else {
+    if conditional(k) {
+        if asks(k) == 2 { number(xs, c, 1); true } else { true };
+        if asks(k) > 0 {
+            number(xs, c, if k == 21 { 16 } else { if k == 34 { 8 } else { if k == 41 { 32 } else { 1 } } });
+            true
+        } else {
+            if k == 51 { flagged(xs, c) } else { true }
+        };
+        let hole = c.ptr;
+        emit(c, 0);
+        uncommented(xs, c);
+        Nest { times: 1, hole: hole, at: c.at, end: c.end, ifs: c.ifs }
+    } else { included(xs, g, c) } } }
+}
+
+type Letter = u64 where this <= 255
+
+fn capital(b: u32) -> u64
+    requires b <= 255
+    ensures  result <= 255
+    uses     { }
+{
+    Letter(if b >= 97 && b <= 122 { b - 32 } else { b })
+}
+
+// Four letters of a file's name, as capitals.
+fn packed(xs: list<Byte>, at: u32, end: u32) -> u64
+    uses { }
+{
+    if at > 4294967291 { 0 } else {
+        capital(peek(xs, at, end)) * 16777216 + capital(peek(xs, at + 1, end)) * 65536
+            + capital(peek(xs, at + 2, end)) * 256 + capital(peek(xs, at + 3, end))
+    }
+}
+
+fn find(xs: list<Byte>, g: Grp, a: u64, b: u64) -> Found
+    uses { clock.deadline }
+{
+    let r = Found { ok: false, at: 0, size: 0 };
+    let i: u32 = 0;
+    while !r.ok && i < len(g.files)
+        invariant true
+        decreases if !r.ok && i < len(g.files) { len(g.files) - i } else { 0 }
+    {
+        let f = g.files[i];
+        if f.name <= 4294967287 {
+            if packed(xs, f.name, NOWHERE()) == a && packed(xs, f.name + 4, NOWHERE()) == b {
+                r = Found { ok: true, at: f.at, size: f.size }
+            }
+        };
+        i = i + 1
+    };
+    r
+}
+
+fn included(xs: list<Byte>, g: Grp, c: &mut Con) -> Nest
+    uses { clock.deadline }
+{
+    back(c, 1);
+    let a = past(xs, c.at, c.end, 0);
+    let b = past(xs, a, c.end, 1);
+    let f = find(xs, g, packed(xs, a, b), if b - a > 4 { packed(xs, a + 4, b) } else { 0 });
+    let r = Nest { times: 2, hole: NOWHERE(), at: b, end: c.end, ifs: c.ifs };
+    if !f.ok || f.at > 4294967295 - f.size {
+        faulty(c, 8);
+        r.times = 0;
+        r
+    } else {
+        c.at = f.at;
+        c.end = f.at + f.size;
+        c.ifs = 0;
+        r
+    }
+}
+
+// One word and all that hangs on it. True when it ends what it is in.
+fn parse(xs: list<Byte>, g: Grp, c: &mut Con, fuel: u32) -> bool
+    decreases fuel
+    uses      { clock.deadline }
+{
+    if fuel == 0 { faulty(c, 9); true } else {
+    if c.fault != 0 || peek(xs, c.at, c.end) == 0
+        || peek(xs, if c.at < 4294967295 { c.at + 1 } else { c.at }, c.end) == 0 { true } else {
+        let start = c.at;
+        let k = word(xs, c);
+        if k == 30 {
+            if c.open <= 0 { faulty(c, 5) } else { c.open = c.open - 1; true };
+            true
+        } else {
+        if k == 29 || k == 10 || k == 55 || conditional(k) {
+            let n = enter(xs, g, c, k);
+            let left: u32 = if n.times == 0 || c.fault != 0 { 0 } else { if n.times == 1 { 1 } else { 1000000 } };
+            while left > 0
+                invariant fuel > 0
+                decreases left
+            {
+                left = left - 1;
+                if parse(xs, g, c, fuel - 1) { left = 0 }
+            };
+            if k == 55 {
+                c.at = n.at;
+                c.end = n.end;
+                c.ifs = if n.ifs <= 1000000 { n.ifs } else { 0 };
+                true
+            } else {
+                if n.hole != NOWHERE() { poke(c, n.hole, placed(c.ptr)) } else { true };
+                if k != 29 && k != 10 && c.ifs < 1000000 { c.ifs = c.ifs + 1 };
+                true
+            };
+            stuck(c, start)
+        } else {
+            if k >= 0 { plain(xs, c, k) } else { true };
+            stuck(c, start)
+        } }
+    } }
+}
+
+fn stuck(c: &mut Con, start: u32) -> bool
+    uses { }
+{
+    c.fault != 0 || c.at <= start
+}
+
+fn blank_con(at: u32, end: u32) -> Con
+    uses { clock.deadline }
+{
+    let none = Quote { at: 0, n: 0 };
+    let zero = Name { a: 0, b: 0, c: 0, n: 0 };
+    let code: list<Cell> = [];
+    let labels: list<Label> = [];
+    let actors: list<Cell> = [];
+    while len(actors) < 6144
+        invariant len(actors) <= 6144
+        decreases 6144 - len(actors)
+    {
+        actors = append(actors, Cell { n: -1 })
+    };
+    let quotes: list<Quote> = [];
+    while len(quotes) < 128
+        invariant len(quotes) <= 128
+        decreases 128 - len(quotes)
+    {
+        quotes = append(quotes, none)
+    };
+    let noises: list<Noise> = [];
+    while len(noises) < 450
+        invariant len(noises) <= 450
+        decreases 450 - len(noises)
+    {
+        noises = append(noises, Noise { file: zero, low: 0, high: 0, priority: 0, how: 0, volume: 0 })
+    };
+    let stages: list<Stage> = [];
+    while len(stages) < 44
+        invariant len(stages) <= 44
+        decreases 44 - len(stages)
+    {
+        stages = append(stages, Stage { file: none, title: none, par: 0 })
+    };
+    let limits: list<Cell> = [];
+    Con { at: at, end: end, ptr: 0, code: code, labels: labels, keys: KEYS(), actors: actors,
+          quotes: quotes, noises: noises, stages: stages, limits: limits, actor: -1, state: false,
+          ifs: 0, open: 0, fault: 0, whence: 0 }
+}
+
+// Compile the archive's GAME.CON. The first cell is spare, so that no rule
+// starts at nought.
+fn con_open(xs: list<Byte>, g: Grp) -> Con
+    uses { clock.deadline }
+{
+    let f = find(xs, g, 1195461957, 776163150);
+    let c = blank_con(if f.ok { f.at } else { 0 }, if f.ok && f.at <= 4294967295 - f.size { f.at + f.size } else { 0 });
+    if !f.ok { faulty(c, 8) } else { emit(c, 0) };
+    let left: u32 = 1000000;
+    while left > 0
+        invariant true
+        decreases left
+    {
+        left = left - 1;
+        if parse(xs, g, c, 200) { left = 0 }
+    };
+    c
+}
