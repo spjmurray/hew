@@ -391,6 +391,33 @@ try:
 except ParseError as e:
     case("a fact with no body is refused", "is a definition, not a declaration" in str(e))
 
+# A name given twice in one list: whichever was kept, the other was gone
+# without a word. The proof and the program did agree on which.
+for label, frag, src in [
+    ("a type", "type N is declared twice",
+     "type N = u32 where this <= 5\ntype N = u32 where this <= 500"),
+    ("a function", "fn f is declared twice",
+     "fn f() -> u8 uses { } { 1 }\nfn f() -> u8 uses { } { 2 }"),
+    ("a parameter", "f takes 'a' twice", "fn f(a: u8, a: u8) -> u8 uses { } { a }"),
+    ("a field", "type R has the field 'a' twice", "type R = { a: u8, a: u8 }"),
+    ("a value for a field", "f gives R the field 'a' twice",
+     "type R = { a: u8 }\nfn f() -> R uses { } { R { a: 1, a: 2 } }"),
+    ("a variant", "type A has the variant 'X' twice", "type A = | X | X | Y"),
+    ("a variant of two types", "X is a variant of both A and B",
+     "type A = | X | Y\ntype B = | X | Z"),
+    ("an arm", "f has an arm for 'X' twice",
+     "type A = | X | Y\nfn f(a: A) -> u8 uses { } { match a { X => 1, X => 2, Y => 3 } }"),
+    ("what an arm unpacks", "f unpacks T into 'a' twice",
+     "type P = | T(u8, u8)\nfn f(p: P) -> u8 uses { } { match p { T(a, a) => a } }"),
+]:
+    _e = Checker(parse(src, "<s>"), "<s>").check()
+    case(f"{label} given twice is refused", any(frag in e for e in _e), f"{_e[:2]}")
+case("a name may be used again where it is another list",
+     not Checker(parse("type R = { a: u8 }\ntype Q = { a: u8 }\n"
+                       "type P = | T(u8, u8) | V(u8)\n"
+                       "fn f(p: P) -> u8 uses { } { match p { T(_, _) => 0, V(a) => a } }\n"
+                       "fn g(a: u8) -> u8 uses { } { a }", "<s>"), "<s>").check())
+
 case("a fact shadowing a builtin is refused",
      any("shadows a builtin" in e for e in
          Checker(parse("fact len(x: u32) -> u32 { x }", "<s>"), "<s>").check()))

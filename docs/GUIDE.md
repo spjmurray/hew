@@ -167,6 +167,9 @@ fn now() -> u32
     ensures result >= 1
 ```
 
+No list holds a name twice: not a file's types or functions, nor a type's
+fields or variants, a function's parameters, or a match's arms. It is refused.
+
 **Look in `docs/LIBRARY.md` before writing a helper.** It lists everything in
 `std/` with its contract, and all but what is marked trusted is proved. If
 you find yourself writing something twice, it belongs there.

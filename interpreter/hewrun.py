@@ -395,6 +395,7 @@ class Checker:
         for line, msg in self.tc.check():
             self.err(line, msg)
         self.check_linear_decls()
+        self.check_twice()
         self.check_shadowing()
         self.check_returns()
         for fn in self.fns.values():
@@ -413,6 +414,62 @@ class Checker:
            does not get to invent a second answer to that question."""
         for line, msg in TypeChecker(self).check():
             self.err(line, msg)
+
+    def check_twice(self):
+        """One list may not hold a name twice. Whichever was kept, the other
+           would be gone without a word."""
+        def once(line, names, what):
+            seen = set()
+            for n in names:
+                if n in seen and n != "_":
+                    self.err(line, f"{what} {n!r} twice")
+                seen.add(n)
+
+        kinds = {TypeDecl: "type", FnDecl: "fn", EffectDecl: "effect"}
+        for kind, word in kinds.items():
+            seen = set()
+            for d in self.decls:
+                if isinstance(d, kind):
+                    if d.name in seen:
+                        self.err(d.line, f"{word} {d.name} is declared twice")
+                    seen.add(d.name)
+        owner = {}
+        for d in self.decls:
+            if isinstance(d, TypeDecl):
+                once(d.line, [f.name for f in d.fields],
+                     f"type {d.name} has the field")
+                once(d.line, [vn for vn, _ in d.variants],
+                     f"type {d.name} has the variant")
+                for vn, pay in d.variants:
+                    once(d.line, [f.name for f in pay], f"{vn} carries")
+                    if owner.setdefault(vn, d) is not d:
+                        self.err(d.line, f"{vn} is a variant of both "
+                                         f"{owner[vn].name} and {d.name}")
+            elif isinstance(d, EffectDecl):
+                once(d.line, [op.name for op in d.ops],
+                     f"effect {d.name} has the operation")
+                for op in d.ops:
+                    once(d.line, [f.name for f in op.params],
+                         f"{d.name}.{op.name} takes")
+            elif isinstance(d, FnDecl):
+                once(d.line, [f.name for f in d.params], f"{d.name} takes")
+                once(d.line, [v.name for v in d.fails], f"{d.name} fails with")
+                for v in d.fails:
+                    once(v.line, [f.name for f in v.payload],
+                         f"{v.name} carries")
+            for n in walk(d):
+                if isinstance(n, RecordLit):
+                    once(n.line, [f for f, _ in n.fields],
+                         f"{d.name} gives {n.ty} the field")
+                for arms in (getattr(n, "arms", None),
+                             getattr(n, "handler", None)):
+                    if arms:
+                        once(n.line, [vn for vn, _, _ in arms],
+                             f"{d.name} has an arm for")
+                        for vn, binds, _ in arms:
+                            once(n.line, [b[1] if isinstance(b, tuple) else b
+                                          for b in binds or []],
+                                 f"{d.name} unpacks {vn} into")
 
     def check_shadowing(self):
         for fn in self.fns.values():
