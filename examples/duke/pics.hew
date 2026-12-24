@@ -454,6 +454,7 @@ fact SIGN2() -> u32 { 4912 }
 fact JURYGUY() -> u32 { 4943 }
 fact S_KICK_HIT() -> u32 { 0 }
 fact S_PISTOL_RICOCHET() -> u32 { 1 }
+fact S_INSERT_CLIP() -> u32 { 5 }
 fact S_RPG_SHOOT() -> u32 { 7 }
 fact S_POOLBALLHIT() -> u32 { 8 }
 fact S_VENT_BUST() -> u32 { 18 }
@@ -465,4 +466,8 @@ fact S_SUBWAY() -> u32 { 75 }
 fact S_SWITCH_ON() -> u32 { 76 }
 fact S_EARTHQUAKE() -> u32 { 81 }
 fact S_END_OF_LEVEL_WARN() -> u32 { 83 }
+fact S_THUD() -> u32 { 158 }
+fact S_SHOTGUN_COCK() -> u32 { 169 }
+fact S_SELECT_WEAPON() -> u32 { 219 }
+fact S_DUKE_GOTHEALTHATLOW() -> u32 { 229 }
 fact S_ALIEN_SWITCH1() -> u32 { 272 }
