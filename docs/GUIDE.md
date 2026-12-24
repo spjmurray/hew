@@ -80,7 +80,7 @@ type Small = u32 where this <= 100
 A refinement is one-way. Forgetting it is free — a `Small` *is* a `u32`
 — but a `u32` becomes a `Small` only through `Small(n)`, which owes the
 `where`. The check lands where data enters, once, instead of at every
-use.
+use. An `if` or a `match` is a `Small` only if every arm is.
 
 **Linear types** are consumed exactly once on every path, by the named
 function.

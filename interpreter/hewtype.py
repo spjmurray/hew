@@ -269,6 +269,22 @@ def refined(t, types):
     return d
 
 
+def common(a, b, types):
+    """What a choice between an `a` and a `b` is: a type that both are, or
+       None if there is not one. A refinement only one of them carries is
+       dropped, because nobody checked it of the other."""
+    if a is None or b is None:
+        return b if a is None else a
+    for x, y in ((a, b), (b, a)):
+        if x is INT_LIT and refined(y, types) is not None:
+            return underlying(y, types)
+    if a is INT_LIT:
+        return b if assignable(a, b, types) else None
+    if assignable(b, a, types):
+        return a
+    return b if assignable(a, b, types) else None
+
+
 def unify_num(a, b):
     """The type of an arithmetic result: the wider of the two, with a
        literal taking the other's width."""
@@ -536,12 +552,11 @@ class TypeChecker:
             b = self.infer(n.els, env, r) if n.els is not None else None
             if n.els is None:
                 return a
-            if a is not None and b is not None \
-                    and not assignable(b, a, self.c.types) \
-                    and not assignable(a, b, self.c.types):
+            t = common(a, b, self.c.types)
+            if t is None and a is not None and b is not None:
                 self.err(ln, f"{r.where()}: the branches of `if` have types "
                              f"{a} and {b}, which do not agree")
-            return a if b is None or a is not INT_LIT else b
+            return t
 
         if isinstance(n, FieldGet):
             o = strip(self.infer(n.obj, env, r))
@@ -820,12 +835,12 @@ class TypeChecker:
                     and slot.startswith("_") and slot[1:].isdigit() else i
                 e2[nm] = payload[idx] if idx < len(payload) else None
             t = self.infer(body, e2, r)
-            if out is None:
-                out = t
-            elif t is not None and not assignable(t, out, self.c.types) \
-                    and not assignable(out, t, self.c.types):
+            both = common(out, t, self.c.types)
+            if both is None and t is not None:
                 self.err(ln, f"{r.where()}: match arms have types {out} and "
                              f"{t}, which do not agree")
+            else:
+                out = both
         return out
 
     def infer_assign(self, n, env, r, ln):

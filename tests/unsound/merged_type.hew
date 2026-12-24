@@ -1,0 +1,14 @@
+// What an `if` gives was taken to be of the first arm's type, and so to have
+// its `where`, whatever the other arm was. Laws 4 and 5.
+
+type Cell = { v: u32 }
+type Two = list<Cell> where len(this) == 2
+
+fn lies(c: bool, xs: Two, ys: list<Cell>) -> bool
+    ensures result
+    uses    { }
+{
+    let zs = if c { xs } else { ys };
+    if c { zs = xs };
+    zs[1].v >= 0
+}

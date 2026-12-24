@@ -1436,6 +1436,9 @@ class Interp:
             o, k = self.operands([n.obj, n.key], env)
             if isinstance(o, dict):
                 return o.get(k, set())
+            if not 0 <= k < len(o):
+                raise HewError(f"{at(self.file, n.line)}: index {k} of a list "
+                               f"of {len(o)}")
             return o[k]
         if isinstance(n, RecordLit):
             fields = {k: own(self.eval(v, env), self.types)

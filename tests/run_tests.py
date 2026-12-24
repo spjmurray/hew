@@ -1545,6 +1545,7 @@ fn sum_to(n: u32) -> u32
         "copy_operand": lambda: [_box(1)],
         "copy_binding": lambda: [_box(1)], "scope": lambda: [True],
         "missing_when_payload": lambda: [200],
+        "merged_type": lambda: [False, [Record("Cell", {"v": 0})] * 2, []],
         "element_bounds": lambda: [[Record("Cell", {"v": 0})], 4294967295],
     }
     _dir = os.path.join(ROOT, "tests", "unsound")
@@ -1562,6 +1563,55 @@ fn sum_to(n: u32) -> u32
                   for o in hewvc.verify(_c, {"lies"}, _how)]
             case(f"{_n}: is refuted, in {_how[0].__name__.lower()}",
                  any(k == "REFUTED" for _, k in _o), f"{_o}")
+
+    # However many processes share the work, the verdicts are the same.
+    _c = Checker(parse(open(os.path.join(ROOT, "examples", "cidr.hew"),
+                            encoding="utf-8").read(), "cidr"), "cidr")
+    _c.check()
+    _one, _many = [[(o.kind, o.owner, o.line, o.result.kind, o.result.digest)
+                    for o in hewvc.verify(_c, workers=_n)] for _n in (1, 3)]
+    case("shared among processes, the proofs are the same ones",
+         _one == _many and len(_one) > 10, f"{len(_one)} and {len(_many)}")
+
+    # What a callee promises of what it was lent is known when that is put
+    # back, which is a write and owes the `where` of what it goes into.
+    _LENT = ("type C = {{ v: u32 }}\n"
+             "type Two = {{ xs: list<C> }} where len(xs) == 2\n"
+             "fn put(xs: &mut list<C>) -> bool\n{}    uses {{ }}\n"
+             "{{ {} true }}\n"
+             "fn f(t: &mut Two) -> bool uses {{ }} {{ put(t.xs) }}\n")
+    for _says, _does, _want in (
+            ("    ensures len(xs) == old(len(xs))\n", "", "PROVED"),
+            ("", "xs = [C { v: 1 }];", "REFUTED")):
+        _c = Checker(parse(_LENT.format(_says, _does), "<lent>"), "<lent>")
+        assert _c.check() == [], _c.errors
+        _ks = {o.result.kind for o in hewvc.verify(_c, {"f"})}
+        case(f"lent back: {'promised' if _says else 'not promised'}, "
+             f"so {_want}", _want in _ks and (
+                 _want != "PROVED" or _ks == {"PROVED"}), f"{_ks}")
+
+    # Two arms come to a type both of them are.
+    _ARMS = ("type Low = u32 where this <= 9\n"
+             "type R = {{ v: u32 }}\n"
+             "type Two = list<R> where len(this) == 2\n"
+             "type Way = | Here | There\n"
+             "fn low(n: Low) -> u32 uses {{ }} {{ n }}\n"
+             "fn two(xs: Two) -> u32 uses {{ }} {{ xs[1].v }}\n"
+             "fn f(c: bool, w: Way, k: Low, n: u32, xs: Two, ys: list<R>) "
+             "-> u32\n    uses {{ }} {{ {} }}\n")
+    for _t, _good in (
+            ("two(if c { xs } else { xs })", True),
+            ("two(if c { xs } else { ys })", False),
+            ("two(if c { ys } else { xs })", False),
+            ("low(if c { k } else { k })", True),
+            ("low(if c { k } else { n })", False),
+            ("low(if c { k } else { 99 })", False),
+            ("low(match w { Here => k, There => 99, })", False),
+            ("low(match w { Here => k, There => k, })", True),
+            ("if c { k } else { 99 }", True)):
+        _c = Checker(parse(_ARMS.format(_t), "<arms>"), "<arms>")
+        case(f"arms: {_t} is {'taken' if _good else 'refused'}",
+             (_c.check() == []) == _good, f"{_c.errors}")
 
     # What a list's elements are known to be. Each claim is the whole of an
     # `ensures`; `b` holds u32s, `s` i32s, `t` a u8 and a record of u32,
