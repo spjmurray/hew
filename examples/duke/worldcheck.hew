@@ -7,7 +7,7 @@
 // many ticks there are. A line is the player and a sum of everything else.
 
 use io { Byte, write }
-use bytes { inside, le32 }
+use bytes { inside, le32, long }
 use map { Map, Level, Sector, Wall, NONE, map_open }
 use fixed { clip }
 use load { Kit, Opened, kit, slurp }
@@ -15,6 +15,8 @@ use atlas { Found, named, four }
 use con { con_open }
 use world { World, Book, Mind, signed }
 use level { book, begin }
+use player { Wish }
+use tick { tick }
 
 type Eighth = u8 where this <= 255
 type Word = u32 where this <= 4294967295
@@ -177,9 +179,9 @@ fn line(o: &mut Out, w: World, ss: u32, ws: u32) -> bool
     put(o, p.tilt); put(o, p.vx); put(o, p.vy); put(o, p.vz); put(o, p.sink);
     int(o, w.o.ss[w.you].extra);
     int(o, if p.grounded { 1 } else { 0 });
-    int(o, 0); int(o, 0); int(o, 0); num(o, w.seed % 2147483648);
+    int(o, w.me.weapon); int(o, w.me.kick); num(o, w.me.access); num(o, w.seed % 2147483648);
     summed(o, w, ss, ws);
-    int(o, 0); int(o, 0); int(o, 0); num(o, w.dead)
+    int(o, w.arms[1].shots); int(o, w.me.shield); int(o, w.me.over); num(o, w.dead)
 }
 
 fn whole(o: &mut Out, w: World, ss: u32, ws: u32) -> bool
@@ -209,9 +211,7 @@ fn main() -> u8
                                       le32(xs, tail + 12) != 0);
                         let none: list<Byte> = [];
                         let o = Out { xs: none, sum: 0, whole: true };
-                        if le32(xs, tail + 16) == 0 {
-                            whole(o, w, len(m.sectors), len(m.walls))
-                        } else { line(o, w, len(m.sectors), len(m.walls)) };
+                        play(o, w, book(k, c), xs, tail, len(m.sectors), len(m.walls));
                         write(o.xs, 0, len(o.xs));
                         0
                     },
@@ -225,4 +225,48 @@ fn skill(n: u32) -> i32
     uses { }
 {
     signed(n % 16)
+}
+
+type Small = i64 where this >= -2147483648, this <= 2147483647
+
+fn wish(xs: list<Byte>, at: u32) -> Wish
+    requires inside(at, 20, len(xs))
+    uses     { }
+{
+    let k = le32(xs, at + 16);
+    Wish { ahead: clip(Small(long(xs, at)), 90), aside: clip(Small(long(xs, at + 4)), 90),
+           turn: clip(Small(long(xs, at + 8)), 127), look: clip(Small(long(xs, at + 12)), 127),
+           keys: k, aiming: k / 8388608 % 2 == 1 }
+}
+
+fn play(o: &mut Out, w: &mut World, b: Book, xs: list<Byte>, tail: u32, ss: u32, ws: u32) -> bool
+    requires tail <= 1000000000, inside(tail, 24, len(xs))
+    uses     { clock.deadline }
+{
+    let at_ = long(xs, tail + 16);
+    let n = le32(xs, tail + 20);
+    let from = if n <= tail / 20 { tail - n * 20 } else { 0 };
+    let k: u32 = 0;
+    let t: i32 = 0;
+    let over = false;
+    shows(o, w, at_, t, ss, ws);
+    while !over && k < n && k < 1000000
+        invariant k <= 1000000
+        decreases 1000000 - k
+    {
+        if from + k * 20 + 20 <= len(xs) {
+            tick(w, b, wish(xs, from + k * 20));
+            t = if t < 1000000 { t + 1 } else { t };
+            shows(o, w, at_, t, ss, ws);
+            over = at_ == t || w.me.over != 0
+        } else { over = true };
+        k = k + 1
+    };
+    true
+}
+
+fn shows(o: &mut Out, w: World, at_: i32, t: i32, ss: u32, ws: u32) -> bool
+    uses { clock.deadline }
+{
+    if at_ < 0 { line(o, w, ss, ws) } else { if at_ == t { whole(o, w, ss, ws) } else { true } }
 }

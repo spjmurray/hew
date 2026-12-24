@@ -50,7 +50,7 @@ fn LOOK_DOWN() -> u32 ensures result >= 1 uses { } { 16384 }
 fn CENTRE() -> u32 ensures result >= 1 uses { } { 262144 }
 
 fn EYE() -> i64 ensures result == 9728 uses { } { 9728 }          // PHEIGHT, 38 << 8
-fn GRIP() -> i64 ensures result == 52224 uses { } { 52224 }       // dukefriction
+fn GRIP() -> i64 ensures result == 52224 uses { } { 52224 }       // what it is until a script says otherwise
 fn PULL() -> i64 ensures result == 176 uses { } { 176 }           // gc
 
 type Dice = { seed: Seed, n: u32 } where n <= 65535
@@ -98,7 +98,19 @@ type Ground = {
     ceil: Rise, floor: Rise,         // the tightest within reach
     under: Rise,                     // the floor straight below
     kind: i32,                       // the sector's tag, less water it is out of
-    bridged: bool
+    bridged: bool,
+    warped: bool,                    // over water there is a way down through
+    over: Hit, on: Hit               // what the tightest are of
+}
+
+// What the feet are doing that is not up to the keys.
+type Feet = { stop: bool, quick: bool, kicking: bool, warm_x: i64, warm_y: i64, grip: i64 }
+    where grip >= 8192, grip <= 65536, warm_x >= -23040, warm_x <= 23040, warm_y >= -23040, warm_y <= 23040
+
+fn free() -> Feet
+    uses { }
+{
+    Feet { stop: false, quick: false, kicking: false, warm_x: 0, warm_y: 0, grip: GRIP() }
 }
 
 fn ground(m: Map, o: Things, a: Atlas, t: Sines, p: Player) -> Ground
@@ -114,7 +126,8 @@ fn ground(m: Map, o: Things, a: Atlas, t: Sines, p: Player) -> Ground
     let deck = match r.under { Thing(n) => decked(o, n), Clear => false, Side(n) => false, Plane(n) => false };
     let dry = tag == 1 && on_plane && mag(p.z - under) > EYE() + 4096;
     Ground { ceil: rise(r.ceil), floor: rise(r.floor), under: under,
-             kind: if deck || dry { 0 } else { tag }, bridged: deck }
+             kind: if deck || dry { 0 } else { tag }, bridged: deck, warped: false,
+             over: r.over, on: r.under }
 }
 
 fn decked(o: Things, n: u32) -> bool
@@ -224,7 +237,7 @@ fn stand(p: Player, g: Ground, w: Wish, f: Fall, high_: i64) -> Fall
     } else {
         if f.jump == 0 {
             z = z + halve(g.floor - high_ / 2 - z, 2);
-            let sunk = z > g.floor - 4096;
+            let sunk = !g.warped && z > g.floor - 4096;
             z = if sunk { g.floor - 4096 } else { z };
             vz = if sunk { halve(vz, 2) } else { vz }
         }
@@ -307,7 +320,7 @@ fn pull(t: Sines, a: Deg, w: Wish) -> Pull
 }
 
 fn rub(v: Fast, push: i64, grip: i64) -> Fast
-    requires push >= -11520, push <= 11520, grip >= 0, grip <= 52224
+    requires push >= -69120, push <= 69120, grip >= 0, grip <= 65536
     uses     { }
 {
     Fast(clip(halve((v + push * 256) * grip, 65536), 16777216))
@@ -377,25 +390,28 @@ fn scald(m: Map, p: Player, g: Ground, f: Fall, out: &mut list<Cue>) -> Burn
 type Walk = { vx: Fast, vy: Fast, angle: Deg, stepped: i64, seed: Seed }
     where stepped >= -1, stepped <= 1
 
-fn walk(m: Map, t: Sines, p: Player, g: Ground, w: Wish, f: Fall, luck: Seed, bob: Deg,
+fn walk(m: Map, t: Sines, p: Player, g: Ground, w: Wish, f: Fall, k: Feet, luck: Seed, bob: Deg,
         out: &mut list<Cue>) -> Walk
     requires p.sector < len(m.sectors)
     uses     { }
 {
-    let stop = f.landed > 0;
+    let stop = f.landed > 0 || k.stop;
     let vx = if stop || f.halted { Fast(0) } else { p.vx };
     let vy = if stop || f.halted { Fast(0) } else { p.vy };
     let by = if g.kind == 2 { w.turn * 2 - halve(w.turn * 2, 8) } else { w.turn * 2 };
     let angle = if stop { p.angle } else { Deg((p.angle + by + 2048) % 2048) };
     let to = pull(t, p.angle, w);
-    if vx == 0 && vy == 0 && to.x == 0 && to.y == 0 {
+    let ax = to.x + k.warm_x;
+    let ay = to.y + k.warm_y;
+    if vx == 0 && vy == 0 && ax == 0 && ay == 0 {
         Walk { vx: vx, vy: vy, angle: angle, stepped: p.stepped, seed: luck }
     } else {
         let s = tread(m, t, p, g, f, luck, bob, out);
-        let grip = GRIP() - (if f.grounded && has(w.keys, CROUCH()) { 8192 } else {
+        let grip = k.grip - (if f.grounded && (k.kicking || has(w.keys, CROUCH())) { 8192 } else {
             if g.kind == 2 { 5120 } else { 0 } });
-        let ux = rub(vx, if stop { 0 } else { to.x }, grip);
-        let uy = rub(vy, if stop { 0 } else { to.y }, grip);
+        let by_: i64 = if k.quick { 2 } else { 1 };
+        let ux = rub(vx, if stop { 0 } else { ax * by_ }, grip);
+        let uy = rub(vy, if stop { 0 } else { ay * by_ }, grip);
         let slow = mag(ux) < 2048 && mag(uy) < 2048;
         Walk { vx: if slow { Fast(0) } else { ux }, vy: if slow { Fast(0) } else { uy },
                angle: angle, stepped: s.stepped, seed: s.seed }
@@ -444,7 +460,7 @@ fn step(m: Map, o: Things, a: Atlas, t: Sines, r: Arcs, p: Player, w: Wish, out:
     let bob = Deg((p.bob + (if p.grounded { clip(speed, 65536) / 2 } else { 0 })) % 2048);
     let f = if g.kind == 2 { swim(t, p, g, w) } else { upright(m, t, p, g, w, out) };
     let b = scald(m, p, g, f, out);
-    let v = walk(m, t, p, g, w, f, b.seed, bob, out);
+    let v = walk(m, t, p, g, w, f, free(), b.seed, bob, out);
     let foot: i64 = if g.kind == 1 || g.bridged { 1024 } else { 5120 };
     let c = clipmove(m, o, a, t, p.x, p.y, High(f.z), p.sector, Vect(v.vx), Vect(v.vy),
                      Bulk { wide: 164, head: 1024, foot: foot, walls: 1, things: 1 });

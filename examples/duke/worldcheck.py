@@ -22,8 +22,9 @@ WALL = ("x y stat pic over_pic shade pal x_repeat y_repeat x_pan y_pan lotag hit
 THING = ("status x y z stat pic shade pal clip x_repeat y_repeat x_off y_off sector angle owner x_vel "
          "y_vel z_vel lotag hitag extra moved turn keep sleep a b c d e f").split()
 FIELD = {0: "x", 1: "y", 2: "z", 3: "sector", 4: "angle", 5: "horizon", 6: "tilt", 7: "vx", 8: "vy",
-         9: "vz", 10: "sink", 11: "health", 12: "grounded", 16: "seed", 17: "sectors", 18: "walls",
-         19: "things"}
+         9: "vz", 10: "sink", 11: "health", 12: "grounded", 13: "weapon", 14: "kick",
+         15: "access", 16: "seed", 17: "sectors", 18: "walls",
+         19: "things", 20: "shots", 21: "shield", 23: "dead"}
 
 
 def ticks(level, n):
@@ -35,8 +36,8 @@ def ticks(level, n):
         if left == 0:
             left = r.randrange(5, 60)
             turn = r.choice((0, 0, 0, 8, -8, 24, -24))
-            ahead = r.choice((0, 5120, 10240, 10240, 10240, -5120))
-            aside = r.choice((0, 0, 0, 5120, -5120))
+            ahead = r.choice((0, 40, 80, 80, 80, -40))
+            aside = r.choice((0, 0, 0, 40, -40))
         left -= 1
         bits = (1 << 29 if r.random() < .08 else 0) | (1 if r.random() < .03 else 0)
         out.append((ahead, aside, turn, 0, bits))

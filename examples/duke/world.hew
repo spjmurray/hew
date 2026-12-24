@@ -66,7 +66,8 @@ type Me = {
     kicked: i32, kneed: i32, stamping: u32, pressed: i32, button: u32,
     last_health: i32, relieved: i32, spat: i32, dead: i32, by: u32, camera: u32,
     flash: i32, red: i32, green: i32, blue: i32, said: i32, said_for: i32, leaving: i32,
-    parting: i32, tips: i32, over: i32
+    parting: i32, tips: i32, over: i32,
+    stung: i32, drown: i32, crane: u32, pushing: u32, cued: bool    // `hurt_delay`, `extra_extra8`, `on_crane`, keys already seen
 }
 
 type Arm = { got: bool, shots: i32 }
@@ -86,6 +87,7 @@ type World = {
     me: Me, arms: list<Arm>,
     drives: list<Drive>, driving: u32,
     sky: u32, under: i64,                       // the first open sector; the floor below the player
+    showing: u32,                               // the screen a camera is on
     luck: u32, quake: i32, ticks: u32           // one number for all this tick, and how many so far
 }
 where len(arms) == 12, under >= -2147483648, under <= 2147483647, len(drives) == 64, driving <= 63, len(m.sectors) == 1024, len(m.walls) == 8192, len(hs) == 4096,
@@ -607,6 +609,28 @@ fn go(w: &mut World, b: Book, i: u32, dx: i64, dy: i64, dz: i64) -> i64
     ensures  result >= 0, result <= 65535
     uses     { clock.deadline }
 {
+    go_by(w, b, i, dx, dy, dz, Stops { walls: 1, things: 1 })
+}
+
+// What stops it: which of a wall's bits, and which of a thing's.
+type Stops = { walls: u32, things: u32 } where walls >= 1, things >= 1
+
+// The way a shot goes, stopped by what stops shots.
+fn dart(w: &mut World, b: Book, i: u32, dx: i64, dy: i64, dz: i64) -> i64
+    requires i <= 4095, dx >= -65536, dx <= 65536, dy >= -65536, dy <= 65536,
+             dz >= -65536, dz <= 65536
+    ensures  result >= 0, result <= 65535
+    uses     { clock.deadline }
+{
+    go_by(w, b, i, dx, dy, dz, Stops { walls: 64, things: 256 })
+}
+
+fn go_by(w: &mut World, b: Book, i: u32, dx: i64, dy: i64, dz: i64, k: Stops) -> i64
+    requires i <= 4095, dx >= -65536, dx <= 65536, dy >= -65536, dy <= 65536,
+             dz >= -65536, dz <= 65536
+    ensures  result >= 0, result <= 65535
+    uses     { clock.deadline }
+{
     let s = w.o.ss[i];
     let bad = badguy(s.pic);
     if s.sector >= len(w.m.sectors) { 0 } else {
@@ -616,10 +640,10 @@ fn go(w: &mut World, b: Book, i: u32, dx: i64, dy: i64, dz: i64) -> i64
         let z = big(lg(s.z) + dz);
         if bad { place(w, i, x, y, z) } else { put_at(w.o, i, x, y, z) };
         0
-    } else { gone_on(w, b, i, dx, dy, dz) } }
+    } else { gone_on(w, b, i, dx, dy, dz, k) } }
 }
 
-fn gone_on(w: &mut World, b: Book, i: u32, dx: i64, dy: i64, dz: i64) -> i64
+fn gone_on(w: &mut World, b: Book, i: u32, dx: i64, dy: i64, dz: i64, k: Stops) -> i64
     requires i <= 4095, dx >= -65536, dx <= 65536, dy >= -65536, dy <= 65536,
              dz >= -65536, dz <= 65536, w.o.ss[i].sector < len(w.m.sectors)
     ensures  result >= 0, result <= 65535
@@ -627,7 +651,7 @@ fn gone_on(w: &mut World, b: Book, i: u32, dx: i64, dy: i64, dz: i64) -> i64
 {
         let s = w.o.ss[i];
         let bad = badguy(s.pic);
-        let r = pushed(w, b, i, dx, dy, bad);
+        let r = pushed(w, b, i, dx, dy, bad, k);
         if bad && barred(w, i, r.sector) { turned_back(w, i, r.sector) } else {
             let hit = numbered(r.hit);
             put_at(w.o, i, big(r.x), big(r.y), s.z);
@@ -636,7 +660,7 @@ fn gone_on(w: &mut World, b: Book, i: u32, dx: i64, dy: i64, dz: i64) -> i64
         }
 }
 
-fn pushed(w: World, b: Book, i: u32, dx: i64, dy: i64, bad: bool) -> Moved
+fn pushed(w: World, b: Book, i: u32, dx: i64, dy: i64, bad: bool, k: Stops) -> Moved
     requires i <= 4095, dx >= -65536, dx <= 65536, dy >= -65536, dy <= 65536,
              w.o.ss[i].sector < len(w.m.sectors)
     uses     { clock.deadline }
@@ -646,7 +670,7 @@ fn pushed(w: World, b: Book, i: u32, dx: i64, dy: i64, bad: bool) -> Moved
     let z = big(lg(s.z) - clip(tall, 65536) * Pos(s.y_repeat % 256) * 2);
     clipmove(w.m, w.o, b.atlas, b.sines, grid(s.x), grid(s.y), High(z), s.sector,
              Vect(dx * 8192), Vect(dy * 8192),
-             Bulk { wide: wide_of(s, bad), head: 1024, foot: 1024, walls: 1, things: 1 })
+             Bulk { wide: wide_of(s, bad), head: 1024, foot: 1024, walls: k.walls, things: k.things })
 }
 
 // Somewhere it may not go.
