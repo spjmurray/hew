@@ -1,4 +1,4 @@
-// A `map`, before there is one, proved: `set_key`, `lose_key` and `all_keys`, over any
+// What a `map` runs, proved: `set_key`, `lose_key` and `all_keys`, over any
 // `u64` keys and whatever the hash. See docs/MAP.md.
 //
 // Entries are numbered from 1. Each is in a row, by its hash, and links to the

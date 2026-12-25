@@ -4,8 +4,7 @@
     python3 rigs/map/run.py [--runs N] [NAME ...]
 
 These are compiled WITHOUT being proved, which hewc.py will not do: README.md
-says what is and is not. So nothing goes in
-results.csv. Every version must print what the benchmark prints. Problems for
+says what is and is not. So nothing goes in results.csv. Every version must print what the benchmark prints. Problems for
 the solver and the checker are random, of the shape of SATLIB's uf250, from a
 fixed seed; SATLIB itself is not here.
 """

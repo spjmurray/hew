@@ -154,7 +154,8 @@ trusted kernel. Unaddressed.
 | codegen: integers, `bool`, records, sums, `match`, types that contain themselves, lists, loops, recursion, `fn` and `fact` | **implemented** — `hewc.py`, through C; see §12o |
 | codegen: a record inside itself with no sum between, comparing sums or records, strings, sets, tuples, `linear`, effects, `fails`, `within`, quantifiers in code, a program's own host functions | **missing** — refused by name |
 | `scatter`: a hash a proof knows only to be a function and in range | **implemented** — §12q |
-| `map` and `ordered` | **designed**; the code they will run is proved, in `rigs/map/` — `docs/MAP.md` |
+| `map` and `ordered`: a hash and a tree, and the author picks | **implemented** — §12r. They run the proved code in `core/` |
+| `==` of two maps in compiled code | **missing** — refused by name |
 | `std/io.hew`: bytes in and out; `fn main() -> u8` | **implemented** — two trusted functions, in the interpreter and the backend |
 
 Fourteen example programs run, including a DPLL SAT solver written in hew.
@@ -1896,13 +1897,13 @@ What is trusted is that the two places that work it out, `hewrun.py` and the C,
 are functions, stay within the mask, and agree. The suite compares them and so
 does `fuzzc.py`. `tests/unsound/hash_known.hew` leans on which row it gives.
 
-Its first user is `rigs/map/hashed.hew`, the core of the `map` of `docs/MAP.md`.
+Its first user is `core/hashed.hew`, which `map` runs (§12r).
 
 **An `if` that changed a list is taken a side at a time.** So was one that
 changed a record, and nobody had said lists. What two arms leave behind is
 `if c { this } else { that }`, and under an `all` that was a question at each
 place it was read. A claim about every item of a list then ran out of steps
-though either side alone was nothing: `grow`, in `rigs/map/ordered.hew`, took two
+though either side alone was nothing: `grow`, in `core/ordered.hew`, took two
 million and failed, and takes twenty-eight thousand. The way round it was a
 `while` that went round once, known by its invariant and so never joined to
 anything. Both maps were written like that, and no longer are.
@@ -1910,6 +1911,48 @@ anything. Both maps were written like that, and no longer are.
 Each side still has to prove, so it can only be slow and not wrong. Over 108
 files of the corpus, 78,025 obligations, no verdict changed and the steps fell by
 one in a hundred.
+
+### §12r. Two maps
+
+`map<K, V>` is an unordered hash and `ordered<K, V>` an ordered tree. Nothing
+hides which: they differ several times over in speed and in what they can
+answer, so the author says. `docs/MAP.md` has the figures behind that.
+
+**They are built in, and add no proof rule** (law 3). Each operation is a call
+that owes and promises what GUIDE §6 says. To the solver a map is which keys it
+holds and what is at each, both its own arrays, how many, and for `keys` a list.
+A library would have been proved as well, but its *callers* would have carried
+its rows and links through every contract: 60 to 80 times the steps.
+
+**What they run is hew, and proved**: `core/hashed.hew`, `core/ordered.hew`. The
+backend takes a copy for each K and V, with V's own type for the value. A key
+goes in as a `u64`, a signed one with its top bit turned over, which keeps the
+order. The rows grow, and the hash is changed for a strong seeded one when a
+row passes sixteen, so nobody can choose keys that make a map slow. No program
+can see which hash it has: `keys` goes by slots.
+
+**`has` and then `m[k]` look once.** The second looks first where the first found
+it. The key is there if that place is in use and has that key, which is all
+that looking would have said. So it is asked again rather than remembered to be
+still true, and nothing need be known of what was done in between. A place
+shared by every lookup in the program was tried first, and was slower than
+looking twice.
+
+Trusted, and tested by both fuzzers and not proved:
+
+- That the solver's contract says what the one in `core/` does.
+- That the proof with a `u32` for the value holds for any other. The code moves
+  values and never looks inside one.
+- That there are fewer blocks than a `u32` counts, and that a count above none
+  means a first block with something in it. Both are sums over blocks. The
+  compiled code asks, and stops if not.
+
+A deadline is not polled inside `keep`, `forget` or a lookup, whose rows say
+nothing of one; `keys` polls. One `keep` can file everything again, so a map of
+a hundred million has that long to wait.
+
+The first cut of `keys` let a position below zero hold a key. No map is like
+that, so it was a contradiction, and everything proved: `tests/unsound/map_keys.hew`.
 
 ## 13. Evidence
 
@@ -2274,6 +2317,12 @@ Kept so the same ground is not retaken.
 | Tracking linearity only at run time | A double move was caught when it happened, so a path no test took was a path nobody checked — against an adversarial author that is the whole exposure | A flow pass over places (§7a), with the runtime checks kept as the backstop |
 | Two states for ownership, moved and live | At a branch join the move rule and the consume rule want opposite answers, so either collapse loses a real error | Three states: `maybe` is its own, and both rules reject it |
 | A hash written in hew, as a `fact` | It is unfolded wherever it is used, and a table's proof drowned in multiplications it had no use for | `scatter`, of which a proof knows only that it is a function and in range (§12q) |
+| One map type, its structure hidden | The two differ several times over in speed, and only one can say what comes next. That is the author's to weigh | `map` and `ordered` (§12r) |
+| Maps in trusted C | What is proved is as fast as the table k-nucleotide had, and the trusted set only shrinks | `core/`, in hew |
+| Maps as a library, with generics to write them | A caller's proof would still carry the structure: 60 to 80 times the steps | Built in |
+| A B-tree | No faster than sorted blocks, twice the memory, and its proof recurses | Blocks of 128 and a sorted list of them |
+| One fixed hash | A cheap one fails on some patterns of key, and a strong one took nearly three times as long on k-nucleotide | Start cheap, and change when a row gets long |
+| Remembering the last place looked at, once for the program | A store and a guess on every lookup: k-nucleotide took 7.4 s, and 5.9 s looking twice | Where `has` found it, in the function that asked |
 | Bitvectors as the *meaning* of an integer | Chosen because unbounded integers would prove what the hardware does not do. True while overflow was unchecked; every operation now owes that it fits, so integers are sound and the solver can do sums (reverses an earlier entry) | An integer is an integer; bits are a rendering, for masks (§12m) |
 | A proof snapshot, `proofs.lock` | `check` believed it, so whoever could edit it could prove anything: a trusted file nobody had listed. It was there because proving was slow, and once a query was no longer pretty-printed to be hashed it saved a fraction of a second a file | Prove it again |
 | A digest of the pretty-printed query | The printer abbreviates, so different queries shared a digest and a proof | The solver's own text, all of it |

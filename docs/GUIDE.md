@@ -100,6 +100,9 @@ type Cell = { v: u32 }
 type Bag  = list<Cell> where all i in 0 .. len(this) :: this[i].v <= 1000
 ```
 
+`map<K, V>` and `ordered<K, V>` hold a value for each key, and are values too:
+see §6.
+
 Integers are `u8`, `u32`, `u64`, `i32` and so on; there is also `bool`
 and `string`.
 
@@ -403,7 +406,7 @@ fn bump(b: &mut Bag, i: u32) -> bool
 }
 ```
 
-The collection builtins are `len(xs)` and `append(xs, x)`, and that is
+The builtins for a list are `len(xs)` and `append(xs, x)`, and that is
 all of them: **nothing removes or truncates**. A bounded collection is
 therefore a fixed backing store plus a live count, not a list you
 shorten. The integer builtins are `min`, `max`, `abs`, `popcount`, and
@@ -456,6 +459,66 @@ fn count_up(n: u32) -> list<Cell>
 `append(xs, x)` returns a new list. Binding a list copies it, so
 `let xs = h.cells` then writing `xs[i].v` does not touch `h`; write back
 explicitly.
+
+**To look things up by key there are two maps, and you pick.** `map<K, V>` is a
+hash: the one to reach for. `ordered<K, V>` is a tree, several times slower, for
+when the order of the keys is part of the question. Numbers that are dense, or a
+few hundred things, are better in a list.
+
+| | owes | gives |
+|---|---|---|
+| `let m: map<u64, Seen> = []` | | an empty one. Its type is written |
+| `has(m, k)` | | is `k` held |
+| `m[k]`, `m[k].n = v` | `has(m, k)` | its value |
+| `m = keep(m, k, v)` | `has(m, k)`, or `len(m) < 4294967294` | `k` reads `v`; all else as before |
+| `m = forget(m, k)` | | `k` is not held; all else as before |
+| `len(m)` | | how many |
+| `keys(m)` | | a `list<K>`, each once. Needs `clock.deadline` |
+| `lowest(m)`, `highest(m)` | `len(m) > 0` | `ordered` only |
+| `key_above(m, k)` | `len(m) > 0`, `k < highest(m)` | `ordered` only: the next one held |
+| `key_below(m, k)` | `len(m) > 0`, `lowest(m) < k` | `ordered` only: the one before |
+
+`all q in keys(m) :: ..` says something of every key held, and is how a
+specification speaks of a whole map.
+
+```hew
+type Seen = { n: u32 }
+type Item = { k: u64 }
+
+fn note_all(xs: list<Item>) -> map<u64, Seen>
+    requires len(xs) < 4294967294
+    ensures  all i in 0 .. len(xs) :: has(result, xs[i].k)
+    uses     { clock.deadline }
+{
+    let m: map<u64, Seen> = [];
+    let i = 0;
+    while i < len(xs)
+        invariant i <= len(xs), len(xs) < 4294967294,
+                  len(m) <= i,
+                  all q in keys(m) :: m[q].n <= i,
+                  all j in 0 .. i :: has(m, xs[j].k)
+        decreases len(xs) - i
+    {
+        let k = xs[i].k;
+        if has(m, k) { m[k].n = m[k].n + 1; true } else {
+            m = keep(m, k, Seen { n: 1 });
+            true
+        };
+        i = i + 1
+    };
+    m
+}
+```
+
+- A key is any integer type. A value is anything but a linear one, which
+  `forget` would lose.
+- `m[k] = v` is not an assignable place. Use `keep`, or write a field.
+- `keys` of an `ordered` is ascending, and a proof may lean on it. That of a
+  `map` is in no order that a proof may lean on, though every run gives the same.
+- `m = keep(m, ..)` and `m = forget(m, ..)` change `m` where it is. Any other
+  use of them copies.
+- An `ordered` moves its values about, so one that holds lists copies them.
+- `==` of two maps is for specifications. Compiled code refuses it.
 
 **Calling a function that takes `&mut`, the argument is passed bare.**
 The `&mut` belongs to the parameter's type, not to the call:

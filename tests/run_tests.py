@@ -1272,7 +1272,7 @@ case("a raw value may not acquire a refinement implicitly",
 REFINE_OUT = """
 type Prefix = u8 where this <= 32
 
-fn forget(p: Prefix) -> u8
+fn loosen(p: Prefix) -> u8
     uses { }
 {
     p
@@ -2050,6 +2050,17 @@ fn other(n: u32) -> u32
             case(f"of maps, {_does} {'with' if _req else 'without'} what it "
                  f"owes: {_want}", _ks == {"PROVED"} if _req else _want in _ks,
                  f"{_ks}")
+    _c = Checker(parse(
+        "fn f(m: map<u32, u32>, k: u32, b: bool) -> map<u32, u32> "
+        "requires len(m) < 100, k != 7, has(m, 7) "
+        "ensures !has(result, k), len(result) > 0 uses { } "
+        "{ let n = if b { keep(m, 9, 1) } else { m }; "
+        "forget(if k == 3 { n } else { m }, k) }", "<maps>"), "<maps>")
+    assert _c.check() == [], _c.errors
+    _ks = {o.result.kind for o in hewvc.verify(_c)}
+    case("of maps, whichever it was, one that is left with a key is not empty",
+         _ks == {"PROVED"}, f"{_ks}")
+
     # What may not be believed of a map: each is false of some map, or relies
     # on there being none like it.
     for _says, _ps, _claim, _need in (

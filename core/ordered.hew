@@ -1,4 +1,4 @@
-// An `ordered`, before there is one, proved: `set_key`, `lose_key`, `all_keys` and the
+// What an `ordered` runs, proved: `set_key`, `lose_key`, `all_keys` and the
 // questions of order, over any `u64` keys. See docs/MAP.md.
 //
 // Blocks of up to 128 ascending keys, and a directory of them, also ascending.

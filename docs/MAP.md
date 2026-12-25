@@ -1,7 +1,7 @@
-# Maps for hew: the plan
+# Maps for hew: the evidence
 
-**Designed. Neither type is in the language.** What both will run is written and
-proved, in `rigs/map/hashed.hew` and `ordered.hew`. Figures were taken on 24 December 2026
+**Implemented.** GUIDE §6 is how to use them, and DESIGN §12r what they are and
+what is trusted. This is why they are as they are. Figures were taken on 24 December 2026
 with throwaway programs that are not in this repository, but for those of
 `rigs/map/`, a day later: Xeon 2.1 GHz, 2 cores, gcc 13.3, rustc 1.100, z3 5.5.0. They are for choosing
 between designs, not for `results.csv`.
@@ -68,40 +68,6 @@ Every version prints what the benchmark prints; the solver makes the same
 search. Both types are the proved ones. SATLIB could not be reached, so the
 problems are random ones, most of its shape.
 
-## What an author sees
-
-| both types | owes | gives |
-|---|---|---|
-| `let m: map<u32, Cell> = []` | | an empty one |
-| `has(m, k)` | | is `k` held |
-| `m[k]`, `m[k].f = v` | `has(m, k)` | its value |
-| `m = keep(m, k, v)` | `k` is held, or there is room | `k` reads `v`, all else as before |
-| `m = forget(m, k)` | | `k` is not held, all else as before |
-| `len(m)` | | how many |
-| `keys(m)` | | a `list<K>`: each key once |
-
-| `ordered` only | owes | gives |
-|---|---|---|
-| `lowest(m)`, `highest(m)` | `len(m) > 0` | that key |
-| `key_above(m, k)` | `k < highest(m)` | the least key greater than `k` |
-| `key_below(m, k)` | `k > lowest(m)` | the greatest key less than `k` |
-
-- `keys` of an `ordered` is ascending, and its contract says so. That of a
-  `map` says only that each key is there once, so a proof cannot lean on an
-  order. Asking a `map` for its `lowest` is a type error.
-- A run must still give one answer everywhere. A `map` lists keys in the order
-  its slots hold them, which no hash or seed affects. The interpreter does the same.
-- K is any integer type. V is any plain type; a linear one is refused, since
-  `forget` would lose it.
-- Both are values, like a list. `m = keep(m, ..)` works in place, as
-  `xs = append(xs, ..)` does.
-- `all q in keys(m) :: ..` means "of every key held", and is how a
-  specification speaks of a whole map.
-- `keys` needs `clock.deadline`. The rest need nothing, as `append` does not.
-- `==` is refused on both. The prover could not always agree with a run.
-- A builtin hides any function of its name. `has`, `keep` and `keys` are each
-  taken once, in Duke, and those are renamed.
-
 ## Why built in
 
 Both types have the same contract but for order, so one set of figures serves. Two
@@ -129,9 +95,9 @@ Entries are numbered, and a new one goes on the front of its row, so links
 always run from a higher number to a lower one. "Every entry can be reached" is
 then a plain statement about numbers, with no recursion.
 
-**All of it is proved**, in `rigs/map/hashed.hew`: `keep`, `forget` and `keys`, and
+**All of it is proved**, in `core/hashed.hew`: `keep`, `forget` and `keys`, and
 under them growing and changing the hash. `python3 interpreter/hewprove.py
-rigs/map/hashed.hew` counts 669 obligations in 10 s. For any key at all: after `keep` it reads as before, unless
+core/hashed.hew` counts 669 obligations in 10 s. For any key at all: after `keep` it reads as before, unless
 it is the one kept; after `forget` it is held as before, unless it is the one
 forgotten; `keys` has it once if it is held and not otherwise. Each says what
 becomes of the number held.
@@ -160,7 +126,7 @@ the last column were chosen for the cheap one. The seed, picked at start-up, is
 what stops anyone choosing keys for the strong one. No program can see it. It
 is not a cryptographic defence and is not claimed as one.
 
-- **k-nucleotide moves to `map`**, which is 8% faster than its own table.
+- **k-nucleotide is on `map`**, and lost its table and its one way to fail.
 - **lru stays as it is.** At the published size, 1,000 entries, a `map` is 34%
   slower. At 1,000,000 it is nearly twice as fast.
 - Compiled from hew, a chained table was 10% slower than the same in C at
@@ -179,10 +145,10 @@ At 4,000,000 a lookup is 317 ns against the B-tree's 388. Two levels is also
 what makes it provable: "sorted within a block, and each block below the next"
 has no recursion in it, where a B-tree's does.
 
-**All of it is proved**, in `rigs/map/ordered.hew`: `keep`, `forget`, `keys`,
+**All of it is proved**, in `core/ordered.hew`: `keep`, `forget`, `keys`,
 lowest, highest and the neighbours, and under them splitting, joining and
-reusing blocks. `python3 interpreter/hewprove.py rigs/map/ordered.hew` counts
-1,399 obligations in 18 s.
+reusing blocks. `python3 interpreter/hewprove.py core/ordered.hew` counts
+1,411 obligations in 18 s.
 
 What it says is what a caller will be told. For any key at all: after `keep` it
 reads as before, unless it is the one kept; after `forget` it is held as before,
@@ -192,49 +158,7 @@ Fourteen broken versions were tried and none proves; the suite keeps three. It
 also runs 200,000 steps against a sorted list in Python, in a driver that is
 itself proved, so nothing is taken on trust to compile it.
 
-Two things it does not say:
-
-- **How much room there is.** `keep` owes that there are fewer than 4294967294
+One thing it does not say is **how much room there is**. `keep` owes that there are fewer than 4294967294
   blocks, and `keys` fewer than 33554432. That fewer keys than a `u32` counts
-  means as few blocks as that is a sum over blocks, and is not proved.
-- **`len(m)`.** The number held is not counted yet.
-
-## Still trusted
-
-- `scatter`: that it is a function, and in range.
-- That the proof for one V holds for another. The code moves values and never
-  looks inside.
-- That the solver's contract says what the hew one does.
-
-The fuzzers test the last two. They are not proofs.
-
-## Steps
-
-Each is pushed when the suite passes.
-
-1. **Benchmark.** Done: `rigs/map/`. It cannot go in `results.csv` until the
-   types exist, since only what is proved is compiled there.
-2. **The two cores**. Done: proved, with values, and broken versions in the suite.
-   `ordered` still wants the two things above.
-3. **The language**: types, ownership, interpreter, prover. One program
-   accepted and one refused for each operation, false programs in
-   `tests/unsound/`, `fuzz.py` taught both. This one re-proves everything.
-4. **The backend**: the cores compiled for each V, and `fuzzc.py` taught both,
-   with every key forced into one row as one of its settings.
-5. **One lookup, not three.** `if has(m, k) { m[k] .. }` then `keep` searches
-   three times: 17.6 s on k-nucleotide against 10.8 s done once, on the strong
-   hash. The backend remembers the last key's place.
-6. **k-nucleotide onto `map`**, then guide, grammar, library, DESIGN §4 and §14.
-
-It stops and comes back to Simon if the corpus takes more solver steps than its budget, or if anything must be trusted
-that is not listed above.
-
-## Rejected, for DESIGN §14
-
-| | why |
-|---|---|
-| One type, its structure hidden | The two differ sevenfold in speed and in what they can answer. That is the author's choice to make |
-| Trusted C | The proved one is close, and the trusted set only shrinks |
-| Generics, to write them in `std/` | A caller's proof would still cost 60 times more |
-| A B-tree | No faster than sorted blocks, twice the memory, harder to prove |
-| One fixed hash | See the table above |
+  means as few blocks as that is a sum over blocks, and is not proved. The
+compiled code asks.

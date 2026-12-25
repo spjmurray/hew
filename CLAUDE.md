@@ -137,7 +137,8 @@ python3 tests/fuzzcache.py [N] [SEED] [--break] # look for a proof wrongly kept
 | `interpreter/hewprove.py` | its driver |
 | `interpreter/hewcache.py` | proofs kept, and what each depended on. Trusted |
 | `std/`, `docs/LIBRARY.md` | the library and its index; run `python3 tools/library.py` after changing `std/` |
-| `interpreter/hewc.py` | the C backend |
+| `interpreter/hewc.py`, `hewcore.py` | the C backend; how it takes in what a map runs |
+| `core/` | what `map` and `ordered` run, proved. `hewcore.py` renames it, and nothing imports it |
 | `interpreter/hewmod.py`, `hewlock.py` | the one loader, modules; the variance law |
 | `examples/` | the corpus. `fact.hew` and `recurse.hew` must be refused |
 | `tests/unsound/` | false programs. None may prove |

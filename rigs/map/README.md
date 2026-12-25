@@ -1,19 +1,19 @@
 # Two maps, tried on our own benchmarks
 
-`docs/MAP.md` proposes `map`, an unordered hash, and `ordered`, an ordered
-tree. Neither exists. This races what they would compile to against what the
-benchmarks do now:
+Our own benchmarks with `map` and `ordered` (DESIGN §12r), against what they did
+without:
 
     python3 rigs/map/run.py [--runs N] [NAME ...]
 
 `results.txt` is the last full run. `versions.py` makes each version from the
 benchmark as it stands.
 
-- `ordered.hew` is `ordered`, **proved**. `replay.hew` drives it, is proved too,
-  and the suite compares it with a model.
-- `hashed.hew` is `map`, **proved**, and `replay_hashed.hew` drives it, likewise.
+- `knucleotide_table.hew` is k-nucleotide as it was. It is on `map` now, proved.
+- `replay.hew` and `replay_hashed.hew` drive what each type runs, in `core/`.
+  They are proved, and the suite compares them with a model.
 
-**Discount these.** The races compile without asking for proof, since the
-programs that use the types carry no contracts. Problems for the solver and the checker are random and not SATLIB's.
+**Discount these.** But for k-nucleotide the versions compile without being
+proved, since they carry no contracts. Problems for the solver and the checker
+are random and not SATLIB's.
 Not here: fannkuch, pidigits, binary-trees, reverse-complement and sudoku,
 which look nothing up by key.

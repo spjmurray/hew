@@ -87,8 +87,8 @@ machines.
 
 What to look at first, and why it is believed:
 
-- **k-nucleotide**: the table probe dominates, by `gprof`. Its load factor,
-  slot layout and hash have had no tuning.
+- **k-nucleotide**: looking frames up in its `map` dominates. It had a table of
+  its own, which is kept in `rigs/map/` and raced there.
 - **fannkuch**: the back-edge poll; build with `-DHEW_NO_SAFEPOINT` to see
   its share.
 - **satlib**: propagation is about 80%, by `gprof` with `-fno-inline` on one
