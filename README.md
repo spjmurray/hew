@@ -21,8 +21,34 @@ what it promises, and what the compiler has actually proved.
 **Status: research prototype.** There is an interpreter, a type checker, a
 borrow checker, a verification-condition generator with a Z3 backend, and a
 module system with a lockfile and a signature-variance law. A C backend
-compiles a subset, and only what is proved. Nothing here is ready to use for
-anything.
+compiles a subset, and only what is proved. Concurrency and per-request memory
+are designed and not built. Nothing here is ready to use for anything.
+
+## How fast it is
+
+Single-threaded programs, 25 December 2026, seconds, less is better. Every hew
+program here is proved free of overflow and of reads out of bounds, and to end.
+
+| | hew | against |
+|---|---|---|
+| checking 100 SAT proofs | **34.6** | 80.5 `lrat-check`, in C; 201 `cake_lpr`, verified |
+| least-recently-used cache | **0.166** | 0.172 Rust, unsafe; 0.254 Rust, safe; 0.522 Go |
+| fannkuch | 3.73 | **3.61** the same in C |
+| matching engine for an exchange | 0.79 | **0.57** C; 0.64 Rust; 0.81 Go |
+| k-nucleotide | 5.71 | **4.57** Rust; 5.30 C |
+| binary-trees | 15.1 | **12.5** the same in C; 12.8 Rust; 22.7 Go, whose collector has threads |
+
+- `cake_lpr` proves more than hew does, down to its machine code, and its authors
+  have a faster checker that reads only binary proofs.
+- The best of each language's entries that we raced, which are not always the best
+  there are.
+- An i7-1270P held at 2.2 GHz, so that it does not slow as it warms. Compare along a
+  row, and not with figures from elsewhere.
+- `python3 benchmarks/record.py --show` has all twelve, with threads, pools and
+  the rest. [`benchmarks/README.md`](benchmarks/README.md) says where each rival
+  is from and what is not like for like.
+- [`benchmarks/exchange/`](benchmarks/exchange/README.md) is the engine written
+  by agents in each language, with how long they took and what went wrong.
 
 ## The name
 
@@ -78,9 +104,14 @@ Eight principles govern every decision, recorded in full in
 interpreter/   lexer, parser, checker, type checker, borrow checker,
                VC generator, prover driver, module system, lockfile tool,
                C backend
-docs/          DESIGN.md (authoritative), GRAMMAR.md (asserted by tests)
+core/          the hash and the tree that `map` and `ordered` run, in hew, proved
+std/           bytes, input and output, a screen and sound
+docs/          DESIGN.md (authoritative), GUIDE.md (how to write hew),
+               LIBRARY.md (what there is to call), GRAMMAR.md (asserted by
+               tests), MAP.md (why the maps are as they are)
 examples/      the corpus, including deliberate rejection suites
-tests/         run_tests.py — the whole suite, one file
+tests/         run_tests.py — the whole suite, one file — and the fuzzers
+rigs/          the experiments behind the design
 benchmarks/    the measurements that back specific design decisions, and in
                exchange/README.md how hew does against C, Rust and Go
 ```

@@ -32,7 +32,9 @@ design's constraints buy when applied to Go code. See DESIGN §13.
   `msakai/toysolver`. MiniSat is `minisat` from `--rivals DIR`, built
   from `agurfinkel/minisat` with `g++ -O3 -march=native -DNDEBUG`; instances
   from `--satlib DIR`. A row is the total for 100 instances, one stopped at
-  10 s counting as 10 s. `satlib.hew` can write an LRAT proof as it goes.
+  10 s counting as 10 s, so a total with any stopped is a floor. It compares
+  solvers and not languages: MiniSat keeps its variables in a heap, minimises
+  more deeply and forgets by another rule. `satlib.hew` can write an LRAT proof as it goes.
   `checked.hew` is the same solver with that on: it says UNSATISFIABLE only
   when `lrat/lrat.hew` has accepted the proof, UNKNOWN otherwise, and prints
   the proof after the answer. It is a row of its own. The solver, its reading
@@ -49,7 +51,11 @@ design's constraints buy when applied to Go code. See DESIGN §13.
 `results.csv` is every figure taken, appended by `record.py` and never
 edited. `python3 benchmarks/record.py --show` prints the newest for each
 benchmark; `--rivals DIR` takes more. Compare within a batch, not across
-machines.
+machines. A laptop slows as it warms, so turn turbo off first and keep to the
+fast cores:
+
+    echo 1 | sudo tee /sys/devices/system/cpu/intel_pstate/no_turbo
+    taskset -c 0-7 python3 benchmarks/record.py --rivals DIR
 
 - `revcomp/`, `knucleotide/` — reverse-complement and k-nucleotide, as
   whole programs reading standard input.
@@ -105,9 +111,10 @@ What to look at first, and why it is believed:
 - **binary-trees**: `malloc` and `free` are about 64% of the instructions at
   depth 14, by `valgrind --tool=callgrind`. The rest is the walk (12%),
   freeing's own list (9%) and building (8%).
-  Do not read hew's lead over our C as hew being faster. It frees a node
-  before its children, which suits glibc better than C's children first. The
-  same C freeing parent, right, left, beat hew by about 4% at depth 20.
+  hew led our C by 8% on a Xeon and trails it by 20% on an i7-1270P, with a
+  newer gcc and glibc: do not read either as the language alone. It frees a
+  node before its children, where C frees children first, which suited the
+  older glibc better.
 - **heapsort**: was the back-edge poll, by the look of it: 2.70 s with, 1.05 s
   without. It was not the poll, which is predicted and free. With it there,
   gcc made `if cells[k].v < x { k } else { 0 }` a conditional move, so each
@@ -247,17 +254,19 @@ pairing.
   Heaps Formally Verified in Why3*, INRIA RR-7780, 2011.
 
 Timed, sorting 4,000,000 numbers of a million values, so nearly all are
-repeated. Whole programs, best of nine; all four outputs agree:
+repeated. Whole programs, best of nine, i7-1270P at 2.2 GHz; all four outputs
+agree:
 
 | | wall |
 |---|---|
-| C, `qsort` | 0.541 s |
-| C, heapsort on bare ints | 0.638 s |
-| C, heapsort carrying the same evidence | 1.035 s |
-| hew | 1.084 s |
+| C, heapsort on bare ints | 0.728 s |
+| C, `qsort` | 0.938 s |
+| hew | 1.405 s |
+| C, heapsort carrying the same evidence | 1.719 s |
 
-hew is 2.0 times `qsort` and 1.7 times the plain C heapsort. The third row
-is the like for like one, within 5%; see "Where the time goes". The C
+hew is 1.5 times `qsort` and 1.9 times the plain C heapsort. The last row is
+the like for like one. hew was 5% behind it on a Xeon and is 18% ahead here,
+and why is not established; see "Where the time goes". The C
 sorts are one file, `gcc -O3 -march=native -o DIR/hs_c
 benchmarks/vacid/heapsort.c`.
 
@@ -320,19 +329,19 @@ Proofs are from CaDiCaL:
     cadical -q --lrat --no-binary NAME.cnf DIR/NAME.lrat
 
 Timed on 100 proofs of SATLIB's uuf250, 3.0 GB in all: 17,778,519 clauses
-added, none by RAT. Totals, best of three, at 9fb1b81. All three verify all
-100:
+added, none by RAT. Totals, best of three, at d3f9dd3, i7-1270P at 2.2 GHz. All
+three verify all 100:
 
 | | wall | peak |
 |---|---|---|
-| hew | 27.8 s | 124 MB |
-| `lrat-check`, `-O3 -march=native` | 61.0 s | |
-| `cake_lpr` | 196.4 s | 2,006 MB, a heap it was given |
+| hew | 34.6 s | 111 MB |
+| `lrat-check`, `-O3 -march=native` | 80.5 s | |
+| `cake_lpr` | 201.3 s | 2,006 MB, a heap it was given |
 
 - **`cake_lpr` is not its authors' fastest.** `cake_lsr`, in the same
   repository, is newer, and reads only binary proofs, so it is not in the race.
   On binary proofs of the first three problems it takes 0.62 s to 0.84 s, and
-  hew 0.30 s to 0.47 s on the text: about twice as long, not seven times.
+  hew 0.30 s to 0.47 s on the text: about twice as long, not six times.
 - Why hew is faster than `lrat-check` is not established. `lrat-check` reads
   with `fscanf`, which is the first thing to look at.
 - `lrat-check` also reads two files where hew reads one.

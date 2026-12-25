@@ -55,24 +55,25 @@ The 82 have the first task's hidden tests among them, so none broke what worked.
 
 ## How they perform
 
-Seconds and peak MB, best of five, i7-1270P, on its fast cores, with hew's
-compiled at 71209c7. The first four rows are the engines from nothing, both
+Seconds and peak MB, best of five, i7-1270P, on its fast cores held at 2.2 GHz,
+with hew's compiled at d3f9dd3. The first four rows are the engines from nothing, both
 attempts, and the last four are the changed ones.
 
 | | 5,000,000 messages | MB | a million prices | MB |
 |---|---|---|---|---|
-| C | 0.38, 0.30 | 13, 12 | 0.20, 0.29 | 69, 77 |
-| Rust | 0.34, 0.38 | 13, 13 | 0.33, 0.25 | 71, 75 |
-| hew | 0.50, 0.43 | 13, 17 | 0.57, 0.31 | 81, 97 |
-| Go | 0.49, 0.44 | 16, 17 | 0.36, 0.26 | 85, 55 |
-| C, changed | 0.33 | 12 | 0.30 | 85 |
-| Rust, changed | 0.41 | 13 | 0.26 | 75 |
-| hew, changed | 0.41 | 18 | 0.32 | 114 |
-| Go, changed | 0.52 | 19 | 0.31 | 66 |
+| C | 0.73, 0.59 | 14, 13 | 0.36, 0.48 | 70, 77 |
+| Rust | 0.66, 0.71 | 14, 14 | 0.57, 0.46 | 72, 76 |
+| hew | 0.95, 0.81 | 14, 17 | 0.97, 0.50 | 82, 97 |
+| Go | 0.92, 0.83 | 14, 17 | 0.59, 0.44 | 86, 54 |
+| C, changed | 0.64 | 12 | 0.50 | 84 |
+| Rust, changed | 0.77 | 13 | 0.47 | 76 |
+| hew, changed | 0.81 | 19 | 0.49 | 114 |
+| Go, changed | 0.99 | 20 | 0.52 | 68 |
 
 hew's first keeps its prices in an `ordered`, and its second in a heap with a
 `map`, since an exchange mostly wants the best price alone. `ordered` was made
-quicker because of this: the first took 0.73 s on a million prices before.
+quicker because of this: the first took 0.73 s on a million prices before and 0.57 s
+after, both at full clock.
 [`docs/MAP.md`](../../docs/MAP.md) has `ordered` against the maps of Rust and
 C++.
 
