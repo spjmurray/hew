@@ -148,7 +148,23 @@ has no recursion in it, where a B-tree's does.
 **All of it is proved**, in `core/ordered.hew`: `keep`, `forget`, `keys`,
 lowest, highest and the neighbours, and under them splitting, joining and
 reusing blocks. `python3 interpreter/hewprove.py core/ordered.hew` counts
-1,411 obligations in 18 s.
+1,427 obligations.
+
+**Where its time goes**, at 3,000,000 scattered `u32` keys, by timers around each
+step: half is searching inside a block, which is waiting for memory, and under a
+tenth is moving the list of blocks up and down for a split or an empty one. So a
+third level would not pay. Two things did, on filling it, looking up every key
+and removing every key (`ns` a key for all three, i7-1270P):
+
+| | ns | MB |
+|---|---|---|
+| as it was | 840 | 68 |
+| a `u32` key is held as one, and not as a `u64` | 630 | 35 |
+| and an insertion searches once, not twice | 550 | 35 |
+
+The other figures here are from before, with `u64` keys. Holding keys apart from
+their values would make the search a fifth quicker again, by a sketch in C, and
+make reading a value another wait for memory. It was not tried.
 
 What it says is what a caller will be told. For any key at all: after `keep` it
 reads as before, unless it is the one kept; after `forget` it is held as before,

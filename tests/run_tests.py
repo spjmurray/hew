@@ -3507,6 +3507,9 @@ fn slim(n: u32) -> u32 decreases n uses { clock.deadline }
             ("forgets a new least key",
              "    dir[d].lo = if i == 0 { key } else { dir[d].lo };\n", "",
              "put_in"),
+            ("splits a block and puts the key where it would have gone",
+             "        i = rank(pool[dir[d].b].at, dir[d].n, key);\n", "",
+             "put_new"),
             ("reuses a block in use", "    dir[d].b = b;\n    dir[d].n = n;\n",
              "    dir[d].n = n;\n", "enter"),
             ("in one arm of an `if`, builds no block",
@@ -3567,17 +3570,19 @@ fn slim(n: u32) -> u32 decreases n uses { clock.deadline }
              _g.stdout[:60] + _g.stderr)
         case(f"and its hash {'changes' if _changes else 'does not change'}",
              _got[1:2] == [_changes], f"{_got[:2]}")
-    # Nor does the proof of either know what a key is: another sort does.
-    for _n, _all in (("hashed", 600), ("ordered", 1400)):
+    # Nor does the proof of either know what a key is: the other sorts do.
+    for _n, _all, _what, _id in (
+            (_n, _all, *_x) for _n, _all in (("hashed", 600), ("ordered", 1400))
+            for _x in (("a record", "{ a: u64, b: i64, n: u32 }"),
+                       ("a u32", "u32"))):
         _s = open(os.path.join(_core, _n + ".hew")).read()
         assert _s.count("type Id    = u64") == 1
-        _p = os.path.join(_t, f"record_{_n}.hew")
+        _p = os.path.join(_t, f"other_{_n}.hew")
         with open(_p, "w") as _o:
-            _o.write(_s.replace("type Id    = u64",
-                                "type Id    = { a: u64, b: i64, n: u32 }"))
+            _o.write(_s.replace("type Id    = u64", "type Id    = " + _id))
         _, _c = hewmod.program(_p)
         _v = hewvc.verify(_c)          # as `check` asks: the quick way gives up
-        case(f"{_n}.hew proves with a record for a key, all of it",
+        case(f"{_n}.hew proves with {_what} for a key, all of it",
              len(_v) > _all and all(o.result.kind == "PROVED" for o in _v))
     for _why, _a, _z, _fn in (
             ("changes its hash and leaves its entries",

@@ -561,9 +561,9 @@ fn set_in(dir: list<Dir>, nd: u32, pool: &mut list<Block>, d: u32, i: u32, val: 
     true
 }
 
-// A key that is not held.
-fn put_new(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, key: Id, val: Val,
-           q: Id, w: Val) -> Put
+// A key that is not held, which would go at place `at` of block `in_block`.
+fn put_new(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, in_block: u32, at: u32,
+           key: Id, val: Val, q: Id, w: Val) -> Put
     requires len(pool) < 4294967294, len(dir) < 4294967294,
              absent(dir, nd, pool, key),
              sited(dir, nd, len(pool)),
@@ -571,7 +571,12 @@ fn put_new(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, key: Id, val: V
              climbing(dir, nd),
              ordered(dir, nd, pool),
              begins(dir, nd, pool),
-             before(dir, nd, pool)
+             before(dir, nd, pool),
+             in_block < nd, at <= dir[in_block].n,
+             all j in 0 .. at :: pool[dir[in_block].b].at[j].k < key,
+             all j in at .. dir[in_block].n :: pool[dir[in_block].b].at[j].k >= key,
+             in_block != 0 ==> dir[in_block].lo <= key,
+             all e in in_block + 1 .. nd :: dir[e].lo > key
     ensures  result.nd >= nd,
              result.d < result.nd,
              result.nd <= len(dir),
@@ -588,16 +593,17 @@ fn put_new(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, key: Id, val: V
                  (old(holds(dir, nd, pool, q, w)) || q == key && w == val)
     uses     { clock.deadline }
 {
-    let d = block_of(dir, nd, key);
+    let d = in_block;
+    let i = at;
     let m = if dir[d].n == 128 {
         grow(dir, nd, pool, key, q, w);
         // Keys that come in order leave full blocks behind them.
         let half = if d + 1 == nd && pool[dir[d].b].at[127].k < key { 127 } else { 64 };
         let up = split(dir, nd, pool, d, half, key, q, w);
         d = if dir[d + 1].lo <= key { d + 1 } else { d };
+        i = rank(pool[dir[d].b].at, dir[d].n, key);
         up
     } else { nd };
-    let i = rank(pool[dir[d].b].at, dir[d].n, key);
     put_in(dir, m, pool, d, i, key, val, q, w);
     Put { nd: m, d: d, i: i }
 }
@@ -719,7 +725,7 @@ fn set_key(dir: &mut list<Dir>, nd: u32, n: u32, pool: &mut list<Block>, key: Id
         set_in(dir, nd, pool, s.d, s.i, val, q, w);
         Size { nd: nd, n: n }
     } else {
-        let p = put_new(dir, nd, pool, key, val, q, w);
+        let p = put_new(dir, nd, pool, s.d, s.i, key, val, q, w);
         Size { nd: p.nd, n: n + 1 }
     }
 }

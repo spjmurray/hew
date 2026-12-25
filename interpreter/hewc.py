@@ -40,7 +40,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hewast import (Assign, Bin, Block, Call, FieldGet, FnDecl,     # noqa: E402
                     If, Index, Let, Lit, Match, Name, RecordLit, Return,
                     Un, While, at)
-from hewcore import with_cores                                        # noqa: E402
+from hewcore import id_of, with_cores                                        # noqa: E402
 from hewmod import STD, ModuleError, program, standard                             # noqa: E402
 from hewrun import Interp, root, walk                                   # noqa: E402
 from hewtype import (App, INTS, MAP_OPS, MAPS, Named, Prim, Ref, SIGNED,           # noqa: E402
@@ -1264,16 +1264,23 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
             self.emit(f"{t} = {k.c};")
             return t
         self.holds(want, k)
-        t = self.fresh(Prim("u64"))
-        self.emit(f"{t} = (uint64_t)(int64_t)({k.c}) ^ INT64_MIN;"
+        own = id_of(want, self.types)
+        t, c = self.fresh(own), self.ctype(own)
+        self.emit(f"{t} = ({c})({k.c}) ^ {self.top_bit(want)};"
                   if signed(want) else f"{t} = {k.c};")
         return t
+
+    def top_bit(self, key):
+        """That of what a signed key is in core/."""
+        return "INT64_MIN" if id_of(key, self.types) == Prim("u64") \
+            else "0x80000000u"
 
     def key_out(self, m, c):
         want = self.norm(m.ty).args[0]
         if not is_num(want):
             return c
-        return f"(({self.ctype(want)})({c}{' ^ INT64_MIN' * signed(want)}))"
+        turn = f" ^ {self.top_bit(want)}" if signed(want) else ""
+        return f"(({self.ctype(want)})({c}{turn}))"
 
     def nothing_at_all(self, m):
         """A value for what core/ says of any value, and never reads."""
@@ -1324,7 +1331,7 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
         if t is None:
             return Val(self.find(m, k)[1], ty.args[1], place=m.place)
         want = self.key_in(m, k)
-        K = ty.args[0] if self.key_fields(ty.args[0]) else Prim("u64")
+        K = id_of(ty.args[0], self.types)
         if ty.name == "map":
             there = (f"{t} != 0 && {t} <= {m.c}.m_n && "
                      + self.same(K, f"{m.c}.m_es.at[{t}].m_key", want))
@@ -1440,7 +1447,7 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
         if name not in self.shown:
             self.shown.add(name)
             K, V = t.args
-            key = "((int64_t)(%s ^ INT64_MIN))" \
+            key = f"(({self.ctype(K)})(%s ^ {self.top_bit(K)}))" \
                 if is_num(K) and signed(K) else "%s"
             each = "bool more = false; "
             if t.name == "map":

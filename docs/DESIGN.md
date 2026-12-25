@@ -1927,8 +1927,10 @@ its rows and links through every contract: 60 to 80 times the steps.
 
 **What they run is hew, and proved**: `core/hashed.hew`, `core/ordered.hew`. The
 backend takes a copy for each K and V, with V's own type for the value. A key
-goes in as a `u64`, a signed one with its top bit turned over, which keeps the
-order; to a `map`, a record goes in as it is. The rows grow, and the hash is changed for a strong seeded one when a
+goes in as a `u32`, or a `u64` where that is too narrow, and a signed one with
+its top bit turned over, which keeps the order; a record goes in as it is. All
+integers were `u64` at first, which cost an `ordered` of `u32`s twice the memory
+and, at 3,000,000 keys, a quarter of its speed. The rows grow, and the hash is changed for a strong seeded one when a
 row passes sixteen, so nobody can choose keys that make a map slow. No program
 can see which hash it has: `keys` goes by slots.
 
@@ -1953,9 +1955,9 @@ looking twice.
 Trusted, and tested by both fuzzers and not proved:
 
 - That the solver's contract says what the one in `core/` does.
-- That the proof with a `u32` for the value holds for any other, and that with a
-  `u64` for the key, or the one record tried, for any other. The code never looks
-  inside either.
+- That the proof with a `u32` for the value holds for any other, and that with
+  the one record tried for the key for any other record. The code never looks
+  inside either. With a `u64` and with a `u32` for the key, the suite proves it.
 - That there are fewer blocks than a `u32` counts, and that a count above none
   means a first block with something in it. Both are sums over blocks. The
   compiled code asks, and stops if not.
