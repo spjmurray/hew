@@ -689,6 +689,11 @@ class Engine:
         self.define(z3.Implies(z3.Not(old), z3.And(
             ln(out) == ln(m), self.order(rep, out) == self.order(rep, m))))
         self.define(z3.Implies(old, self.one_more(ln(m), ln(out))))
+        # And whoever is left, there is someone left.
+        q = z3.Const("q!left", k.sort())
+        there = z3.Select(has(m), q)
+        self.define(z3.ForAll([q], z3.Implies(
+            z3.And(there, q != k), self.some(ln(out))), patterns=[there]))
         return Val(out, rep)
 
     def b_keys(self, n, a, st):

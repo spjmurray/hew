@@ -1516,6 +1516,131 @@ case("a diverged branch is dropped from the join, not merged",
 # the GENERATOR fails closed: an obligation it cannot express is
 # UNMODELLED, never proved.
 
+# The two maps: what each operation refuses.
+print("maps")
+for _frag, _src in (
+        ("the keys of a map are integers, not bool",
+         "fn f(m: map<bool, u32>) -> u32 uses { } { 0 }"),
+        ("as map<K, V>", "fn f(m: map<u8>) -> u32 uses { } { 0 }"),
+        ("a map cannot hold a H, which is linear",
+         "linear type H = { fd: u32 } discharged_by shut "
+         "fn shut(h: H) -> bool uses { } "
+         "fn f(m: map<u8, H>) -> u32 uses { } { 0 }"),
+        ("not an assignable place",
+         "fn f(m: map<u8, u32>) -> u32 uses { } { m[1] = 2; 0 }"),
+        ("Make it an ordered<u8, u32>",
+         "fn f(m: map<u8, u32>) -> u8 requires len(m) > 0 uses { } "
+         "{ lowest(m) }"),
+        ("uses { clock.deadline }",
+         "fn f(m: map<u8, u32>) -> list<u8> uses { } { keys(m) }"),
+        ("a key given to has has type bool",
+         "fn f(m: map<u8, u32>) -> bool uses { } { has(m, true) }"),
+        ("a value given to keep has type bool",
+         "fn f(m: map<u8, u32>) -> bool uses { } { keep(m, 1, true); true }"),
+        ("declared map<u8, u32> but its value",
+         "fn f() -> u32 uses { } { let m: map<u8, u32> = [1]; 0 }"),
+        ("shadows a builtin", "fn has(a: u32) -> bool uses { } { true }"),
+        ("has wants a map or an ordered",
+         "fn f(xs: list<u32>) -> bool uses { } { has(xs, 1) }"),
+        ("append does not accept",
+         "fn f(m: map<u8, u32>) -> bool uses { } { m = append(m, 1); true }")):
+    _e = Checker(parse(_src, "<maps>"), "<maps>").check()
+    case(f"maps: refused, {_frag}", any(_frag in x for x in _e), f"{_e}")
+
+# And what each owes: proved with it written, refuted without.
+MAP_OWES = (
+    ("m[k]", "m: map<u8, u32>, k: u8", "has(m, k)", "u32"),
+    ("keep(m, k, 1)", "m: map<u64, u32>, k: u64",
+     "has(m, k) || len(m) < 4294967294", "map<u64, u32>"),
+    ("lowest(m)", "m: ordered<i8, u32>", "len(m) > 0", "i8"),
+    ("highest(m)", "m: ordered<i8, u32>", "len(m) > 0", "i8"),
+    ("key_above(m, k)", "m: ordered<i8, u32>, k: i8",
+     "len(m) > 0, k < highest(m)", "i8"),
+    ("key_below(m, k)", "m: ordered<i8, u32>, k: i8",
+     "len(m) > 0, lowest(m) < k", "i8"))
+for _does, _ps, _need, _t in MAP_OWES:
+    _d = parse(f"fn f({_ps}) -> {_t} uses {{ }} {{ {_does} }}", "<maps>")
+    case(f"maps: checked, {_does}", Checker(_d, "<maps>").check() == [])
+    _a = [hewrun.Table(_ps.startswith("m: ordered"))]
+    _r = call(Interp(_d, "<maps>"), "f", _a + ([1] if ", k" in _ps else []))
+    case(f"maps: traps on an empty one, {_does}",
+         _r[0] == ("ok" if "keep" in _does else "error"), f"{_r}")
+
+# Run both ways, below.
+MAPS_RUN = '''type Cell = { v: u32 }
+type Shop = { name: u32, stock: map<u16, Cell> }
+
+fn f(a: u32) -> u32
+    uses { clock.deadline }
+{
+    let m: map<u32, Cell> = [];
+    m = keep(m, 5, Cell { v: 1 });
+    m = keep(m, 9, Cell { v: 2 });
+    m = keep(m, a, Cell { v: 3 });
+    let c = m;
+    m[5].v = m[5].v + 10;
+    m = forget(m, 9);
+    let ks = keys(m);
+    let sum = 0;
+    let i = 0;
+    while i < len(ks) invariant i <= len(ks) decreases len(ks) - i { sum = sum + m[ks[i]].v; i = i + 1 };
+    sum * 100 + len(m) * 10 + c[5].v
+}
+fn g() -> list<i32>
+    uses { clock.deadline }
+{
+    let m: ordered<i32, bool> = [];
+    m = keep(m, 5, true);
+    m = keep(m, -9, true);
+    m = keep(m, 0, false);
+    let ks = keys(m);
+    ks = append(ks, lowest(m));
+    ks = append(ks, highest(m));
+    ks = append(ks, key_above(m, -9));
+    append(ks, key_below(m, 5))
+}
+type Deep = { xs: list<Cell>, m: map<i8, Cell> }
+fn h(n: u32) -> ordered<i32, Deep>
+    uses { clock.deadline }
+{
+    let o: ordered<i32, Deep> = [];
+    let none: map<i8, Cell> = [];
+    let i = 0;
+    while i < n decreases n - i {
+        let k: i32 = if i % 2 == 0 { 5 } else { -5 };
+        let j: i8 = if i % 3 == 0 { -7 } else { 7 };
+        if has(o, k) {
+            o[k].xs = append(o[k].xs, Cell { v: i });
+            o[k].m = keep(o[k].m, j, Cell { v: i });
+            true
+        } else {
+            o = keep(o, k, Deep { xs: [Cell { v: i }], m: none });
+            true
+        };
+        i = i + 1
+    };
+    let p = keep(o, 6, o[5]);
+    p[5].xs[0].v = 99;
+    p = keep(p, -8, p[5]);
+    p = forget(p, -5);
+    p
+}
+fn far(n: u32, by: u64) -> list<u64>
+    uses { clock.deadline }
+{
+    let m: map<u64, u32> = [];
+    let i = 0;
+    let k: u64 = 0;
+    while i < n decreases n - i {
+        m = keep(m, k, i);
+        if i % 3 == 2 { m = forget(m, k - 2 * by) };
+        k = k + by;
+        i = i + 1
+    };
+    keys(m)
+}
+'''
+
 print("proofs")
 try:
     import z3                                                      # noqa: F401
@@ -1874,7 +1999,7 @@ fn other(n: u32) -> u32
         "missing_when_payload": lambda: [200],
         "merged_type": lambda: [False, [Record("Cell", {"v": 0})] * 2, []],
         "element_bounds": lambda: [[Record("Cell", {"v": 0})], 4294967295],
-        "hash_known": lambda: [5],
+        "hash_known": lambda: [5], "map_keys": lambda: [7],
     }
     _dir = os.path.join(ROOT, "tests", "unsound")
     # These are not the prover's to refuse: the checker does, before it.
@@ -1915,6 +2040,76 @@ fn other(n: u32) -> u32
         _ks = {o.result.kind for o in hewvc.verify(_c, {"f"})}
         case(f"scatter {_says}: {_want}",
              _ks == {"PROVED"} if _want == "PROVED" else _want in _ks, f"{_ks}")
+
+    for _does, _ps, _need, _t in MAP_OWES:
+        for _req, _want in (("", "REFUTED"), (f"requires {_need} ", "PROVED")):
+            _c = Checker(parse(f"fn f({_ps}) -> {_t} {_req}uses {{ }} "
+                               f"{{ {_does} }}", "<maps>"), "<maps>")
+            _c.check()
+            _ks = {o.result.kind for o in hewvc.verify(_c, {"f"})}
+            case(f"of maps, {_does} {'with' if _req else 'without'} what it "
+                 f"owes: {_want}", _ks == {"PROVED"} if _req else _want in _ks,
+                 f"{_ks}")
+    # What may not be believed of a map: each is false of some map, or relies
+    # on there being none like it.
+    for _says, _ps, _claim, _need in (
+            ("forget leaves it",
+             "m: map<u32, V>, k: u32",
+             "has(forget(m, k), k)",
+             ""),
+            ("keep loses others",
+             "m: map<u32, V>, k: u32, j: u32",
+             "!has(keep(m, k, V { v: 1 }), j)",
+             "len(m) < 5, j != k"),
+            ("count always grows",
+             "m: map<u32, V>, k: u32",
+             "len(keep(m, k, V { v: 1 })) == len(m) + 1",
+             "len(m) < 5"),
+            ("a map has an order",
+             "m: map<u32, V>",
+             "all i in 1 .. len(m) :: keys(m)[i - 1] < keys(m)[i]",
+             ""),
+            ("lowest is highest",
+             "m: ordered<i32, V>",
+             "lowest(m) == highest(m)",
+             "len(m) > 1"),
+            ("nothing between",
+             "m: ordered<i32, V>, k: i32",
+             "key_above(m, k) == k + 1",
+             "len(m) > 0, k < highest(m), k < 100"),
+            ("same count, same map",
+             "m: map<u32, V>, n: map<u32, V>",
+             "m == n",
+             "len(m) == len(n)"),
+            ("order survives forget",
+             "m: map<u32, V>, k: u32",
+             "keys(m)[0] == keys(forget(m, k))[0]",
+             "len(m) > 3, has(m, k)"),
+            ("anything after everything",
+             "m: ordered<i8, V>, k: i8",
+             "false",
+             "has(m, k), lowest(m) < k, k < highest(m), key_below(m, k) "
+             "< key_above(m, k), len(keys(m)) > 2, all q in keys(m) :: "
+             "m[q].v > 0, len(forget(m, k)) > 1, has(forget(m, k), "
+             "key_above(m, k))"),
+            ("false, from a map changed",
+             "m: map<u8, V>, k: u8",
+             "false",
+             "has(m, k), len(m) > 2, keys(m)[0] != k, len(keep(m, k, V "
+             "{ v: 2 })) == len(m), len(forget(forget(m, k), "
+             "keys(m)[0])) >= 1, any q in keys(m) :: q != k && m[q].v "
+             "== 3")):
+        _d = parse(f"type V = {{ v: u32 }}\nfn f({_ps}) -> bool "
+                   + (f"requires {_need} " if _need else "")
+                   + f"ensures {_claim} uses {{ clock.deadline }} {{ true }}",
+                   "<maps>")
+        _c = Checker(_d, "<maps>")
+        assert _c.check() == [], _c.errors
+        for _how in ((Integers, Bits), (Bits,)):
+            _ks = [o.result.kind for o in hewvc.verify(_c, {"f"}, _how)
+                   if "body" in o.kind]
+            case(f"of maps, does not prove: {_says}",
+                 _ks and "PROVED" not in _ks, f"{_ks}")
 
     # However many processes share the work, the verdicts are the same.
     _c = Checker(parse(open(os.path.join(ROOT, "examples", "cidr.hew"),
@@ -3115,7 +3310,7 @@ fn slim(n: u32) -> u32 decreases n uses { clock.deadline }
         case(f"a cache that {_why} does not prove",
              any(o.result.kind != "PROVED" for o in _v))
 
-    # The ordered map that hew has not got yet, against a sorted list.
+    # What an `ordered` is compiled to, against a sorted list.
     import bisect as _bis                                            # noqa: E402
     _map, _core = (os.path.join(ROOT, *d) for d in (("rigs", "map"), ("core",)))
     _b = os.path.join(_t, "replay")
@@ -3178,7 +3373,7 @@ fn slim(n: u32) -> u32 decreases n uses { clock.deadline }
         case(f"an ordered map that {_why} does not prove",
              bool(_v) and any(o.result.kind != "PROVED" for o in _v))
 
-    # And the unordered one, against a dict and the slots its keys are in.
+    # And what a `map` is, against a dict and the slots its keys are in.
     _b = os.path.join(_t, "replay_hashed")
     hewc.build(os.path.join(_map, "replay_hashed.hew"), "main", _b)
 
@@ -3238,6 +3433,30 @@ fn slim(n: u32) -> u32 decreases n uses { clock.deadline }
         _v = hewvc.verify(_c, only={_fn}, written=False)
         case(f"a map that {_why} does not prove",
              bool(_v) and any(o.result.kind != "PROVED" for o in _v))
+
+    # Maps, compiled and interpreted: held in each other and in lists, copied,
+    # changed in place, and with keys that make a `map` change its hash.
+    _p = os.path.join(_t, "maps.hew")
+    with open(_p, "w") as _o:
+        _o.write(MAPS_RUN)
+    for _fn, _argss in (("f", ([4], [5], [9])), ("g", ([],)),
+                        ("h", ([4], [40])),
+                        ("far", ([40, 1], [400, 1048576], [400, 4294967296]))):
+        _d, _c = hewmod.program(_p)
+        assert not _c.errors, _c.errors
+        _src, _b = os.path.join(_t, "maps.c"), os.path.join(_t, "maps")
+        with open(_src, "w") as _o:
+            _o.write(hewc.emit(_d, _c, _p, _fn))
+        _g = subprocess.run([*hewc.CC, "-fsanitize=address,undefined", _src,
+                             "-o", _b], text=True, capture_output=True)
+        assert _g.returncode == 0, _g.stderr
+        for _a in _argss:
+            _g = subprocess.run([_b, *map(str, _a)], text=True,
+                                capture_output=True)
+            _want = repr(Interp(_d, _p).call(_fn, list(_a)))
+            case(f"maps, compiled and interpreted, agree: {_fn}{tuple(_a)}",
+                 _g.stdout.split(" = ", 1)[-1].strip() == _want and not _g.stderr,
+                 (_g.stdout + _g.stderr)[:300] + " | " + _want[:200])
 
     # The hash is written twice, once for each way to run.
     _p = os.path.join(_t, "scatter.hew")

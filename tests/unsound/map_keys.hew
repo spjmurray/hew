@@ -1,0 +1,12 @@
+// The first cut of `keys` said that positions below zero hold keys as well. No
+// map is like that, so the prover had assumed a contradiction, and everything
+// followed from it: this, too.
+type Val = { v: u32 }
+fn lies(k: u32) -> u32
+    ensures result == 2
+    uses    { clock.deadline }
+{
+    let m: map<u32, Val> = [];
+    m = keep(m, k, Val { v: 1 });
+    len(keys(m))
+}

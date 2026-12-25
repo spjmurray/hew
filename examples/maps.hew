@@ -1,0 +1,98 @@
+// The two maps. `map` is the one to reach for; `ordered` is for when the order
+// of the keys is part of the question.
+
+type Val = { v: u32 }
+type Item = { k: u64 }
+
+// What was under one key is under another, and nothing else has moved.
+fn rekey(m: &mut map<u64, Val>, was: u64, key: u64, v: u32) -> bool
+    requires has(m, was), !has(m, key)
+    ensures  len(m) == old(len(m)),
+             !has(m, was),
+             has(m, key),
+             m[key].v == v,
+             all q in keys(m) :: q != key ==> has(old(m), q) && m[q] == old(m)[q],
+             all q in keys(old(m)) :: q != was ==> has(m, q)
+    uses     { clock.deadline }
+{
+    m = forget(m, was);
+    m = keep(m, key, Val { v: v });
+    true
+}
+
+// How often each was seen, and that nothing else was.
+fn tally(xs: list<Item>) -> map<u64, Val>
+    requires len(xs) < 4294967294
+    ensures  all i in 0 .. len(xs) :: has(result, xs[i].k) && result[xs[i].k].v >= 1,
+             all q in keys(result) :: any i in 0 .. len(xs) :: xs[i].k == q,
+             len(result) <= len(xs)
+    uses     { clock.deadline }
+{
+    let m: map<u64, Val> = [];
+    let i = 0;
+    while i < len(xs)
+        invariant i <= len(xs), len(m) <= i, len(xs) < 4294967294,
+                  all j in 0 .. i :: has(m, xs[j].k) && m[xs[j].k].v >= 1,
+                  all q in keys(m) :: any j in 0 .. i :: xs[j].k == q
+        decreases len(xs) - i
+    {
+        let k = xs[i].k;
+        if has(m, k) {
+            if m[k].v < 4294967295 { m[k].v = m[k].v + 1 };
+            true
+        } else { m = keep(m, k, Val { v: 1 }); true };
+        i = i + 1
+    };
+    m
+}
+
+// Going through them all, and changing each.
+fn clear(m: &mut map<u64, Val>) -> bool
+    ensures  len(m) == old(len(m)),
+             all q in keys(m) :: m[q].v == 0,
+             all q in keys(old(m)) :: has(m, q)
+    uses     { clock.deadline }
+{
+    let ks = keys(m);
+    let i = 0;
+    while i < len(ks)
+        invariant i <= len(ks), ks == keys(m), len(m) == old(len(m)),
+                  all q in keys(old(m)) :: has(m, q),
+                  all j in 0 .. i :: has(m, ks[j]) && m[ks[j]].v == 0
+        decreases len(ks) - i
+    {
+        m[ks[i]].v = 0;
+        i = i + 1
+    };
+    true
+}
+
+// By stepping from one key to the next.
+fn count_up(m: ordered<i32, Val>) -> u32
+    requires len(m) > 0
+    ensures  result >= 1
+    uses     { clock.deadline }
+{
+    let k = lowest(m);
+    let n = 1;
+    let steps = len(m);
+    while k < highest(m) && steps > 0
+        invariant len(m) > 0, n >= 1, has(m, k)
+        decreases steps
+    {
+        k = key_above(m, k);
+        steps = steps - 1;
+        n = if n < 100 { n + 1 } else { n }
+    };
+    n
+}
+// Taking out what is not the least leaves the least.
+fn ends(m: ordered<i32, Val>, a: i32) -> i32
+    requires has(m, a), a != lowest(m)
+    ensures  has(m, result), result < a,
+             all q in keys(m) :: result <= q
+    uses     { clock.deadline }
+{
+    let rest = forget(m, a);
+    lowest(rest)
+}
