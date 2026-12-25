@@ -2,17 +2,19 @@
 // machine, and what they take with them from one level to the next.
 
 use fixed { clip }
-use small { Pos }
+use small { lg, U32, Pos }
 use hud { Digit, Named, letter, letters, capital }
 use io { Byte }
 use menu { Menu, first_line }
 use talk { Talk, silence, utter }
-use world { World, Book, Rules, alone, playing, sit }
-use map { Map }
+use world { U64, World, Book, Rules, alone, playing, sit }
+use map { Sprite, Map }
 use load { Number }
 use level { begin, Kept, Party, Many, Which, by_oneself, afresh, kept, party }
 use player { Wish }
 use tick { ticks }
+use stir { quickkill }
+use things { remove }
 use bots { crowd }
 
 // `me_` is the player at this machine, whoever is being looked through. If
@@ -163,14 +165,14 @@ fn over_again(b: Book, w: World) -> Party
 
 // How many more there are, what they play, and if they may hurt their own, over
 // how hard it is.
-fn asked_for(b: Book, n: u32) -> Party
+fn asked_for(b: Book, n: u32, me_: u32) -> Party
     uses { clock.deadline }
 {
     let more = n / 16 % 8;
     let kind = n / 512 % 4 % 3;
     if more == 0 { by_oneself(afresh(b)) } else {
         party(b, Rules { kind: kind, friendly: n / 2048 % 2 == 1, markers: true, items: kind == 0, gear: true },
-              Many(more + 1), Which(0))
+              Many(more + 1), Which(me_ % 8))
     }
 }
 
@@ -180,6 +182,103 @@ fn together(w: &mut World, b: Book, c: Club, mine: Wish) -> bool
 {
     let ks = crowd(w, b, c.me_, mine);
     ticks(w, b, ks)
+}
+
+// Somebody has gone, and what they were with them.
+fn departs(w: &mut World, b: Book, n: u32) -> bool
+    uses { clock.deadline }
+{
+    if !playing(w, n) || n == w.view && !another(w, n) { false } else {
+        sit(w, n);
+        quickkill(w, b);
+        let i = w.you;
+        remove(w.o, i);
+        if n < len(w.seats) { w.seats[n].here = false };
+        if w.view == n { next_eyes(w) } else { let v = w.view; sit(w, v); true }
+    }
+}
+
+// How many there are.
+fn head_count(w: World) -> u32
+    ensures result <= 8
+    uses    { clock.deadline }
+{
+    let n: u32 = 0;
+    let r: u32 = 0;
+    while n < len(w.seats)
+        invariant n <= len(w.seats), r <= n
+        decreases len(w.seats) - n
+    {
+        if w.seats[n].here { r = r + 1 };
+        n = n + 1
+    };
+    r
+}
+
+fn looks_from(w: &mut World, n: u32) -> bool
+    uses { clock.deadline }
+{
+    if playing(w, n) { sit(w, n); w.view = n; true } else { false }
+}
+
+// NAME is history!
+fn history(name: list<Digit>) -> list<Digit>
+    uses { clock.deadline }
+{
+    let out = name;
+    let more: list<Digit> = [Digit { d: 32 }, Digit { d: 73 }, Digit { d: 83 }, Digit { d: 32 }, Digit { d: 72 }, Digit { d: 73 }, Digit { d: 83 }, Digit { d: 84 }, Digit { d: 79 }, Digit { d: 82 }, Digit { d: 89 }, Digit { d: 33 }];
+    let i: u32 = 0;
+    if len(name) > 32 { out } else {
+        while i < len(more)
+            invariant i <= len(more), len(out) <= 32 + i, len(more) == 12
+            decreases len(more) - i
+        {
+            out = append(out, more[i]);
+            i = i + 1
+        };
+        out
+    }
+}
+
+// Whether there is anybody but that one.
+fn another(w: World, but: u32) -> bool
+    uses { clock.deadline }
+{
+    let n: u32 = 0;
+    let r = false;
+    while n < len(w.seats) && !r
+        invariant n <= len(w.seats)
+        decreases len(w.seats) - n
+    {
+        r = n != but && w.seats[n].here;
+        n = n + 1
+    };
+    r
+}
+
+fn mark_of(s: Sprite) -> u32
+    uses { }
+{
+    let n = lg(s.x) + lg(s.y) * 7 + lg(s.z) * 13 + lg(s.extra) * 131 + Pos(s.pic) + 858993459200;
+    U32(n % 4294967296)
+}
+
+// What a world comes to: the same number on every machine that has the same one,
+// whoever is being looked through. Where everything is, and what the dice will be.
+fn sum_of(w: World) -> u32
+    uses { clock.deadline }
+{
+    let t = U64(0);
+    let i: u32 = 0;
+    while i < 4096
+        invariant i <= 4096
+        decreases 4096 - i
+    {
+        let s = w.o.ss[i];
+        if s.status < 1024 { t = U64((t * 31 + mark_of(s)) % 4294967296) };
+        i = i + 1
+    };
+    U32((t * 31 + w.seed) % 4294967296)
 }
 
 // Whoever is next is looked through instead.

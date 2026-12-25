@@ -70,7 +70,8 @@ many, up to 8, and the machine plays all but the first, as the original's could.
 It is each for himself; with `COOP=1` it is all on one side, and with `COOP=2`
 each for himself with nothing coming back once taken. `FFIRE=1` lets friends be
 hurt. K looks through the eyes of somebody on the same side, and O shows what the
-others are holding. Nothing stops for the menus, and nothing is recorded.
+others are holding. Nothing stops for the menus, though pause stops it for
+all, and nothing is recorded.
 Without a map to begin with, the menu sets up the game. `NAME=` is what you are
 called.
 
@@ -78,8 +79,24 @@ T is for saying something, to all or to one of them. Shift and F1 to F10 say
 what `menu.txt` has for them, and alt and those shout what is in `DUKE.RTS`, if
 that is beside the `GRP`.
 
-After the last level of an episode they begin it again. Several machines playing
-together is not here yet.
+After the last level of an episode they begin it again.
+
+For people at machines of their own, one says how many and the others join:
+
+    python3 examples/duke/duke.py ./duke DUKE3D.GRP --host 3 --name DUKE
+    python3 examples/duke/duke.py ./duke DUKE3D.GRP --join 192.168.0.7 --name BALLS
+
+Then any of them can begin a game from the menu; or the host says which map, as
+above, and they are in it. Its maps are everybody's. All need the same `GRP`, and
+port 23513 open at the host. Anybody can go and the rest play on, unless it is the
+host. Saving saves it on every machine, and loading wants the same on all. There
+are no cheats.
+
+Each machine works out the whole game, and what goes between them is what each
+player does in every tick, so a tick waits for the slowest. The original guessed
+where you would be meanwhile, and this does not: over a slow line it answers late.
+`wire` says what is sent and believes nothing it is sent; `relay.py` carries it, in
+the clear, and asks nobody who they are.
 
 ## Where things are
 
@@ -112,6 +129,7 @@ together is not here yet.
 | `words` `cheat` | the cheats: knowing one when it is typed, and what it does |
 | `board` | maps of somebody's own |
 | `club` `bots` `contest` | who is playing, those nobody is playing, and what sort of game it is |
+| `wire`, `relay.py` | several machines, and what goes between them |
 | `talk` `shouts` `totals` | what they say, what they shout, and who killed whom |
 | `tape` `reel` | the recordings that play behind them, and making one |
 | `load` `amp` `duke` | putting it together |
@@ -142,6 +160,7 @@ unit, by a script that says what it compares:
 | `PLAYERS=4`, with `COOP=1`, `FFIRE=1`, `ARMED=1` or `BOTS=1` | the same, for that many: on one side, hurting friends, with everything, or playing by themselves |
 | `FULL=1`, `SEED=3 worldcheck.py` | the same, as if it were the full game; and another player |
 | `menucheck.py` | the title, and thousands of presses in the menus: every picture, page and sound. `FULL=1` and `ATOMIC=1` for the other editions, and `MANY=1` with somebody to play against |
+| `netcheck.py`, with `PLAYERS`, `SAY=1`, `GONE=500` | several copies of the game over a network, played wildly: that each has the same world at every tick |
 | `tallycheck.py` | what is up between levels, against the released `dobonus` itself |
 | `filmcheck.py` | films, every picture, when it is due and what is heard with it, against the released `ANIMLIB.C` and `playanm` |
 | `framecheck.py`, and with `PLAN=1` or `LEAN=512` | the picture, the floors of the map, and the picture on its side, pixel by pixel |
@@ -156,7 +175,7 @@ says otherwise. That is also the count of what was found, there and in hew.
 
 ## What is not here
 
-- Several machines playing together.
+- Guessing where a player will be until the others have been heard from.
 - A shot that goes clean off the map is stopped at 131072 either way, which is
   as far as a map can go. The original's flies on. Two runs in 120 with several
   players showed it.

@@ -74,6 +74,12 @@ fn locks(w: &mut World, locked: bool) -> bool
     uses { clock.deadline }
 {
     w.ears.locked = locked;
+    walls_locked(w, locked)
+}
+
+fn walls_locked(w: &mut World, locked: bool) -> bool
+    uses { clock.deadline }
+{
     let k: u32 = 0;
     while k < len(w.movers)
         invariant k <= len(w.movers)

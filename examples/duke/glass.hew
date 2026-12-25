@@ -6,7 +6,7 @@ use bytes { inside }
 use map { NONE }
 use fixed { Sines, clip }
 use small { lg, slot }
-use world { World, Book, say }
+use world { alone, World, Book, say }
 use menu { Press }
 use chart { Chart, chart, unknown, told_all, put_away, turned_over, let_go }
 use shoulder { Lean, upright, leant }
@@ -14,7 +14,7 @@ use ink { Dot, Letter, print }
 
 // `frames` is when each of the last thirty-two pictures was begun, in
 // milliseconds, `next` the oldest, and `rate` how many a second that is.
-type Glass = { chart: Chart, lean: Lean, coords: bool, rated: bool, inside_: bool,
+type Glass = { chart: Chart, lean: Lean, coords: bool, rated: bool, apart: bool, inside_: bool,
                frames: list<When>, next: u32, rate: i64 }
     where len(frames) == 32, next <= 31
 
@@ -30,7 +30,7 @@ fn glass() -> Glass
     {
         fs = append(fs, When { ms: 0 })
     };
-    Glass { chart: chart(), lean: upright(), coords: false, rated: false, inside_: false, frames: fs, next: 0, rate: 0 }
+    Glass { chart: chart(), lean: upright(), coords: false, rated: false, apart: false, inside_: false, frames: fs, next: 0, rate: 0 }
 }
 
 // Another level.
@@ -159,26 +159,38 @@ fn l(c: u32) -> Letter
     Letter { c: c }
 }
 
+// Two machines have come to differ: Out Of Sync - Please restart game
+fn apart_(ds: &mut list<Dot>, xs: list<Byte>, font: u32) -> bool
+    requires inside(font, 1024, len(xs))
+    uses     { clock.deadline }
+{
+    print(ds, xs, font, 4, 130, [l(79), l(117), l(116), l(32), l(79), l(102), l(32), l(83), l(121), l(110), l(99), l(32), l(45), l(32)]);
+    print(ds, xs, font, 60, 130, [l(80), l(108), l(101), l(97), l(115), l(101), l(32), l(114), l(101), l(115), l(116), l(97), l(114), l(116), l(32)]);
+    print(ds, xs, font, 120, 130, [l(103), l(97), l(109), l(101)])
+}
+
 fn coords(ds: &mut list<Dot>, xs: list<Byte>, font: u32, w: World) -> bool
     requires inside(font, 1024, len(xs))
     uses     { clock.deadline }
 {
+    // out of the way of who has killed how many
+    let y: i64 = if alone(w) || w.rules.kind == 1 { 0 } else { if len(w.seats) > 4 { 16 } else { 8 } };
     let p = w.p;
     let tag = if p.sector < len(w.m.sectors) { lg(w.m.sectors[p.sector].lotag) } else { 0 };
     let on: i64 = if p.grounded { 1 } else { 0 };
     let angle = Wide(p.angle);
     let seed = Wide(w.seed);
-    row(ds, xs, font, 250, 0, [l(88)], p.x);
-    row(ds, xs, font, 250, 7, [l(89)], p.y);
-    row(ds, xs, font, 250, 14, [l(90)], p.z);
-    row(ds, xs, font, 250, 21, [l(65)], angle);
-    row(ds, xs, font, 250, 28, [l(90), l(86)], p.vz);
-    row(ds, xs, font, 250, 35, [l(79), l(71)], on);
-    row(ds, xs, font, 250, 43, [l(65), l(77)], if len(w.arms) > 11 { lg(w.arms[11].shots) } else { 0 });
-    row(ds, xs, font, 250, 50, [l(76), l(70), l(87)], lg(w.me.full));
-    row(ds, xs, font, 250, 57, [l(83), l(69), l(67), l(84), l(76)], tag);
-    row(ds, xs, font, 250, 64, [l(83), l(69), l(69), l(68)], seed);
-    row(ds, xs, font, 250, 71, [l(84), l(72), l(79), l(76), l(68)], lg(w.me.warped))
+    row(ds, xs, font, 250, y + 0, [l(88)], p.x);
+    row(ds, xs, font, 250, y + 7, [l(89)], p.y);
+    row(ds, xs, font, 250, y + 14, [l(90)], p.z);
+    row(ds, xs, font, 250, y + 21, [l(65)], angle);
+    row(ds, xs, font, 250, y + 28, [l(90), l(86)], p.vz);
+    row(ds, xs, font, 250, y + 35, [l(79), l(71)], on);
+    row(ds, xs, font, 250, y + 43, [l(65), l(77)], if len(w.arms) > 11 { lg(w.arms[11].shots) } else { 0 });
+    row(ds, xs, font, 250, y + 50, [l(76), l(70), l(87)], lg(w.me.full));
+    row(ds, xs, font, 250, y + 57, [l(83), l(69), l(67), l(84), l(76)], tag);
+    row(ds, xs, font, 250, y + 64, [l(83), l(69), l(69), l(68)], seed);
+    row(ds, xs, font, 250, y + 71, [l(84), l(72), l(79), l(76), l(68)], lg(w.me.warped))
 }
 
 // What the picture is made of. The original's `debug` lists what is stuck in
@@ -192,6 +204,7 @@ fn numbers(g: Glass, xs: list<Byte>, font: u32, w: World, m: Made) -> list<Dot>
 {
     let ds: list<Dot> = [];
     if !inside(font, 1024, len(xs)) { ds } else {
+        if g.apart { apart_(ds, xs, font) } else { true };
         if g.coords { coords(ds, xs, font, w) } else { true };
         if g.rated { print(ds, xs, font, 0, 0, numeral(clip(g.rate, 32000))) } else { true };
         if g.inside_ {

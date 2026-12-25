@@ -378,21 +378,41 @@ fn has_had(w: &mut World, pic: u32) -> bool
 type Lead = { you: u32, x: i64, y: i64, angle: i64, dead: u32 }
     where you <= 4095, x >= -1048576, x <= 1048576, y >= -1048576, y <= 1048576, angle >= -1048576, angle <= 1048576
 
-fn lead(w: World) -> Lead
-    uses { }
+// The first who has not gone.
+fn head_of(w: World) -> u32
+    ensures result < len(w.seats)
+    uses    { clock.deadline }
 {
-    if w.who == 0 || len(w.seats) == 0 { Lead { you: w.you, x: w.p.x, y: w.p.y, angle: faces(w), dead: w.dead } } else {
-        let c = w.seats[0].c;
+    let n: u32 = 0;
+    let r: u32 = 0;
+    let found = false;
+    while n < len(w.seats) && !found
+        invariant n <= len(w.seats), len(w.seats) >= 1, r < len(w.seats)
+        decreases len(w.seats) - n
+    {
+        if w.seats[n].here { r = n; found = true };
+        n = n + 1
+    };
+    r
+}
+
+fn lead(w: World) -> Lead
+    uses { clock.deadline }
+{
+    let n = head_of(w);
+    if w.who == n { Lead { you: w.you, x: w.p.x, y: w.p.y, angle: faces(w), dead: w.dead } } else {
+        let c = w.seats[n].c;
         Lead { you: c.you, x: c.p.x, y: c.p.y, angle: clip(Pos(c.p.angle) + lg(c.me.laps), 1048576), dead: c.dead }
     }
 }
 
 // One more monster is dead, and the first of them has it to their name.
 fn lead_kills(w: &mut World) -> bool
-    uses { }
+    uses { clock.deadline }
 {
     let n = lead(w).dead % 65535 + 1;
-    if w.who == 0 || len(w.seats) == 0 { w.dead = n; true } else { w.seats[0].c.dead = n; true }
+    let h = head_of(w);
+    if w.who == h { w.dead = n; true } else { w.seats[h].c.dead = n; true }
 }
 
 // What colour a player is.

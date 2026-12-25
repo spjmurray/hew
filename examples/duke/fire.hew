@@ -202,7 +202,7 @@ fn tracers(w: &mut World, b: Book, h: Shot, g: Gun) -> bool
 
 fn trace(w: &mut World, b: Book, n: u32, x: i64, y: i64, z: i64) -> bool
     requires n < len(w.m.sectors)
-    uses     { }
+    uses     { clock.deadline }
 {
     let you = lead(w).you;
     if w.m.sectors[n].lotag == 2 {

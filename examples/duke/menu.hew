@@ -35,7 +35,7 @@ use hud { Mark, Digit as Code, add, words, centred, written, letters, stride, wi
 // pages 0 and 50 were left, and `episode` the last chosen, from 0. `atomic` is
 // the later edition of the full game, with a fourth.
 type Menu = { up: bool, page: u32, at: u32, first: u32, fifty: u32, full: bool, atomic: bool, episode: u32,
-              saves: list<Entry>, spot: u32, last: u32, name: list<Code>, here: Entry, set: Options, playing: bool,
+              saves: list<Entry>, spot: u32, last: u32, name: list<Code>, here: Entry, set: Options, playing: bool, wired: bool,
               boards: Boards, board: u32, own: bool,
               players: u32, me_: list<Code>, duel: Contest }
     where board <= 90, at <= 89, first <= 6, fifty <= 6, episode <= 3, len(saves) == 10, spot <= 9, last <= 10, len(name) <= 19, len(me_) <= 19, players >= 1, players <= 8
@@ -93,7 +93,7 @@ fn menu(full: bool, atomic: bool) -> Menu
     let none: list<Code> = [];
     let maps: list<Board> = [];
     Menu { up: false, page: 0, at: 0, first: 0, fifty: 0, full: full, atomic: full && atomic, episode: 0,
-           saves: [e, e, e, e, e, e, e, e, e, e], spot: 0, last: 10, name: none, here: e, set: options(), playing: false, boards: Boards(maps), board: NO_BOARD(), own: false,
+           saves: [e, e, e, e, e, e, e, e, e, e], spot: 0, last: 10, name: none, here: e, set: options(), playing: false, wired: false, boards: Boards(maps), board: NO_BOARD(), own: false,
            players: 1, me_: none, duel: contest() }
 }
 
@@ -231,7 +231,7 @@ fn chosen(m: Menu) -> Did
         if (a >= 1 || m.players > 1) && a <= 6 { r.fifty = a };
         r.playing = true;
         did(if a == 0 { to(r, if m.players > 1 { 600 } else { 1500 }) } else { if a == 1 { to(r, 351) } else { if a == 2 { to(r, 300) } else { if a == 3 { to(r, 200) } else { if a == 4 { to(r, 400) } else {
-            if a == 5 { to(r, 501) } else { if a == 6 { to(r, 500) } else { r } } } } } } }, S_PISTOL_BODYHIT(),
+            if a == 5 { if m.wired { r } else { to(r, 501) } } else { if a == 6 { to(r, 500) } else { r } } } } } } }, S_PISTOL_BODYHIT(),
             if a == 1 { Look } else { Nothing })
     } else { if k == 100 {
         let mine = m.full && a >= volumes(m);
@@ -998,7 +998,7 @@ fn whole(ms: &mut list<Mark>, m: Menu, a: Atlas, xs: list<Byte>, names: list<Quo
             if k == 20000 { 186 } else { if k == 15000 || k == 15001 { 129 } else { 120 } }, SPINNINGNUKEICON() + spin, glow, 0, 10)
     } else { true };
     if k == 602 { listed(ms, m) } else { if k == 100 && offered(m) > volumes(m) { mine_too(ms, m, a, xs, names, from, end, glow) } else { true } };
-    if pictured { true } else { about_one(ms, a, xs, names, from, end, if m.atomic && k == 100 { 2100 } else { if m.full && (k == 0 || k == 50 || k == 100 || k == 997) { k + 1000 } else { if k == 15001 { 15000 } else { k } } },
+    if pictured { true } else { about_one(ms, a, xs, names, from, end, if m.atomic && k == 100 { 2100 } else { if m.wired && k == 50 { if m.full { 4050 } else { 3050 } } else { if m.full && (k == 0 || k == 50 || k == 100 || k == 997) { k + 1000 } else { if k == 15001 { 15000 } else { k } } } },
         if m.last <= 9 { m.saves[m.last] } else { nothing_saved() }) }
 }
 

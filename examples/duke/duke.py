@@ -9,6 +9,12 @@ original, that wants the full game.
 PLAYERS is how many play, up to 8, all but the first of them by themselves; COOP is 1
 for all on one side and 2 for nothing coming back, and FFIRE=1 lets friends be hurt.
 
+    duke.py DUKE GRP [MAP] [SKILL] --host 3
+    duke.py DUKE GRP --join ADDRESS
+
+are for people at machines of their own: the first waits for the others, and what it
+says is what is played. --name is what you are called, and --port another than 23513.
+
 With no MAP it starts at the title and its menus, and plays any DEMO1.DMO to
 DEMO3.DMO beside the GRP or in it. With FRAMES it plays by itself for that many and says
 how long each took.
@@ -19,11 +25,14 @@ original's was, and the first there was is kept as DEMO1.OLD. They are not the o
 up with them.
 Music is played on the SoundFont that FONT names, and there is none without it.
 """
+import argparse
 import os
 import struct
 import subprocess
 import sys
 import threading
+
+import relay
 
 FONT = "/usr/share/sounds/sf2/FluidR3_GM.sf2"
 NAMES = [f"HEW{n}.SAV" for n in range(10)] + ["HEW.CFG", None, "DEMO1.DMO"]
@@ -68,10 +77,12 @@ def maps(folder, first, room):
     return b"KenSilverman" + struct.pack("<I", len(head) // 16) + head + body
 
 
-def feed(pipe, data):
+def feed(pipe, data, more):
     try:
         pipe.write(data)
-        pipe.close()
+        pipe.flush()
+        if not more:
+            pipe.close()
     except BrokenPipeError:
         pass                                      # it has stopped, and will say why
 
@@ -94,12 +105,20 @@ def exactly(pipe, n):
     return b
 
 
-def keep(pipe, folder):
+def keep(pipe, folder, back, table):
     """Each file it writes, until there are no more. An old one is there until the new
-    one is whole."""
+    one is whole. 13 is what this player does, and the answer is what everybody does."""
     while head := exactly(pipe, 8):
         spot, size = struct.unpack("<2I", head)
         game = exactly(pipe, size)
+        if spot == 13 and table:
+            table.mine(game)
+            try:
+                back.write(table.ticks())
+                back.flush()
+            except BrokenPipeError:
+                return
+            continue
         if spot > 12 or not game:
             return
         path = os.path.join(folder, spare(folder) if spot == 11 else NAMES[spot])
@@ -113,48 +132,88 @@ def keep(pipe, folder):
             print(f"not saved: {e}", file=sys.stderr)
 
 
-def main():
-    exe, grp = sys.argv[1:3]
-    name = sys.argv[3] if len(sys.argv) > 3 else "E1L1.MAP"
-    skill = int(sys.argv[4]) if len(sys.argv) > 4 else 2 if len(sys.argv) > 3 else 0
-    many, kind, hurts = (int(os.environ.get(k, d)) for k, d in (("PLAYERS", 1), ("COOP", 0), ("FFIRE", 0)))
-    if many > 1:
-        skill = skill % 16 + 16 * (min(many, 8) - 1) + 512 * (kind % 3) + 2048 * bool(hurts)
-    names = [os.environ.get("NAME", "")] + [""] * 7
-    frames = int(sys.argv[5]) if len(sys.argv) > 5 else 0
-    beside = os.path.dirname(os.path.abspath(grp))
-    folder = os.environ.get("SAVES", beside)
-    grp = open(grp, "rb").read()
+def given(grp, folder, beside, names, me, board, own, theirs, name, skill, frames, font):
+    """All the game is given to begin with. `me` has 256 on it if the others are at
+    machines of their own."""
     demos = [found(grp, f"DEMO{n}.DMO", folder, beside) for n in (1, 2, 3)]
     saves = [found(b"", n, folder) for n in NAMES[:11]]
-    own = name if os.path.isfile(name) else None
-    if own and not found(grp, "E2L1.MAP"):
-        raise SystemExit(f"{own}: the shareware plays no maps but its own")
     front = (grp + open(os.path.join(HERE, "duke.glsl"), "rb").read()
              + open(os.path.join(HERE, "menu.txt"), "rb").read())
     loud = found(b"", "DUKE.RTS", folder, beside)
-    front += (loud + b"".join(n.encode("ascii", "replace")[:10].ljust(12, b"\0") for n in names)
-              + struct.pack("<2I", 0, len(loud)))
+    front += loud + b"".join(names).ljust(96, b"\0") + struct.pack("<2I", me, len(loud))
     back = b"".join(demos) + b"".join(saves) + bytes(16000)
-    board = maps(os.environ.get("MAPS", beside), own, MOST - len(front) - len(back) - 4096)
-    name = "E1L1.MAP" if own else name
+    if board is None:
+        board = maps(os.environ.get("MAPS", beside), own, MOST - len(front) - len(back) - 4096)
     data = (front + board + back
-            + struct.pack("<13I", *map(len, saves), len(board), bool(own)) + name.encode().ljust(12, b"\0") + struct.pack("<5I", skill, frames, *map(len, demos)))
+            + struct.pack("<13I", *map(len, saves), len(board), theirs) + name.encode().ljust(12, b"\0") + struct.pack("<5I", skill, frames, *map(len, demos)))
     data = struct.pack("<I", len(data)) + data
     font = os.environ.get("FONT", FONT)
-    if font and os.path.exists(font):
-        data += grp + open(font, "rb").read()
-    if frames:
-        r = subprocess.run([exe], input=data, capture_output=True)
+    music = grp + open(font, "rb").read() if font and os.path.exists(font) else b""
+    data += struct.pack("<I", len(music)) + music
+    return data
+
+
+def asked():
+    p = argparse.ArgumentParser(usage=__doc__.split("\n\n")[1].strip())
+    p.add_argument("exe")
+    p.add_argument("grp")
+    p.add_argument("map", nargs="?")
+    p.add_argument("skill", nargs="?", type=int)
+    p.add_argument("frames", nargs="?", type=int, default=0)
+    p.add_argument("--host", type=int, choices=range(2, 9), metavar="PLAYERS")
+    p.add_argument("--join", metavar="ADDRESS")
+    p.add_argument("--port", type=int, default=relay.PORT)
+    p.add_argument("--name", default=os.environ.get("NAME", ""))
+    return p.parse_args()
+
+
+def main():
+    a = asked()
+    grp, frames, own = a.grp, a.frames, None
+    beside = os.path.dirname(os.path.abspath(grp))
+    folder = os.environ.get("SAVES", beside)
+    grp = open(grp, "rb").read()
+    names, table, board = [relay.called(a.name)], None, None
+    try:
+        if a.join:
+            table, names, what = relay.join(a.join, a.name, grp, a.port)
+            skill, theirs, name = struct.unpack_from("<2I12s", what)
+            board, name = what[20:], name.rstrip(b"\0").decode("ascii", "replace")
+        else:
+            name, skill = a.map or "E1L1.MAP", a.skill if a.skill is not None else 2 if a.map else 0
+            many, kind, hurts = (int(os.environ.get(k, d)) for k, d in (("PLAYERS", 1), ("COOP", 0), ("FFIRE", 0)))
+            many = a.host or min(many, 8)
+            if many > 1:
+                skill = skill % 16 + 16 * (many - 1) + 512 * (kind % 3) + 2048 * bool(hurts)
+            own = name if os.path.isfile(name) else None
+            theirs, name = int(bool(own)), "E1L1.MAP" if own else name
+            if own and not found(grp, "E2L1.MAP"):
+                raise SystemExit(f"{own}: the shareware plays no maps but its own")
+            if a.host:
+                board = maps(os.environ.get("MAPS", beside), own, MOST - len(grp) - (1 << 25))
+                what = struct.pack("<2I12s", skill, theirs, name.encode()) + board
+                table, names = relay.host(a.host, a.name, what, grp, a.port)
+    except (OSError, relay.Refused) as e:
+        raise SystemExit(f"{a.join or 'host'}: {e}")
+    except KeyboardInterrupt:
+        raise SystemExit("\nnobody is waiting any more")
+    data = given(grp, folder, beside, names, 256 + table.me if table else 0, board, own, theirs, name, skill,
+                 0 if table else frames, os.environ.get("FONT", FONT))
+    if frames and not table:
+        r = subprocess.run([a.exe], input=data, capture_output=True)
         code, said = r.returncode, r.stderr.decode()
     else:
-        p = subprocess.Popen([exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
-        threading.Thread(target=feed, args=(p.stdin, data), daemon=True).start()
-        keep(p.stdout, folder)
+        p = subprocess.Popen([a.exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        threading.Thread(target=feed, args=(p.stdin, data, table), daemon=True).start()
+        if table:
+            table.start()
+        keep(p.stdout, folder, p.stdin, table)
+        if table:
+            table.close()
         code, said = p.wait(), ""
     if code:
         raise SystemExit(f"exit {code} {said}")
-    if frames:
+    if frames and not table:
         at = struct.unpack(f"<{len(r.stdout) // 4}I", r.stdout)
         took = sorted(b - a for a, b in zip(at, at[1:]))
         print(f"{name}: {len(at)} frames, {1000 * (len(at) - 1) / (at[-1] - at[0]):.0f} a second; "
@@ -162,4 +221,5 @@ def main():
               f"the worst {took[-1]}")
 
 
-main()
+if __name__ == "__main__":
+    main()
