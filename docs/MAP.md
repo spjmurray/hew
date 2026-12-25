@@ -1,9 +1,9 @@
 # Maps for hew: the plan
 
-**Designed, not approved. Nothing here is implemented.** Figures were taken on
-24 December 2026 with throwaway programs that are not in this repository, but
-for those of `rigs/map/`, a day later: Xeon
-2.1 GHz, 2 cores, gcc 13.3, rustc 1.100, z3 5.5.0. They are for choosing
+**Designed. Neither type is in the language.** What `ordered` will run is written
+and proved, in `rigs/map/ordered.hew`. Figures were taken on 24 December 2026
+with throwaway programs that are not in this repository, but for those of
+`rigs/map/`, a day later: Xeon 2.1 GHz, 2 cores, gcc 13.3, rustc 1.100, z3 5.5.0. They are for choosing
 between designs, not for `results.csv`.
 
 ## Decisions
@@ -41,15 +41,15 @@ better. `rigs/map/run.py` does it, and `rigs/map/results.txt` has the seconds.
 
 | | what it needs | `map` | `ordered` |
 |---|---|---|---|
-| k-nucleotide | counts by key | **0.92** | |
+| k-nucleotide | counts by key | **0.91** | |
 | lru, 1,000 entries | a key's slot | 1.24 | |
 | lru, 1,000,000 entries | a key's slot | **0.50** | |
-| lru, both sizes | and the oldest entry | | 5.4 and 2.2, with `map` |
-| heapsort, 4,000,000 | everything in order | | **0.91**, in 40 MB and not 92 |
-| LRAT checker | a clause by number | 1.13 | |
-| SAT solver, 250 variables | the most active | | 1.20 |
+| lru, both sizes | and the oldest entry | | 5.1 and 2.4, with `map` |
+| heapsort, 4,000,000 | everything in order | | 0.98, in 38 MB and not 92 |
+| LRAT checker | a clause by number | 1.12 | |
+| SAT solver, 250 variables | the most active | | 1.22 |
 | SAT solver, 16,000 variables | the most active | | **0.21** |
-| sparse array, well filled | a value by index | 1.40 | |
+| sparse array, well filled | a value by index | 1.35 | |
 | sparse array, 1 in 100 used | a value by index | **0.06**, in 17 MB and not 1,177 | |
 
 - **Neither does the other's job.** An `ordered` finds the most active variable
@@ -65,7 +65,7 @@ better. `rigs/map/run.py` does it, and `rigs/map/results.txt` has the seconds.
   up by key, and are left out.
 
 Every version prints what the benchmark prints; the solver makes the same
-search. `ordered` is not proved here, and SATLIB could not be reached, so the
+search. `ordered` is the proved one. SATLIB could not be reached, so the
 problems are random ones, most of its shape.
 
 ## What an author sees
@@ -170,9 +170,26 @@ At 4,000,000 a lookup is 317 ns against the B-tree's 388. Two levels is also
 what makes it provable: "sorted within a block, and each block below the next"
 has no recursion in it, where a B-tree's does.
 
-Searching the whole structure, and inserting into a block, are proved: 173
-obligations, 1.9 s. **Splitting a full block, deleting, and joining the parts
-together are not.**
+**All of it is proved**, in `rigs/map/ordered.hew`: `keep`, `forget`, `keys`,
+lowest, highest and the neighbours, and under them splitting, joining and
+reusing blocks. `python3 interpreter/hewprove.py rigs/map/ordered.hew` counts
+1,632 obligations in 17 s, the dearest at a fifth of the solver's limit, with
+the prover as it is. No change to it was needed.
+
+What it says is what a caller will be told. For any key at all: after `keep` it
+reads as before, unless it is the one kept; after `forget` it is held as before,
+unless it is the one forgotten; `keys` has it if and only if it is held.
+
+Fourteen broken versions were tried and none proves; the suite keeps three. It
+also runs 200,000 steps against a sorted list in Python, in a driver that is
+itself proved, so nothing is taken on trust to compile it.
+
+Two things it does not say:
+
+- **How much room there is.** `keep` owes that there are fewer than 4294967294
+  blocks, and `keys` fewer than 33554432. That fewer keys than a `u32` counts
+  means as few blocks as that is a sum over blocks, and is not proved.
+- **`len(m)`.** The number held is not counted yet.
 
 ## Still trusted
 
@@ -189,8 +206,9 @@ Each is pushed when the suite passes.
 
 1. **Benchmark.** Done: `rigs/map/`. It cannot go in `results.csv` until the
    types exist, since only what is proved is compiled there.
-2. **The two cores** in `std/`, proved, with values. `ordered` first, since it
-   has the most left to prove. Broken versions go in the suite.
+2. **The two cores**, proved, with values. `ordered` is done but for the two
+   things above. `map`'s has no values yet, and waits on a hash the prover does
+   not look into. Broken versions go in the suite.
 3. **The language**: types, ownership, interpreter, prover. One program
    accepted and one refused for each operation, false programs in
    `tests/unsound/`, `fuzz.py` taught both. This one re-proves everything.
@@ -201,8 +219,7 @@ Each is pushed when the suite passes.
    hash. The backend remembers the last key's place.
 6. **k-nucleotide onto `map`**, then guide, grammar, library, DESIGN §4 and §14.
 
-It stops and comes back to Simon if the `ordered` core will not prove, if the
-corpus takes more solver steps than its budget, or if anything must be trusted
+It stops and comes back to Simon if the corpus takes more solver steps than its budget, or if anything must be trusted
 that is not listed above.
 
 ## Rejected, for DESIGN §14

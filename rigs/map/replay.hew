@@ -1,0 +1,109 @@
+// Drives ordered.hew, to be compared with a model. Reads how many steps and
+// how many keys there are to choose from. Each step keeps a key, forgets one or
+// asks about one, and every answer goes into a number that is printed, before
+// the keys that are left.
+
+use io { Byte, read, write }
+use bytes { next_number, put_byte, put_number }
+use ordered { Val, Item, Block, Dir, Ordered, sited, apart, climbing, ordered,
+              begins, before, place, keep, forget, key_above, key_below, keys,
+              nothing }
+
+type Word = u32 where this <= 4294967295
+
+fn after(r: u64) -> u64
+    requires r < 2147483648
+    ensures  result < 2147483648
+    uses     { }
+{
+    (r * 1103515245 + 12345) % 2147483648
+}
+
+fn mix(h: u64, x: u64) -> u64
+    requires h < 1000000007
+    ensures  result < 1000000007
+    uses     { }
+{
+    (h * 31 + x % 1000000007) % 1000000007
+}
+
+fn play(steps: u32, span: u64) -> bool
+    requires span >= 1
+    uses     { io.write, clock.deadline }
+{
+    let none = Val { v: 0 };
+    let o = nothing(none, 0, none);
+    let dir = o.dir;
+    let pool = o.pool;
+    let nd = o.nd;
+    let r: u64 = 1;
+    let h: u64 = 0;
+    let k = 0;
+    while k < steps
+        invariant k <= steps, span >= 1, r < 2147483648, h < 1000000007,
+                  sited(dir, nd, len(pool)),
+                  apart(dir),
+                  climbing(dir, nd),
+                  ordered(dir, nd, pool),
+                  begins(dir, nd, pool),
+                  before(dir, nd, pool)
+        decreases steps - k
+    {
+        r = after(r);
+        let kind = r / 65536 % 8;
+        r = after(r);
+        // A quarter of the time the keys come in order.
+        let key: u64 = if k / 1024 % 4 == 0 { k % span } else { r / 256 % span };
+        // Forgetting wins half the time, so that blocks empty as well as fill.
+        let more: u64 = if k / 4096 % 2 == 0 { 4 } else { 1 };
+        if kind < more {
+            if len(pool) < 4294967294 && len(dir) < 4294967294 {
+                nd = keep(dir, nd, pool, key, Val { v: k }, 0, none)
+            }
+        } else {
+            if kind < 5 {
+                nd = forget(dir, nd, pool, key, 0, none)
+            } else {
+                let s = place(dir, nd, pool, key);
+                h = mix(h, if s.found { pool[dir[s.d].b].at[s.i].v.v } else { 7 });
+                let a = key_above(dir, nd, pool, key, 0);
+                h = mix(h, if a.there { a.k } else { 8 });
+                let b = key_below(dir, nd, pool, key, 0);
+                h = mix(h, if b.there { b.k } else { 9 })
+            }
+        };
+        k = k + 1
+    };
+    let out: list<Byte> = [];
+    put_number(out, h, 1);
+    put_byte(out, 10);
+    write(out, 0, len(out));
+    if nd <= 33554431 {
+        let ks = keys(dir, nd, pool, 0);
+        let i = 0;
+        while i < len(ks)
+            invariant i <= len(ks)
+            decreases len(ks) - i
+        {
+            let line: list<Byte> = [];
+            put_number(line, ks[i].k, 1);
+            put_byte(line, 10);
+            write(line, 0, len(line));
+            i = i + 1
+        };
+        true
+    } else { false }
+}
+
+fn main() -> u8
+    uses { io.read, io.write, clock.deadline }
+{
+    let line: list<Byte> = [];
+    read(line, 64);
+    let steps = next_number(line, 0);
+    let span = next_number(line, steps.end);
+    if steps.ok && span.ok && steps.value <= 4294967295 && span.value >= 1 {
+        play(Word(steps.value), span.value);
+        0
+    } else { 1 }
+}

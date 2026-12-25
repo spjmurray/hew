@@ -17,8 +17,15 @@ def source(name):
 
 
 def typed(which, val):
-    with open(os.path.join(HERE, which + ".hew.in")) as f:
-        return f.read().replace("\n@V@\n", "\ntype Val = { %s }\n" % val, 1)
+    """`map` or `ordered` for one type of value. ordered.hew is proved for a
+       u32 and never looks inside one."""
+    a, b = ("hashed.hew.in", "\n@V@\n") if which == "hashed" else (
+        "ordered.hew", "\ntype Val   = { v: u32 }\n")
+    with open(os.path.join(HERE, a)) as f:
+        s = f.read()
+    if s.count(b) != 1:
+        raise SystemExit(f"{a} has no one place for a type of value")
+    return s.replace(b, "\ntype Val = { %s }\n" % val)
 
 
 class Text:
@@ -106,28 +113,32 @@ fn play(limit: u32, rounds: u32) -> Score uses { clock.deadline }
 '''
     if order:
         head = LRU + '''use hashed { Map, Val, no_map, slot, admit_key, forget_slot }
-use ordered { Ordered, Val as Who, no_ordered, put_new, take, least }
+use ordered { Ordered, Val as Who, nothing, keep, forget }
 '''
         touch = '''now = now + 1;
-            take(o, m.vs[%s].v.at);
-            put_new(o, now, Who { key: %s });
+            let was = m.vs[%s].v.at;
+            let who = Who { key: %s };
+            o.nd = forget(o.dir, o.nd, o.pool, was, 0, who);
+            o.nd = keep(o.dir, o.nd, o.pool, now, who, 0, who);
             m.vs[%s].v.at = now;
             true'''
         play = (play
                 .replace("BEGIN", '''let m = no_map(Val { val: 0, at: 0 });
-    let o = no_ordered(Who { key: 0 });
+    let who = Who { key: 0 };
+    let o = nothing(who, 0, who);
     let now: u64 = 0;''')
                 .replace("HELD", "m.vs[s].v.val = key;\n            "
                          + touch % ("s", "key", "s"))
                 .replace("NEW", '''if m.n == limit {
-                let i = least(o);
-                let old = o.ks[i].k;
-                let c = slot(m, o.vs[i].v.key);
+                let old = o.pool[o.dir[0].b].at[0];
+                let c = slot(m, old.v.key);
                 forget_slot(m, c);
-                take(o, old)
+                o.nd = forget(o.dir, o.nd, o.pool, old.k, 0, old.v);
+                true
             } else { true };
             now = now + 1;
-            put_new(o, now, Who { key: key });
+            let who = Who { key: key };
+            o.nd = keep(o.dir, o.nd, o.pool, now, who, 0, who);
             admit_key(m, key, Val { val: key, at: now });
             true''')
                 .replace("GOT", touch % ("g", "pick(r1, span)", "g")))
@@ -172,21 +183,28 @@ def heapsort():
     """Counts of each number, kept in order."""
     t = Text(source("vacid/heapsort.hew"))
     t.swap("use heap { Int, Moved, heap_sort, same_items, in_order }",
-           "use ordered { Ordered, Val, no_ordered, place, put_new }")
+           "use ordered { Ordered, Val, nothing, place, put_new }")
     t.cut("type Out", "fn numbers", '''type Int = { v: i32 }
 type Any = i32 where this <= 2147483647
 type Wide = i64 where this <= 4294967295
 
 fn sort(xs: &mut list<Int>) -> bool uses { clock.deadline }
 {
-    let o = no_ordered(Val { n: 0 });
+    let once = Val { n: 1 };
+    let o = nothing(once, 0, once);
     let i = 0;
     while i < len(xs) decreases len(xs) - i {
         let v: i64 = xs[i].v;
         let k = Natural(v + 2147483648);
-        let p = place(o, k);
-        if p != 0 { o.vs[p - 1].v.n = o.vs[p - 1].v.n + 1; true } else {
-            put_new(o, k, Val { n: 1 })
+        let p = place(o.dir, o.nd, o.pool, k);
+        if p.found {
+            let b = o.dir[p.d].b;
+            o.pool[b].at[p.i].v.n = o.pool[b].at[p.i].v.n + 1;
+            true
+        } else {
+            let to = put_new(o.dir, o.nd, o.pool, k, once, 0, once);
+            o.nd = to.nd;
+            true
         };
         i = i + 1
     };
@@ -195,9 +213,9 @@ fn sort(xs: &mut list<Int>) -> bool uses { clock.deadline }
     while d < o.nd decreases o.nd - d {
         let j = 0;
         while j < o.dir[d].n decreases o.dir[d].n - j {
-            let p = o.dir[d].b * 128 + j;
-            let k = Wide(o.ks[p].k);
-            let n = o.vs[p].v.n;
+            let b = o.dir[d].b;
+            let k = Wide(o.pool[b].at[j].k);
+            let n = o.pool[b].at[j].v.n;
             while n > 0 decreases n {
                 xs[at].v = Any(k - 2147483648);
                 at = at + 1;
@@ -277,7 +295,7 @@ def satlib(use):
     if not use:
         return {"main.hew": t.s}
     i = t.s.index("\nuse ") + 1
-    t.s = (t.s[:i] + "use ordered { Ordered, Val as Nil, no_ordered, put_new, take, most }\n"
+    t.s = (t.s[:i] + "use ordered { Ordered, Val as Nil, nothing, keep, forget, highest }\n"
            + t.s[i:])
     t.swap("    bad:     bool,\n}\n    where nvars",
            "    bad:     bool,\n    ord:     Ordered,\n    inq:     list<Flag>,\n}\n    where nvars")
@@ -297,10 +315,13 @@ def satlib(use):
 fn all_of(act: list<Act>, inq: list<Flag>, n: u32, every: bool) -> Ordered
     uses { clock.deadline }
 {
-    let o = no_ordered(Nil { x: 0 });
+    let nil = Nil { x: 0 };
+    let o = nothing(nil, 0, nil);
     let v = 0;
     while v < n decreases n - v {
-        if every || inq[v].on { put_new(o, rated(act[v].a, v), Nil { x: 0 }) };
+        if every || inq[v].on {
+            o.nd = keep(o.dir, o.nd, o.pool, rated(act[v].a, v), nil, 0, nil)
+        };
         v = v + 1
     };
     o
@@ -315,25 +336,31 @@ fn all_of(act: list<Act>, inq: list<Flag>, n: u32, every: bool) -> Ordered
         true
     } else {
         if s.inq[v].on {
-            take(s.ord, was);
-            put_new(s.ord, rated(s.act[v].a, v), Nil { x: 0 })
+            let nil = Nil { x: 0 };
+            let k = rated(s.act[v].a, v);
+            s.ord.nd = forget(s.ord.dir, s.ord.nd, s.ord.pool, was, 0, nil);
+            s.ord.nd = keep(s.ord.dir, s.ord.nd, s.ord.pool, k, nil, 0, nil);
+            true
         } else { true }
     };''')
     t.swap("                s.val[v].v = 2\n", '''                s.val[v].v = 2;
                 if !s.inq[v].on {
                     s.inq[v].on = true;
-                    put_new(s.ord, rated(s.act[v].a, v), Nil { x: 0 })
+                    let nil = Nil { x: 0 };
+                    let k = rated(s.act[v].a, v);
+                    s.ord.nd = keep(s.ord.dir, s.ord.nd, s.ord.pool, k, nil, 0, nil)
                 }
 ''')
     j = t.s.index("fn decide(")
     a, b = t.s[:j], t.s[j:]
     i, k = b.index("    let v = 0;"), b.index("    if best < 16384 &&")
     t.s = a + b[:i] + '''    let best: u32 = none();
-    while best == none() && s.ord.n > 0 decreases s.ord.n
+    while best == none() && s.ord.dir[0].n > 0 decreases s.ord.nd
     {
-        let k = s.ord.ks[most(s.ord)].k;
+        let nil = Nil { x: 0 };
+        let k = highest(s.ord.dir, s.ord.nd, s.ord.pool, 0);
         let v = Var(16383 - k % 16384);
-        take(s.ord, k);
+        s.ord.nd = forget(s.ord.dir, s.ord.nd, s.ord.pool, k, 0, nil);
         s.inq[v].on = false;
         if s.val[v].v == 2 { best = v }
     };
