@@ -3419,6 +3419,27 @@ fn slim(n: u32) -> u32 decreases n uses { clock.deadline }
                             capture_output=True)
         case(f"lru, {_size} entries: the same hits as a Python model",
              _g.stdout == f"{_hit}\n{_n - _hit}\n", _g.stdout + _g.stderr)
+    # The exchange, against its models. The rivals' tests are too big for here.
+    for _name, _src, _dir, _cases in (
+            ("exchange", "hew-2", "", "right-mixed-3 right-checks "
+             "right-amend-full hard-largest-value hard-bad-later 3"),
+            ("exchange, changed", "hew-changed", "change", "changed-mixed-3 "
+             "changed-thin changed-queue changed-amend-ice changed-kill 5")):
+        _x = os.path.join(ROOT, "benchmarks", "exchange")
+        _b = os.path.join(_t, _src)
+        hewc.build(os.path.join(_x, "entries", _src, "engine.hew"), "main", _b)
+        _d = os.path.join(_t, "in_" + _src)
+        subprocess.run([sys.executable, os.path.join(_x, _dir, "cases.py"), _d,
+                        *_cases.split()], check=True)
+        for _c in _cases.split():
+            with open(os.path.join(_d, _c + ".in"), "rb") as _f:
+                _in = _f.read()
+            _g = subprocess.run([_b], input=_in, capture_output=True)
+            _m = subprocess.run([sys.executable, os.path.join(
+                _x, _dir, "model.py")], input=_in, capture_output=True)
+            case(f"{_name}, {_c}: what the model says", _m.returncode == 0
+                 and _g.returncode == 0 and _g.stdout == _m.stdout,
+                 str(_g.stdout[-200:]) + str(_g.stderr))
     # Each of these is a cache that is wrong, and must not prove.
     import shutil                                                    # noqa: E402
     for _why, _f, _a, _z, _fn in (

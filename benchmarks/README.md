@@ -83,6 +83,9 @@ machines.
 - The 2011 entries are old. Today's best use SIMD and are faster, so
   beating these is a floor and not the claim.
 
+- `exchange/` — a matching engine for one stock, in hew, C, Rust and Go: see
+  the end. The rivals are ours, built by `exchange/entries/build.sh DIR`.
+
 ### Where the time goes
 
 What to look at first, and why it is believed:
@@ -379,3 +382,40 @@ Unlike `lru`'s Rust and Go, which take a hash table from a library, this one
 has its own, for u32 keys only, and masks the key instead of hashing it. That
 is quicker, and these keys are random. Keys that share their low bits would
 all go in one row.
+
+### exchange: a race to write it
+
+`exchange/SPEC.md` was given to eight fresh agents of one model, two a language,
+with three sample answers. `exchange/change/CHANGE.md` was then given to four
+more, one a language, each with the second engine in its language. The
+specifications, the models that hold the answers and the hidden tests were
+pushed before any agent began, as b3bb058 and b286f9d.
+
+**The writing is not like for like.** The model has read a great deal of C, Rust
+and Go. It had not seen hew, and was given `GUIDE.md` and `LIBRARY.md` at 4eff365.
+
+| | written, minutes | failed builds or checks | changed, minutes | failed builds |
+|---|---|---|---|---|
+| hew | 12.3, 9.8 | 5, 5 | 4.3 | 1 |
+| C | 7.5, 8.9 | 0, 0 | 4.6 | 0 |
+| Rust | 14.1, 12.9 | 0, 0 | 5.2 | 0 |
+| Go | 10.5, 17.6 | 0, 0 | 6.5 | 0 |
+
+- **No finished engine was wrong.** All eight passed the 50 hidden tests and the
+  timed one, and all four the 81 and the timed one, and none differed from the
+  model on 4,000 and then 6,000 random inputs more. The C ones ran those under
+  the address and undefined-behaviour sanitizers too. So this does not show that
+  hew leads to fewer mistakes: the task did not make anybody finish with one.
+- The prover refused one mistake that would have been in the output: "duplicate"
+  packed into a `u64`, which holds eight letters.
+- One model wrote all twelve, and one author the specification and its answers.
+  The attempts are too few to put the languages in order.
+- What is proved of hew's is bounds, overflow and termination. That it matches
+  orders as it should is tested, not proved.
+- The second engine replaced `ordered` with a heap and a `map`, which its author
+  measured as about twice as fast with 3,000,000 prices.
+
+To judge one, with DIR filled by `cases.py DIR`, and `model.py < NAME.in >
+NAME.out` for each:
+
+    python3 benchmarks/exchange/judge.py DIR EXE

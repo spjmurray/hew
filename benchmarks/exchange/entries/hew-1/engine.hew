@@ -1,0 +1,852 @@
+use io { Byte, read, write }
+use bytes { le32 }
+
+// A list index that is in no list stands for "none": every use of one is
+// tested against the length, which is the test for none as well.
+type Order = { id: u64, level: u32, left: u32, prev: u32, next: u32, chain: u32 }
+type Level = { left: u64, price: u32, count: u32, head: u32, tail: u32, side: u8 }
+type Ref   = { at: u32 }
+type Pair  = { stay: u32, go: u32 }
+
+// The open orders are found by id in a chained hash that grows a row at a time,
+// so that no message pays for a rehash. `low` and `high` are the masks before and
+// after the current doubling.
+type Book = {
+    orders: list<Order>, spare: u32, open: u32,
+    levels: list<Level>, unused: u32,
+    rows: list<Ref>, low: u32, high: u32,
+    buys: ordered<u32, Ref>, sells: ordered<u32, Ref>,
+    bid: u32, ask: u32,
+    trades: u64, volume: u64, value: u64
+}
+
+type Out = { cells: list<Byte>, n: u32 }
+    where len(cells) == 65536, n <= 65536
+
+type Digit = u8 where this <= 9
+
+fact none() -> u32 { 4294967295 }
+
+fact plus(a: u64, b: u64) -> u64
+{
+    if a <= 18446744073709551615 - b { a + b } else { 18446744073709551615 }
+}
+
+fact less(a: u64, b: u64) -> u64 { if a >= b { a - b } else { 0 } }
+
+fact up(a: u32) -> u32 { if a < 4294967295 { a + 1 } else { a } }
+
+fact down(a: u32) -> u32 { if a > 0 { a - 1 } else { 0 } }
+
+// ---- output
+
+fn flush(o: &mut Out) -> bool
+    ensures o.n == 0
+    uses    { io.write }
+{
+    if o.n > 0 { write(o.cells, 0, o.n); true } else { true };
+    o.n = 0;
+    true
+}
+
+fn room(o: &mut Out) -> bool
+    ensures o.n <= 65408
+    uses    { io.write }
+{
+    if o.n > 65408 { flush(o); true } else { true }
+}
+
+fn put(o: &mut Out, c: u8) -> bool
+    requires o.n < 65536
+    ensures  o.n == old(o.n) + 1
+    uses     { }
+{
+    o.cells[o.n].b = c;
+    o.n = o.n + 1;
+    true
+}
+
+fn digits(v: u64) -> u32
+    ensures result >= 1, result <= 20
+    uses    { }
+{
+    if v < 10000000000 {
+        if v < 100000 {
+            if v < 100 { if v < 10 { 1 } else { 2 } }
+            else { if v < 1000 { 3 } else { if v < 10000 { 4 } else { 5 } } }
+        } else {
+            if v < 10000000 { if v < 1000000 { 6 } else { 7 } }
+            else { if v < 100000000 { 8 } else { if v < 1000000000 { 9 } else { 10 } } }
+        }
+    } else {
+        if v < 1000000000000000 {
+            if v < 1000000000000 { if v < 100000000000 { 11 } else { 12 } }
+            else { if v < 10000000000000 { 13 } else { if v < 100000000000000 { 14 } else { 15 } } }
+        } else {
+            if v < 100000000000000000 { if v < 10000000000000000 { 16 } else { 17 } }
+            else { if v < 1000000000000000000 { 18 } else { if v < 10000000000000000000 { 19 } else { 20 } } }
+        }
+    }
+}
+
+// A number, and the byte after it.
+fn number(o: &mut Out, v: u64, after: u8) -> bool
+    requires o.n <= 65515
+    ensures  o.n <= old(o.n) + 21
+    uses     { clock.deadline }
+{
+    let start = o.n;
+    let i = digits(v);
+    let end = start + i;
+    let rest = v;
+    while i > 0
+        invariant i <= 20, end <= start + 20, start <= 65515,
+                  start + i <= end, o.n == start
+        decreases i
+    {
+        i = i - 1;
+        o.cells[start + i].b = 48 + Digit(rest % 10);
+        rest = rest / 10
+    };
+    o.cells[end].b = after;
+    o.n = end + 1;
+    true
+}
+
+// ---- one record of a list, if there is one there
+
+fn order_next(xs: &mut list<Order>, i: u32, v: u32) -> bool
+    ensures len(xs) == old(len(xs))
+    uses    { }
+{
+    if i < len(xs) { xs[i].next = v; true } else { false }
+}
+
+fn order_prev(xs: &mut list<Order>, i: u32, v: u32) -> bool
+    ensures len(xs) == old(len(xs))
+    uses    { }
+{
+    if i < len(xs) { xs[i].prev = v; true } else { false }
+}
+
+fn order_chain(xs: &mut list<Order>, i: u32, v: u32) -> bool
+    ensures len(xs) == old(len(xs))
+    uses    { }
+{
+    if i < len(xs) { xs[i].chain = v; true } else { false }
+}
+
+fn order_left(xs: &mut list<Order>, i: u32, v: u32) -> bool
+    ensures len(xs) == old(len(xs))
+    uses    { }
+{
+    if i < len(xs) { xs[i].left = v; true } else { false }
+}
+
+fn level_head(xs: &mut list<Level>, i: u32, v: u32) -> bool
+    ensures len(xs) == old(len(xs))
+    uses    { }
+{
+    if i < len(xs) { xs[i].head = v; true } else { false }
+}
+
+fn level_tail(xs: &mut list<Level>, i: u32, v: u32) -> bool
+    ensures len(xs) == old(len(xs))
+    uses    { }
+{
+    if i < len(xs) { xs[i].tail = v; true } else { false }
+}
+
+fn level_left(xs: &mut list<Level>, i: u32, v: u64) -> bool
+    ensures len(xs) == old(len(xs))
+    uses    { }
+{
+    if i < len(xs) { xs[i].left = v; true } else { false }
+}
+
+fn level_count(xs: &mut list<Level>, i: u32, v: u32) -> bool
+    ensures len(xs) == old(len(xs))
+    uses    { }
+{
+    if i < len(xs) { xs[i].count = v; true } else { false }
+}
+
+fn row_at_put(xs: &mut list<Ref>, i: u32, v: u32) -> bool
+    ensures len(xs) == old(len(xs))
+    uses    { }
+{
+    if i < len(xs) { xs[i].at = v; true } else { false }
+}
+
+fn order_at(xs: list<Order>, i: u32) -> Order
+    uses { }
+{
+    if i < len(xs) { xs[i] } else {
+        Order { id: 0, level: none(), left: 0, prev: none(), next: none(), chain: none() }
+    }
+}
+
+fn level_at(xs: list<Level>, i: u32) -> Level
+    uses { }
+{
+    if i < len(xs) { xs[i] } else {
+        Level { left: 0, price: 0, count: 0, head: none(), tail: none(), side: 0 }
+    }
+}
+
+fn row_at(xs: list<Ref>, i: u32) -> u32
+    uses { }
+{
+    if i < len(xs) { xs[i].at } else { none() }
+}
+
+// ---- orders by id
+
+type Nibble = u32 where this <= 15
+
+// Sixteen ids in a row share a line of the cache, wherever that may be, and ids
+// that are not in a row are no worse off.
+fn hash(id: u64) -> u32
+    uses { }
+{
+    scatter(2654435769, id / 16, 4294967295) ^ Nibble(id % 16)
+}
+
+fn row_of(rows: u32, low: u32, high: u32, id: u64) -> u32
+    uses { }
+{
+    let h = hash(id);
+    let r = h & high;
+    if r < rows { r } else { h & low }
+}
+
+// The order with this id in the chain from `from`, or a place that is in no list.
+fn seek(xs: list<Order>, from: u32, id: u64) -> u32
+    uses { clock.deadline }
+{
+    let i = from;
+    let fuel = len(xs);
+    let go = true;
+    while go && fuel > 0
+        invariant true
+        decreases if go { fuel } else { 0 }
+    {
+        fuel = fuel - 1;
+        go = false;
+        if i < len(xs) {
+            if xs[i].id == id { true } else {
+                i = xs[i].chain;
+                go = true;
+                true
+            }
+        } else { true }
+    };
+    i
+}
+
+fn find(b: Book, id: u64) -> u32
+    uses { clock.deadline }
+{
+    seek(b.orders, row_at(b.rows, row_of(len(b.rows), b.low, b.high, id)), id)
+}
+
+// Of the chain from `from`, put what belongs in the new row `n` on a chain of its
+// own. The heads are the rows `n` and `n & low`.
+fn share(xs: &mut list<Order>, from: u32, high: u32, n: u32) -> Pair
+    uses { clock.deadline }
+{
+    let i = from;
+    let stay = none();
+    let go = none();
+    let fuel = len(xs);
+    while fuel > 0 && i < len(xs)
+        invariant true
+        decreases fuel
+    {
+        fuel = fuel - 1;
+        let here = i;
+        i = xs[here].chain;
+        if hash(xs[here].id) & high == n {
+            xs[here].chain = go;
+            go = here;
+            true
+        } else {
+            xs[here].chain = stay;
+            stay = here;
+            true
+        }
+    };
+    Pair { stay: stay, go: go }
+}
+
+// One more row: it takes its share of the row it splits from.
+fn split(b: &mut Book) -> bool
+    uses { clock.deadline }
+{
+    let n = len(b.rows);
+    if n < 2147483647 {
+        let from = n & b.low;
+        let p = share(b.orders, row_at(b.rows, from), b.high, n);
+        row_at_put(b.rows, from, p.stay);
+        b.rows = append(b.rows, Ref { at: p.go });
+        if n == b.high {
+            b.low = b.high;
+            b.high = if b.high <= 2147483647 { b.high * 2 + 1 } else { b.high };
+            true
+        } else { true }
+    } else { true }
+}
+
+// Take an order out of the middle of a chain.
+fn bypass(xs: &mut list<Order>, from: u32, at: u32, next: u32) -> bool
+    uses { clock.deadline }
+{
+    let i = from;
+    let fuel = len(xs);
+    while fuel > 0 && i < len(xs)
+        invariant true
+        decreases fuel
+    {
+        fuel = fuel - 1;
+        let j = xs[i].chain;
+        if j == at {
+            xs[i].chain = next;
+            i = none();
+            true
+        } else { i = j; true }
+    };
+    true
+}
+
+fn unchain(b: &mut Book, at: u32, id: u64, next: u32) -> bool
+    uses { clock.deadline }
+{
+    let r = row_of(len(b.rows), b.low, b.high, id);
+    let i = row_at(b.rows, r);
+    if i == at { row_at_put(b.rows, r, next) } else { bypass(b.orders, i, at, next) }
+}
+
+// ---- levels
+
+fn price_held(m: ordered<u32, Ref>, price: u32) -> u32
+    uses { }
+{
+    if has(m, price) { m[price].at } else { none() }
+}
+
+fn hold_price(m: &mut ordered<u32, Ref>, price: u32, at: u32) -> bool
+    uses { }
+{
+    if len(m) < 4294967294 { m = keep(m, price, Ref { at: at }); true } else { false }
+}
+
+fn top(m: ordered<u32, Ref>) -> u32
+    uses { }
+{
+    if len(m) > 0 { m[highest(m)].at } else { none() }
+}
+
+fn bottom(m: ordered<u32, Ref>) -> u32
+    uses { }
+{
+    if len(m) > 0 { m[lowest(m)].at } else { none() }
+}
+
+fn fresh_level(b: &mut Book, side: u8, price: u32) -> u32
+    uses { }
+{
+    let at = b.unused;
+    if at < len(b.levels) {
+        b.unused = b.levels[at].head;
+        b.levels[at].left = 0;
+        b.levels[at].price = price;
+        b.levels[at].count = 0;
+        b.levels[at].head = none();
+        b.levels[at].tail = none();
+        b.levels[at].side = side;
+        at
+    } else {
+        let end = len(b.levels);
+        if end < 4294967295 {
+            b.levels = append(b.levels, Level { left: 0, price: price, count: 0, head: none(), tail: none(), side: side });
+            true
+        } else { true };
+        end
+    }
+}
+
+fn index_level(b: &mut Book, side: u8, price: u32, at: u32) -> bool
+    uses { }
+{
+    if side == 0 {
+        if b.bid >= len(b.levels) || price > level_at(b.levels, b.bid).price { b.bid = at; true } else { true };
+        hold_price(b.buys, price, at)
+    } else {
+        if b.ask >= len(b.levels) || price < level_at(b.levels, b.ask).price { b.ask = at; true } else { true };
+        hold_price(b.sells, price, at)
+    }
+}
+
+// The level at a price, made if there is none.
+fn level_for(b: &mut Book, side: u8, price: u32) -> u32
+    uses { }
+{
+    let best = if side == 0 { b.bid } else { b.ask };
+    if best < len(b.levels) && level_at(b.levels, best).price == price { best } else {
+        let held = if side == 0 { price_held(b.buys, price) } else { price_held(b.sells, price) };
+        if held < len(b.levels) { held } else {
+            let at = fresh_level(b, side, price);
+            index_level(b, side, price, at);
+            at
+        }
+    }
+}
+
+fn drop_level(b: &mut Book, at: u32, side: u8, price: u32) -> bool
+    uses { }
+{
+    let unused = b.unused;
+    level_head(b.levels, at, unused);
+    b.unused = at;
+    if side == 0 {
+        b.buys = forget(b.buys, price);
+        if b.bid == at { b.bid = top(b.buys); true } else { true }
+    } else {
+        b.sells = forget(b.sells, price);
+        if b.ask == at { b.ask = bottom(b.sells); true } else { true }
+    }
+}
+
+// ---- the book
+
+fn leave_level(b: &mut Book, at: u32, o: Order) -> bool
+    uses { }
+{
+    let l = o.level;
+    let v = level_at(b.levels, l);
+    if v.count <= 1 { drop_level(b, l, v.side, v.price) } else {
+        level_left(b.levels, l, less(v.left, o.left));
+        level_count(b.levels, l, down(v.count));
+        if o.prev == none() { level_head(b.levels, l, o.next) } else { order_next(b.orders, o.prev, o.next) };
+        if o.next == none() { level_tail(b.levels, l, o.prev) } else { order_prev(b.orders, o.next, o.prev) }
+    }
+}
+
+// Take an order out of the book altogether.
+fn remove(b: &mut Book, at: u32) -> bool
+    uses { clock.deadline }
+{
+    let o = order_at(b.orders, at);
+    unchain(b, at, o.id, o.chain);
+    leave_level(b, at, o);
+    let spare = b.spare;
+    order_next(b.orders, at, spare);
+    b.spare = at;
+    b.open = down(b.open);
+    true
+}
+
+// Where an order goes: a place that was given up, or a new one.
+fn place(b: &mut Book, o: Order) -> u32
+    uses { }
+{
+    let at = b.spare;
+    if at < len(b.orders) {
+        b.spare = b.orders[at].next;
+        b.orders[at].id = o.id;
+        b.orders[at].level = o.level;
+        b.orders[at].left = o.left;
+        b.orders[at].prev = o.prev;
+        b.orders[at].next = o.next;
+        b.orders[at].chain = o.chain;
+        at
+    } else {
+        let end = len(b.orders);
+        if end < 4294967295 { b.orders = append(b.orders, o); true } else { true };
+        end
+    }
+}
+
+fn join_level(xs: &mut list<Level>, l: u32, at: u32, left: u32) -> bool
+    uses { }
+{
+    let v = level_at(xs, l);
+    level_left(xs, l, plus(v.left, left));
+    level_count(xs, l, up(v.count));
+    level_tail(xs, l, at);
+    if v.count == 0 { level_head(xs, l, at) } else { true }
+}
+
+fn rest(b: &mut Book, side: u8, id: u64, price: u32, left: u32) -> bool
+    uses { clock.deadline }
+{
+    if b.open >= len(b.rows) / 2 { split(b); split(b) } else { true };
+    let l = level_for(b, side, price);
+    let r = row_of(len(b.rows), b.low, b.high, id);
+    let last = level_at(b.levels, l).tail;
+    let at = place(b, Order { id: id, level: l, left: left, prev: last, next: none(), chain: row_at(b.rows, r) });
+    row_at_put(b.rows, r, at);
+    order_next(b.orders, last, at);
+    join_level(b.levels, l, at, left);
+    b.open = up(b.open);
+    true
+}
+
+fn say_trade(o: &mut Out, id: u64, with: u64, price: u32, n: u32) -> bool
+    uses { clock.deadline, io.write }
+{
+    room(o);
+    put(o, 84);
+    put(o, 32);
+    number(o, id, 32);
+    number(o, with, 32);
+    number(o, price, 32);
+    number(o, n, 10)
+}
+
+fn tally(b: &mut Book, price: u64, n: u64) -> bool
+    requires price <= 4294967295, n <= 4294967295
+    uses     { }
+{
+    b.trades = plus(b.trades, 1);
+    b.volume = plus(b.volume, n);
+    b.value = plus(b.value, price * n);
+    true
+}
+
+// Take `n` from an order and from its level.
+fn fill(b: &mut Book, l: u32, at: u32, have: u32, n: u32) -> bool
+    requires n <= have
+    uses     { clock.deadline }
+{
+    if n == have { remove(b, at) } else {
+        order_left(b.orders, at, have - n);
+        let sum = less(level_at(b.levels, l).left, n);
+        level_left(b.levels, l, sum)
+    }
+}
+
+// One trade with the best order there is, if it will. How much was traded.
+fn meet(b: &mut Book, o: &mut Out, side: u8, id: u64, price: u32, left: u32) -> u32
+    ensures result <= left
+    uses    { clock.deadline, io.write }
+{
+    let l = if side == 0 { b.ask } else { b.bid };
+    let v = level_at(b.levels, l);
+    if l < len(b.levels) && (if side == 0 { v.price <= price } else { v.price >= price }) {
+        let r = order_at(b.orders, v.head);
+        let n = min(left, r.left);
+        if n > 0 {
+            say_trade(o, id, r.id, v.price, n);
+            tally(b, v.price, n);
+            fill(b, l, v.head, r.left, n);
+            n
+        } else { 0 }
+    } else { 0 }
+}
+
+// Trade what can be traded, and say what is left.
+fn trade(b: &mut Book, o: &mut Out, side: u8, id: u64, price: u32, quantity: u32) -> u32
+    ensures result <= quantity
+    uses    { clock.deadline, io.write }
+{
+    let left = quantity;
+    let go = true;
+    while go && left > 0
+        invariant left <= quantity
+        decreases if go { left } else { 0 }
+    {
+        let n = meet(b, o, side, id, price, left);
+        left = left - n;
+        go = n > 0
+    };
+    left
+}
+
+fn enter(b: &mut Book, o: &mut Out, side: u8, id: u64, price: u32, quantity: u32) -> bool
+    uses { clock.deadline, io.write }
+{
+    let left = trade(b, o, side, id, price, quantity);
+    if left > 0 { rest(b, side, id, price, left) } else { true }
+}
+
+// ---- messages
+
+type Why = | Side | Zero | Duplicate | Busy | Unknown
+
+fn four(o: &mut Out, a: u8, b: u8, c: u8, d: u8) -> bool
+    requires o.n <= 65500
+    ensures  o.n == old(o.n) + 4
+    uses     { }
+{
+    put(o, a);
+    put(o, b);
+    put(o, c);
+    put(o, d)
+}
+
+fn reject(o: &mut Out, id: u64, why: Why) -> bool
+    uses { clock.deadline, io.write }
+{
+    room(o);
+    put(o, 82);
+    put(o, 32);
+    number(o, id, 32);
+    match why {
+        Side => { four(o, 115, 105, 100, 101); put(o, 10) },
+        Zero => { four(o, 122, 101, 114, 111); put(o, 10) },
+        Duplicate => { four(o, 100, 117, 112, 108); four(o, 105, 99, 97, 116); put(o, 101); put(o, 10) },
+        Busy => { four(o, 98, 117, 115, 121); put(o, 10) },
+        Unknown => { four(o, 117, 110, 107, 110); four(o, 111, 119, 110, 10) },
+    }
+}
+
+fn new(b: &mut Book, o: &mut Out, limit: u32, side: u8, id: u64, price: u32, quantity: u32) -> bool
+    uses { clock.deadline, io.write }
+{
+    if side > 1 { reject(o, id, Side) } else {
+        if price == 0 || quantity == 0 { reject(o, id, Zero) } else {
+            if find(b, id) < len(b.orders) { reject(o, id, Duplicate) } else {
+                if b.open >= limit { reject(o, id, Busy) } else {
+                    enter(b, o, side, id, price, quantity)
+                }
+            }
+        }
+    }
+}
+
+fn cancel(b: &mut Book, o: &mut Out, id: u64) -> bool
+    uses { clock.deadline, io.write }
+{
+    let at = find(b, id);
+    if at < len(b.orders) { remove(b, at) } else { reject(o, id, Unknown) }
+}
+
+fn amend(b: &mut Book, o: &mut Out, id: u64, price: u32, quantity: u32) -> bool
+    uses { clock.deadline, io.write }
+{
+    if price == 0 || quantity == 0 { reject(o, id, Zero) } else {
+        let at = find(b, id);
+        if at < len(b.orders) {
+            let was = order_at(b.orders, at);
+            let v = level_at(b.levels, was.level);
+            if v.price == price && quantity <= was.left {
+                order_left(b.orders, at, quantity);
+                level_left(b.levels, was.level, less(v.left, was.left - quantity))
+            } else {
+                remove(b, at);
+                enter(b, o, v.side, id, price, quantity)
+            }
+        } else { reject(o, id, Unknown) }
+    }
+}
+
+// ---- the end
+
+fn line(b: Book, o: &mut Out, at: u32, letter: u8) -> bool
+    uses { clock.deadline, io.write }
+{
+    let v = level_at(b.levels, at);
+    room(o);
+    put(o, letter);
+    put(o, 32);
+    number(o, v.price, 32);
+    number(o, v.count, 32);
+    number(o, v.left, 10)
+}
+
+fn show_buys(b: Book, o: &mut Out) -> bool
+    uses { clock.deadline, io.write }
+{
+    let fuel = len(b.buys);
+    let k = if len(b.buys) > 0 { highest(b.buys) } else { 0 };
+    while fuel > 0
+        invariant true
+        decreases fuel
+    {
+        fuel = fuel - 1;
+        line(b, o, price_held(b.buys, k), 66);
+
+        if len(b.buys) > 0 {
+            if lowest(b.buys) < k { k = key_below(b.buys, k); true } else { true }
+        } else { true }
+    };
+    true
+}
+
+fn show_sells(b: Book, o: &mut Out) -> bool
+    uses { clock.deadline, io.write }
+{
+    let fuel = len(b.sells);
+    let k = if len(b.sells) > 0 { lowest(b.sells) } else { 0 };
+    while fuel > 0
+        invariant true
+        decreases fuel
+    {
+        fuel = fuel - 1;
+        line(b, o, price_held(b.sells, k), 83);
+
+        if len(b.sells) > 0 {
+            if k < highest(b.sells) { k = key_above(b.sells, k); true } else { true }
+        } else { true }
+    };
+    true
+}
+
+// ---- input
+
+type In = { bytes: list<Byte>, at: u32, ended: bool }
+    where at <= len(bytes), len(bytes) <= 70000
+
+// Read on, keeping what is not yet used.
+fn refill(q: &mut In) -> bool
+    requires len(q.bytes) - q.at < 18
+    uses     { clock.deadline, io.read }
+{
+    let next: list<Byte> = [];
+    let i = q.at;
+    while i < len(q.bytes)
+        invariant i <= len(q.bytes), i >= q.at, len(q.bytes) - q.at < 18,
+                  len(next) == i - q.at
+        decreases len(q.bytes) - i
+    {
+        next = append(next, q.bytes[i]);
+        i = i + 1
+    };
+    let got = read(next, 65536);
+    q = In { bytes: next, at: 0, ended: got == 0 };
+    true
+}
+
+fn le64(xs: list<Byte>, at: u32) -> u64
+    requires at <= 100000, at + 8 <= len(xs)
+    uses     { }
+{
+    let low: u64 = le32(xs, at);
+    let high: u64 = le32(xs, at + 4);
+    high * 4294967296 + low
+}
+
+type End = | Going | Ok | Cut | Bad
+
+fact going(e: End) -> bool
+{
+    match e { Going => true, Ok => false, Cut => false, Bad => false }
+}
+
+fn message(b: &mut Book, o: &mut Out, q: &mut In, limit: u32) -> End
+    uses { clock.deadline, io.write }
+{
+    let at = q.at;
+    let n = len(q.bytes) - at;
+    if n == 0 { Ok } else {
+        let kind = q.bytes[at].b;
+        if kind == 1 {
+            if n < 18 { Cut } else {
+                q.at = at + 18;
+                new(b, o, limit, q.bytes[at + 1].b, le64(q.bytes, at + 2),
+                    le32(q.bytes, at + 10), le32(q.bytes, at + 14));
+                Going
+            }
+        } else { if kind == 2 {
+            if n < 9 { Cut } else {
+                q.at = at + 9;
+                cancel(b, o, le64(q.bytes, at + 1));
+                Going
+            }
+        } else { if kind == 3 {
+            if n < 17 { Cut } else {
+                q.at = at + 17;
+                amend(b, o, le64(q.bytes, at + 1), le32(q.bytes, at + 9), le32(q.bytes, at + 13));
+                Going
+            }
+        } else { Bad } } }
+    }
+}
+
+fn blank() -> Out
+    uses { clock.deadline }
+{
+    let xs: list<Byte> = [];
+    while len(xs) < 65536
+        invariant len(xs) <= 65536
+        decreases 65536 - len(xs)
+    {
+        xs = append(xs, Byte { b: 0 })
+    };
+    Out { cells: xs, n: 0 }
+}
+
+fn opening() -> Book
+    uses { clock.deadline }
+{
+    let orders: list<Order> = [];
+    let levels: list<Level> = [];
+    let buys: ordered<u32, Ref> = [];
+    let sells: ordered<u32, Ref> = [];
+    let rows: list<Ref> = [];
+    while len(rows) < 1024
+        invariant len(rows) <= 1024
+        decreases 1024 - len(rows)
+    {
+        rows = append(rows, Ref { at: none() })
+    };
+    Book {
+        orders: orders, spare: none(), open: 0,
+        levels: levels, unused: none(),
+        rows: rows, low: 1023, high: 2047,
+        buys: buys, sells: sells,
+        bid: none(), ask: none(),
+        trades: 0, volume: 0, value: 0
+    }
+}
+
+fn main() -> u8
+    uses { clock.deadline, io.read, io.write }
+{
+    let o = blank();
+    let b = opening();
+    let none_yet: list<Byte> = [];
+    let q = In { bytes: none_yet, at: 0, ended: false };
+    let limit = 0;
+    let headed = false;
+    let end = Going;
+    // More messages than could arrive in a thousand years.
+    let fuel: u64 = 18446744073709551615;
+    while going(end) && fuel > 0
+        invariant true
+        decreases fuel
+    {
+        fuel = fuel - 1;
+        if len(q.bytes) - q.at < 18 && !q.ended {
+            flush(o);
+            refill(q);
+            true
+        } else {
+            if headed { end = message(b, o, q, limit); true } else {
+                if len(q.bytes) - q.at < 4 { end = Cut; true } else {
+                    limit = le32(q.bytes, q.at);
+                    q.at = q.at + 4;
+                    headed = true;
+                    true
+                }
+            }
+        }
+    };
+    show_buys(b, o);
+    show_sells(b, o);
+    room(o);
+    put(o, 69);
+    put(o, 32);
+    number(o, b.trades, 32);
+    number(o, b.volume, 32);
+    number(o, b.value, 32);
+    match end {
+        Cut => { four(o, 99, 117, 116, 10) },
+        Bad => { four(o, 98, 97, 100, 10) },
+        Going => { put(o, 111); put(o, 107); put(o, 10) },
+        Ok => { put(o, 111); put(o, 107); put(o, 10) },
+    };
+    flush(o);
+    0
+}

@@ -1,0 +1,948 @@
+// A matching engine for one stock.
+//
+// Orders and price levels live in two pools, linked by index: 0 is "none", and
+// row 0 of each is never used. Freed rows are chained and used again. Every
+// index is checked where it is used, so a bad link could only stop a loop.
+
+use io { Byte, read, write }
+use bytes { le32 }
+
+type Order = { id: u64, qty: u32, prev: u32, next: u32, level: u32 }
+type Level = { price: u32, head: u32, tail: u32, side: u32 }
+
+// The prices of one side as a heap of four children a node, the best on top. A
+// key is the price for sells, and 4294967295 less the price for buys, so that
+// the least is best. A level that empties stays, dead, until it reaches the top
+// or the dead are more than half: `rows` finds it if the price comes back.
+type Entry = { key: u32, level: u32 }
+type Side = { heap: list<Entry>, n: u32, dead: u32, rows: map<u32, u32> }
+
+type Book = {
+    orders: list<Order>,
+    levels: list<Level>,
+    ids: map<u64, u32>,
+    bids: Side,
+    asks: Side,
+    free_order: u32,
+    free_level: u32,
+    best_bid: u32,
+    best_ask: u32,
+    trades: u64,
+    volume: u64,
+    value: u64
+}
+
+// Text on its way out. A line starts at or before 65536 and is under 256 long.
+type Sink = { cells: list<Byte>, at: u32 }
+    where len(cells) == 65792,
+          at <= 65536
+
+type Total = { count: u32, qty: u64 }
+
+// ---- text ----
+
+fn digits(n: u64) -> u32
+    ensures result >= 1, result <= 20
+    uses    { }
+{
+    if n < 10000000000 {
+        if n < 100000 {
+            if n < 100 { if n < 10 { 1 } else { 2 } }
+            else { if n < 1000 { 3 } else { if n < 10000 { 4 } else { 5 } } }
+        } else {
+            if n < 10000000 { if n < 1000000 { 6 } else { 7 } }
+            else { if n < 100000000 { 8 } else { if n < 1000000000 { 9 } else { 10 } } }
+        }
+    } else {
+        if n < 1000000000000000 {
+            if n < 1000000000000 { if n < 100000000000 { 11 } else { 12 } }
+            else { if n < 10000000000000 { 13 } else { if n < 100000000000000 { 14 } else { 15 } } }
+        } else {
+            if n < 100000000000000000 { if n < 10000000000000000 { 16 } else { 17 } }
+            else { if n < 1000000000000000000 { 18 } else { if n < 10000000000000000000 { 19 } else { 20 } } }
+        }
+    }
+}
+
+type Code = u8 where this <= 255
+
+// `n` in decimal at `at`, then the byte `after`. Where the next thing goes.
+fn number(out: &mut list<Byte>, at: u32, n: u64, after: u8) -> u32
+    requires at <= 65760,
+             len(out) == 65792
+    ensures  len(out) == 65792,
+             result >= at,
+             result <= at + 21
+    uses     { clock.deadline }
+{
+    let end = at + digits(n);
+    let i = end;
+    let v = n;
+    out[end].b = after;
+    while i > at
+        invariant i <= end,
+                  end <= at + 20,
+                  at <= 65760,
+                  len(out) == 65792
+        decreases i
+    {
+        i = i - 1;
+        out[i].b = Code(48 + v % 10);
+        v = v / 10
+    };
+    end + 1
+}
+
+fn done(s: &mut Sink, at: u32) -> bool
+    requires at <= 65792
+    uses     { io.write }
+{
+    if at > 65536 {
+        write(s.cells, 0, at);
+        s.at = 0;
+        true
+    } else {
+        s.at = at;
+        true
+    }
+}
+
+fn say_trade(s: &mut Sink, id: u64, other: u64, price: u32, qty: u32) -> bool
+    uses { io.write, clock.deadline }
+{
+    let at = s.at;
+    s.cells[at].b = 84;
+    s.cells[at + 1].b = 32;
+    let a = number(s.cells, at + 2, id, 32);
+    let b = number(s.cells, a, other, 32);
+    let c = number(s.cells, b, price, 32);
+    let d = number(s.cells, c, qty, 10);
+    done(s, d)
+}
+
+// Up to 8 letters of a word, the first in the lowest byte.
+fn word(out: &mut list<Byte>, at: u32, letters: u64) -> u32
+    requires at <= 65760,
+             len(out) == 65792
+    ensures  len(out) == 65792,
+             result >= at,
+             result <= at + 9
+    uses     { clock.deadline }
+{
+    let i = at;
+    let rest = letters;
+    let left: u32 = 9;
+    while left > 0 && rest > 0
+        invariant left <= 9,
+                  at <= 65760,
+                  i >= at,
+                  i + left <= at + 9,
+                  len(out) == 65792
+        decreases left
+    {
+        out[i].b = Code(rest % 256);
+        rest = rest / 256;
+        i = i + 1;
+        left = left - 1
+    };
+    i
+}
+
+fn say_reject(s: &mut Sink, id: u64, first: u8, others: u64) -> bool
+    uses { io.write, clock.deadline }
+{
+    let at = s.at;
+    s.cells[at].b = 82;
+    s.cells[at + 1].b = 32;
+    let a = number(s.cells, at + 2, id, 32);
+    s.cells[a].b = first;
+    let b = word(s.cells, a + 1, others);
+    s.cells[b].b = 10;
+    done(s, b + 1)
+}
+
+fn say_level(s: &mut Sink, letter: u8, price: u32, t: Total) -> bool
+    uses { io.write, clock.deadline }
+{
+    let at = s.at;
+    s.cells[at].b = letter;
+    s.cells[at + 1].b = 32;
+    let a = number(s.cells, at + 2, price, 32);
+    let b = number(s.cells, a, t.count, 32);
+    let c = number(s.cells, b, t.qty, 10);
+    done(s, c)
+}
+
+fn say_end(s: &mut Sink, b: &mut Book, why: u64) -> bool
+    uses { io.write, clock.deadline }
+{
+    let at = s.at;
+    s.cells[at].b = 69;
+    s.cells[at + 1].b = 32;
+    let x = number(s.cells, at + 2, b.trades, 32);
+    let y = number(s.cells, x, b.volume, 32);
+    let z = number(s.cells, y, b.value, 32);
+    let w = word(s.cells, z, why);
+    s.cells[w].b = 10;
+    write(s.cells, 0, w + 1)
+}
+
+// ---- the pools ----
+
+fn set_next(xs: &mut list<Order>, i: u32, to: u32) -> bool
+    uses { }
+{
+    if i < len(xs) { xs[i].next = to; true } else { false }
+}
+
+fn set_prev(xs: &mut list<Order>, i: u32, to: u32) -> bool
+    uses { }
+{
+    if i < len(xs) { xs[i].prev = to; true } else { false }
+}
+
+fn put_order(xs: &mut list<Order>, i: u32, o: Order) -> bool
+    uses { }
+{
+    if i < len(xs) {
+        xs[i].id = o.id;
+        xs[i].qty = o.qty;
+        xs[i].prev = o.prev;
+        xs[i].next = o.next;
+        xs[i].level = o.level;
+        true
+    } else { false }
+}
+
+fn free_order(b: &mut Book, at: u32) -> bool
+    uses { }
+{
+    set_next(b.orders, at, b.free_order);
+    b.free_order = at;
+    true
+}
+
+fn new_order(b: &mut Book, o: Order) -> u32
+    uses { }
+{
+    let at = b.free_order;
+    if at != 0 && at < len(b.orders) {
+        let after = b.orders[at].next;
+        put_order(b.orders, at, o);
+        b.free_order = after;
+        at
+    } else {
+        let n = len(b.orders);
+        if n < 4294967295 { b.orders = append(b.orders, o); n } else { 0 }
+    }
+}
+
+fn new_level(b: &mut Book, v: Level) -> u32
+    uses { }
+{
+    let at = b.free_level;
+    if at != 0 && at < len(b.levels) {
+        let after = b.levels[at].head;
+        b.levels[at].price = v.price;
+        if at < len(b.levels) { b.levels[at].head = v.head; true } else { false };
+        if at < len(b.levels) { b.levels[at].tail = v.tail; true } else { false };
+        if at < len(b.levels) { b.levels[at].side = v.side; true } else { false };
+        b.free_level = after;
+        at
+    } else {
+        let n = len(b.levels);
+        if n < 4294967295 { b.levels = append(b.levels, v); n } else { 0 }
+    }
+}
+
+// ---- the book ----
+
+fn key_at(xs: list<Entry>, i: u32) -> u32
+    uses { }
+{
+    if i < len(xs) { xs[i].key } else { 4294967295 }
+}
+
+fn set_entry(xs: &mut list<Entry>, i: u32, e: Entry) -> bool
+    uses { }
+{
+    if i < len(xs) {
+        xs[i].key = e.key;
+        xs[i].level = e.level;
+        true
+    } else { false }
+}
+
+// Move up from the hole at `from` to where `e` belongs, and put it there.
+fn climb(xs: &mut list<Entry>, from: u32, e: Entry) -> bool
+    uses { clock.deadline }
+{
+    let i = from;
+    let go = true;
+    while go && i > 0
+        decreases if go { i } else { 0 }
+    {
+        let p = (i - 1) / 4;
+        if p < len(xs) {
+            let above = xs[p];
+            if e.key < above.key {
+                set_entry(xs, i, above);
+                i = p;
+                true
+            } else { go = false; true }
+        } else { go = false; true }
+    };
+    set_entry(xs, i, e)
+}
+
+// Move down from the hole at the top to where `e` belongs among the first `n`.
+fn sink(xs: &mut list<Entry>, n: u32, e: Entry) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    let go = true;
+    let unit: u64 = 1;
+    while go && i < 1073741823
+        invariant unit == 1
+        decreases if go { unit + (4294967295 - i) } else { 0 }
+    {
+        let c = 4 * i + 1;
+        if c >= n || c >= len(xs) { go = false; true } else {
+            let m = c;
+            let k = key_at(xs, c);
+            if c + 1 < n {
+                let j = key_at(xs, c + 1);
+                if j < k { k = j; m = c + 1; true } else { true }
+            } else { true };
+            if c + 2 < n {
+                let j = key_at(xs, c + 2);
+                if j < k { k = j; m = c + 2; true } else { true }
+            } else { true };
+            if c + 3 < n {
+                let j = key_at(xs, c + 3);
+                if j < k { k = j; m = c + 3; true } else { true }
+            } else { true };
+            if k < e.key && m < len(xs) {
+                let up = xs[m];
+                set_entry(xs, i, up);
+                i = m;
+                true
+            } else { go = false; true }
+        }
+    };
+    set_entry(xs, i, e)
+}
+
+fn push(h: &mut Side, e: Entry) -> bool
+    uses { clock.deadline }
+{
+    let n = h.n;
+    if n >= len(h.heap) && n < 4294967295 {
+        if len(h.heap) < 4294967295 { h.heap = append(h.heap, e); true } else { false }
+    } else { true };
+    climb(h.heap, n, e);
+    h.n = if n < 4294967295 { n + 1 } else { n };
+    if len(h.rows) < 4294967294 { h.rows = keep(h.rows, e.key, e.level); true } else { false }
+}
+
+fn is_dead(levels: list<Level>, at: u32) -> bool
+    uses { }
+{
+    if at < len(levels) { levels[at].head == 0 } else { true }
+}
+
+fn less(n: u32) -> u32
+    uses { }
+{
+    if n > 0 { n - 1 } else { 0 }
+}
+
+// Let go of a dead level that is out of the heap. The new first free row.
+fn bury(h: &mut Side, levels: &mut list<Level>, free: u32, e: Entry) -> u32
+    uses { }
+{
+    h.rows = forget(h.rows, e.key);
+    h.dead = less(h.dead);
+    if e.level < len(levels) { levels[e.level].head = free; e.level } else { free }
+}
+
+// Take the dead off the top. The new first free row.
+fn settle(h: &mut Side, levels: &mut list<Level>, free: u32) -> u32
+    uses { clock.deadline }
+{
+    let first = free;
+    let n = h.n;
+    let go = true;
+    while go && n > 0
+        decreases if go { n } else { 0 }
+    {
+        if len(h.heap) > 0 {
+            let top = h.heap[0];
+            if is_dead(levels, top.level) {
+                n = n - 1;
+                if n > 0 && n < len(h.heap) {
+                    let last = h.heap[n];
+                    sink(h.heap, n, last)
+                } else { true };
+                first = bury(h, levels, first, top);
+                true
+            } else { go = false; true }
+        } else { go = false; true }
+    };
+    h.n = n;
+    first
+}
+
+// Take all the dead out. The new first free row.
+fn sweep(h: &mut Side, levels: &mut list<Level>, free: u32) -> u32
+    uses { clock.deadline }
+{
+    let first = free;
+    let n = h.n;
+    let i: u32 = 0;
+    let kept: u32 = 0;
+    while i < n
+        invariant kept <= i
+        decreases if i < n { n - i } else { 0 }
+    {
+        if i < len(h.heap) {
+            let e = h.heap[i];
+            if is_dead(levels, e.level) {
+                first = bury(h, levels, first, e);
+                true
+            } else {
+                climb(h.heap, kept, e);
+                kept = kept + 1;
+                true
+            }
+        } else { true };
+        i = i + 1
+    };
+    h.n = kept;
+    h.dead = 0;
+    first
+}
+
+fn top_level(h: &mut Side) -> u32
+    uses { }
+{
+    if h.n > 0 && len(h.heap) > 0 { h.heap[0].level } else { 0 }
+}
+
+// A level of this side has just emptied.
+fn emptied(h: &mut Side, levels: &mut list<Level>, free: u32) -> u32
+    uses { clock.deadline }
+{
+    let dead = h.dead;
+    h.dead = if dead < 4294967295 { dead + 1 } else { dead };
+    if dead > 1000 && dead > h.n / 2 { sweep(h, levels, free) } else { settle(h, levels, free) }
+}
+
+fn drop_level(b: &mut Book, at: u32) -> bool
+    uses { clock.deadline }
+{
+    if at < len(b.levels) {
+        b.levels[at].head = 0;
+        if at < len(b.levels) { b.levels[at].tail = 0; true } else { false };
+        let side = if at < len(b.levels) { b.levels[at].side } else { 0 };
+        if side == 0 {
+            b.free_level = emptied(b.bids, b.levels, b.free_level);
+            b.best_bid = top_level(b.bids);
+            true
+        } else {
+            b.free_level = emptied(b.asks, b.levels, b.free_level);
+            b.best_ask = top_level(b.asks);
+            true
+        }
+    } else { false }
+}
+
+// Take an order out of its level's queue. Its row and its id stay.
+fn unlink(b: &mut Book, o: Order) -> bool
+    uses { clock.deadline }
+{
+    if o.prev != 0 { set_next(b.orders, o.prev, o.next) } else { true };
+    if o.next != 0 { set_prev(b.orders, o.next, o.prev) } else { true };
+    let l = o.level;
+    if o.prev == 0 && o.next == 0 { drop_level(b, l) } else {
+        if o.prev == 0 {
+            if l < len(b.levels) { b.levels[l].head = o.next; true } else { false }
+        } else {
+            if o.next == 0 && l < len(b.levels) { b.levels[l].tail = o.prev; true } else { true }
+        }
+    }
+}
+
+fn price_of(b: &mut Book, l: u32) -> u32
+    uses { }
+{
+    if l != 0 && l < len(b.levels) { b.levels[l].price } else { 0 }
+}
+
+fn revive(h: &mut Side, levels: list<Level>, at: u32) -> bool
+    uses { }
+{
+    if is_dead(levels, at) { h.dead = less(h.dead); true } else { true }
+}
+
+// The level for a price, made if there is none. The caller gives it an order.
+fn level_for(b: &mut Book, side: u32, price: u32) -> u32
+    uses { clock.deadline }
+{
+    let best = if side == 0 { b.best_bid } else { b.best_ask };
+    if price_of(b, best) == price { best } else {
+        let key = if side == 0 { 4294967295 - price } else { price };
+        let at = if side == 0 { row_in(b.bids.rows, key) } else { row_in(b.asks.rows, key) };
+        if at != 0 {
+            if side == 0 { revive(b.bids, b.levels, at) } else { revive(b.asks, b.levels, at) };
+            at
+        } else {
+            let l = new_level(b, Level { price: price, head: 0, tail: 0, side: side });
+            if side == 0 {
+                push(b.bids, Entry { key: key, level: l });
+                b.best_bid = top_level(b.bids);
+                true
+            } else {
+                push(b.asks, Entry { key: key, level: l });
+                b.best_ask = top_level(b.asks);
+                true
+            };
+            l
+        }
+    }
+}
+
+fn row_in(rows: map<u32, u32>, key: u32) -> u32
+    uses { }
+{
+    if has(rows, key) { rows[key] } else { 0 }
+}
+
+// Put row `at` behind the others at its price.
+fn rest(b: &mut Book, at: u32, side: u32, price: u32, qty: u32) -> bool
+    uses { clock.deadline }
+{
+    let l = level_for(b, side, price);
+    if l < len(b.levels) {
+        let tail = b.levels[l].tail;
+        b.levels[l].tail = at;
+        if tail == 0 {
+            if l < len(b.levels) { b.levels[l].head = at; true } else { false }
+        } else { set_next(b.orders, tail, at) };
+        if at < len(b.orders) {
+            let id = b.orders[at].id;
+            put_order(b.orders, at, Order { id: id, qty: qty, prev: tail, next: 0, level: l })
+        } else { false }
+    } else { false }
+}
+
+fn plus(a: u64, x: u64) -> u64
+    uses { }
+{
+    if a > 18446744073709551615 - x { 18446744073709551615 } else { a + x }
+}
+
+// Trade with the other side for as long as the prices meet. What is left.
+fn trade(b: &mut Book, s: &mut Sink, id: u64, side: u32, price: u32, qty: u32) -> u32
+    uses { io.write, clock.deadline }
+{
+    let left = qty;
+    let go = true;
+    while go && left > 0
+        invariant left <= qty
+        decreases if go { left } else { 0 }
+    {
+        let l = if side == 0 { b.best_ask } else { b.best_bid };
+        if l == 0 || l >= len(b.levels) { go = false; true } else {
+            let at = b.levels[l].price;
+            let h = b.levels[l].head;
+            if h >= len(b.orders) || (side == 0 && at > price) || (side != 0 && at < price) {
+                go = false;
+                true
+            } else {
+                let o = b.orders[h];
+                let q = min(left, o.qty);
+                if q == 0 { go = false; true } else {
+                    let wide: u64 = q;
+                    b.trades = plus(b.trades, 1);
+                    b.volume = plus(b.volume, wide);
+                    b.value = plus(b.value, wide * at);
+                    say_trade(s, id, o.id, at, q);
+                    left = left - q;
+                    if q == o.qty {
+                        unlink(b, o);
+                        b.ids = forget(b.ids, o.id);
+                        free_order(b, h)
+                    } else {
+                        if h < len(b.orders) { b.orders[h].qty = o.qty - q; true } else { false }
+                    }
+                }
+            }
+        }
+    };
+    left
+}
+
+// ---- the messages ----
+
+fn new(b: &mut Book, s: &mut Sink, limit: u32, side: u8, id: u64, price: u32, qty: u32) -> bool
+    uses { io.write, clock.deadline }
+{
+    if side > 1 { say_reject(s, id, 115, 6644841) } else {
+        if price == 0 || qty == 0 { say_reject(s, id, 122, 7303781) } else {
+            if has(b.ids, id) { say_reject(s, id, 100, 7310575174727528565) } else {
+                if len(b.ids) >= limit { say_reject(s, id, 98, 7959413) } else {
+                    let left = trade(b, s, id, side, price, qty);
+                    if left == 0 { true } else {
+                        let at = new_order(b, Order { id: id, qty: left, prev: 0, next: 0, level: 0 });
+                        if len(b.ids) < 4294967294 { b.ids = keep(b.ids, id, at); true } else { false };
+                        rest(b, at, side, price, left)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn row_of(ids: map<u64, u32>, id: u64) -> u32
+    uses { }
+{
+    if has(ids, id) { ids[id] } else { 0 }
+}
+
+fn cancel(b: &mut Book, s: &mut Sink, id: u64) -> bool
+    uses { io.write, clock.deadline }
+{
+    let at = row_of(b.ids, id);
+    if at == 0 || at >= len(b.orders) { say_reject(s, id, 117, 121459249671022) } else {
+        let o = b.orders[at];
+        unlink(b, o);
+        b.ids = forget(b.ids, id);
+        free_order(b, at)
+    }
+}
+
+fn amend(b: &mut Book, s: &mut Sink, id: u64, price: u32, qty: u32) -> bool
+    uses { io.write, clock.deadline }
+{
+    if price == 0 || qty == 0 { say_reject(s, id, 122, 7303781) } else {
+        let at = row_of(b.ids, id);
+        if at == 0 || at >= len(b.orders) { say_reject(s, id, 117, 121459249671022) } else {
+            let o = b.orders[at];
+            if o.level >= len(b.levels) { false } else {
+                let v = b.levels[o.level];
+                if v.price == price && qty <= o.qty { b.orders[at].qty = qty; true } else {
+                    unlink(b, o);
+                    let left = trade(b, s, id, v.side, price, qty);
+                    if left == 0 {
+                        b.ids = forget(b.ids, id);
+                        free_order(b, at)
+                    } else { rest(b, at, v.side, price, left) }
+                }
+            }
+        }
+    }
+}
+
+// ---- the end ----
+
+// Turn every level into its total, where it is: from here on `tail` is how many
+// orders it has, and `head` and `side` the high and low halves of what they come
+// to. A second list would cost the most memory of the whole run.
+fn add_up(levels: &mut list<Level>, orders: &mut list<Order>, free: u32) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < len(levels)
+        decreases if i < len(levels) { len(levels) - i } else { 0 }
+    {
+        levels[i].tail = 0;
+        if i < len(levels) { levels[i].head = 0; true } else { false };
+        if i < len(levels) { levels[i].side = 0; true } else { false };
+        i = if i < 4294967295 { i + 1 } else { i }
+    };
+    // Freed rows are told apart by a quantity of 0.
+    let f = free;
+    let room = len(orders);
+    while f != 0 && f < len(orders) && room > 0
+        decreases room
+    {
+        orders[f].qty = 0;
+        f = if f < len(orders) { orders[f].next } else { 0 };
+        room = room - 1
+    };
+    let j: u32 = 1;
+    while j < len(orders)
+        decreases if j < len(orders) { len(orders) - j } else { 0 }
+    {
+        let q = orders[j].qty;
+        if q > 0 { count_in(levels, orders[j].level, q) } else { false };
+        j = j + 1
+    };
+    true
+}
+
+type Half = u32 where this <= 4294967295
+
+fn count_in(levels: &mut list<Level>, l: u32, qty: u32) -> bool
+    uses { }
+{
+    if l < len(levels) {
+        let v = levels[l];
+        let wide: u64 = qty;
+        let sum = wide + v.side;
+        let high = sum / 4294967296;
+        levels[l].side = Half(sum % 4294967296);
+        if l < len(levels) { levels[l].tail = if v.tail < 4294967295 { v.tail + 1 } else { v.tail }; true } else { false };
+        if l < len(levels) && high > 0 { levels[l].head = if v.head < 4294967295 { v.head + 1 } else { v.head }; true } else { false }
+    } else { false }
+}
+
+type Cell = { v: u32 }
+
+// `xs` in order of one digit of the key: the one worth `unit`.
+fn pass(xs: list<Entry>, unit: u32) -> list<Entry>
+    requires unit >= 1
+    uses     { clock.deadline }
+{
+    let starts: list<Cell> = [];
+    while len(starts) < 2048
+        invariant len(starts) <= 2048
+        decreases 2048 - len(starts)
+    {
+        starts = append(starts, Cell { v: 0 })
+    };
+    let ys: list<Entry> = [];
+    let i: u32 = 0;
+    while i < len(xs)
+        invariant i <= len(xs), len(ys) == i, len(starts) == 2048, unit >= 1
+        decreases len(xs) - i
+    {
+        let d = xs[i].key / unit % 2048;
+        starts[d].v = if starts[d].v < 4294967295 { starts[d].v + 1 } else { 0 };
+        ys = append(ys, Entry { key: 0, level: 0 });
+        i = i + 1
+    };
+    let sum: u32 = 0;
+    i = 0;
+    while i < 2048
+        invariant len(starts) == 2048
+        decreases if i < 2048 { 2048 - i } else { 0 }
+    {
+        let c = starts[i].v;
+        starts[i].v = sum;
+        sum = if c <= 4294967295 - sum { sum + c } else { sum };
+        i = i + 1
+    };
+    i = 0;
+    while i < len(xs)
+        invariant i <= len(xs), len(starts) == 2048, unit >= 1
+        decreases len(xs) - i
+    {
+        let e = xs[i];
+        let d = e.key / unit % 2048;
+        let to = starts[d].v;
+        starts[d].v = if to < 4294967295 { to + 1 } else { to };
+        set_entry(ys, to, e);
+        i = i + 1
+    };
+    ys
+}
+
+// The live prices of one side, best first.
+fn in_order(h: &mut Side, levels: &mut list<Level>) -> list<Entry>
+    uses { clock.deadline }
+{
+    let none: map<u32, u32> = [];
+    h.rows = none;
+    let xs: list<Entry> = [];
+    let i: u32 = 0;
+    let n = h.n;
+    while i < n && i < len(h.heap)
+        invariant len(xs) <= i
+        decreases if i < n { n - i } else { 0 }
+    {
+        let e = h.heap[i];
+        if is_dead(levels, e.level) { true } else { xs = append(xs, e); true };
+        i = i + 1
+    };
+    let gone: list<Entry> = [];
+    h.heap = gone;
+    xs = pass(xs, 1);
+    xs = pass(xs, 2048);
+    pass(xs, 4194304)
+}
+
+fn show(s: &mut Sink, letter: u8, xs: list<Entry>, levels: list<Level>) -> bool
+    uses { io.write, clock.deadline }
+{
+    let i: u32 = 0;
+    while i < len(xs)
+        invariant i <= len(xs)
+        decreases len(xs) - i
+    {
+        let l = xs[i].level;
+        if l < len(levels) {
+            let v = levels[l];
+            let high: u64 = v.head;
+            say_level(s, letter, v.price, Total { count: v.tail, qty: high * 4294967296 + v.side })
+        } else { false };
+        i = i + 1
+    };
+    true
+}
+
+fn finish(b: &mut Book, s: &mut Sink, why: u64) -> bool
+    uses { io.write, clock.deadline }
+{
+    let none: map<u64, u32> = [];
+    b.ids = none;
+    let bids = in_order(b.bids, b.levels);
+    let asks = in_order(b.asks, b.levels);
+    add_up(b.levels, b.orders, b.free_order);
+    show(s, 66, bids, b.levels);
+    show(s, 83, asks, b.levels);
+    say_end(s, b, why)
+}
+
+fn blank() -> Sink
+    uses { clock.deadline }
+{
+    let xs: list<Byte> = [];
+    while len(xs) < 65792
+        invariant len(xs) <= 65792
+        decreases 65792 - len(xs)
+    {
+        xs = append(xs, Byte { b: 0 })
+    };
+    Sink { cells: xs, at: 0 }
+}
+
+// What is left of `xs` from `at`, then more of the input. Did any come?
+fn refill(xs: &mut list<Byte>, at: u32) -> bool
+    requires at <= len(xs),
+             len(xs) - at <= 32
+    ensures  len(xs) <= 131104
+    uses     { io.read, clock.deadline }
+{
+    let ys: list<Byte> = [];
+    let i = at;
+    while i < len(xs)
+        invariant i >= at, i <= len(xs), len(xs) - at <= 32, len(ys) == i - at
+        decreases len(xs) - i
+    {
+        ys = append(ys, xs[i]);
+        i = i + 1
+    };
+    let got = read(ys, 131072);
+    xs = ys;
+    got > 0
+}
+
+fn le64(xs: list<Byte>, at: u32) -> u64
+    requires at <= 4294967287,
+             at + 8 <= len(xs)
+    uses     { }
+{
+    let low: u64 = le32(xs, at);
+    let high: u64 = le32(xs, at + 4);
+    high * 4294967296 + low
+}
+
+// The whole messages in `xs` from `from`. Where the first that is not whole
+// starts; or, plus 1000000, the first that is bad.
+fn messages(b: &mut Book, s: &mut Sink, limit: u32, xs: list<Byte>, from: u32) -> u32
+    requires from <= len(xs),
+             len(xs) <= 131104
+    ensures  result <= len(xs) || result >= 1000000,
+             result <= len(xs) ==> len(xs) - result <= 32
+    uses     { io.write, clock.deadline }
+{
+    let i = from;
+    let go = true;
+    let bad = false;
+    while go
+        invariant i <= len(xs), len(xs) <= 131104,
+                  go || bad || len(xs) - i <= 32
+        decreases if go { 1 + len(xs) - i } else { 0 }
+    {
+        let room = len(xs) - i;
+        if room == 0 { go = false; true } else {
+            let kind = xs[i].b;
+            if kind == 1 {
+                if room < 18 { go = false; true } else {
+                    new(b, s, limit, xs[i + 1].b, le64(xs, i + 2), le32(xs, i + 10), le32(xs, i + 14));
+                    i = i + 18;
+                    true
+                }
+            } else { if kind == 2 {
+                if room < 9 { go = false; true } else {
+                    cancel(b, s, le64(xs, i + 1));
+                    i = i + 9;
+                    true
+                }
+            } else { if kind == 3 {
+                if room < 17 { go = false; true } else {
+                    amend(b, s, le64(xs, i + 1), le32(xs, i + 9), le32(xs, i + 13));
+                    i = i + 17;
+                    true
+                }
+            } else { go = false; bad = true; true } } }
+        }
+    };
+    if bad { 1000000 } else { i }
+}
+
+fn main() -> u8
+    uses { io.write, io.read, clock.deadline }
+{
+    let s = blank();
+    let ids: map<u64, u32> = [];
+    let heap: list<Entry> = [];
+    let rows: map<u32, u32> = [];
+    let b = Book {
+        orders: [Order { id: 0, qty: 0, prev: 0, next: 0, level: 0 }],
+        levels: [Level { price: 0, head: 0, tail: 0, side: 0 }],
+        ids: ids, 
+        bids: Side { heap: heap, n: 0, dead: 0, rows: rows },
+        asks: Side { heap: heap, n: 0, dead: 0, rows: rows },
+        free_order: 0, free_level: 0, best_bid: 0, best_ask: 0,
+        trades: 0, volume: 0, value: 0
+    };
+    let xs: list<Byte> = [];
+    let more = true;
+    let tries: u32 = 4;
+    while more && len(xs) < 4 && tries > 0
+        invariant len(xs) <= 131104
+        decreases tries
+    {
+        more = refill(xs, if len(xs) <= 32 { 0 } else { len(xs) });
+        tries = tries - 1
+    };
+    if len(xs) < 4 { finish(b, s, 7632227); true } else {
+        let limit = le32(xs, 0);
+        let at: u32 = 4;
+        let why: u64 = 0;
+        // No input is 2^64 reads long: this only lets the loop be seen to end.
+        let reads: u64 = 18446744073709551615;
+        while why == 0 && reads > 0
+            invariant at <= len(xs), len(xs) <= 131104
+            decreases reads
+        {
+            let end = messages(b, s, limit, xs, at);
+            if end > len(xs) { why = 6578530; true } else {
+                let part = end < len(xs);
+                if refill(xs, end) { true } else {
+                    why = if part { 7632227 } else { 27503 };
+                    true
+                };
+                at = 0;
+                true
+            };
+            reads = reads - 1
+        };
+        finish(b, s, why);
+        true
+    };
+    0
+}

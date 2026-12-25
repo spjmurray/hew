@@ -37,7 +37,8 @@ COLS = ["batch", "commit", "machine", "benchmark", "size", "implementation",
         "wall_s", "cpu_s", "peak_mb", "runs", "note"]
 
 # name: (hew file, entry, hew arguments, standard input, size label), where
-# the input is a FASTA size, the bytes themselves, or None
+# the input is a FASTA size, the bytes themselves, None, or a program of cases
+# and which of them, run apart so that our own peak stays below theirs
 BENCH = {
     "fannkuch-redux": ("fannkuch/fannkuch.hew", "fannkuch",
                        ["11", "39916800"], None, "11"),
@@ -49,15 +50,25 @@ BENCH = {
     "binary-trees": ("binarytrees/binarytrees.hew", "main", [], b"21\n", "21"),
     "heapsort": ("vacid/heapsort.hew", "main", [], b"4000000\n", "4000000"),
     "lru": ("lru/lru.hew", "main", [], b"1000 3000000\n", "1000 3000000"),
+    "exchange": ("exchange/entries/hew-2/engine.hew", "main", [],
+                 ("exchange/cases.py", "day"), "5000000"),
+    "exchange-changed": ("exchange/entries/hew-changed/engine.hew", "main", [],
+                         ("exchange/change/cases.py", "changed-day"),
+                         "5000000"),
 }
 # The hash of an answer known from outside: 10,000 digits of pi, as the game
 # lays them out, checked against a published million. And binary-trees at 21,
-# as the Rust entry with a `Box` for each node prints it.
+# as the Rust entry with a `Box` for each node prints it. And the exchange, as
+# its model.py has it, which takes most of a minute.
 KNOWN = {
     "pidigits":
         "bdfa7b6c756d96492f472f97aee9cc139bee954d271eacedfd7ace5d2875f06c",
     "binary-trees":
         "341de11a51feab3d8122b4b5d6a68b038a2d14434aa9bc2372f39300bf5f48e1",
+    "exchange":
+        "29747ca907919b235c6baaef109ead5e592603052aba3ed456eb0fc678fb3aaa",
+    "exchange-changed":
+        "99fef860116473be21ebaea2dae9e9a962fffe59c310687c5cab5282f3776773",
 }
 # name: the family's directory in --satlib. A row is the total over its
 # instances, the best of N totals.
@@ -124,6 +135,12 @@ RIVALS = {
         ("Rust #3, IndexMap", "lru_rust3", ["1000", "3000000"]),
         ("Rust, hashlink, unsafe", "lru_rust0", ["1000", "3000000"]),
         ("Go #3, container/list", "lru_go3", ["1000", "3000000"])],
+    "exchange": [
+        (f"{lang} #{n}", f"exchange_{lang.lower()}-{n}", [])
+        for lang in ("C", "Rust", "Go") for n in (1, 2)],
+    "exchange-changed": [
+        (lang, f"exchange_{lang.lower()}-changed", [])
+        for lang in ("C", "Rust", "Go")],
     "satlib-uf250": [("MiniSat", "minisat", ["INPUT"])],
     "satlib-uuf250": [("MiniSat", "minisat", ["INPUT"])],
     LRAT: [("lrat-check", "lrat-check", []),
@@ -404,6 +421,10 @@ def main():
                 inp = os.path.join(tmp, f"{name}.in")
                 with open(inp, "wb") as f:
                     f.write(given)
+            elif isinstance(given, tuple):
+                subprocess.run([sys.executable, os.path.join(HERE, given[0]),
+                                tmp, given[1]], check=True)
+                inp = os.path.join(tmp, given[1] + ".in")
             elif given:
                 if not os.path.exists(fasta):
                     print(f"{name}: needs {fasta or 'fasta_1_gcc'} for input")
