@@ -876,10 +876,12 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
                 self.refuse(f"`{op}` on signed operands")
             return Val(f"(({c})({a.c} {op} {b.c}))", ty)
         if op in ("/", "%") and signed(ty):
-            # The lowest value over -1 has no answer in its own width.
-            safe = INTS[ty.name] < 64 or (
-                tb != -1 if type(tb) is int else not signed(tb))
-            w = self.wide(a, b) if safe else "__int128"
+            # The lowest value over -1 has no answer, which `/` owes. Its
+            # remainder is nothing, but C will not say so.
+            w = self.wide(a, b)
+            if op == "%" and w == "int64_t" and (
+                    tb == -1 if type(tb) is int else signed(tb)):
+                return Val(f"(({c})hew_rem({a.c}, {b.c}))", ty)
             return Val(f"(({c})(({w}){a.c} {op} ({w}){b.c}))", ty)
         if same and typed:
             return Val(f"(({c})(({c}){a.c} {op} ({c}){b.c}))", ty)
@@ -1595,6 +1597,9 @@ __attribute__((noreturn, cold)) static void hew_die(const char *why) {
 }
 __attribute__((noreturn, cold)) static void hew_interrupted(void) {
     hew_die("interrupted: the deadline passed at a back-edge");
+}
+static inline int64_t hew_rem(int64_t a, int64_t b) {
+    return b == -1 ? 0 : a % b;
 }
 // Empty, and opaque to the C compiler: a branch around it stays a branch.
 #ifdef HEW_NO_STEER

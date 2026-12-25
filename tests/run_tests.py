@@ -2946,6 +2946,11 @@ fn f(n: u32) -> R requires n < 50 uses { }
 { let g = G { xs: [n], ys: [n, 9], n: n }; let a = on(g); let b = both(g);
   let c = pick(on(on(b)), pick(a, b, n > 4), n > 3); g = both(g);
   R { a: pick(g, g, true), b: a, c: c, d: len(g.ys) % 100 + len(b.xs) % 100 } }""", ([3], [4], [5])),
+        ("the lowest value, and what is left of it by -1",
+         """type R = { a: i64, b: i64, c: i32 }
+fn f(x: i64, y: i64, z: i32) -> R requires y != 0, z != 0 uses { }
+{ R { a: x % y, b: if y == -1 { 0 } else { x / y }, c: z % z } }""",
+         ([-9223372036854775808, -1, -1], [-9223372036854775808, 3, -2147483648], [-7, -1, 5])),
         ("division and comparing at the ends of a type",
          """type R = { a: i64, b: i64, c: i64, d: i32, e: bool, f: bool, g: i64, h: bool }
 fn f(x: i64, y: i64, u: u32, w: u64) -> R
