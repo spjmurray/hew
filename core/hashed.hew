@@ -328,7 +328,7 @@ fn insert(es: &mut list<Entry>, hs: &mut list<Head>, mode: &mut Mode, n: u32, ke
              headed(es, hs, result, 0)
     uses     { clock.deadline }
 {
-    if n >= len(hs) && len(hs) <= 1073741824 {
+    if n >= len(hs) / 2 && len(hs) <= 1073741824 {
         rehash(es, hs, n, len(hs) * 2, mode.seed)
     } else { true };
     let b = row_of(mode.seed, len(hs) - 1, key);

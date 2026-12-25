@@ -32,7 +32,11 @@ between designs, not for `results.csv`.
 | memory an entry | 26 bytes | 17 bytes |
 | worst case | rests on the seed | does not depend on the keys |
 
-Random `u64` keys, `u32` values, structures written in C.
+Random `u64` keys, `u32` values, structures written in C. A `map` had as many rows
+as entries then. It has twice as many now, about 6 bytes more an entry: on an
+i7-1270P k-nucleotide took 4.93 s and not 5.72, and the exchange 0.79 and not
+0.84. Four times as many took 4.46 s and 0.79, but put the exchange's peak up by
+up to 63%, and twice by up to 18%.
 
 ## On our own benchmarks
 
