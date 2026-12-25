@@ -7,7 +7,7 @@
 
 use screen { Corner }
 use map { Map, Sector, Wall, Sprite, NONE, sector_ok, wall_ok }
-use fixed { Turn, Near, Tall, Deg, Sines, sine, cosine, clip, low, high, has, area }
+use fixed { Turn, Near, Tall, Deg, Sines, sine, cosine, clip, low, high, flag, area }
 use sight { Eye, Visit, from_eye }
 use atlas { Atlas, Skin, Remaps, moving }
 use scene { Pass, Paint, Hinge, Side, whole, passes_ok, corner, beside, triangle,
@@ -43,7 +43,7 @@ fn grille(xs: &mut list<Corner>, m: Map, e: Eye, a: Atlas, r: Remaps, clock: u32
     let w = m.walls[i];
     let n = m.walls[w.point2];
     let s = m.sectors[v.sector];
-    if w.next_sector == NONE() || !has(w.stat, 16) || has(w.stat, 32)
+    if w.next_sector == NONE() || !flag(w.stat, 16) || flag(w.stat, 32)
         || w.over_pic >= 6144 { false } else {
         let o = m.sectors[w.next_sector];
         let j = hinge(m, w.next_sector);
@@ -61,10 +61,10 @@ fn grille(xs: &mut list<Corner>, m: Map, e: Eye, a: Atlas, r: Remaps, clock: u32
                          floor(m, e, w.next_sector, j, w.x, w.y));
             let b2 = low(floor(m, e, v.sector, h, n.x, n.y),
                          floor(m, e, w.next_sector, j, n.x, n.y));
-            let zero = if has(w.stat, 4) { low(from_height(s.floor_z, e.z), from_height(o.floor_z, e.z)) }
+            let zero = if flag(w.stat, 4) { low(from_height(s.floor_z, e.z), from_height(o.floor_z, e.z)) }
                        else { high(from_height(s.ceil_z, e.z), from_height(o.ceil_z, e.z)) };
             let p = see_through(paint(k, w.shade, remap(r, w.pal), fog(s), v),
-                                has(w.stat, 128), has(w.stat, 512), 0);
+                                flag(w.stat, 128), flag(w.stat, 512), 0);
             face(xs, side(e, w, n, k, w, Tall(zero)), p, Tall(t1), Tall(b1), Tall(t2), Tall(b2))
         }
     }
@@ -108,10 +108,10 @@ fn stance(k: Skin, s: Sprite, e: Eye, upright: bool) -> Stance
     let y0: i64 = s.y_off;
     let x1 = clip(k.x_off + clip(x0, 127), 255);
     let y1 = clip(k.y_off + clip(y0, 127), 255);
-    let xo = if has(s.stat, 4) { 0 - x1 } else { x1 };
-    let yo = if has(s.stat, 8) && !upright { 0 - y1 } else { y1 };
+    let xo = if flag(s.stat, 4) { 0 - x1 } else { x1 };
+    let yo = if flag(s.stat, 8) && !upright { 0 - y1 } else { y1 };
     let z = from_height(s.z, e.z);
-    let half = if has(s.stat, 128) { by(ry, k.h / 2 * 4 + (if k.h % 2 == 1 { 2 } else { 0 })) } else { 0 };
+    let half = if flag(s.stat, 128) { by(ry, k.h / 2 * 4 + (if k.h % 2 == 1 { 2 } else { 0 })) } else { 0 };
     let foot = z - by(ry, yo * 4) + half;
     Stance { k: k, rx: rx, ry: ry, left: k.w / 2 + xo,
              top: foot - by(ry, k.h * 4), foot: foot }
@@ -146,10 +146,10 @@ fn facing(xs: &mut list<Corner>, t: Stance, p: Paint, x: Near, y: Near, stat: u3
     let r = l + by(Rep(t.rx), Texels(t.k.w)) * 256 / 5;
     let top = Tall(clip(t.top, 16777216));
     let foot = Tall(clip(t.foot, 16777216));
-    let u1 = if has(stat, 4) { t.k.w * 2048 } else { 0 };
+    let u1 = if flag(stat, 4) { t.k.w * 2048 } else { 0 };
     let u2 = t.k.w * 2048 - u1;
-    let v1 = part_down(t, top, has(stat, 8));
-    let v2 = part_down(t, foot, has(stat, 8));
+    let v1 = part_down(t, top, flag(stat, 8));
+    let v2 = part_down(t, foot, flag(stat, 8));
     let a = beside(x, y, top, u1, v1, p, l);
     let b = beside(x, y, top, u2, v1, p, r);
     let c = beside(x, y, foot, u2, v2, p, r);
@@ -195,11 +195,11 @@ fn hung(xs: &mut list<Corner>, t: Stance, p: Paint, x: Near, y: Near, stat: u32,
     let top = Tall(high(clip(t.top, 16777216), ceil));
     let foot = Tall(low(clip(t.foot, 16777216), floor));
     let front = area(x1, y2) - area(x2, y1) > 0;
-    if top >= foot || has(stat, 64) && !front { false } else {
-        let u1 = if has(stat, 4) { t.k.w * 2048 } else { 0 };
+    if top >= foot || flag(stat, 64) && !front { false } else {
+        let u1 = if flag(stat, 4) { t.k.w * 2048 } else { 0 };
         let u2 = t.k.w * 2048 - u1;
-        let v1 = part_down(t, top, has(stat, 8));
-        let v2 = part_down(t, foot, has(stat, 8));
+        let v1 = part_down(t, top, flag(stat, 8));
+        let v2 = part_down(t, foot, flag(stat, 8));
         let a = corner(x1, y1, top, u1, v1, p);
         let b = corner(x2, y2, top, u2, v1, p);
         let c = corner(x2, y2, foot, u2, v2, p);
@@ -216,7 +216,7 @@ fn lying(xs: &mut list<Corner>, t: Stance, p: Paint, x: Near, y: Near, z: Tall,
     ensures  whole(xs), len(xs) >= old(len(xs))
     uses     { }
 {
-    if has(stat, 64) && (z < 0) == !has(stat, 8) { false } else {
+    if flag(stat, 64) && (z < 0) == !flag(stat, 8) { false } else {
         let across = Texels(t.left);
         let up = Texels(t.k.h / 2 + yo);
         let rx = Rep(t.rx);
@@ -231,7 +231,7 @@ fn lying(xs: &mut list<Corner>, t: Stance, p: Paint, x: Near, y: Near, z: Tall,
         let y3 = spread(y2, 0 - reach(tall, ry, sin));
         let x4 = spread(x1, 0 - reach(tall, ry, cos));
         let y4 = spread(y1, 0 - reach(tall, ry, sin));
-        let u1 = if has(stat, 4) { t.k.w * 2048 } else { 0 };
+        let u1 = if flag(stat, 4) { t.k.w * 2048 } else { 0 };
         let u2 = t.k.w * 2048 - u1;
         let v = t.k.h * 2048;
         let a = corner(x1, y1, z, u1, 0, p);
@@ -265,7 +265,7 @@ fn degrees(v: i32) -> Deg
 fn crushed(c: Sector) -> bool
     uses { }
 {
-    c.ceil_z >= c.floor_z && !has(c.ceil_stat, 2) && !has(c.floor_stat, 2)
+    c.ceil_z >= c.floor_z && !flag(c.ceil_stat, 2) && !flag(c.floor_stat, 2)
 }
 
 fn prop(xs: &mut list<Corner>, m: Map, e: Eye, a: Atlas, r: Remaps, t: Sines,
@@ -274,7 +274,7 @@ fn prop(xs: &mut list<Corner>, m: Map, e: Eye, a: Atlas, r: Remaps, t: Sines,
     ensures  whole(xs), len(xs) >= old(len(xs))
     uses     { clock.deadline }
 {
-    if has(s.stat, 32768) || s.x_repeat == 0 || s.y_repeat == 0 || s.pic >= 6144
+    if flag(s.stat, 32768) || s.x_repeat == 0 || s.y_repeat == 0 || s.pic >= 6144
         || !on_grid(s) || s.sector != e.sector && crushed(m.sectors[s.sector]) { false } else {
         let k = a[moving(a, s.pic, clock)];
         if k.w == 0 || k.h == 0 { false } else {
@@ -282,20 +282,20 @@ fn prop(xs: &mut list<Corner>, m: Map, e: Eye, a: Atlas, r: Remaps, t: Sines,
             let x = from_eye(s.x, e.x);
             let y = from_eye(s.y, e.y);
             let q = paint(k, s.shade, remap(r, s.pal), fog(c), Visit { sector: s.sector, lo: 0, hi: hi });
-            let p = see_through(q, has(s.stat, 2), has(s.stat, 512),
-                                if has(s.stat, 16) || has(s.stat, 32) { 24 } else { 64 });
+            let p = see_through(q, flag(s.stat, 2), flag(s.stat, 512),
+                                if flag(s.stat, 16) || flag(s.stat, 32) { 24 } else { 64 });
             let angle = degrees(s.angle);
-            if has(s.stat, 16) {
-                let top: i64 = if has(c.ceil_stat, 1) { -16777216 } else { from_height(c.ceil_z, e.z) };
-                let foot: i64 = if has(c.floor_stat, 1) { 16777216 } else { from_height(c.floor_z, e.z) };
+            if flag(s.stat, 16) {
+                let top: i64 = if flag(c.ceil_stat, 1) { -16777216 } else { from_height(c.ceil_z, e.z) };
+                let foot: i64 = if flag(c.floor_stat, 1) { 16777216 } else { from_height(c.floor_z, e.z) };
                 hung(xs, stance(k, s, e, false), p, x, y, s.stat, sine(t, angle), cosine(t, angle),
                      Tall(top), Tall(foot))
             } else {
-                if has(s.stat, 32) {
+                if flag(s.stat, 32) {
                     let o: i64 = s.y_off;
                     let n = clip(k.y_off + clip(o, 127), 255);
                     lying(xs, stance(k, s, e, false), p, x, y, from_height(s.z, e.z), s.stat,
-                          Offset(if has(s.stat, 8) { 0 - n } else { n }),
+                          Offset(if flag(s.stat, 8) { 0 - n } else { n }),
                           sine(t, angle), cosine(t, angle))
                 } else {
                     if ahead(e, x, y) <= 65536 { false } else {
@@ -339,7 +339,7 @@ fn grilles(xs: &mut list<Corner>, gs: &mut list<Glass>, m: Map, e: Eye, a: Atlas
         decreases s.walls - i
     {
         let w = m.walls[s.wall + i];
-        if has(w.stat, 128) == blend {
+        if flag(w.stat, 128) == blend {
             let from = len(xs);
             grille(xs, m, e, a, r, clock, h, v, s.wall + i);
             if blend {
@@ -395,7 +395,7 @@ fn sprites(xs: &mut list<Corner>, gs: &mut list<Glass>, m: Map, ss: list<Sprite>
         decreases len(ss) - i
     {
         let s = ss[i];
-        if s.sector < len(m.sectors) && has(s.stat, 2) == blend {
+        if s.sector < len(m.sectors) && flag(s.stat, 2) == blend {
             if on[s.sector].yes {
                 let from = len(xs);
                 prop(xs, m, e, a, r, t, clock, s, e.width - 1);

@@ -6,7 +6,7 @@ use pics { APLAYER, BLOODPOOL, BLOODSPLAT1, BOLT1, BULLETHOLE, CRANE, EXPLOSION2
             FOOTPRINTS2, FOOTPRINTS3, FOOTPRINTS4, JIBS6, LASERLINE, LOCATORS, PUKE, RPG,
             SECTOREFFECTOR, SIDEBOLT1, S_EARTHQUAKE, S_SQUISHED, TRIPBOMB }
 use map { Map, Wall, NONE, sector_ok }
-use fixed { Deg, Near, Sines, clip, low, high, sine, cosine, has, rough_length }
+use fixed { Deg, Near, Sines, clip, low, high, sine, cosine, flag, rough_length }
 use things { Things, first, after, remove }
 use space { halve, sector_at, meets }
 use player { rise }
@@ -115,7 +115,7 @@ fn relit(w: &mut World, n: u32) -> bool
     uses     { clock.deadline }
 {
     let c = w.m.sectors[n];
-    let v = if has(c.ceil_stat, 1) { c.ceil_shade } else { c.floor_shade };
+    let v = if flag(c.ceil_stat, 1) { c.ceil_shade } else { c.floor_shade };
     let j = first(w.o.sects, n);
     let left: u32 = 4096;
     while j != NONE() && left > 0
@@ -123,7 +123,7 @@ fn relit(w: &mut World, n: u32) -> bool
         decreases if j != NONE() { left } else { 0 }
     {
         left = left - 1;
-        if has(w.o.ss[j].stat, 16) { w.o.ss[j].shade = v };
+        if flag(w.o.ss[j].stat, 16) { w.o.ss[j].shade = v };
         j = after(w.o.sects, j)
     };
     true
@@ -206,7 +206,7 @@ fn spun(w: &mut World, b: Book, i: u32, j: u32, n: u32, a: i64, dz: i64) -> bool
 {
     w.o.ss[i].angle = sh(lg(w.o.ss[i].angle) + a);
     w.hs[i].h.c = big(lg(w.hs[i].h.c) + a);
-    if a != 0 && has(w.m.sectors[n].floor_stat, 64) {
+    if a != 0 && flag(w.m.sectors[n].floor_stat, 64) {
         let c = w.o.ss[j];
         spun_players(w, b, n, Middle { x: c.x, y: c.y }, a, dz);
         spun_things(w, b, n, c.x, c.y, a, dz)
@@ -854,7 +854,7 @@ fn settled(w: &mut World, b: Book, j: u32) -> bool
 {
     let s = w.o.ss[j];
     if s.sector < len(w.m.sectors) && s.status == 2 {
-        if has(w.m.sectors[s.sector].floor_stat, 2) { makeitfall(w, b, j) } else { true }
+        if flag(w.m.sectors[s.sector].floor_stat, 2) { makeitfall(w, b, j) } else { true }
     } else { true }
 }
 
@@ -1053,7 +1053,7 @@ fn rolling(w: &mut World, b: Book, i: u32, n: u32, to: u32) -> bool
     w.hs[i].h.c = big(lg(w.hs[i].h.c) + q);
     w.o.ss[i].angle = sh(lg(s.angle) + q);
     whistle(w, b, i, n);
-    if s.x_vel <= 64 && !has(w.m.sectors[n].floor_stat, 1) && !has(w.m.sectors[n].ceil_stat, 1) {
+    if s.x_vel <= 64 && !flag(w.m.sectors[n].floor_stat, 1) && !flag(w.m.sectors[n].ceil_stat, 1) {
         let k = lg(w.hs[i].h.last_x);
         hush(w, k)
     } else { true };
@@ -1076,11 +1076,11 @@ fn whistle(w: &mut World, b: Book, i: u32, n: u32) -> bool
     let c = w.m.sectors[n];
     let s = w.o.ss[i];
     if s.x_vel != c.extra { true } else {
-        if !has(c.floor_stat, 1) && !has(c.ceil_stat, 1) {
+        if !flag(c.floor_stat, 1) && !flag(c.ceil_stat, 1) {
             let n = w.hs[i].h.last_x;
             if sounding(w, n) == 0 { sound(w, n, i) } else { true }
         } else {
-            if !w.peace && c.floor_pal == 0 && has(c.floor_stat, 1) {
+            if !w.peace && c.floor_pal == 0 && flag(c.floor_stat, 1) {
                 if chance(w, 8) && heeds(w, i) < 20480 {
                     w.o.ss[i].angle = signed(way(b, s.x - w.p.x, s.y - w.p.y));
                     shoot(w, b, i, RPG());

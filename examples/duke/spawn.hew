@@ -45,7 +45,7 @@ use pics { ACCESSCARD, ACCESSSWITCH, ACCESSSWITCH2, ACTIVATOR, ACTIVATORLOCKED, 
             VIEWSCREEN, VIEWSCREEN2, WAITTOBESEATED, WATERBUBBLE, WATERBUBBLEMAKER, WATERDRIP,
             WATERDRIPSPLASH, WATERFOUNTAIN, WATERSPLASH2, WEATHERWARN, WOODENHORSE }
 use map { Map, Sector, Wall, Sprite, NONE, sector_ok, wall_ok }
-use fixed { Deg, Across, sine, cosine, angle_of, clip, high, low, has }
+use fixed { Deg, Across, sine, cosine, angle_of, clip, high, low, flag }
 use space { heights, halve, sector_at }
 use things { Things, Status, first, after, remove, to_sector, to_status }
 use small { with, only, Pos, I32, U32, signed, slot, sh, sc, uc, big, lg, far, circle, distance, mag
@@ -82,7 +82,7 @@ fn wake(w: &mut World, b: Book, i: u32) -> bool
         w.o.ss[i].owner = signed(i);
         w.hs[i].h = h;
         if on_a_wall(s) && fixture(w, b, i) { true } else {
-            if has(s.stat, 1) { w.o.ss[i].stat = with(s.stat, 256) };
+            if flag(s.stat, 1) { w.o.ss[i].stat = with(s.stat, 256) };
             if ruled(b, s.pic) {
                 w.o.ss[i].extra = sh(rule_cell(b, s.pic, 0));
                 w.hs[i].h.e = rule_cell(b, s.pic, 1);
@@ -97,7 +97,7 @@ fn wake(w: &mut World, b: Book, i: u32) -> bool
 fn on_a_wall(s: Sprite) -> bool
     uses { }
 {
-    (has(s.stat, 16) || has(s.stat, 32)) && s.pic != SPEAKER() && s.pic != LETTER() && s.pic != DUCK()
+    (flag(s.stat, 16) || flag(s.stat, 32)) && s.pic != SPEAKER() && s.pic != LETTER() && s.pic != DUCK()
         && s.pic != TARGET() && s.pic != TRIPBOMB() && s.pic != VIEWSCREEN()
         && s.pic != VIEWSCREEN2() && !among(s.pic, CRACK1(), CRACK4())
 }
@@ -115,7 +115,7 @@ fn fixture(w: &mut World, b: Book, i: u32) -> bool
 {
     let s = w.o.ss[i];
     if s.shade == 127 { true } else {
-        if a_switch(s.pic) && has(s.stat, 16) {
+        if a_switch(s.pic) && flag(s.stat, 16) {
             if !keyed(s.pic) && s.pal != 0 && (alone(w) || w.rules.kind == 1) {
                 sized(w, i, 0, 0);
                 w.o.ss[i].stat = 0;
@@ -717,7 +717,7 @@ fn cracked(w: &mut World, b: Book, i: u32) -> bool
         w.o.ss[i].stat = 257;
         w.o.ss[i].extra = sh(lg(limit(b, 1)) * 4)
     } else {
-        w.o.ss[i].stat = with(s.stat, if has(s.stat, 16) || has(s.stat, 32) { 1 } else { 17 });
+        w.o.ss[i].stat = with(s.stat, if flag(s.stat, 16) || flag(s.stat, 32) { 1 } else { 17 });
         w.o.ss[i].extra = 1
     };
     if alone(w) && s.pal != 0 { gone(w, i) } else {
@@ -913,21 +913,21 @@ fn hang(w: &mut World, i: u32, k: u32, z: i32) -> bool
 {
     let s = w.o.ss[i];
     let n = pole(w.o, s.hitag);
-    keep(w.corners, k, s.x, s.y);
+    cornered(w.corners, k, s.x, s.y);
     if n <= 4095 {
         let q = w.o.ss[n];
-        keep(w.corners, k + 2, z, signed(n));
-        keep(w.corners, k + 1, q.x, q.y);
+        cornered(w.corners, k + 2, z, signed(n));
+        cornered(w.corners, k + 1, q.x, q.y);
         w.hs[i].h.b = signed(q.sector);
         sized(w, n, 48, 128);
         w.o.ss[n].shade = s.shade;
         place(w, n, s.x, s.y, z)
     } else {
-        keep(w.corners, k + 2, z, 0)
+        cornered(w.corners, k + 2, z, 0)
     }
 }
 
-fn keep(cs: &mut list<Corner2>, k: u32, x: i32, y: i32) -> bool
+fn cornered(cs: &mut list<Corner2>, k: u32, x: i32, y: i32) -> bool
     requires k < len(cs)
     ensures  len(cs) == old(len(cs))
     uses     { }
@@ -1471,7 +1471,7 @@ fn lid(w: &mut World, i: u32, n: u32) -> bool
     w.o.ss[i].owner = if up { 1 } else { 0 };
     if s.angle != 512 || up { ceil_at(w.m, n, s.z) } else { true };
     if s.angle != 512 || !up { floor_at(w.m, n, s.z) } else { true };
-    if has(c.ceil_stat, 1) {
+    if flag(c.ceil_stat, 1) {
         let keep = !up && s.angle == 512;
         if !keep { w.hs[i].h.d = 1 };
         unroof(w.m, n, keep);
@@ -1520,7 +1520,7 @@ fn roof(m: Map, n: u32) -> u32
     {
         let x = m.walls[c.wall + k].next_sector;
         if x < len(m.sectors) && got == NONE() {
-            if !has(m.sectors[x].ceil_stat, 1) { got = x }
+            if !flag(m.sectors[x].ceil_stat, 1) { got = x }
         };
         k = k + 1
     };
@@ -1605,7 +1605,7 @@ fn shade_wall(m: &mut Map, k: u32, v: i32) -> bool
 {
     let p = m.walls[k];
     if p.hitag % 2 == 0 { m.walls[k].shade = v };
-    if has(p.stat, 2) && p.next_wall < len(m.walls) { m.walls[p.next_wall].shade = v };
+    if flag(p.stat, 2) && p.next_wall < len(m.walls) { m.walls[p.next_wall].shade = v };
     true
 }
 

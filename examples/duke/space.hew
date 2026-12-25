@@ -3,7 +3,7 @@
 // where it used 32, so a product that wrapped there does not here.
 
 use map { Map, Sector, Wall, Sprite, NONE, sector_ok, wall_ok }
-use fixed { Turn, Near, clip, low, high, has, rough_length, area }
+use fixed { Turn, Near, clip, low, high, flag, rough_length, area }
 
 // A place on the grid, and one that a move may reach past the edge of it.
 type Grid = i64 where this >= -131072, this <= 131072
@@ -124,7 +124,7 @@ fn heights(m: Map, s: u32, x: Far, y: Far) -> Heights
     uses     { clock.deadline }
 {
     let c = m.sectors[s];
-    if !has(c.ceil_stat, 2) && !has(c.floor_stat, 2) {
+    if !flag(c.ceil_stat, 2) && !flag(c.floor_stat, 2) {
         Heights { ceil: High(c.ceil_z), floor: High(c.floor_z) }
     } else {
         let w = m.walls[c.wall];
@@ -134,8 +134,8 @@ fn heights(m: Map, s: u32, x: Far, y: Far) -> Heights
         let long = rough_length(Near(dx), Near(dy)) * 32;
         let off = clip(halve(cross(dx, Far(clip(y - Grid(w.y), 1048576)))
                       - cross(dy, Far(clip(x - Grid(w.x), 1048576))), 8), 549755813888);
-        Heights { ceil: if has(c.ceil_stat, 2) { tipped(High(c.ceil_z), c.ceil_slope, off, long) } else { High(c.ceil_z) },
-                  floor: if has(c.floor_stat, 2) { tipped(High(c.floor_z), c.floor_slope, off, long) } else { High(c.floor_z) } }
+        Heights { ceil: if flag(c.ceil_stat, 2) { tipped(High(c.ceil_z), c.ceil_slope, off, long) } else { High(c.ceil_z) },
+                  floor: if flag(c.floor_stat, 2) { tipped(High(c.floor_z), c.floor_slope, off, long) } else { High(c.floor_z) } }
     }
 }
 
@@ -206,6 +206,6 @@ fn blocked(m: Map, from: u32, to: u32, x: Far, y: Far, z: High, head: i64, foot:
     let a = heights(m, from, x, y);
     let b = heights(m, to, x, y);
     let n = m.sectors[to];
-    b.floor < a.floor - 256 && !has(n.floor_stat, 1) && z >= b.floor - (foot - 1)
-        || b.ceil > a.ceil + 256 && !has(n.ceil_stat, 1) && z <= b.ceil + (head - 1)
+    b.floor < a.floor - 256 && !flag(n.floor_stat, 1) && z >= b.floor - (foot - 1)
+        || b.ceil > a.ceil + 256 && !flag(n.ceil_stat, 1) && z <= b.ceil + (head - 1)
 }

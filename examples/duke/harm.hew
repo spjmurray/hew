@@ -18,7 +18,7 @@ use pics { APLAYER, ATM, ATMBROKE, BIGFORCE, BORNTOBEWILDSCREEN, CHAINGUN, COLAM
             W_TECHWALL14, W_TECHWALL15, W_TECHWALL16, W_TECHWALL2, W_TECHWALL3, W_TECHWALL4,
             W_TECHWALL5, W_TECHWALL6, W_TECHWALL7, W_TECHWALL8, W_TECHWALL9 }
 use map { Map, Wall, Sprite, NONE, sector_ok }
-use fixed { Turn, Near, clip, low, high, has, sine, cosine }
+use fixed { Turn, Near, clip, low, high, flag, sine, cosine }
 use space { Grid, High, halve, sector_at }
 use things { Things, Status, first, after, remove, to_sector, to_status }
 use clip { Bulk, pushmove }
@@ -327,7 +327,7 @@ fn takes_a_mark(w: World, at: u32, sector: u32, stepped: bool) -> bool
         let q = w.m.walls[at];
         let dry = level_tag(w.m, sector) == 0;
         let beyond = q.next_sector;
-        q.over_pic != BIGFORCE() && dry && !has(q.stat, 16)
+        q.over_pic != BIGFORCE() && dry && !flag(q.stat, 16)
             && (if beyond >= len(w.m.sectors) { true } else {
                 level_tag(w.m, beyond) == 0
                     && (!stepped || level_floor(w.m, sector) - level_floor(w.m, beyond) > 4096)
@@ -576,7 +576,7 @@ fn hit_wall(w: &mut World, b: Book, i: u32, at: u32, x: i64, y: i64, z: i64, wha
     } else {
         let n = q.next_sector;
         let open = if n < len(w.m.sectors) {
-            (has(q.stat, 16) || q.over_pic == BIGFORCE()) && w.m.sectors[n].floor_z > z
+            (flag(q.stat, 16) || q.over_pic == BIGFORCE()) && w.m.sectors[n].floor_z > z
                 && w.m.sectors[n].floor_z != w.m.sectors[n].ceil_z } else { false };
         if open && a_pane(q.over_pic) { hit_pane(w, b, i, at, x, y, z, what) } else { hit_face(w, b, i, at) }
     }

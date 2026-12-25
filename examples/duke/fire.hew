@@ -7,7 +7,7 @@ use pics { JIBS6, ACCESSSWITCH, ACCESSSWITCH2, APLAYER, BLOODSPLAT1, BLOODSPLAT2
             SMALLSMOKE, SPIT, S_KICK_HIT, S_PISTOL_RICOCHET, S_LASERTRIP_ONWALL, S_RPG_SHOOT, TRIPBOMB, WATERBUBBLE,
             WATERSPLASH2 }
 use map { Map, Sprite, NONE }
-use fixed { Turn, Deg, clip, low, high, has, sine, cosine }
+use fixed { Turn, Deg, clip, low, high, flag, sine, cosine }
 use space { halve, sector_at }
 use things { Things, Status, first, after, to_sector }
 use small { I32, U32, Pos, sh, big, lg, mag, signed, slot, circle, far, grid, with, only }
@@ -71,7 +71,7 @@ fn aim_in(w: World, b: Book, i: u32, list_: u32, any_one: bool) -> u32
     {
         left = left - 1;
         let t = w.o.ss[j];
-        if t.x_repeat > 0 && t.extra >= 0 && has(t.stat, 1) && has(t.stat, 256) && !has(t.stat, 32768)
+        if t.x_repeat > 0 && t.extra >= 0 && flag(t.stat, 1) && flag(t.stat, 256) && !flag(t.stat, 32768)
             && (any_one || badguy(t.pic)) {
             let d = lined_up(w, b, i, j);
             if d > 512 && d < near { near = d; got = j }
@@ -225,7 +225,7 @@ fn lower(m: Map, at: u32, z: i64) -> u32
     uses     { }
 {
     let q = m.walls[at];
-    if has(q.stat, 2) && q.next_sector < len(m.sectors) && q.next_wall < len(m.walls) {
+    if flag(q.stat, 2) && q.next_sector < len(m.sectors) && q.next_wall < len(m.walls) {
         if z >= m.sectors[q.next_sector].floor_z { q.next_wall } else { at }
     } else { at }
 }
@@ -451,7 +451,7 @@ fn my_hit(w: &mut World, b: Book, k: u32, h: Shot, vz: i64) -> bool
         if h.wall < len(w.m.walls) { my_wall(w, b, k, h, h.wall) } else {
             let n = h.sector;
             if vz < 0 && n < len(w.m.sectors) {
-                if has(w.m.sectors[n].ceil_stat, 1) { sized(w, k, 0, 0); true } else {
+                if flag(w.m.sectors[n].ceil_stat, 1) { sized(w, k, 0, 0); true } else {
                     hit_ceiling(w, b, n);
                     spawn(w, b, k, SMALLSMOKE());
                     false
@@ -794,7 +794,7 @@ fn their_rocket(w: &mut World, b: Book, i: u32, g: Gun, v: i64) -> Line
     let s = w.o.ss[i];
     let vz = slope(lg(w.me.old_z) - g.z, v, apart(w, w.you, i));
     let a = Pos(way(b, lg(w.me.old_x) - g.x, lg(w.me.old_y) - g.y));
-    if badguy(s.pic) && s.hitag >= 0 && has(U32(Pos(s.hitag)), 64) {
+    if badguy(s.pic) && s.hitag >= 0 && flag(U32(Pos(s.hitag)), 64) {
         let r = rand(w) % 32;
         Line { a: turn_in(lg(s.angle) + r - 16), vz: vz }
     } else { Line { a: a, vz: vz } }
@@ -871,7 +871,7 @@ fn grown_at(w: &mut World, b: Book, k: u32, h: Shot, vz: i64) -> bool
         if p == ACCESSSWITCH() || p == ACCESSSWITCH2() { true } else { hit_wall(w, b, k, at, h.x, h.y, h.z, GROWSPARK()) }
     } else {
         if n < len(w.m.sectors) && vz < 0 {
-            if has(w.m.sectors[n].ceil_stat, 1) { true } else { hit_ceiling(w, b, n) }
+            if flag(w.m.sectors[n].ceil_stat, 1) { true } else { hit_ceiling(w, b, n) }
         } else { true }
     }
 }

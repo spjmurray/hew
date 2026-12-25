@@ -7,7 +7,7 @@
 use screen { Corner }
 use map { Map, Wall, Sector, Sprite, NONE }
 use pics { MIRROR }
-use fixed { Deg, Near, Sines, Arcs, Across, clip, int, low, high, has, area, sine, cosine, angle_of }
+use fixed { Deg, Near, Sines, Arcs, Across, clip, int, low, high, flag, area, sine, cosine, angle_of }
 use sight { Eye, Visit, Span, seen, from_eye, span, touching, look_from }
 use scene { Pass, Heavens, world, whole, passes_ok, triangle }
 use small { Pos }
@@ -25,7 +25,7 @@ fn is_mirror(m: Map, i: u32) -> bool
     uses     { }
 {
     let w = m.walls[i];
-    w.over_pic == MIRROR() && has(w.stat, 32) && w.next_sector != NONE()
+    w.over_pic == MIRROR() && flag(w.stat, 32) && w.next_sector != NONE()
 }
 
 // What of the window `v` wall `i` takes up.

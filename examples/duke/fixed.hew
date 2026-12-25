@@ -41,7 +41,7 @@ fn high(a: i64, b: i64) -> i64
 }
 
 // Is this bit of a status word set?
-fn has(stat: u32, bit: u32) -> bool
+fn flag(stat: u32, bit: u32) -> bool
     requires bit >= 1
     uses     { }
 {

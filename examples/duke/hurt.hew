@@ -29,7 +29,7 @@ use pics { ACCESSSWITCH, ACCESSSWITCH2, ALIENSWITCH, ANTENNA, APLAYER, BGRATE1, 
             TOILETWATER, TREE1, TREE2, TRIPBOMB, TRIPODCAMERA, VACUUM, VASE, WAITTOBESEATED,
             WATERFOUNTAIN, WATERFOUNTAINBROKE }
 use map { Map, Sprite, NONE, sector_ok }
-use fixed { clip, low, high, has }
+use fixed { clip, low, high, flag }
 use space { Grid, High, Far, halve, sector_at }
 use things { Things, Status, first, after, remove, to_sector, to_status }
 use clip { Bulk, pushmove }
@@ -428,7 +428,7 @@ fn hit_specimen(w: &mut World, b: Book, i: u32, j: u32, p: u32) -> bool
         remove(w.o, i)
     } else {
     if p == BROKEHYDROPLANT() {
-        if has(w.o.ss[i].stat, 1) {
+        if flag(w.o.ss[i].stat, 1) {
             heard(w, S_GLASS_BREAKING(), i);
             w.o.ss[i].z = big(lg(w.o.ss[i].z) + 4096);
             bare(w.o, i);
@@ -482,7 +482,7 @@ fn wound(w: &mut World, b: Book, i: u32, j: u32) -> bool
 {
     let s = w.o.ss[i];
     let t = w.o.ss[j];
-    if has(s.stat, 16) && s.hitag == 0 && s.lotag == 0 && s.status == 0 { true } else {
+    if flag(s.stat, 16) && s.hitag == 0 && s.lotag == 0 && s.status == 0 { true } else {
         if (t.pic == FREEZEBLAST() || signed(i) != t.owner) && s.status != 4 {
             let bad = badguy(s.pic);
             if bad { rocked(w, b, i, j) } else { true };
@@ -799,7 +799,7 @@ fn unlock(w: &mut World, at: u32, thing: bool, pal: u32) -> bool
 {
     let bit = if pal == 0 { 1 } else { if pal == 21 { 2 } else { if pal == 23 { 4 } else { 8 } } };
     if bit == 8 { false } else {
-        if has(w.me.access, bit) {
+        if flag(w.me.access, bit) {
             w.me.reaching = 1;
             if thing { w.me.reach_thing = at } else { w.me.reach_wall = at };
             true
@@ -1079,7 +1079,7 @@ fn hurtable(s: Sprite) -> bool
     uses { }
 {
     s.pic == TRIPBOMB() || badguy(s.pic) || s.pic == QUEBALL() || s.pic == STRIPEBALL()
-        || has(s.stat, 1) || has(s.stat, 256) || s.pic == DUKELYINGDEAD()
+        || flag(s.stat, 1) || flag(s.stat, 256) || s.pic == DUKELYINGDEAD()
 }
 
 fn spared(w: World, i: u32, j: u32) -> bool
@@ -1098,7 +1098,7 @@ fn scenery_blown(w: &mut World, b: Book, i: u32, j: u32, r: i64, q: i64) -> bool
 {
     let s = w.o.ss[i];
     let t = w.o.ss[j];
-    if s.pic == SHRINKSPARK() && !has(t.stat, 1) && !has(t.stat, 256) || apart3(w, i, j) >= r { false } else {
+    if s.pic == SHRINKSPARK() && !flag(t.stat, 1) && !flag(t.stat, 256) || apart3(w, i, j) >= r { false } else {
         if badguy(t.pic) && !cansee(w.m, t.x, t.y, lg(t.z) + q, t.sector, s.x, s.y, lg(s.z) + q, s.sector) { false }
         else { hit_thing(w, b, j, i) }
     }

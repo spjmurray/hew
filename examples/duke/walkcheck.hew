@@ -14,7 +14,7 @@ use ints { long }
 use map { Map, Level, NONE, map_open }
 use load { Kit, Opened, kit }
 use atlas { Found, named, four }
-use fixed { Deg, clip, has }
+use fixed { Deg, clip, flag }
 use space { Grid }
 use things { Things, things }
 use player { Player, Wish, Cue, Rise, step, born }

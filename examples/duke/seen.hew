@@ -1,7 +1,7 @@
 // Whether one place can be seen from another.
 
 use map { Map, Wall, sector_ok }
-use fixed { clip, has }
+use fixed { clip, flag }
 use space { Far, Grid, heights, halve }
 use small { big, lg, grid }
 
@@ -112,7 +112,7 @@ fn looked(m: Map, e: Eye, n: u32, ns: &mut list<Seen>) -> bool
         let t = crossed(e, q, m.walls[q.point2]);
         if t >= 0 {
             let to = q.next_sector;
-            if to >= len(m.sectors) || has(q.stat, 32) { clear = false; true } else {
+            if to >= len(m.sectors) || flag(q.stat, 32) { clear = false; true } else {
                 let x = e.x + some(e.dx, t);
                 let y = e.y + some(e.dy, t);
                 let z = e.z + some(e.dz, t);

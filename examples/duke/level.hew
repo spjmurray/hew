@@ -10,7 +10,7 @@ use pics { APLAYER, BIGFORCE, CYCLER, DIPSWITCH, DIPSWITCH2, FANSHADOW, FANSPRIT
             SCREENBREAK6, SCREENBREAK8, SCREENBREAK9, SECTOREFFECTOR, SLOTDOOR, SPACEDOORSWITCH,
             SPACELIGHTSWITCH, W_FORCEFIELD, W_TECHWALL1, W_TECHWALL2, W_TECHWALL3, W_TECHWALL4 }
 use map { Map, Sector, Wall, Sprite, NONE, sector_ok, wall_ok }
-use fixed { Deg, clip, has }
+use fixed { Deg, clip, flag }
 use space { sector_at }
 use things { Things, Status, first, after, remove, things }
 use con { Con, Noise, Cell }
@@ -351,7 +351,7 @@ fn sector(w: &mut World, n: u32) -> bool
 {
     let c = w.m.sectors[n];
     w.m.sectors[n].extra = 256;
-    if has(c.ceil_stat, 1) && w.sky == NONE() { w.sky = n };
+    if flag(c.ceil_stat, 1) && w.sky == NONE() { w.sky = n };
     if c.lotag == 20 || c.lotag == 22 {
         if c.floor_z > c.ceil_z { tagged(w.m, n, tag_with(c.lotag, 32768)) } else { true }
     } else {
@@ -388,7 +388,7 @@ fn said(w: &mut World, i: u32) -> bool
     uses     { }
 {
     let s = w.o.ss[i];
-    if s.lotag == -1 && has(s.stat, 16) {
+    if s.lotag == -1 && flag(s.stat, 16) {
         w.exit_x = s.x;
         w.exit_y = s.y;
         true
@@ -500,7 +500,7 @@ fn wall(w: &mut World, i: u32) -> bool
 {
     let q = w.m.walls[i];
     let o = q.over_pic;
-    if o == MIRROR() && has(q.stat, 32) && mirrored(w.m, q.next_sector) { true } else {
+    if o == MIRROR() && flag(q.stat, 32) && mirrored(w.m, q.next_sector) { true } else {
         if o == FANSHADOW() || o == FANSPRITE() {
             // the original marks the first wall there is, not this one
             w.m.walls[0].stat = with(w.m.walls[0].stat, 65);

@@ -17,7 +17,7 @@ use pics { FIRSTGUNSPRITE, SHOTGUNSPRITE, CHAINGUNSPRITE, RPGSPRITE, HEAVYHBOMB,
             SHRINKEREXPLOSION, SHRINKSPARK, STATIC, TREE1, TREE2, TRIPBOMB, VIEWSCREEN, VIEWSCREEN2,
             WATERBUBBLE, WATERSPLASH2 }
 use map { Sprite, NONE }
-use fixed { Deg, clip, high, low, has, sine, cosine }
+use fixed { Deg, clip, high, low, flag, sine, cosine }
 use small { U32, Pos, sh, sc, big, lg, signed, slot, circle, with, only }
 use world { Chair, alone, whose, World, Book, Mind, among, badguy, ruled, rule_cell, limit }
 use space { halve }
@@ -153,11 +153,11 @@ fn lit_by(w: World, v: View, i: u32) -> Sprite
     } else {
     if feet_mark(p) && s.shade == 127 { s } else {
     let always = feet_mark(p) || p == CHAIR3() || among(p, GREENSLIME(), GREENSLIME() + 7);
-    if !always && (has(s.stat, 16) || badguy(p) && s.extra > 0 || s.status == 10) { s } else {
+    if !always && (flag(s.stat, 16) || badguy(p) && s.extra > 0 || s.status == 10) { s } else {
         let t = if p == CHAIR3() { turned(s, p, eighth(s.angle, v.angle), 4, 8) } else { s };
         if s.sector >= len(w.m.sectors) { t } else {
             let c = w.m.sectors[s.sector];
-            dim(t, clip(lg(if has(c.ceil_stat, 1) { c.ceil_shade } else { c.floor_shade }), 127))
+            dim(t, clip(lg(if flag(c.ceil_stat, 1) { c.ceil_shade } else { c.floor_shade }), 127))
         }
     } } } } } }
 }
@@ -466,7 +466,7 @@ fn framed(w: World, v: View, s: Sprite, t: Sprite) -> Sprite
         let o = w.o.ss[k];
         if o.status >= 1024 { t } else {
         if o.pic == APLAYER() && !v.mirror && worn(w, whose(w, k)).mine { hidden(t) } else {
-        if has(o.stat, 32768) { t } else {
+        if flag(o.stat, 32768) { t } else {
             let r = t;
             r.pic = picture(lg(w.hs[k].h.looks));
             r.pal = o.pal;

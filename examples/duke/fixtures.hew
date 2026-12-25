@@ -4,7 +4,7 @@
 use pics { DUCK, FORCESPHERE, HURTRAIL, MASTERSWITCH, REACTOR, REACTOR2, REACTOR2BURNT, REACTOR2SPARK,
            REACTORBURNT, REACTORSPARK, SECTOREFFECTOR, SIDEBOLT1, S_DUKE_LONGTERM_PAIN, S_SHORT_CIRCUIT, TARGET }
 use map { NONE }
-use fixed { Turn, clip, low, high, has, sine, cosine }
+use fixed { Turn, clip, low, high, flag, sine, cosine }
 use space { halve }
 use things { Status, first, after, remove }
 use small { flipped, U32, Pos, sh, uc, big, lg, signed, slot, circle }
@@ -48,7 +48,7 @@ fn stood_up(w: &mut World, b: Book, i: u32) -> bool
     requires i <= 4095
     uses     { clock.deadline }
 {
-    if has(w.o.ss[i].stat, 32) {
+    if flag(w.o.ss[i].stat, 32) {
         let t = big(lg(w.hs[i].h.a) + 1);
         w.hs[i].h.a = if t > 60 { 0 } else { t };
         if t > 60 { w.o.ss[i].stat = 401; w.o.ss[i].extra = 1 };
@@ -81,7 +81,7 @@ fn all_as_wanted(w: World, i: u32) -> bool
     {
         left = left - 1;
         let t = w.o.ss[j];
-        if t.lotag == s.lotag && t.pic == s.pic && (t.hitag != 0) != has(t.stat, 32) { good = false };
+        if t.lotag == s.lotag && t.pic == s.pic && (t.hitag != 0) != flag(t.stat, 32) { good = false };
         j = after(w.o.stats, j)
     };
     good

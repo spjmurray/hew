@@ -7,7 +7,7 @@
 
 use map { Map, Sector, Wall, Sprite, NONE, sector_ok, wall_ok }
 use things { Things, Links, first, after }
-use fixed { Turn, Near, Deg, Sines, Arcs, Across, angle_of, sine, cosine, clip, low, high, has, length }
+use fixed { Turn, Near, Deg, Sines, Arcs, Across, angle_of, sine, cosine, clip, low, high, flag, length }
 use space { Grid, Far, High, Heights, cross, halve, within_sector, sector_at,
             anywhere, heights, meets, blocked }
 use atlas { Atlas, Skin }
@@ -237,7 +237,7 @@ fn extent(k: Skin, s: Sprite) -> Tall2
     let ry = Rep(s.y_repeat % 256);
     let tall = grown(Texels(k.h), ry) * 4;
     let z: i64 = s.z;
-    let mid = if has(s.stat, 128) { tall / 2 } else { 0 };
+    let mid = if flag(s.stat, 128) { tall / 2 } else { 0 };
     let foot = z + mid - grown(Texels(k.y_off), ry) * 4;
     Tall2 { top: foot - tall, foot: foot }
 }
@@ -252,7 +252,7 @@ fn ends(k: Skin, s: Sprite, x: Grid, y: Grid, t: Sines) -> Ends
     let rx = Rep(s.x_repeat % 256);
     let o: i64 = s.x_off;
     let off = k.x_off + clip(o, 127);
-    let left = Texels(k.w / 2 + (if has(s.stat, 4) { 0 - off } else { off }));
+    let left = Texels(k.w / 2 + (if flag(s.stat, 4) { 0 - off } else { off }));
     let sx = sine(t, a);
     let sy = sine(t, Deg((a + 1536) % 2048));
     let x1 = far(clip(x - halve(slid(grown(left, rx), sx), 65536), 4194304));
@@ -290,8 +290,8 @@ fn lies(k: Skin, s: Sprite, x: Grid, y: Grid, t: Sines) -> Corners
     let yo = k.y_off + clip(oy, 127);
     let si = sine(t, g);
     let co = cosine(t, g);
-    let da = grown(Texels(k.w / 2 + (if has(s.stat, 4) { 0 - xo } else { xo })), rx);
-    let db = grown(Texels(k.h / 2 + (if has(s.stat, 8) { 0 - yo } else { yo })), ry);
+    let da = grown(Texels(k.w / 2 + (if flag(s.stat, 4) { 0 - xo } else { xo })), rx);
+    let db = grown(Texels(k.h / 2 + (if flag(s.stat, 8) { 0 - yo } else { yo })), ry);
     let wide = grown(Texels(k.w), rx);
     let tall = grown(Texels(k.h), ry);
     let x1 = clip(x + halve(slid(da, si) + slid(db, co), 65536), 1048576);
@@ -338,7 +338,7 @@ fn hangs(bs: &mut list<Bar>, k: Skin, p: Sprite, b: Bulk, s: Step, c: Spot, r: i
 {
     let e = ends(k, p, x, y, t);
     let front = !in_front(s, e.x1, e.y1, e.x2, e.y2);
-    if meets(c.x, c.y, e.x1, e.y1, e.x2, e.y2, r) == 0 || !front && has(p.stat, 64) { false } else {
+    if meets(c.x, c.y, e.x1, e.y1, e.x2, e.y2, r) == 0 || !front && flag(p.stat, 64) { false } else {
         let d = skew(t, Deg((turn_of(p.angle) + 256) % 2048), b.wide);
         if front { bar(bs, e.x1 + d.x, e.y1 + d.y, e.x2 + d.y, e.y2 - d.x, Thing(i)) }
         else { bar(bs, e.x2 - d.x, e.y2 - d.y, e.x1 - d.y, e.y1 + d.x, Thing(i)) };
@@ -361,7 +361,7 @@ fn slab(bs: &mut list<Bar>, k: Skin, p: Sprite, b: Bulk, s: Step, c: Spot, r: i6
     uses     { }
 {
     let z: i64 = p.z;
-    if has(p.stat, 64) && (s.z > z) == !has(p.stat, 8) { false } else {
+    if flag(p.stat, 64) && (s.z > z) == !flag(p.stat, 8) { false } else {
         let q = lies(k, p, x, y, t);
         let d = skew(t, Deg((turn_of(p.angle) + 1792) % 2048), b.wide);
         let a = q.a;
@@ -399,11 +399,11 @@ fn gather_thing(bs: &mut list<Bar>, a: Atlas, p: Sprite, b: Bulk, s: Step, x: Bo
         let py = Grid(p.y);
         let h = extent(k, p);
         let z: i64 = p.z;
-        if has(p.stat, 32) {
+        if flag(p.stat, 32) {
             if s.z < z + b.head && s.z > z - b.foot { slab(bs, k, p, b, s, c, r, t, px, py, i) } else { false }
         } else {
             if s.z >= h.foot + b.head || s.z <= h.top - b.foot { false } else {
-                if has(p.stat, 16) { hangs(bs, k, p, b, s, c, r, t, px, py, i) } else {
+                if flag(p.stat, 16) { hangs(bs, k, p, b, s, c, r, t, px, py, i) } else {
                     if px >= x.x1 && px <= x.x2 && py >= x.y1 && py <= x.y2 {
                         let fat = Rep(p.clip % 256) * 4 + b.wide;
                         let g = if s.gx < 0 { 0 - fat } else { fat };
@@ -1009,7 +1009,7 @@ fn gap(s: Sector, z: High) -> bool
 {
     let c: i64 = s.ceil_z;
     let f: i64 = s.floor_z;
-    (has(s.ceil_stat, 1) || z > c + 768) && (has(s.floor_stat, 1) || z < f - 768)
+    (flag(s.ceil_stat, 1) || z > c + 768) && (flag(s.floor_stat, 1) || z < f - 768)
 }
 
 fn room_things(o: Things, a: Atlas, t: Sines, x: Grid, y: Grid, z: High, in_: u32,
@@ -1037,7 +1037,7 @@ fn room_thing(p: Sprite, a: Atlas, t: Sines, x: Grid, y: Grid, z: High, b: Bulk,
 {
     if p.x < -131072 || p.x > 131072 || p.y < -131072 || p.y > 131072 || p.pic >= 6144 { r } else {
         let k = a[p.pic];
-        let h = if has(p.stat, 32) { flat_extent(p) } else { extent(k, p) };
+        let h = if flag(p.stat, 32) { flat_extent(p) } else { extent(k, p) };
         if !over_it(k, p, t, x, y, z, b) { r } else {
             let up = z > h.foot && h.foot > r.ceil;
             let dn = z < h.top && h.top < r.floor;
@@ -1062,9 +1062,9 @@ fn over_it(k: Skin, p: Sprite, t: Sines, x: Grid, y: Grid, z: High, b: Bulk) -> 
 {
     let px = Grid(p.x);
     let py = Grid(p.y);
-    if has(p.stat, 32) {
+    if flag(p.stat, 32) {
         let pz: i64 = p.z;
-        if has(p.stat, 64) && (z > pz) == !has(p.stat, 8) { false } else {
+        if flag(p.stat, 64) && (z > pz) == !flag(p.stat, 8) { false } else {
             let c = lies(k, p, px, py, t);
             let d = skew(t, Deg((turn_of(p.angle) + 1792) % 2048), low(b.wide + 4, 65536));
             let x1 = far(c.a.x1 + d.x);
@@ -1081,7 +1081,7 @@ fn over_it(k: Skin, p: Sprite, t: Sines, x: Grid, y: Grid, z: High, b: Bulk) -> 
                 != (edge(x3, y3, x4, y4, u, v) != edge(x4, y4, x1, y1, u, v))
         }
     } else {
-        if has(p.stat, 16) {
+        if flag(p.stat, 16) {
             let e = ends(k, p, px, py, t);
             meets(Far(x), Far(y), e.x1, e.y1, e.x2, e.y2, b.wide + 1) != 0
         } else {

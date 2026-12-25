@@ -5,7 +5,7 @@
 use pics { APLAYER, HEAVYHBOMB, S_DUKE_JETPACK_OFF, S_DUKE_JETPACK_ON, S_DUKE_TAKEPILLS,
             S_DUKE_USEMEDKIT, S_NITEVISION_ONOFF, S_TELEPORTER }
 use map { NONE }
-use fixed { has, high }
+use fixed { flag, high }
 use player { Wish, Tick, rise }
 use things { Status, first, after }
 use small { I32, U32, Pos, sh, big, lg, signed, slot }
@@ -238,7 +238,7 @@ fn arms_up(w: &mut World, keys: u32) -> bool
         let out = ready && w.me.holstered;
         if out { w.me.raised = -9 };
         if !out && p.k >= 0 { chosen(w, if p.trigger { Kind(10) } else { kind(p.k) }, p.trigger) } else { false };
-        if out || has(keys, 524288) { puts_away(w) } else { true }
+        if out || flag(keys, 524288) { puts_away(w) } else { true }
     }
 }
 
@@ -354,16 +354,16 @@ fn presses(w: &mut World, b: Book, fresh: u32) -> bool
     uses { clock.deadline }
 {
     let own = w.me.camera == NONE();
-    let more = if own && has(fresh, 1073741824) { pocketed(w) } else { 0 };
+    let more = if own && flag(fresh, 1073741824) { pocketed(w) } else { 0 };
     let asks = either(fresh, more, 32768);
     if asks { sees_hot(w) } else { true };
     if either(fresh, more, 4096) { doses(w) } else {
-        if own && (has(fresh, 1048576) || has(fresh, 134217728)) { browses(w, has(fresh, 134217728)) } else { true };
+        if own && (flag(fresh, 1048576) || flag(fresh, 134217728)) { browses(w, flag(fresh, 134217728)) } else { true };
         arms_up(w, fresh);
         if own && either(fresh, more, 16777216) { doubles(w, b) } else { true };
         if either(fresh, more, 65536) { patches(w, b) } else { true };
         if own && either(fresh, more, 33554432) { takes_off(w) } else { true };
-        if has(fresh, 268435456) && w.me.about == 0 { w.me.about = -1024 };
+        if flag(fresh, 268435456) && w.me.about == 0 { w.me.about = -1024 };
         true
     }
 }
@@ -372,7 +372,7 @@ fn either(a: u32, b: u32, bit: u32) -> bool
     requires bit >= 1
     uses     { }
 {
-    has(a, bit) || has(b, bit)
+    flag(a, bit) || flag(b, bit)
 }
 
 // The bits that count once a press, and of those the ones not yet seen. All
@@ -385,12 +385,12 @@ fn choosing(v: u32) -> u32
     if v / 256 % 16 != 0 { v | 3840 } else { v }
 }
 
-fn keys(w: &mut World, b: Book, k: Wish) -> bool
+fn heeds(w: &mut World, b: Book, k: Wish) -> bool
     uses { clock.deadline }
 {
     if w.me.aiming && !k.aiming { w.p.centring = 9 };
     w.me.aiming = k.aiming;
-    if has(k.keys, 4194304) && w.me.kicked == 0 && (w.me.weapon != 0 || w.me.kick == 0) {
+    if flag(k.keys, 4194304) && w.me.kicked == 0 && (w.me.weapon != 0 || w.me.kick == 0) {
         w.me.kicked = 14;
         say(w, 80)
     } else { true };

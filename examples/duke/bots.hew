@@ -6,7 +6,7 @@ use pics { FIRSTGUNSPRITE, CHAINGUNSPRITE, RPGSPRITE, FREEZESPRITE, SHRINKERSPRI
            SHOTGUNSPRITE, DEVISTATORSPRITE, FREEZEAMMO, AMMO, BATTERYAMMO, DEVISTATORAMMO, RPGAMMO, CRYSTALAMMO,
            HBOMBAMMO, SHOTGUNAMMO, COLA, SIXPAK, FIRSTAID, SHIELD, STEROIDS, AIRTANK, JETPACK, HEATSENSOR,
            ACCESSCARD, BOOTS, ATOMICHEALTH, HOLODUKE, TONGUE, FREEZEBLAST, SHRINKSPARK, RPG }
-use fixed { Sines, Arcs, Turn, Across, has, clip, low, high, sine, cosine, angle_of, rough_root }
+use fixed { Sines, Arcs, Turn, Across, flag, clip, low, high, sine, cosine, angle_of, rough_root }
 use space { High, heights, halve }
 use map { NONE, Map, Wall, sector_ok }
 use things { first, after }
@@ -602,7 +602,7 @@ fn thinks(w: &mut World, b: Book, n: u32) -> Wish
 fn willed(r: Will) -> Wish
     uses { }
 {
-    Wish { ahead: 0, aside: 0, turn: r.turn, look: r.look, keys: r.keys, aiming: has(r.keys, 8388608),
+    Wish { ahead: 0, aside: 0, turn: r.turn, look: r.look, keys: r.keys, aiming: flag(r.keys, 8388608),
            told: true, east: clip(lg(r.east), 32767), south: clip(lg(r.south), 32767) }
 }
 

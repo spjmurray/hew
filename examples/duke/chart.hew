@@ -5,7 +5,7 @@ use pics { APLAYERTOP, LASERLINE, MIRROR }
 use map { Map, Wall, Sprite, NONE, sector_ok }
 use things { Things, first, after }
 use atlas { Atlas }
-use fixed { Sines, Deg, clip, low, high, has, sine, cosine }
+use fixed { Sines, Deg, clip, low, high, flag, sine, cosine }
 use space { halve }
 use small { Pos, lg, mag, circle, signed }
 use world { World }
@@ -183,7 +183,7 @@ fn through(m: Map, a: Wall) -> u32
 fn barred(stat: u32) -> bool
     uses { }
 {
-    has(stat, 1) || has(stat, 16) || has(stat, 32) || has(stat, 64)
+    flag(stat, 1) || flag(stat, 16) || flag(stat, 32) || flag(stat, 64)
 }
 
 fn knows(c: Chart, n: u32) -> bool
@@ -294,7 +294,7 @@ fn opening(m: Map, c: Chart, n: u32, w: Wall) -> bool
         let s = m.sectors[n];
         let t = m.sectors[to];
         let o = m.walls[k].stat;
-        s.ceil_z != t.ceil_z || s.floor_z != t.floor_z || has(w.stat, 16) || has(w.stat, 32) || has(o, 16) || has(o, 32)
+        s.ceil_z != t.ceil_z || s.floor_z != t.floor_z || flag(w.stat, 16) || flag(w.stat, 32) || flag(o, 16) || flag(o, 32)
     }
 }
 
@@ -320,8 +320,8 @@ fn lying(v: Over, t: Sines, a: Atlas, s: Sprite) -> Four
     let si = sine(t, g);
     let rx = Pos(s.x_repeat % 256);
     let ry = Pos(s.y_repeat % 256);
-    let dx = clip((k.w / 2 + (if has(s.stat, 4) { 0 - xo } else { xo })) * rx, 4194304);
-    let dy = clip((k.h / 2 + (if has(s.stat, 8) { 0 - yo } else { yo })) * ry, 4194304);
+    let dx = clip((k.w / 2 + (if flag(s.stat, 4) { 0 - xo } else { xo })) * rx, 4194304);
+    let dy = clip((k.h / 2 + (if flag(s.stat, 8) { 0 - yo } else { yo })) * ry, 4194304);
     let wide = clip(k.w * rx, 4194304);
     let tall = clip(k.h * ry, 4194304);
     let x1 = clip(lg(s.x) + halve(grown(si, dx) + grown(co, dy), 65536), 1048576);
@@ -345,7 +345,7 @@ fn beam(ls: &mut list<Stroke>, v: Over, t: Sines, a: Atlas, s: Sprite, ink: u32)
     let g = circle(lg(s.angle));
     let dx = clip(sine(t, g) * Pos(s.x_repeat % 256), 4194304);
     let dy = clip(sine(t, circle(Pos(g) + 1536)) * Pos(s.x_repeat % 256), 4194304);
-    let n = clip(k.w / 2 + (if has(s.stat, 4) { 0 - xo } else { xo }), 65536);
+    let n = clip(k.w / 2 + (if flag(s.stat, 4) { 0 - xo } else { xo }), 65536);
     let wide = clip(k.w, 65536);
     let x1 = clip(lg(s.x) - halve(grown(n, dx), 65536), 1048576);
     let y1 = clip(lg(s.y) - halve(grown(n, dy), 65536), 1048576);
@@ -357,10 +357,10 @@ fn beam(ls: &mut list<Stroke>, v: Over, t: Sines, a: Atlas, s: Sprite, ink: u32)
 fn thing(ls: &mut list<Stroke>, v: Over, t: Sines, a: Atlas, s: Sprite) -> bool
     uses { }
 {
-    let ink: u32 = if has(s.stat, 1) { 234 } else { 71 };
-    let solid = has(s.stat, 1) || has(s.stat, 256);
+    let ink: u32 = if flag(s.stat, 1) { 234 } else { 71 };
+    let solid = flag(s.stat, 1) || flag(s.stat, 256);
     let kind = s.stat / 16 % 4;
-    if has(s.stat, 32768) || s.stat == 257 || s.x_repeat == 0 || !solid || s.pic >= 6144 { false } else {
+    if flag(s.stat, 32768) || s.stat == 257 || s.x_repeat == 0 || !solid || s.pic >= 6144 { false } else {
         if kind == 1 && s.pic == LASERLINE() { beam(ls, v, t, a, s, ink) } else {
             if kind != 2 { false } else {
                 let f = lying(v, t, a, s);
@@ -430,7 +430,7 @@ fn pinned(ms: &mut list<Mark>, w: World, zoom: Zoom, clock: u32) -> bool
         let size = low(high(stretched(low(Pos(s.y_repeat % 256) + up, 16384), zoom), 22000), 131072);
         ms = append(ms, Mark { x: 10485760, y: 6553600, size: size, turn: 0,
                                pic: APLAYERTOP() + (if going { clock / 16 % 4 } else { 0 }),
-                               shade: lg(s.shade), pal: s.pal, stat: if has(s.stat, 2) { 1 } else { 0 } });
+                               shade: lg(s.shade), pal: s.pal, stat: if flag(s.stat, 2) { 1 } else { 0 } });
         true
     }
 }

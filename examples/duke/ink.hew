@@ -4,7 +4,7 @@
 use io { Byte }
 use bytes { inside }
 use screen { Corner }
-use fixed { Sines, Near, clip, high, has, int, length }
+use fixed { Sines, Near, clip, high, flag, int, length }
 use map { Map, Sprite, Sector, Wall, NONE, sector_ok }
 use things { Things, first, after }
 use pics { MIRROR }
@@ -222,7 +222,7 @@ fn ground(xs: &mut list<Corner>, ps: &mut list<Pass>, r: Room, m: Map, e: Eye, v
     uses     { clock.deadline }
 {
     let s = m.sectors[n];
-    if has(s.floor_stat, 1) || s.floor_pic >= 6144 || s.floor_pic == MIRROR() { false } else {
+    if flag(s.floor_stat, 1) || s.floor_pic >= 6144 || s.floor_pic == MIRROR() { false } else {
         let k = a[moving(a, s.floor_pic, clock)];
         if k.w == 0 || k.h == 0 { false } else {
             let p = flatly(with_wrap(paint(k, 0, remap(rs, s.floor_pal), 0, Visit { sector: 0, lo: r.lo, hi: r.hi }), k),
@@ -302,7 +302,7 @@ fn flats(ls: &mut list<Low>, o: Things, n: u32) -> bool
     {
         left = left - 1;
         let s = o.ss[i];
-        if s.stat / 16 % 4 == 2 && !(has(s.stat, 64) && has(s.stat, 8)) && len(ls) < 2048 {
+        if s.stat / 16 % 4 == 2 && !(flag(s.stat, 64) && flag(s.stat, 8)) && len(ls) < 2048 {
             sorted(ls, Low { i: i, z: lg(s.z) })
         } else { true };
         i = after(o.sects, i)
@@ -319,11 +319,11 @@ fn decal(xs: &mut list<Corner>, r: Room, m: Map, f: Four, a: Atlas, rs: Remaps, 
         let k = a[moving(a, s.pic, clock)];
         if k.w == 0 || k.h == 0 { false } else {
             let c = m.sectors[s.sector];
-            let shade = lg(if has(c.ceil_stat, 1) { c.ceil_shade } else { c.floor_shade }) + lg(s.shade) + 6;
-            let thin = has(s.stat, 2);
+            let shade = lg(if flag(c.ceil_stat, 1) { c.ceil_shade } else { c.floor_shade }) + lg(s.shade) + 6;
+            let thin = flag(s.stat, 2);
             let p = flatly(paint(k, 0, remap(rs, s.pal), 0, Visit { sector: 0, lo: r.lo, hi: r.hi }), shade,
-                           (if thin { 14 } else { 10 }) + (if thin && has(s.stat, 512) { 16 } else { 0 }));
-            let u1 = if has(s.stat, 4) { k.w * 2048 } else { 0 };
+                           (if thin { 14 } else { 10 }) + (if thin && flag(s.stat, 512) { 16 } else { 0 }));
+            let u1 = if flag(s.stat, 4) { k.w * 2048 } else { 0 };
             let u2 = k.w * 2048 - u1;
             let v = k.h * 2048;
             let c1 = dab(at(r, f.a.x, f.a.y), -8, -8, u1, 0, p);

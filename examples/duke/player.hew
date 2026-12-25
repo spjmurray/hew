@@ -2,7 +2,7 @@
 // a twenty-sixth of a second at a time. `walkcheck.py` holds it to that.
 
 use map { Map, Sector, Sprite, NONE }
-use fixed { Turn, Near, Deg, Sines, Arcs, clip, low, high, has, sine, cosine, rough_length }
+use fixed { Turn, Near, Deg, Sines, Arcs, clip, low, high, flag, sine, cosine, rough_length }
 use atlas { Atlas }
 use space { Grid, Far, High, heights, halve, sector_at }
 use things { Things }
@@ -136,7 +136,7 @@ fn ground(m: Map, o: Things, a: Atlas, t: Sines, p: Player) -> Ground
 fn decked(o: Things, n: u32) -> bool
     uses { }
 {
-    if n <= 4095 { has(o.ss[n].stat, 1) && has(o.ss[n].stat, 32) } else { false }
+    if n <= 4095 { flag(o.ss[n].stat, 1) && flag(o.ss[n].stat, 32) } else { false }
 }
 
 fn ebb(v: Tick) -> Tick
@@ -151,7 +151,7 @@ fn tilted(m: Map, t: Sines, p: Player, g: Ground, w: Wish) -> Tick
     uses     { clock.deadline }
 {
     let v: i64 = p.tilt;
-    if !w.aiming && p.grounded && g.kind != 2 && has(m.sectors[p.sector].floor_stat, 2) {
+    if !w.aiming && p.grounded && g.kind != 2 && flag(m.sectors[p.sector].floor_stat, 2) {
         let x = Far(p.x + halve(cosine(t, p.angle), 32));
         let y = Far(p.y + halve(sine(t, p.angle), 32));
         let n = sector_at(m, p.sector, x, y);
@@ -189,8 +189,8 @@ fn toward(v: Tick, by: i64) -> Tick
 fn swim(t: Sines, p: Player, g: Ground, w: Wish) -> Fall
     uses { }
 {
-    let v = if has(w.keys, JUMP()) { high(low(p.vz, 0) - 348, -1536) } else {
-        if has(w.keys, CROUCH()) { low(high(p.vz, 0) + 348, 1536) } else { toward(p.vz, 256) } };
+    let v = if flag(w.keys, JUMP()) { high(low(p.vz, 0) - 348, -1536) } else {
+        if flag(w.keys, CROUCH()) { low(high(p.vz, 0) + 348, 1536) } else { toward(p.vz, 256) } };
     let vz = tick(if v > 2048 { v / 2 } else { v });
     let z = p.z + vz;
     let deep = g.floor - 3840;
@@ -246,8 +246,8 @@ fn stand(p: Player, g: Ground, w: Wish, f: Fall, high_: i64) -> Fall
             vz = if sunk { halve(vz, 2) } else { vz }
         }
     };
-    z = if has(w.keys, CROUCH()) { z + 2816 } else { z };
-    let up = has(w.keys, JUMP());
+    z = if flag(w.keys, CROUCH()) { z + 2816 } else { z };
+    let up = flag(w.keys, JUMP());
     let go = up && !f.jumped && f.jump == 0 && g.floor - g.ceil > 14336;
     Fall { z: rise(z), vz: tick(vz), grounded: true, jump: if go { 1 } else { f.jump },
            jumped: if !up { false } else { f.jumped || go },
@@ -258,7 +258,7 @@ fn stand(p: Player, g: Ground, w: Wish, f: Fall, high_: i64) -> Fall
 fn leap(t: Sines, g: Ground, w: Wish, f: Fall) -> Fall
     uses { }
 {
-    let jumped = f.jumped && has(w.keys, JUMP());
+    let jumped = f.jumped && flag(w.keys, JUMP());
     if f.jump == 0 { f } else {
         let on = f.jump < 1280;
         let wet = on && g.kind == 1 && f.jump > 768;
@@ -283,9 +283,9 @@ fn upright(m: Map, t: Sines, p: Player, g: Ground, w: Wish, pull: i64, small: bo
         f.sway = (f.sway + 32) % 2048;
         f.sink = tick(halve(sine(t, Deg(f.sway)), 64))
     };
-    let sloped = has(m.sectors[p.sector].floor_stat, 2);
+    let sloped = flag(m.sectors[p.sector].floor_stat, 2);
     f = if p.z < g.floor - high_ {
-        if !has(w.keys, JUMP()) && !has(w.keys, CROUCH()) && p.grounded && sloped
+        if !flag(w.keys, JUMP()) && !flag(w.keys, CROUCH()) && p.grounded && sloped
             && p.z >= g.floor - high_ - 4096 {
             Fall { z: rise(g.floor - high_), vz: f.vz, grounded: true, jump: f.jump,
                    jumped: f.jumped, falling: f.falling, landed: f.landed, halted: false,
@@ -347,12 +347,12 @@ fn look(p: Player, w: Wish, landed: i64) -> Player
     requires landed >= 0, landed <= 64
     uses     { }
 {
-    let k: i64 = if has(w.keys, RUN()) { 2 } else { 1 };
-    let up = has(w.keys, LOOK_UP());
-    let down = has(w.keys, LOOK_DOWN());
-    let back: i64 = if has(w.keys, CENTRE()) || landed > 0 || up || down { 9 } else { p.centring };
+    let k: i64 = if flag(w.keys, RUN()) { 2 } else { 1 };
+    let up = flag(w.keys, LOOK_UP());
+    let down = flag(w.keys, LOOK_DOWN());
+    let back: i64 = if flag(w.keys, CENTRE()) || landed > 0 || up || down { 9 } else { p.centring };
     let h = p.horizon + (if up { 12 * k } else { if down { 0 - 12 * k } else {
-        if has(w.keys, AIM_UP()) { 6 * k } else { if has(w.keys, AIM_DOWN()) { 0 - 6 * k } else { 0 } } } });
+        if flag(w.keys, AIM_UP()) { 6 * k } else { if flag(w.keys, AIM_DOWN()) { 0 - 6 * k } else { 0 } } } });
     if back > 0 && !up && !down {
         back = back - 1;
         h = h + 33 - h / 3
@@ -425,7 +425,7 @@ fn walk(m: Map, t: Sines, p: Player, g: Ground, w: Wish, f: Fall, k: Feet, luck:
         Walk { vx: vx, vy: vy, angle: angle, stepped: p.stepped, seed: luck }
     } else {
         let s = tread(m, t, p, g, f, luck, bob, out);
-        let grip = k.grip - (if f.grounded && (k.kicking || has(w.keys, CROUCH())) { 8192 } else {
+        let grip = k.grip - (if f.grounded && (k.kicking || flag(w.keys, CROUCH())) { 8192 } else {
             if g.kind == 2 { 5120 } else { 0 } });
         let by_: i64 = if k.quick { 2 } else { 1 };
         let ux = rub(vx, if stop { 0 } else { ax * by_ }, grip);

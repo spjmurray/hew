@@ -3,7 +3,7 @@
 
 use pics { COMMANDER, JIBS2, JIBS6, SCRAP6 }
 use map { Map, Wall, NONE, sector_ok }
-use fixed { Deg, Turn, Sines, Arcs, Across, angle_of, clip, low, high, sine, cosine, has }
+use fixed { Deg, Turn, Sines, Arcs, Across, angle_of, clip, low, high, sine, cosine, flag }
 use things { Things, Status, first, after, remove, to_sector }
 use space { Grid, Far, High, Heights, halve, heights, sector_at }
 use player { Player, Tick, rise, tick }

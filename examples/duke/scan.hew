@@ -3,7 +3,7 @@
 
 use pics { APLAYER }
 use map { Map, Sector, Wall, Sprite, NONE, sector_ok }
-use fixed { Turn, Deg, Near, Sines, clip, low, high, has, sine, cosine, rough_length }
+use fixed { Turn, Deg, Near, Sines, clip, low, high, flag, sine, cosine, rough_length }
 use atlas { Atlas, Skin }
 use space { Grid, Far, High, halve, heights, within_sector }
 use things { Things, first, after }
@@ -108,7 +108,7 @@ fn plane(m: Map, n: u32, r: Ray, floor: bool) -> Touch
 {
     let c = m.sectors[n];
     let z = lg(if floor { c.floor_z } else { c.ceil_z });
-    if has(if floor { c.floor_stat } else { c.ceil_stat }, 2) {
+    if flag(if floor { c.floor_stat } else { c.ceil_stat }, 2) {
         sloping(m, c, r, z, lg(if floor { c.floor_slope } else { c.ceil_slope }))
     } else {
         let i = z - r.z;
@@ -199,7 +199,7 @@ fn wall(m: Map, n: u32, i: u32, r: Ray, mask: u32, ns: &mut list<Seen>, s: Shot)
             else { meets_wall(r, far(a.x), far(a.y), far(e.x), far(e.y)) };
     if !t.ok || off(r, t.x, t.y) >= off(r, s.x, s.y) { s } else {
         let to = a.next_sector;
-        let open = if to < len(m.sectors) && !has(a.stat, mask) {
+        let open = if to < len(m.sectors) && !flag(a.stat, mask) {
             let h = heights(m, to, far(t.x), far(t.y));
             t.z > h.ceil && t.z < h.floor
         } else { false };
@@ -240,7 +240,7 @@ fn hanging(k: Skin, p: Sprite, r: Ray, t: Sines) -> Touch
     uses { }
 {
     let c = ends(k, p, grid(p.x), grid(p.y), t);
-    if has(p.stat, 64) && behind(r, c.x1, c.y1, c.x2, c.y2) { miss() } else {
+    if flag(p.stat, 64) && behind(r, c.x1, c.y1, c.x2, c.y2) { miss() } else {
         let q = meets_wall(r, c.x1, c.y1, c.x2, c.y2);
         let e = extent(k, p);
         if q.ok && q.z < e.foot && q.z > e.top { q } else { miss() }
@@ -251,7 +251,7 @@ fn flat(k: Skin, p: Sprite, r: Ray, t: Sines) -> Touch
     uses { }
 {
     let d = lg(p.z) - r.z;
-    if r.vz == 0 || (d < 0) != (r.vz < 0) || has(p.stat, 64) && (d < 0) == !has(p.stat, 8) { miss() } else {
+    if r.vz == 0 || (d < 0) != (r.vz < 0) || flag(p.stat, 64) && (d < 0) == !flag(p.stat, 8) { miss() } else {
         let x = clip(r.x + over(clip(d, 2147483648), r.vx, r.vz), 1073741824);
         let y = clip(r.y + over(clip(d, 2147483648), r.vy, r.vz), 1073741824);
         let c = lies(k, p, grid(p.x), grid(p.y), t);
@@ -287,7 +287,7 @@ fn things(o: Things, ks: Atlas, sins: Sines, n: u32, r: Ray, mask: u32, was: Sho
         decreases if i != NONE() { left } else { 0 }
     {
         left = left - 1;
-        if has(o.ss[i].stat, mask) {
+        if flag(o.ss[i].stat, mask) {
             let t = thing(ks, sins, o.ss[i], r);
             if t.ok && off(r, t.x, t.y) <= off(r, s.x, s.y) {
                 s = Shot { x: t.x, y: t.y, z: t.z, sector: n, wall: NONE(), thing: i }
@@ -388,7 +388,7 @@ fn faced(w: World, b: Book, i: u32, turn: i64) -> Ahead
     let bad = badguy(s.pic);
     let up: i64 = if bad { 10752 } else { if s.pic == APLAYER() { 9984 } else { 0 } };
     let h = shot(w, b, ray(b, s.x, s.y, lg(s.z) - up, lg(s.angle) + turn, 0), s.sector);
-    let glass = if h.wall < len(w.m.walls) { has(w.m.walls[h.wall].stat, 16) } else { false };
+    let glass = if h.wall < len(w.m.walls) { flag(w.m.walls[h.wall].stat, 16) } else { false };
     Ahead { far_: if bad && glass { 1073741824 } else { how_far(h, s.x, s.y) }, thing: h.thing, wall: h.wall }
 }
 

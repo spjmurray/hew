@@ -7,7 +7,7 @@
 use pics { BLOODPOOL, FREEZEBLAST, GLASSPIECES, GREENSLIME, LIZMAN, LIZTROOP, NEWBEAST, PIGCOP, SCRAP3,
            S_GLASS_BREAKING, S_SLIM_ATTACK, S_SLIM_DYING, S_SLIM_ROAM, S_SOMETHINGFROZE, S_SQUISHED }
 use map { NONE }
-use fixed { clip, has, sine, cosine }
+use fixed { clip, flag, sine, cosine }
 use space { halve }
 use things { Status, first, after, remove, to_status }
 use small { U32, Pos, sh, uc, big, lg, mag, signed, slot, circle, with, only }
@@ -25,7 +25,7 @@ fn slimes(w: &mut World, b: Book, i: u32) -> bool
 {
     w.hs[i].h.b = big(lg(w.hs[i].h.b) + 128);
     let n = w.o.ss[i].sector;
-    let sky = if n < len(w.m.sectors) { has(w.m.sectors[n].floor_stat, 1) } else { true };
+    let sky = if n < len(w.m.sectors) { flag(w.m.sectors[n].floor_stat, 1) } else { true };
     if sky { remove(w.o, i) } else {
         let x = heeds(w, i);
         if x > 20480 && dozes(w, i) { true } else {
@@ -420,7 +420,7 @@ fn a_meal(w: World, i: u32, n: u32) -> u32
 fn open_above(w: World, n: u32) -> bool
     uses { }
 {
-    if n < len(w.m.sectors) { has(w.m.sectors[n].ceil_stat, 1) } else { true }
+    if n < len(w.m.sectors) { flag(w.m.sectors[n].ceil_stat, 1) } else { true }
 }
 
 // Along the floor or the ceiling. False when that is all for this tick.

@@ -16,7 +16,7 @@ use pics { APLAYER, FREEZEBLAST, GROWSPARK, S_EXPANDER_SHOOT, HANDHOLDINGLASER, 
             S_SQUISHED, S_TELEPORTER, TOILET, TOUGHGAL, VIEWSCREEN, VIEWSCREEN2, WATERBUBBLE,
             WATERFOUNTAIN, W_FORCEFIELD }
 use map { Map, Sprite, NONE }
-use fixed { Turn, Deg, clip, low, high, has, sine, cosine, rough_length, Near }
+use fixed { Turn, Deg, clip, low, high, flag, sine, cosine, rough_length, Near }
 use space { Grid, High, halve, heights, sector_at }
 use things { Status, first, after, remove, to_sector }
 use clip { Bulk, Hit, Moved, Vect, clipmove, pushmove }
@@ -182,7 +182,7 @@ fn shocks(w: &mut World, b: Book, s: u32) -> bool
 {
     let q = w.m.walls[s];
     let p = q.over_pic;
-    if !has(q.stat, 1) && !has(q.stat, 4) && !has(q.stat, 16) && !has(q.stat, 64) { true } else {
+    if !flag(q.stat, 1) && !flag(q.stat, 4) && !flag(q.stat, 16) && !flag(q.stat, 64) { true } else {
         let field = p == W_FORCEFIELD() || p == W_FORCEFIELD() + 1 || p == W_FORCEFIELD() + 2;
         if !field && p != BIGFORCE() { true } else {
             let c = cosine(b.sines, w.p.angle);
@@ -213,14 +213,14 @@ fn dying(w: &mut World) -> bool
         let r = Pos(rand(w) % 256);
         let k = Pos(rand(w) % 2) * 1024;
         w.me.dead = signed(circle(r - k));
-        if !has(w.o.ss[i].stat, 32768) { w.o.ss[i].stat = 0 }
+        if !flag(w.o.ss[i].stat, 32768) { w.o.ss[i].stat = 0 }
     };
     w.me.jet = 0;
     hush(w, Pos(S_DUKE_JETPACK_IDLE()));
     no_scream(w);
     w.me.decoy = NONE();
     let s = w.o.ss[i];
-    if !alone(w) && (s.pal != 1 || has(s.stat, 32768)) { fell_to(w) } else { true }
+    if !alone(w) && (s.pal != 1 || flag(s.stat, 32768)) { fell_to(w) } else { true }
 }
 
 // Whose doing it was is counted, and both are told.
@@ -337,7 +337,7 @@ fn prints(w: &mut World, b: Book) -> bool
     let c = w.m.sectors[n];
     // nowhere takes no print, but feet dry there all the same
     let nowhere = w.p.sector > 1023;
-    if w.me.prints <= 0 || !w.p.grounded || !nowhere && has(c.floor_stat, 2) || printed(w, n) { false } else {
+    if w.me.prints <= 0 || !w.p.grounded || !nowhere && flag(c.floor_stat, 2) || printed(w, n) { false } else {
         w.me.prints = w.me.prints - 1;
         if nowhere || c.lotag != 0 || c.hitag != 0 { true } else {
             let r = rand(w) % 4;
@@ -475,8 +475,8 @@ fn flies(w: &mut World, b: Book, g: Ground, k: Wish) -> bool
         if j == 11 { once(w, Pos(S_DUKE_JETPACK_IDLE()), you) } else { true }
     };
     let by: i64 = if shrunk(w) { 512 } else { 2048 };
-    let up: i64 = if has(k.keys, 1) { by } else { 0 };
-    let down: i64 = if has(k.keys, 2) { by } else { 0 };
+    let up: i64 = if flag(k.keys, 1) { by } else { 0 };
+    let down: i64 = if flag(k.keys, 2) { by } else { 0 };
     let z = w.p.z - lift - up + down;
     let deep = g.floor - (if g.kind == 0 && !shrunk(w) { 8192 } else { 4096 });
     let y = if z > deep { z + halve(deep - z, 2) } else { z };
@@ -873,7 +873,7 @@ fn ticks_by(w: &mut World, b: Book, keys: u32) -> bool
     breathes(w);
     let k = w.me.knuckles;
     if k == 0 { false } else {
-        w.me.knuckles = if k == 21 || k != 9 && has(keys, 4) { 0 } else { sh(lg(k) + 1) };
+        w.me.knuckles = if k == 21 || k != 9 && flag(keys, 4) { 0 } else { sh(lg(k) + 1) };
         if k == 9 { heard(w, S_DUKE_CRACK_FIRST(), you) } else { true };
         true
     }
@@ -1055,7 +1055,7 @@ fn takes_one(w: World, h: Shot) -> bool
     if h.sector > 1023 || h.wall >= len(w.m.walls) || h.thing != NONE() { false } else {
         let q = w.m.walls[h.wall];
         let mine = a_tag(w, h.sector);
-        mine <= 2 && q.over_pic != BIGFORCE() && !has(q.stat, 16) && !mined(w, h)
+        mine <= 2 && q.over_pic != BIGFORCE() && !flag(q.stat, 16) && !mined(w, h)
             && (q.next_wall == NONE() || a_tag(w, q.next_sector) <= 2) && near_by(w, h.x, h.y)
     }
 }
@@ -1087,7 +1087,7 @@ fn throws(w: &mut World, b: Book, keys: u32) -> bool
     spend(w, Kind(5));
     let p = w.p;
     let aim = (p.horizon + p.tilt - 100) * 20;
-    let low_ = p.grounded && has(keys, 2);
+    let low_ = p.grounded && flag(keys, 2);
     let hard = clip(w.me.hold_bomb, 1024) * 32;
     let k = make(w, b, p.sector, p.x + halve(cosine(b.sines, p.angle), 64), p.y + halve(sine(b.sines, p.angle), 64),
                  p.z, Made { pic: HEAVYHBOMB(), shade: -16, x_repeat: 9, y_repeat: 9, angle: faces(w),
@@ -1116,10 +1116,10 @@ fn bombs(w: &mut World, b: Book, keys: u32) -> bool
     uses { clock.deadline }
 {
     let k = w.me.kick;
-    if k == 6 && has(keys, 4) { w.me.held = true; true } else {
+    if k == 6 && flag(keys, 4) { w.me.held = true; true } else {
         w.me.kick = sh(lg(k) + 1);
         if k == 11 { throws(w, b, keys) } else {
-            if k < 11 && has(keys, 4) { w.me.hold_bomb = sh(lg(w.me.hold_bomb) + 1); true } else {
+            if k < 11 && flag(keys, 4) { w.me.hold_bomb = sh(lg(w.me.hold_bomb) + 1); true } else {
                 if k >= 19 { w.me.kick = 0; w.me.weapon = 10; w.me.last_weapon = -1; w.me.raised = 10 };
                 true
             }
@@ -1231,10 +1231,10 @@ fn chaingun(w: &mut World, b: Book, keys: u32) -> bool
             shoot(w, b, you, CHAINGUN());
             w.me.lamp = 8;
             rearm(w);
-            if !has(keys, 4) || w.arms[3].shots <= 0 { w.me.kick = 0 };
+            if !flag(keys, 4) || w.arms[3].shots <= 0 { w.me.kick = 0 };
             true
         } else { true }
-    } else { w.me.kick = if has(keys, 4) { 1 } else { 0 }; true }
+    } else { w.me.kick = if flag(keys, 4) { 1 } else { 0 }; true }
 }
 
 fn kicks(w: &mut World, b: Book, keys: u32) -> bool
@@ -1245,7 +1245,7 @@ fn kicks(w: &mut World, b: Book, keys: u32) -> bool
     w.me.kick = k;
     if k == 7 { shoot(w, b, you, KNEE()) } else {
         if k == 14 {
-            if has(keys, 4) { let r = rand(w); w.me.kick = signed(1 + r % 4) } else { w.me.kick = 0 };
+            if flag(keys, 4) { let r = rand(w); w.me.kick = signed(1 + r % 4) } else { w.me.kick = 0 };
             true
         } else { true }
     };
@@ -1311,7 +1311,7 @@ fn freezes(w: &mut World, b: Book, keys: u32) -> bool
         if w.o.ss[you].x_repeat < 32 { w.me.kick = 0 };
         true
     } else {
-        if has(keys, 4) && w.arms[9].shots > 0 { w.me.kick = 1; heard(w, S_CAT_FIRE(), you) } else { w.me.kick = 0; true }
+        if flag(keys, 4) && w.arms[9].shots > 0 { w.me.kick = 1; heard(w, S_CAT_FIRE(), you) } else { w.me.kick = 0; true }
     }
 }
 
@@ -1350,11 +1350,11 @@ fn fires_so(w: &mut World, b: Book, keys: u32) -> bool
 fn weapons(w: &mut World, b: Book, keys: u32) -> bool
     uses { clock.deadline }
 {
-    if w.me.held && has(keys, 4) { true } else {
+    if w.me.held && flag(keys, 4) { true } else {
         w.me.held = false;
         if w.me.weapon == 6 || w.me.weapon == 11 { w.me.club = sh(lg(w.me.club) + 64) };
         if shrunk(w) || w.me.tips > 0 || w.me.reaching != 0 { true } else {
-            if has(keys, 4) && w.me.kick == 0 && w.me.pressed == 0 && w.me.last_weapon == -1
+            if flag(keys, 4) && w.me.kick == 0 && w.me.pressed == 0 && w.me.last_weapon == -1
                 && (w.me.raised == 0 || w.me.holstered) { starts(w, b) } else {
                 if w.me.kick == 0 { true } else {
                     let k = w.me.weapon;
@@ -1446,8 +1446,8 @@ fn glances(w: &mut World, keys: u32) -> bool
 {
     let l = lg(w.me.lean);
     let g = lg(w.me.glance);
-    let right: i64 = if has(keys, 128) { 1 } else { 0 };
-    let left: i64 = if has(keys, 64) { 1 } else { 0 };
+    let right: i64 = if flag(keys, 128) { 1 } else { 0 };
+    let left: i64 = if flag(keys, 64) { 1 } else { 0 };
     let aside = right - left;
     w.me.lean = sh((if l > 0 { l - l / 2 - 1 } else { if l < 0 { l + (0 - l) / 2 + 1 } else { 0 } }) - aside * 24);
     w.me.glance = sh(g - halve(g, 4) + aside * 152);
@@ -1820,7 +1820,7 @@ fn a_mirror(w: World, a: i64, q: u32) -> bool
 fn a_pane(w: World, q: u32) -> bool
     uses { }
 {
-    if q >= len(w.m.walls) { false } else { has(w.m.walls[q].stat, 16) && w.m.walls[q].lotag != 0 }
+    if q >= len(w.m.walls) { false } else { flag(w.m.walls[q].stat, 16) && w.m.walls[q].lotag != 0 }
 }
 
 fn uses_it(w: &mut World, b: Book) -> bool
@@ -1874,11 +1874,11 @@ fn senses(w: &mut World, b: Book, k: Wish) -> bool
     let over = if n <= 1023 { ended(w, Low(n)) } else { false };
     if over || health(w) <= 0 { true } else {
         let you = w.you;
-        if w.powers.cash && has(k.keys, 536870912) { flutter(w, b, you, MONEY(), 2) } else { true };
+        if w.powers.cash && flag(k.keys, 536870912) { flutter(w, b, you, MONEY(), 2) } else { true };
         let q = pull(b.sines, w.p.angle, k);
         let far_off = mag(q.x) > 768 || mag(q.y) > 768;
         if w.me.camera != NONE() && far_off { comes_back(w) } else {
-            if !has(k.keys, 536870912) { w.me.using = false; w.me.cued = false; true } else {
+            if !flag(k.keys, 536870912) { w.me.using = false; w.me.cued = false; true } else {
                 if w.me.using { true } else {
                     w.me.using = true;
                     uses_it(w, b)
@@ -2022,7 +2022,7 @@ fn lit(w: &mut World, i: u32) -> bool
     let s = w.o.ss[i];
     if s.sector >= len(w.m.sectors) || s.status >= 1024 { false } else {
         let c = w.m.sectors[s.sector];
-        let to = lg(if has(c.ceil_stat, 1) { c.ceil_shade } else { c.floor_shade });
+        let to = lg(if flag(c.ceil_stat, 1) { c.ceil_shade } else { c.floor_shade });
         w.o.ss[i].shade = sc(lg(s.shade) + halve(to - s.shade, 2));
         true
     }

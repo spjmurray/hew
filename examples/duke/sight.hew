@@ -7,7 +7,7 @@
 // a sector behind a pillar costs time and not correctness.
 
 use map { Map, Sector, Wall, NONE, sector_ok, wall_ok }
-use fixed { Turn, Near, Deg, clip, low, high, has, times, area }
+use fixed { Turn, Near, Deg, clip, low, high, flag, times, area }
 
 // Where the eye is. `horizon` is the row it looks level along. `lean` is how
 // far the picture is rolled, clockwise, about the middle of a window `across`
@@ -112,10 +112,10 @@ fn touching(x1: Near, y1: Near, x2: Near, y2: Near) -> bool
 fn shut(a: Sector, b: Sector) -> bool
     uses { }
 {
-    !has(a.ceil_stat, 2) && !has(a.floor_stat, 2) && !has(b.ceil_stat, 2)
-        && !has(b.floor_stat, 2)
-        && !(has(a.ceil_stat, 1) && has(b.ceil_stat, 1))
-        && !(has(a.floor_stat, 1) && has(b.floor_stat, 1))
+    !flag(a.ceil_stat, 2) && !flag(a.floor_stat, 2) && !flag(b.ceil_stat, 2)
+        && !flag(b.floor_stat, 2)
+        && !(flag(a.ceil_stat, 1) && flag(b.ceil_stat, 1))
+        && !(flag(a.floor_stat, 1) && flag(b.floor_stat, 1))
         && (a.ceil_z >= b.floor_z || b.ceil_z >= a.floor_z)
 }
 
@@ -141,7 +141,7 @@ fn through(m: Map, e: Eye, i: u32, v: Visit) -> Span
 {
     let none = Span { ok: false, lo: 0, hi: 0 };
     let w = m.walls[i];
-    if w.next_sector == NONE() || has(w.stat, 32) { none } else {
+    if w.next_sector == NONE() || flag(w.stat, 32) { none } else {
         if shut(m.sectors[v.sector], m.sectors[w.next_sector]) { none } else {
             let x1 = from_eye(w.x, e.x);
             let y1 = from_eye(w.y, e.y);

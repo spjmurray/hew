@@ -5,7 +5,7 @@
 
 use pics { APLAYER, MUSICANDSFX, S_LASERTRIP_EXPLODE, S_PIPEBOMB_EXPLODE, S_RPG_EXPLODE }
 use map { Map, Sprite, NONE }
-use fixed { Arcs, Across, angle_of, clip, low, high, has }
+use fixed { Arcs, Across, angle_of, clip, low, high, flag }
 use things { Things }
 use con { Noise, Name }
 use small { Pos, U32, big, lg, mag, circle, distance3 }

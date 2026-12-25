@@ -1,7 +1,7 @@
 // Putting pictures straight on the screen: what `hud` asks for, as corners.
 
 use screen { Corner }
-use fixed { clip, has, int }
+use fixed { clip, flag, int }
 use atlas { Atlas, Skin, Remaps, moving }
 use scene { Pass, Paint, whole, passes_ok, triangle, remap, paint }
 use sight { Visit }
@@ -109,14 +109,14 @@ fn mark(xs: &mut list<Corner>, r: Room, a: Atlas, rs: Remaps, clock: u32, m: Mar
     if m.pic >= 6144 { false } else {
         let k = a[moving(a, m.pic, clock)];
         if k.w == 0 || k.h == 0 { false } else {
-            let edge = has(m.stat, 16);
+            let edge = flag(m.stat, 16);
             let xo = if edge { 0 } else { k.x_off + k.w / 2 };
             let yo = if edge { 0 } else { k.y_off + k.h / 2 };
             let size = clip(m.size, 262144);
             let big = if size < 0 { 0 } else { size };
             let b = Box { left: sized(0 - xo, big), right: sized(k.w - xo, big),
-                          top: if has(m.stat, 4) { sized(yo, big) } else { sized(0 - yo, big) },
-                          foot: if has(m.stat, 4) { sized(yo - k.h, big) } else { sized(k.h - yo, big) } };
+                          top: if flag(m.stat, 4) { sized(yo, big) } else { sized(0 - yo, big) },
+                          foot: if flag(m.stat, 4) { sized(yo - k.h, big) } else { sized(k.h - yo, big) } };
             let p = flatly(paint(k, 0, remap(rs, m.pal), 0, Visit { sector: 0, lo: r.lo, hi: r.hi }), m);
             let u = k.w * 2048;
             let v = k.h * 2048;
@@ -131,10 +131,10 @@ fn mark(xs: &mut list<Corner>, r: Room, a: Atlas, rs: Remaps, clock: u32, m: Mar
 fn flatly(p: Paint, m: Mark) -> Paint
     uses { }
 {
-    let thin = has(m.stat, 1);
+    let thin = flag(m.stat, 1);
     Paint { at: p.at, wide: p.wide, stride: p.stride, over: p.over, shade: clip(m.shade, 1024),
             remap: p.remap, fog: 0,
-            kind: (if has(m.stat, 64) { 8 } else { 10 }) + (if thin { 4 } else { 0 }) + (if thin && has(m.stat, 32) { 16 } else { 0 }),
+            kind: (if flag(m.stat, 64) { 8 } else { 10 }) + (if thin { 4 } else { 0 }) + (if thin && flag(m.stat, 32) { 16 } else { 0 }),
             nearer: 0, lo: p.lo, hi: p.hi }
 }
 
@@ -167,8 +167,8 @@ fn overlay(xs: &mut list<Corner>, ps: &mut list<Pass>, r: Room, v: Room, a: Atla
         decreases len(ms) - i
     {
         let from = len(xs);
-        mark(xs, if has(ms[i].stat, 8) { r } else { v }, a, rs, clock, ms[i]);
-        laid(ps, from, len(xs), has(ms[i].stat, 1));
+        mark(xs, if flag(ms[i].stat, 8) { r } else { v }, a, rs, clock, ms[i]);
+        laid(ps, from, len(xs), flag(ms[i].stat, 1));
         i = i + 1
     };
     true

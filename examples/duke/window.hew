@@ -1,7 +1,7 @@
 // The world as it is seen from one moment to the next: between two ticks
 // everything that moves is somewhere on its way.
 
-use fixed { Deg, Sines, clip, low, high, has }
+use fixed { Deg, Sines, clip, low, high, flag }
 use map { Map, Sector, Sprite, NONE }
 use space { Far, High, sector_at, heights, halve }
 use atlas { Atlas }
@@ -282,7 +282,7 @@ fn cast_of(w: &mut World, b: Book, v: View, vs: list<Visit>) -> list<Sprite>
         decreases 4096 - i
     {
         let s = w.o.ss[i];
-        if s.status < 1024 && s.sector < 1024 && !has(s.stat, 32768) && s.x_repeat != 0 && s.y_repeat != 0 {
+        if s.status < 1024 && s.sector < 1024 && !flag(s.stat, 32768) && s.x_repeat != 0 && s.y_repeat != 0 {
             if on[s.sector].yes {
                 let p = pose(w, b, v, i);
                 noted(w, i, p);

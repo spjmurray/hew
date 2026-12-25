@@ -3,13 +3,13 @@
 use ears { swivel }
 use map { NONE }
 use things { first, after }
-use fixed { has }
+use fixed { flag }
 use player { Wish }
 use small { slot }
 use world { alone, playing, sit, minds, whose, World, Book, Heard, rand, overhearing, rehum }
 use machine { drives }
 use effects { effectors }
-use keys { keys }
+use keys { heeds }
 use you { think, senses, lives }
 use fly { sleeps, flies, carries, drops, wades, hums, screens, breathes }
 use stand { settles, acts, stands }
@@ -124,7 +124,7 @@ fn pulls(w: &mut World, ks: list<Wish>) -> bool
         invariant n <= 8
         decreases 8 - n
     {
-        if playing(w, n) { sit(w, n); w.me.firing = has(wish_of(ks, n).keys, 4) };
+        if playing(w, n) { sit(w, n); w.me.firing = flag(wish_of(ks, n).keys, 4) };
         n = n + 1
     };
     true
@@ -142,7 +142,7 @@ fn wills(w: &mut World, b: Book, ks: list<Wish>) -> bool
         if playing(w, n) {
             sit(w, n);
             let k = wish_of(ks, n);
-            keys(w, b, k);
+            heeds(w, b, k);
             think(w, b, k);
             senses(w, b, k)
         } else { true };

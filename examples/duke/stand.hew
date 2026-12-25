@@ -23,7 +23,7 @@ use pics { APLAYER, ARMJIB1, BLOOD, BLOODPOOL, BLOODSPLAT1, BLOODSPLAT2, BLOODSP
             TRANSPORTERSTAR, TREE1, TREE2, TRIPBOMB, VIEWSCREEN, VIEWSCREEN2, WATERBUBBLE,
             WATERBUBBLEMAKER, WATERDRIP, WATERSPLASH2, WOODENHORSE }
 use map { Map, Sprite, NONE }
-use fixed { Turn, clip, low, high, has, sine, cosine }
+use fixed { Turn, clip, low, high, flag, sine, cosine }
 use space { Grid, High, halve, heights, sector_at }
 use things { Status, first, after, remove, to_sector, to_status }
 use clip { Bulk, Hit, Vect, clipmove }
@@ -318,7 +318,7 @@ fn gib_lands(w: &mut World, i: u32, l: i64) -> bool
 {
     let s = w.o.ss[i];
     let h = w.hs[i].h;
-    let sloped = if s.sector < len(w.m.sectors) { has(w.m.sectors[s.sector].floor_stat, 2) } else { true };
+    let sloped = if s.sector < len(w.m.sectors) { flag(w.m.sectors[s.sector].floor_stat, 2) } else { true };
     if h.c == 0 && sloped { remove(w.o, i) } else {
         if h.c == 0 { w.hs[i].h.c = 1 };
         w.o.ss[i].z = big(l - 512);
@@ -380,7 +380,7 @@ fn pools(w: &mut World, b: Book, i: u32) -> bool
     uses     { clock.deadline }
 {
     let n = w.o.ss[i].sector;
-    let sloped = if n < len(w.m.sectors) { has(w.m.sectors[n].floor_stat, 2) } else { true };
+    let sloped = if n < len(w.m.sectors) { flag(w.m.sectors[n].floor_stat, 2) } else { true };
     if w.hs[i].h.a == 0 && sloped { remove(w.o, i) } else {
         if w.hs[i].h.a == 0 { w.hs[i].h.a = 1; drop_litter(w, b, i) } else { true };
         makeitfall(w, b, i);
@@ -742,7 +742,7 @@ fn cued(w: &mut World, b: Book, i: u32) -> bool
     let x = heeds(w, i);
     let d = faced_by(w, b, i);
     // `using` is one thing: the original marks a shot taken by making it 2
-    if x < 1596 && d > -64 && d < 64 && has(w.me.button, 536870912) && w.me.using && !w.me.cued && nearest(w, b, x) {
+    if x < 1596 && d > -64 && d < 64 && flag(w.me.button, 536870912) && w.me.using && !w.me.cued && nearest(w, b, x) {
         w.o.ss[i].x_vel = if w.o.ss[i].pal == 12 { 164 } else { 140 };
         w.o.ss[i].angle = sh(faces(w));
         w.me.cued = true
@@ -784,7 +784,7 @@ fn scout(w: &mut World, b: Book, i: u32, n: u32) -> bool
     sense(w, b, i);
     let s = w.o.ss[i];
     let c = w.m.sectors[n];
-    let to = lg(if has(c.ceil_stat, 1) { c.ceil_shade } else { c.floor_shade });
+    let to = lg(if flag(c.ceil_stat, 1) { c.ceil_shade } else { c.floor_shade });
     w.o.ss[i].shade = sc(lg(s.shade) + halve(to - s.shade, 2));
     if s.z < lg(c.ceil_z) + 8192 { w.o.ss[i].z = big(lg(c.ceil_z) + 8192) };
     if put_away(w, i) { true } else { flits(w, b, i) }
@@ -975,7 +975,7 @@ fn bomb(w: &mut World, b: Book, i: u32, n: u32) -> bool
         let j = spawn(w, b, i, if b.atomic { FRAMEEFFECT1() } else { FRAMEEFFECT1_13() });
         if j <= 4095 { w.hs[j].h.a = 3 }
     };
-    if has(s.stat, 32768) { hides(w, b, i) } else {
+    if flag(s.stat, 32768) { hides(w, b, i) } else {
         let x = heeds(w, i);
         w.o.ss[i].stat = if x < 1220 { only(s.stat, 65278) } else { with(s.stat, 257) };
         let struck = if w.hs[i].h.d == 0 { hit_by(w, b, i) } else { false };
@@ -1055,7 +1055,7 @@ fn bomb_slows(w: &mut World, b: Book, i: u32, n: u32, h: i64) -> bool
     if v > 0 {
         let u = sh(high(v - (if w.m.sectors[n].lotag == 2 { 15 } else { 5 }), 0));
         w.o.ss[i].x_vel = u;
-        if has(tag_bits(u), 8) { w.o.ss[i].stat = flipped(w.o.ss[i].stat, 4) }
+        if flag(tag_bits(u), 8) { w.o.ss[i].stat = flipped(w.o.ss[i].stat, 4) }
     };
     let q = wall_no(h);
     if q < len(w.m.walls) {

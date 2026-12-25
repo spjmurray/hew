@@ -10,7 +10,7 @@ use pics { DEVISTATOR, FREEZE, AIRTANK_ICON, AMMOBOX, ARROW, BOOT_ICON, CAMCORNE
 use io { Byte }
 use bytes { inside }
 use map { NONE }
-use fixed { Sines, clip, low, high, has, sine }
+use fixed { Sines, clip, low, high, flag, sine }
 use space { halve }
 use atlas { Atlas }
 use con { Quote }
@@ -32,7 +32,7 @@ fn add(ms: &mut list<Mark>, x: i64, y: i64, pic: u32, shade: i64, pal: u32, stat
 {
     if len(ms) >= 4096 { false } else {
         ms = append(ms, Mark { x: clip(x, 65536) * 65536, y: clip(y, 65536) * 65536, size: 65536,
-                               turn: if has(stat, 4) { 1024 } else { 0 }, pic: pic, shade: shade,
+                               turn: if flag(stat, 4) { 1024 } else { 0 }, pic: pic, shade: shade,
                                pal: pal, stat: stat });
         true
     }
@@ -807,7 +807,7 @@ fn by_camera(ms: &mut list<Mark>, broken: bool, jig: u32) -> bool
             ms = append(ms, Mark { x: 1441792, y: 10682368, size: 65536, turn: 512, pic: CAMCORNER() + 1, shade: 0, pal: 0, stat: 6 });
             ms = append(ms, Mark { x: 19660800, y: 10682368, size: 65536, turn: 512, pic: CAMCORNER() + 1, shade: 0, pal: 0, stat: 2 })
         };
-        if has(jig, 4) { add(ms, 46, 32, CAMLIGHT(), 0, 0, 2) } else { true }
+        if flag(jig, 4) { add(ms, 46, 32, CAMLIGHT(), 0, 0, 2) } else { true }
     } else {
         let n: u32 = 0;
         while n < 28

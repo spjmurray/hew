@@ -17,7 +17,7 @@ use pics { FREEZEBLAST, APLAYER, BOSS2, BULLETHOLE, BURNING, BURNING2, CANWITHSO
             TOILETWATER, TRANSPORTERBEAM, TRANSPORTERSTAR, TRIPBOMB, WATERBUBBLE, WATERSPLASH2,
             WOODENHORSE, W_FORCEFIELD }
 use map { Map, Sprite, NONE }
-use fixed { Turn, Near, rough_root, clip, low, high, has, sine, cosine }
+use fixed { Turn, Near, rough_root, clip, low, high, flag, sine, cosine }
 use space { Grid, High, halve, sector_at }
 use things { Status, first, after, remove, to_sector, to_status }
 use player { Fast, Tick, tick, rise }
@@ -43,7 +43,7 @@ fn shade_here(w: &mut World, i: u32) -> bool
     let n = w.o.ss[i].sector;
     if n >= len(w.m.sectors) { false } else {
         let c = w.m.sectors[n];
-        w.o.ss[i].shade = if has(c.ceil_stat, 1) { c.ceil_shade } else { c.floor_shade };
+        w.o.ss[i].shade = if flag(c.ceil_stat, 1) { c.ceil_shade } else { c.floor_shade };
         true
     }
 }
@@ -455,7 +455,7 @@ fn open_above(w: World, i: u32) -> bool
     uses     { }
 {
     let n = w.o.ss[i].sector;
-    if n >= len(w.m.sectors) { false } else { has(w.m.sectors[n].ceil_stat, 1) && w.m.sectors[n].ceil_pal == 0 }
+    if n >= len(w.m.sectors) { false } else { flag(w.m.sectors[n].ceil_stat, 1) && w.m.sectors[n].ceil_pal == 0 }
 }
 
 fn bites(w: &mut World, b: Book, i: u32, k: u32) -> bool
@@ -636,7 +636,7 @@ fn warps(w: &mut World, b: Book, g: Gate, j: u32) -> bool
     if idle && p.grounded && g.tag == 0 && g.floored && w.me.jet == 0 { teleports(w, b, g, j) } else {
         if !idle && !(g.tag == 1 && p.grounded) { true } else {
             let z = lg(w.o.ss[g.i].z);
-            let jets = has(w.me.button, 1) || has(w.me.button, 2);
+            let jets = flag(w.me.button, 1) || flag(w.me.button, 2);
             if !g.floored && mag(z - p.z) < 6144 && (w.me.jet == 0 || jets) { rises(w, g, j) } else { dives(w, b, g, j) }
         }
     }
@@ -717,7 +717,7 @@ fn rises(w: &mut World, g: Gate, j: u32) -> bool
     uses     { }
 {
     let t = lg(w.o.ss[g.o].z);
-    let up = w.me.jet != 0 && (has(w.me.button, 1) || w.me.jet < 11);
+    let up = w.me.jet != 0 && (flag(w.me.button, 1) || w.me.jet < 11);
     let p = w.p;
     set_down(w, p.x + g.dx, p.y + g.dy, if up { t - 6144 } else { t + 6144 });
     let q = w.p;
@@ -744,7 +744,7 @@ fn dives(w: &mut World, b: Book, g: Gate, j: u32) -> bool
     let p = w.p;
     let c = w.m.sectors[g.n];
     let e = w.m.sectors[g.to];
-    if g.floored && g.tag == 1 && p.grounded && p.z > lg(c.floor_z) - 4096 && (has(w.me.button, 2) || p.vz > 2048) {
+    if g.floored && g.tag == 1 && p.grounded && p.z > lg(c.floor_z) - 4096 && (flag(w.me.button, 2) || p.vz > 2048) {
         if w.who == w.view { hush_all(w) } else { true };
         if w.o.ss[w.you].extra > 0 { heard(w, S_DUKE_UNDERWATER(), j) } else { true };
         let vx = eddy(w);
@@ -1184,7 +1184,7 @@ fn screen(w: &mut World, k: u32) -> bool
                     wall_shows(w.m, i, if q.pic + 1 == SCREENBREAK6() + 3 { SCREENBREAK6() } else { q.pic + 1 })
                 }
             } else {
-                if has(q.stat, 16) && q.over_pic >= W_FORCEFIELD() && q.over_pic <= W_FORCEFIELD() + 2
+                if flag(q.stat, 16) && q.over_pic >= W_FORCEFIELD() && q.over_pic <= W_FORCEFIELD() + 2
                     && q.stat % 256 / 2 != 0 { shimmers(w, k, i, tag) } else { true }
             }
         }

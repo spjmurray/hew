@@ -14,7 +14,7 @@ use pics { ACCESSSWITCH, ACCESSSWITCH2, ALIENSWITCH, APLAYER, BIGORBIT1, BOSS1, 
 use ears { yelled, Ears, Listener, Silent, all_stop, last_stops, making, marked, owned, placed_sound, plain, stops }
 use small { slot, U32, big, sh, signed, lg, I32, circle, Pos, far, grid }
 use map { Map, Sector, Wall, Sprite, NONE, sector_ok, wall_ok }
-use fixed { Turn, Near, Deg, Sines, Arcs, Across, angle_of, clip, low, high, has, sine, cosine }
+use fixed { Turn, Near, Deg, Sines, Arcs, Across, angle_of, clip, low, high, flag, sine, cosine }
 use atlas { Atlas }
 use space { Grid, High, Far, heights, halve, sector_at }
 use things { Things, Links, Status, first, after, insert, remove, to_sector, to_status }
@@ -804,7 +804,7 @@ fn a_switch(pic: u32) -> bool
 fn starry(stat: u32, pic: u32, pal: u32) -> bool
     uses { }
 {
-    has(stat, 1) && pal == 0 && (pic == MOONSKY1() || pic == BIGORBIT1())
+    flag(stat, 1) && pal == 0 && (pic == MOONSKY1() || pic == BIGORBIT1())
 }
 
 type Ends = { ceil: i32, floor: i32, under: Hit }
@@ -869,7 +869,7 @@ fn stood_on(w: &mut World, b: Book, i: u32, n: u32) -> bool
     if n > 4095 { false } else {
         let u = w.o.ss[n];
         let s = w.o.ss[i];
-        if has(u.stat, 16) || has(u.stat, 32) { false } else {
+        if flag(u.stat, 16) || flag(u.stat, 32) { false } else {
             if badguy(u.pic) && u.pal != 1 {
                 if s.status != 4 {
                     w.hs[i].h.looks = -4;

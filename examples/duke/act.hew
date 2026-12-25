@@ -15,7 +15,7 @@ use pics { AIRTANK, BOOTS, CHAINGUNSPRITE, DEVISTATORSPRITE, EXPLOSION2, FIRSTAI
             S_THUD, TRIPBOMB, WOODENHORSE }
 use con { Cell }
 use map { Map, Sprite, NONE }
-use fixed { Turn, clip, low, high, has, sine, cosine }
+use fixed { Turn, clip, low, high, flag, sine, cosine }
 use space { Grid, High, halve, heights, sector_at }
 use things { Status, first, after, remove, to_sector, to_status }
 use clip { Bulk, pushmove }
@@ -173,7 +173,7 @@ fn question2(w: &mut World, b: Book, i: u32, x: i64, k: i32, v: i32, v2: i32) ->
     if k == 62 { halve(lg(w.hs[i].h.floor) - w.hs[i].h.ceil, 256) < v } else {
     if k == 72 { lg(w.hs[i].h.floor) - s.z <= lg(v) * 256 } else {
     if k == 73 { lg(s.z) - w.hs[i].h.ceil <= lg(v) * 256 } else {
-    if k == 63 { has(w.me.button, 536870912) } else {
+    if k == 63 { flag(w.me.button, 536870912) } else {
     if k == 70 { dodged(w, b, i) } else {
     if k == 71 { if badguy(s.pic) { w.skill == 4 } else { if to_carry(s.pic) { w.rules.gear } else { w.rules.items } } } else {
     if k == 65 { !alone(w) } else {
@@ -493,18 +493,18 @@ fn you_are(w: World, b: Book, i: u32, l: u32) -> bool
     let s = w.o.ss[i];
     let v = s.x_vel;
     let p = w.p;
-    let run = has(w.me.button, 32);
+    let run = flag(w.me.button, 32);
     let you = w.o.ss[w.you];
-    if has(l, 8) && p.grounded && has(w.me.button, 2) || has(l, 16) && p.jump == 0 && !p.grounded && p.vz > 2048
-        || has(l, 32) && p.jump > 348 || has(l, 1) && v >= 0 && v < 8 || has(l, 2) && v >= 8 && !run
-        || has(l, 4) && v >= 8 && run || has(l, 64) && p.z < lg(s.z) - 12288
-        || has(l, 128) && v <= -8 && !run || has(l, 256) && v <= -8 && run
-        || has(l, 512) && (w.me.kicked > 0 || w.me.weapon == 0 && w.me.kick > 0)
-        || has(l, 1024) && you.x_repeat < 32 || has(l, 2048) && w.me.jet != 0
-        || has(l, 4096) && w.me.steroids > 0 && w.me.steroids < 400 || has(l, 8192) && p.grounded
-        || has(l, 16384) && you.x_repeat > 32 && you.extra > 0 && w.me.leaving == 0
-        || has(l, 32768) && you.extra <= 0 { true } else {
-        if has(l, 65536) {
+    if flag(l, 8) && p.grounded && flag(w.me.button, 2) || flag(l, 16) && p.jump == 0 && !p.grounded && p.vz > 2048
+        || flag(l, 32) && p.jump > 348 || flag(l, 1) && v >= 0 && v < 8 || flag(l, 2) && v >= 8 && !run
+        || flag(l, 4) && v >= 8 && run || flag(l, 64) && p.z < lg(s.z) - 12288
+        || flag(l, 128) && v <= -8 && !run || flag(l, 256) && v <= -8 && run
+        || flag(l, 512) && (w.me.kicked > 0 || w.me.weapon == 0 && w.me.kick > 0)
+        || flag(l, 1024) && you.x_repeat < 32 || flag(l, 2048) && w.me.jet != 0
+        || flag(l, 4096) && w.me.steroids > 0 && w.me.steroids < 400 || flag(l, 8192) && p.grounded
+        || flag(l, 16384) && you.x_repeat > 32 && you.extra > 0 && w.me.leaving == 0
+        || flag(l, 32768) && you.extra <= 0 { true } else {
+        if flag(l, 65536) {
             let d = if s.pic == APLAYER() && !alone(w) { faced_by(w, b) } else {
                 turning(Pos(p.angle), Pos(way(b, lg(s.x) - p.x, lg(s.y) - p.y)))
             };
@@ -662,7 +662,7 @@ fn any_way_if(w: &mut World, i: u32) -> bool
     requires i <= 4095
     uses     { }
 {
-    if has(tag_bits(w.o.ss[i].hitag), 8) {
+    if flag(tag_bits(w.o.ss[i].hitag), 8) {
         let a = rand(w) % 2048;
         w.o.ss[i].angle = sh(Pos(a))
     };
@@ -934,7 +934,7 @@ fn falls(w: &mut World, b: Book, i: u32) -> bool
         let fast: i64 = if starred(w, n, true) { 0 } else {
             if starred(w, n, false) || w.m.sectors[n].lotag == 2 { gravity(b) / 6 } else { gravity(b) } };
         let count_ = w.hs[i].h.sound;
-        if count_ == 0 || has(w.m.sectors[n].floor_stat, 2) {
+        if count_ == 0 || flag(w.m.sectors[n].floor_stat, 2) {
             sense(w, b, i);
             w.hs[i].h.sound = 6;
             true
@@ -1328,11 +1328,11 @@ fn faces_up(w: &mut World, b: Book, i: u32, a: u32) -> bool
     requires i <= 4095
     uses     { }
 {
-    if has(a, 1) { let to = to_you(w, b, i); swings(w, i, to) } else { true };
-    if has(a, 32) {
+    if flag(a, 1) { let to = to_you(w, b, i); swings(w, i, to) } else { true };
+    if flag(a, 32) {
         turns(w, i, halve(sine(b.sines, circle(lg(w.hs[i].h.a) * 8)), 64))
     } else { true };
-    if has(a, 16) {
+    if flag(a, 16) {
         let to = to_you(w, b, i);
         let d = turning(lg(w.o.ss[i].angle), Pos(to));
         turns(w, i, if d > 0 { 32 } else { if d < 0 { -32 } else { 0 } })
@@ -1345,11 +1345,11 @@ fn leaps(w: &mut World, b: Book, i: u32, a: u32) -> bool
     uses     { }
 {
     let t = w.hs[i].h.a;
-    if has(a, 1) && has(a, 256) && t < 16 {
+    if flag(a, 1) && flag(a, 256) && t < 16 {
         let v = halve(cosine(b.sines, circle(lg(t) * 16)), 32);
         w.o.ss[i].z_vel = sh(lg(w.o.ss[i].z_vel) - clip(v, 1024))
     };
-    if has(a, 64) {
+    if flag(a, 64) {
         let x = w.p.x + w.p.vx / 768;
         let y = w.p.y + w.p.vy / 768;
         let to = way(b, x - lg(w.o.ss[i].x), y - lg(w.o.ss[i].y));
@@ -1418,9 +1418,9 @@ fn alters(w: &mut World, b: Book, i: u32, a: u32) -> bool
     let s = w.o.ss[i];
     w.o.ss[i].x_vel = sh(lg(s.x_vel) + (lg(through(b, m, 0)) - s.x_vel) / 5);
     if s.z_vel < 648 { w.o.ss[i].z_vel = sh(lg(s.z_vel) + (lg(through(b, m, 1)) * 16 - s.z_vel) / 5) };
-    if has(a, 512) { after_you(w, b, i, age) } else { true };
-    if age < 1 && has(a, 1024) { flees(w, b, i); w.o.ss[i].owner = signed(w.you) };
-    if age < 1 && has(a, 128) { flees(w, b, i) } else { true }
+    if flag(a, 512) { after_you(w, b, i, age) } else { true };
+    if age < 1 && flag(a, 1024) { flees(w, b, i); w.o.ss[i].owner = signed(w.you) };
+    if age < 1 && flag(a, 128) { flees(w, b, i) } else { true }
 }
 
 fn flees(w: &mut World, b: Book, i: u32) -> bool
@@ -1445,9 +1445,9 @@ fn moves(w: &mut World, b: Book, i: u32, x: i64) -> bool
     let m = w.hs[i].h.b;
     if m == 0 || a == 0 { stays(w, i) } else {
         let s = w.o.ss[i];
-        if has(a, 2) { w.o.ss[i].x_vel = sh(lg(s.x_vel) + halve(lg(through(b, m, 0)) - s.x_vel, 2)) };
-        if has(a, 4) { w.o.ss[i].z_vel = sh(lg(s.z_vel) + halve(lg(through(b, m, 1)) * 16 - s.z_vel, 2)) };
-        if has(a, 4096) { dodged(w, b, i) } else { true };
+        if flag(a, 2) { w.o.ss[i].x_vel = sh(lg(s.x_vel) + halve(lg(through(b, m, 0)) - s.x_vel, 2)) };
+        if flag(a, 4) { w.o.ss[i].z_vel = sh(lg(s.z_vel) + halve(lg(through(b, m, 1)) * 16 - s.z_vel, 2)) };
+        if flag(a, 4096) { dodged(w, b, i) } else { true };
         if s.pic != APLAYER() { alters(w, b, i, a) } else { true };
         let v = w.o.ss[i].x_vel;
         if v > -6 && v < 6 { w.o.ss[i].x_vel = 0 };
@@ -1625,7 +1625,7 @@ fn shades(w: &mut World, i: u32) -> bool
     let s = w.o.ss[i];
     if s.sector >= len(w.m.sectors) { false } else {
         let c = w.m.sectors[s.sector];
-        let to = lg(if has(c.ceil_stat, 1) { c.ceil_shade } else { c.floor_shade });
+        let to = lg(if flag(c.ceil_stat, 1) { c.ceil_shade } else { c.floor_shade });
         w.o.ss[i].shade = sc(lg(s.shade) + halve(to - s.shade, 2));
         if c.floor_pic == MIRROR() { remove(w.o, i) } else { true }
     }
@@ -1714,6 +1714,6 @@ fn settles(w: &mut World, i: u32) -> bool
 {
     let s = w.o.ss[i];
     let kept = badguy(s.pic) && (s.x_repeat > 60 || w.skill == 4 && s.extra <= 0)
-        || !badguy(s.pic) && w.rules.items && has(s.stat, 32768);
+        || !badguy(s.pic) && w.rules.items && flag(s.stat, 32768);
     if s.status == 1 && !kept || s.status == 6 && drowsy(s.pic) { nods(w, i) } else { true }
 }
