@@ -71,7 +71,15 @@ It is each for himself; with `COOP=1` it is all on one side, and with `COOP=2`
 each for himself with nothing coming back once taken. `FFIRE=1` lets friends be
 hurt. K looks through the eyes of somebody on the same side, and O shows what the
 others are holding. Nothing stops for the menus, and nothing is recorded.
-Several machines playing together is not here yet.
+Without a map to begin with, the menu sets up the game. `NAME=` is what you are
+called.
+
+T is for saying something, to all or to one of them. Shift and F1 to F10 say
+what `menu.txt` has for them, and alt and those shout what is in `DUKE.RTS`, if
+that is beside the `GRP`.
+
+After the last level of an episode they begin it again. Several machines playing
+together is not here yet.
 
 ## Where things are
 
@@ -103,8 +111,8 @@ Several machines playing together is not here yet.
 | `film` `cinema` | the full game's films: unwinding one, and showing it |
 | `words` `cheat` | the cheats: knowing one when it is typed, and what it does |
 | `board` | maps of somebody's own |
-| `club` `bots` | who is playing, and those nobody is playing |
-| `talk` `totals` | what they say, and who killed whom |
+| `club` `bots` `contest` | who is playing, those nobody is playing, and what sort of game it is |
+| `talk` `shouts` `totals` | what they say, what they shout, and who killed whom |
 | `tape` `reel` | the recordings that play behind them, and making one |
 | `load` `amp` `duke` | putting it together |
 
@@ -133,7 +141,7 @@ unit, by a script that says what it compares:
 | `KEEP=1 worldcheck.py` | the same, saved and loaded every seventh tick |
 | `PLAYERS=4`, with `COOP=1`, `FFIRE=1`, `ARMED=1` or `BOTS=1` | the same, for that many: on one side, hurting friends, with everything, or playing by themselves |
 | `FULL=1`, `SEED=3 worldcheck.py` | the same, as if it were the full game; and another player |
-| `menucheck.py` | the title, and thousands of presses in the menus: every picture, page and sound. `FULL=1` and `ATOMIC=1` for the other editions |
+| `menucheck.py` | the title, and thousands of presses in the menus: every picture, page and sound. `FULL=1` and `ATOMIC=1` for the other editions, and `MANY=1` with somebody to play against |
 | `tallycheck.py` | what is up between levels, against the released `dobonus` itself |
 | `filmcheck.py` | films, every picture, when it is due and what is heard with it, against the released `ANIMLIB.C` and `playanm` |
 | `framecheck.py`, and with `PLAN=1` or `LEAN=512` | the picture, the floors of the map, and the picture on its side, pixel by pixel |
@@ -148,7 +156,7 @@ says otherwise. That is also the count of what was found, there and in hew.
 
 ## What is not here
 
-- Several machines playing together, and the menus for that.
+- Several machines playing together.
 - A shot that goes clean off the map is stopped at 131072 either way, which is
   as far as a map can go. The original's flies on. Two runs in 120 with several
   players showed it.

@@ -99,8 +99,7 @@ fn signed_digits(n: i64) -> list<Digit>
     out
 }
 
-// Along the top: everybody, and how many they have killed, less themselves.
-fn frags(ms: &mut list<Mark>, w: World, names: list<Named>, bars: i64) -> bool
+fn strips(ms: &mut list<Mark>, bars: i64) -> bool
     requires bars >= 0, bars <= 2
     uses     { clock.deadline }
 {
@@ -115,6 +114,33 @@ fn frags(ms: &mut list<Mark>, w: World, names: list<Named>, bars: i64) -> bool
         };
         k = k + 1
     };
+    true
+}
+
+// The same before there is a game: who there is, and nobody killed.
+fn line_up(ms: &mut list<Mark>, names: list<Named>, n: u32) -> bool
+    requires n <= 8
+    uses     { clock.deadline }
+{
+    strips(ms, if n > 4 { 2 } else { 1 });
+    let i: u32 = 0;
+    while i < n && i < len(names)
+        invariant i <= n, n <= 8
+        decreases n - i
+    {
+        minor(ms, 21 + 73 * Pos(i % 4), 2 + 8 * Pos(i / 4), 0, names[i].cs);
+        minor(ms, 67 + 73 * Pos(i % 4), 2 + 8 * Pos(i / 4), 0, [Digit { d: 48 }]);
+        i = i + 1
+    };
+    true
+}
+
+// Along the top: everybody, and how many they have killed, less themselves.
+fn frags(ms: &mut list<Mark>, w: World, names: list<Named>, bars: i64) -> bool
+    requires bars >= 0, bars <= 2
+    uses     { clock.deadline }
+{
+    strips(ms, bars);
     let n: u32 = 0;
     while n < len(w.seats)
         invariant n <= len(w.seats), len(w.seats) <= 8

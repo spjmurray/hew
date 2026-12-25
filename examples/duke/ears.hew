@@ -478,6 +478,15 @@ fn plain(e: &mut Ears, m: Map, o: Things, n: u32) -> bool
     }
 }
 
+// As loud as can be, and as it was recorded.
+fn yelled(e: &mut Ears, m: Map, o: Things, n: u32) -> bool
+    uses { clock.deadline }
+{
+    let k = noise(e, n);
+    let p = panned(0, 0);
+    if unwanted(e, lg(k.how)) || !there(e, n) { false } else { starts(e, m, o, fresh_voice(n, k, 0, p.left, p.right)) != 0 }
+}
+
 fn a_voice(e: Ears) -> bool
     uses { clock.deadline }
 {

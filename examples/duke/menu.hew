@@ -1,6 +1,6 @@
 // The menus: which is up, what a key does to it, and the pictures it is made
 // of. What they say is `menu.txt`, a page to a `#`: a line is how far down it
-// goes, how it is written (` ` small, `*` small and dim, `<` small and from
+// goes, how it is written (`(` big and `)` dim from the left, `|` small from the middle, ` ` small, `*` small and dim, `<` small and from
 // the left, `.` and `:` minute and from the left, `+` big, `-` big and not to be had, `1`
 // to `4` big, and an episode's name if the rules give one) and the words.
 //
@@ -23,11 +23,12 @@ use pics { BIGALPHANUM, BIGPERIOD, BIGCOMMA, BIGAPPOS, BIGX, BIGQ, BIGSEMI, INGA
 use io { Byte }
 use atlas { Atlas }
 use fixed { Sines, sine, clip }
-use con { Quote }
+use con { Con, Quote }
 use small { Pos, circle }
 use pics { PLUTOPAKSPRITE, SLIDEBAR }
 use options { Options, Dial, options, moved, grown, same }
 use board { Board, Boards, NO_BOARD }
+use contest { Contest, contest, changed, peopled }
 use hud { Mark, Digit as Code, add, words, centred, written, letters, stride, wide, letter, capital, minor }
 
 // `at` is the line pointed to; `first` and `fifty` are where that was when
@@ -35,14 +36,17 @@ use hud { Mark, Digit as Code, add, words, centred, written, letters, stride, wi
 // the later edition of the full game, with a fourth.
 type Menu = { up: bool, page: u32, at: u32, first: u32, fifty: u32, full: bool, atomic: bool, episode: u32,
               saves: list<Entry>, spot: u32, last: u32, name: list<Code>, here: Entry, set: Options, playing: bool,
-              boards: Boards, board: u32, own: bool }
-    where board <= 90, at <= 89, first <= 6, fifty <= 6, episode <= 3, len(saves) == 10, spot <= 9, last <= 10, len(name) <= 19
+              boards: Boards, board: u32, own: bool,
+              players: u32, me_: list<Code>, duel: Contest }
+    where board <= 90, at <= 89, first <= 6, fifty <= 6, episode <= 3, len(saves) == 10, spot <= 9, last <= 10, len(name) <= 19, len(me_) <= 19, players >= 1, players <= 8
 
 // A saved game: what it is called, and where it was. The first of each is 0.
 // `spot` is where pages 300 and 351 were left, `last` the last saved or loaded,
 // or 10, `name` what is being typed, and `here` the game going on. `set` is what
 // the options are, and `playing` that they were come to from a game. `own` is that
-// what was chosen is a map of somebody's own, `board` of `boards`.
+// what was chosen is a map of somebody's own, `board` of `boards`. `players`
+// is how many are playing, `me_` what this one is called, and `duel`
+// what a game for them is to be.
 type Entry = { there: bool, name: list<Code>, episode: u32, level: u32, skill: u32 }
     where len(name) <= 19
 
@@ -77,8 +81,8 @@ type Press = { way: u32, yes: bool, no: bool, key: u32, sign: u32, shift: bool, 
 type Did = { m: Menu, heard: u32, twice: bool, deed: Deed }
 
 // `Again` is to begin the level again, and `Look` that how things look now is
-// wanted, for a game to be saved.
-type Deed = | Nothing | Begin(Hard) | Leave | Title | Shut | Save(Spot) | Load(Spot) | Again | Look
+// wanted, for a game to be saved. `Contend` is to begin one for several.
+type Deed = | Nothing | Begin(Hard) | Contend | Leave | Title | Shut | Save(Spot) | Load(Spot) | Again | Look
 type Spot = u32 where this <= 9
 type Hard = u32 where this >= 1, this <= 4
 
@@ -89,7 +93,8 @@ fn menu(full: bool, atomic: bool) -> Menu
     let none: list<Code> = [];
     let maps: list<Board> = [];
     Menu { up: false, page: 0, at: 0, first: 0, fifty: 0, full: full, atomic: full && atomic, episode: 0,
-           saves: [e, e, e, e, e, e, e, e, e, e], spot: 0, last: 10, name: none, here: e, set: options(), playing: false, boards: Boards(maps), board: NO_BOARD(), own: false }
+           saves: [e, e, e, e, e, e, e, e, e, e], spot: 0, last: 10, name: none, here: e, set: options(), playing: false, boards: Boards(maps), board: NO_BOARD(), own: false,
+           players: 1, me_: none, duel: contest() }
 }
 
 fn to(m: Menu, page: u32) -> Menu
@@ -118,7 +123,7 @@ fn shut(m: Menu) -> Menu
 // of somebody's own.
 fact lines(page: u32, last: Few) -> u32
 {
-    if page == 0 { 6 } else { if page == 50 { 7 } else { if page == 100 { last } else { if page == 110 { 4 } else { if page == 300 || page == 351 || page == 200 { 10 } else { if page == 700 { 7 } else { if page == 10000 || page == 10001 { 2 } else { 0 } } } } } } }
+    if page == 0 { 6 } else { if page == 50 { 7 } else { if page == 100 { last } else { if page == 110 { 4 } else { if page == 600 { 8 } else { if page == 300 || page == 351 || page == 200 { 10 } else { if page == 700 { 7 } else { if page == 10000 || page == 10001 { 2 } else { 0 } } } } } } } }
 }
 
 type Few = u32 where this <= 5
@@ -150,7 +155,7 @@ fn goes_to(page: u32, key: u32, last: Few, own: bool) -> u32
         if key == 17 { 0 } else { if key == 22 { 1 } else { if key == 15 { 2 } else { if key == 18 { 3 } else {
         if key == 11 { 4 } else { if key == 24 { 5 } else { if key == 20 { 6 } else { 10 } } } } } } }
     } else {
-        if page == 200 || page == 700 || page >= 10000 { 10 } else {
+        if page == 200 || page == 600 || page == 700 || page >= 10000 { 10 } else {
         let mine = page == 100 && own;
         if mine && key == 24 { last - 1 } else {
         if key >= 30 && key - 30 < lines(page, last) && !(mine && key == 29 + last) { key - 30 } else { 10 } } }
@@ -177,6 +182,7 @@ fn step(m: Menu, p: Press, going: bool) -> Did
     if k >= 400 && k <= last { leafed(m, p, 400, last, home) } else {
     if k >= 990 && k <= 992 && m.atomic { shown_on(m, p) } else {
     if k >= 990 && k <= 997 { leafed(m, p, 990, 997, 0) } else {
+    if k == 600 { arranged(m, p, home) } else {
     if k == 602 { browsed(m, p) } else {
     if k == 200 { set_up(m, p, going) } else {
     if k == 700 { tuned(m, p, going) } else {
@@ -189,7 +195,7 @@ fn step(m: Menu, p: Press, going: bool) -> Did
                 did(to(m, if k == 110 || k == 20000 { 100 } else { home }), S_EXITMENUSOUND(), Nothing)
             }
         }
-    } else { pointed(m, p) } } } } } } } } } } } } } }
+    } else { pointed(m, p) } } } } } } } } } } } } } } }
 }
 
 fn pointed(m: Menu, p: Press) -> Did
@@ -219,12 +225,12 @@ fn chosen(m: Menu) -> Did
     if k == 0 {
         if a <= 6 { r.first = a };
         r.playing = false;
-        did(if a == 0 { to(r, 100) } else { if a == 1 { to(r, 200) } else { if a == 2 { to(r, 300) } else { if a == 3 { to(r, 400) } else {
+        did(if a == 0 { to(r, if m.players > 1 { 600 } else { 100 }) } else { if a == 1 { to(r, 200) } else { if a == 2 { to(r, 300) } else { if a == 3 { to(r, 400) } else {
             if a == 4 { to(r, 990) } else { if a == 5 { to(r, 500) } else { r } } } } } }, S_PISTOL_BODYHIT(), Nothing)
     } else { if k == 50 {
-        if a >= 1 && a <= 6 { r.fifty = a };
+        if (a >= 1 || m.players > 1) && a <= 6 { r.fifty = a };
         r.playing = true;
-        did(if a == 0 { to(r, 1500) } else { if a == 1 { to(r, 351) } else { if a == 2 { to(r, 300) } else { if a == 3 { to(r, 200) } else { if a == 4 { to(r, 400) } else {
+        did(if a == 0 { to(r, if m.players > 1 { 600 } else { 1500 }) } else { if a == 1 { to(r, 351) } else { if a == 2 { to(r, 300) } else { if a == 3 { to(r, 200) } else { if a == 4 { to(r, 400) } else {
             if a == 5 { to(r, 501) } else { if a == 6 { to(r, 500) } else { r } } } } } } }, S_PISTOL_BODYHIT(),
             if a == 1 { Look } else { Nothing })
     } else { if k == 100 {
@@ -261,6 +267,26 @@ fn taken(m: Menu, n: u32) -> Menu
     to(r, 110)
 }
 
+// What a game for several is to be. Without the whole game a map of somebody's
+// own is no choice, and the original begins the game instead.
+fn arranged(m: Menu, p: Press, home: u32) -> Did
+    requires m.page == 600
+    uses     { }
+{
+    let r = m;
+    let a = m.at;
+    if p.no { r.set.record = false; did(to(r, home), S_EXITMENUSOUND(), Nothing) } else { if !p.yes { pointed(m, p) } else {
+        if a == 6 && m.full {
+            if len(m.boards) == 0 { did(m, S_PISTOL_BODYHIT(), Nothing) } else {
+                if len(m.boards) == 1 { did(taken(m, 0), S_PISTOL_BODYHIT(), Contend) } else { did(to(m, 602), S_PISTOL_BODYHIT(), Nothing) }
+            }
+        } else { if a >= 6 { r.own = false; did(r, S_PISTOL_BODYHIT(), Contend) } else {
+            r.duel = changed(m.duel, a, m.full, m.atomic);
+            did(r, S_PISTOL_BODYHIT(), Nothing)
+        } }
+    } }
+}
+
 // The list of them, fifteen to a column.
 fn browsed(m: Menu, p: Press) -> Did
     uses { }
@@ -268,8 +294,8 @@ fn browsed(m: Menu, p: Press) -> Did
     let n = len(m.boards);
     let a = m.at;
     let r = m;
-    if p.no || n == 0 || a >= n { did(to(m, 100), S_EXITMENUSOUND(), Nothing) } else {
-        if p.yes { did(taken(m, a), S_PISTOL_BODYHIT(), Nothing) } else {
+    if p.no || n == 0 || a >= n { did(to(m, if m.players > 1 { 600 } else { 100 }), S_EXITMENUSOUND(), Nothing) } else {
+        if p.yes { did(taken(m, a), S_PISTOL_BODYHIT(), if m.players > 1 { Contend } else { Nothing }) } else {
             r.at = if p.way == 1 { if a == 0 { n - 1 } else { a - 1 } } else { if p.way == 3 { if a + 1 >= n { 0 } else { a + 1 } } else {
                    if p.way == 4 && a >= 15 { a - 15 } else { if p.way == 2 && a + 15 < n { a + 15 } else { a } } } };
             did(r, if p.way == 1 || p.way == 3 || r.at != a { S_KICK_HIT() } else { 450 }, Nothing)
@@ -318,7 +344,7 @@ fn settled(m: Menu, p: Press, going: bool) -> Did
     } else { if yes {
         let r = m;
         if k >= 15000 {
-            if m.last <= 9 { did(m, 450, Load(Spot(m.last))) } else { did(shut(m), 450, Shut) }
+            if m.last <= 9 { did(m, if m.players > 1 { S_PISTOL_BODYHIT() } else { 450 }, Load(Spot(m.last))) } else { did(shut(m), 450, Shut) }
         } else { if k >= 2000 && k <= 2009 { did(naming(m, k - 2000, true), 450, Nothing) } else {
             if k >= 1000 && k <= 1009 { r.last = k - 1000; did(r, 450, Load(Spot(k - 1000))) } else { did(m, 450, Nothing) }
         } }
@@ -579,6 +605,34 @@ fn text(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, names: list<Quote>, from:
     about_one(ms, a, xs, names, from, end, page, nothing_saved())
 }
 
+// The words of the first line of a page, or none.
+fn first_line(xs: list<Byte>, from: u32, end: u32, page: u32) -> Quote
+    requires from <= end, end <= 67108864
+    ensures  result.at <= 67108864
+    uses     { clock.deadline }
+{
+    let ours = false;
+    let r = Quote { at: 0, n: 0 };
+    let i = from;
+    while i < end && r.n == 0
+        invariant i <= end, end <= 67108864, r.at <= 67108864
+        decreases end - i
+    {
+        let e = i;
+        while e < end && letter(xs, e) != 10
+            invariant e >= i, e <= end, i <= end, end <= 67108864
+            decreases end - e
+        {
+            e = e + 1
+        };
+        if letter(xs, i) == 35 && e > i { ours = e > i + 1 && numbered(xs, i + 1, e) == page } else {
+            if e > i + 4 && ours { r = Quote { at: i + 4, n: e - i - 4 }; true } else { true };
+        };
+        i = if e < end { e + 1 } else { e }
+    };
+    r
+}
+
 // The same, of a saved game if it says anything of one.
 fn about_one(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, names: list<Quote>, from: u32, end: u32, page: u32, about: Entry) -> bool
     requires from <= end, end <= 67108864, len(names) == 4
@@ -613,14 +667,17 @@ fn line(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, names: list<Quote>, i: u3
     let q = Quote { at: i + 4, n: e - i - 4 };
     let how = letter(xs, i + 3);
     if how >= 49 && how <= 52 { if names[how - 49].n > 0 && names[how - 49].at <= 67108864 { q = names[how - 49] } };
-    if how == 37 {
+    if how == 40 || how == 41 {
+        let ys = filled_in(xs, q, about);
+        big_from(ms, a, ys, Quote { at: 0, n: len(ys) }, 36, y, if how == 41 { 1 } else { 0 })
+    } else { if how == 124 { written(ms, a, letters(xs, q, false), 150, y) } else { if how == 37 {
         let ys = filled_in(xs, q, about);
         words(ms, a, ys, Quote { at: 0, n: len(ys) }, y, 0, 26)
     } else { if how == 94 { big_from(ms, a, xs, q, 69, y, 0) } else { if how == 91 || how == 123 || how == 93 { big_from(ms, a, xs, q, if how == 93 { 60 } else { 40 }, y, if how == 123 { 1 } else { 0 }) } else { if how == 32 || how == 42 { words(ms, a, xs, q, y, if how == 42 { 16 } else { 0 }, 26) } else {
         if how == 60 { written(ms, a, letters(xs, q, false), 10, y) } else { if how == 46 || how == 58 { minor(ms, if how == 46 { 23 } else { 45 }, y, 8, letters(xs, q, false)) } else {
             big_words(ms, a, xs, q, y, if how == 45 { 1 } else { 0 })
         } }
-    } } } }
+    } } } } } }
 }
 
 fn big_from(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, q: Quote, from: i64, y: i64, pal: u32) -> bool
@@ -721,6 +778,7 @@ fn saved(ms: &mut list<Mark>, m: Menu, a: Atlas, xs: list<Byte>, names: list<Quo
         about_one(ms, a, xs, names, from, end, 3003, e)
     };
     if k != 300 && k < 1000 || k >= 2000 || k >= 1000 || e.there {
+        about_one(ms, a, xs, names, from, end, 3010, Entry { there: true, name: e.name, episode: 0, level: 0, skill: m.players });
         about_one(ms, a, xs, names, from, end, 3002, if k == 300 || k >= 1000 && k < 2000 { e } else { m.here })
     } else { true };
     let i: u32 = 0;
@@ -754,10 +812,11 @@ fn small_one(ms: &mut list<Mark>, x: i64, y: i64, pic: u32) -> bool
 }
 
 // `clock` is 120ths of a second.
-fn pages(ms: &mut list<Mark>, m: Menu, a: Atlas, t: Sines, xs: list<Byte>, names: list<Quote>, from: u32, end: u32, clock: u32) -> bool
-    requires from <= end, end <= 67108864, len(names) == 4
+fn pages(ms: &mut list<Mark>, m: Menu, a: Atlas, t: Sines, xs: list<Byte>, c: Con, from: u32, end: u32, clock: u32) -> bool
+    requires from <= end, end <= 67108864
     uses     { clock.deadline }
 {
+    let names = c.volumes;
     let k = m.page;
     let glow = 4 - down(sine(t, circle(Pos(clock % 128) * 16)));
     let spin = clock / 8 % 7;
@@ -765,7 +824,44 @@ fn pages(ms: &mut list<Mark>, m: Menu, a: Atlas, t: Sines, xs: list<Byte>, names
         saved(ms, m, a, xs, names, from, end, glow, spin)
     } else { if k == 200 || k == 700 || k == 10000 || k == 10001 {
         panel(ms, m, a, xs, names, from, end, glow, spin)
-    } else { whole(ms, m, a, xs, names, from, end, clock, glow, spin) } }
+    } else { if k == 600 { arena(ms, m, a, xs, c, from, end, glow, spin) } else { whole(ms, m, a, xs, names, from, end, clock, glow, spin) } } }
+}
+
+// What a game for several is to be.
+fn arena(ms: &mut list<Mark>, m: Menu, a: Atlas, xs: list<Byte>, c: Con, from: u32, end: u32, glow: i64, spin: u32) -> bool
+    requires from <= end, end <= 67108864, spin <= 6
+    uses     { clock.deadline }
+{
+    let d = m.duel;
+    let names = c.volumes;
+    let none: list<Code> = [];
+    let e = Entry { there: true, name: none, episode: d.episode, level: d.level, skill: 0 };
+    add(ms, 160, 26, MENUBAR(), 16, 0, 10);
+    let me_: list<Byte> = [];
+    called(me_, m.me_);
+    big_words(ms, a, me_, Quote { at: 0, n: len(me_) }, 31, 0);
+    add(ms, 36 - wide(a, BIGFNTCURSOR()), 45 + Pos(m.at) * 16, SPINNINGNUKEICON() + spin, glow, 0, 10);
+    about_one(ms, a, xs, names, from, end, 600, e);
+    about_one(ms, a, xs, names, from, end, if m.full { 610 } else { 611 }, e);
+    about_one(ms, a, xs, names, from, end, if d.kind == 0 { 612 } else { 613 }, e);
+    about_one(ms, a, xs, names, from, end, if d.kind == 1 { 614 } else { 615 }, e);
+    about_one(ms, a, xs, names, from, end, if m.full && len(m.boards) > 0 { 616 } else { 617 }, e);
+    about_one(ms, a, xs, names, from, end, 620 + d.kind, e);
+    if named_by(ms, a, xs, names[d.episode], 57) { true } else { about_one(ms, a, xs, names, from, end, 630 + d.episode, e) };
+    named_by(ms, a, xs, c.stages[d.episode * 11 + d.level].title, 73);
+    if peopled(d) {
+        if named_by(ms, a, xs, c.skills[d.skill], 89) { true } else { about_one(ms, a, xs, names, from, end, 640 + d.skill, e) }
+    } else { about_one(ms, a, xs, names, from, end, 623, e) };
+    if d.kind == 0 { about_one(ms, a, xs, names, from, end, 624 + on(d.markers), e) } else { true };
+    if d.kind == 1 { about_one(ms, a, xs, names, from, end, 626 + on(d.friendly), e) } else { true }
+}
+
+// What the rules call something, if they do.
+fn named_by(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, q: Quote, y: i64) -> bool
+    requires y >= 0, y <= 200
+    uses     { clock.deadline }
+{
+    if q.n == 0 || q.at > 67108864 { false } else { written(ms, a, letters(xs, q, true), 150, y); true }
 }
 
 // The pages of what may be set, and how it is.

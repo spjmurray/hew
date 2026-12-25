@@ -3,7 +3,9 @@
 
 use fixed { clip }
 use small { Pos }
-use hud { Digit, Named }
+use hud { Digit, Named, letter, letters, capital }
+use io { Byte }
+use menu { Menu, first_line }
 use talk { Talk, silence, utter }
 use world { World, Book, Rules, alone, playing, sit }
 use map { Map }
@@ -15,11 +17,12 @@ use bots { crowd }
 
 // `me_` is the player at this machine, whoever is being looked through. If
 // `bots`, nobody is at the others.
-type Club = { names: list<Named>, talk: Talk, me_: u32, bots: bool }
-    where len(names) == 8, me_ <= 7
+type Club = { names: list<Named>, talk: Talk, taunts: list<Named>, me_: u32, bots: bool }
+    where len(names) == 8, me_ <= 7, len(taunts) == 10
 
 // Until they say otherwise they are PLAYER 1 to PLAYER 8.
-fn club(bots: bool) -> Club
+fn club(called: list<Named>, me_: u32, bots: bool, taunts: list<Named>) -> Club
+    requires len(taunts) == 10
     uses { clock.deadline }
 {
     let ns: list<Named> = [];
@@ -28,9 +31,94 @@ fn club(bots: bool) -> Club
         decreases 8 - len(ns)
     {
         let n = len(ns);
-        ns = append(ns, Named { cs: [Digit { d: 80 }, Digit { d: 76 }, Digit { d: 65 }, Digit { d: 89 }, Digit { d: 69 }, Digit { d: 82 }, Digit { d: 32 }, Digit { d: 49 + n }] })
+        let plain = Named { cs: [Digit { d: 80 }, Digit { d: 76 }, Digit { d: 65 }, Digit { d: 89 }, Digit { d: 69 }, Digit { d: 82 }, Digit { d: 32 }, Digit { d: 49 + n }] };
+        ns = append(ns, if n < len(called) && len(called[n].cs) > 0 { called[n] } else { plain })
     };
-    Club { names: ns, talk: silence(), me_: 0, bots: bots }
+    Club { names: ns, talk: silence(), taunts: taunts, me_: me_ % 8, bots: bots }
+}
+
+// What they have said they are called: eight of twelve letters, less what is not
+// one and the rest after a 0.
+fn called_by(xs: list<Byte>, at: u32) -> list<Named>
+    requires at <= 67108864
+    uses     { clock.deadline }
+{
+    let ns: list<Named> = [];
+    while len(ns) < 8
+        invariant len(ns) <= 8
+        decreases 8 - len(ns)
+    {
+        let n = len(ns);
+        let cs: list<Digit> = [];
+        let i: u32 = 0;
+        while i < 12 && letter(xs, at + n * 12 + i) != 0
+            invariant i <= 12, len(cs) <= i, n <= 7, at <= 67108864
+            decreases 12 - i
+        {
+            let c = capital(xs, at + n * 12 + i);
+            cs = append(cs, Digit { d: if c > 32 && c < 127 { c } else { 32 } });
+            i = i + 1
+        };
+        ns = append(ns, Named { cs: cs })
+    };
+    ns
+}
+
+// Everybody, for a game such as the menu has it.
+fn matched(b: Book, m: Menu, c: Club) -> Party
+    uses { clock.deadline }
+{
+    let d = m.duel;
+    party(b, Rules { kind: d.kind, friendly: d.friendly, markers: d.markers, items: d.kind == 0, gear: true }, Many(m.players), Which(c.me_))
+}
+
+// What shift and F1 to F10 have to say, from `menu.txt`.
+fn ready_words(xs: list<Byte>, from: u32, end: u32) -> list<Named>
+    requires from <= end, end <= 67108864
+    ensures  len(result) == 10
+    uses     { clock.deadline }
+{
+    let out: list<Named> = [];
+    while len(out) < 10
+        invariant len(out) <= 10, from <= end, end <= 67108864
+        decreases 10 - len(out)
+    {
+        out = append(out, Named { cs: letters(xs, first_line(xs, from, end, 901 + len(out)), true) })
+    };
+    out
+}
+
+// What has been typed, after who it was.
+fn in_full(c: Club) -> list<Digit>
+    uses { clock.deadline }
+{
+    let out = c.names[c.me_].cs;
+    if len(out) > 32 { c.talk.typed } else {
+        out = append(out, Digit { d: 58 });
+        out = append(out, Digit { d: 32 });
+        let i: u32 = 0;
+        while i < len(c.talk.typed)
+            invariant i <= len(c.talk.typed), len(c.talk.typed) <= 30, len(out) <= 34 + i
+            decreases len(c.talk.typed) - i
+        {
+            out = append(out, c.talk.typed[i]);
+            i = i + 1
+        };
+        out
+    }
+}
+
+// The menu knows who they are, and how many.
+fn for_them(m: Menu, c: Club, n: u32) -> Menu
+    uses { }
+{
+    let r = m;
+    let me_ = c.names[c.me_].cs;
+    r.players = n / 16 % 8 + 1;
+    if len(me_) <= 19 { r.me_ = me_ };
+    r.duel.kind = n / 512 % 4 % 3;
+    if n / 16 % 8 > 0 && n / 2048 % 2 == 0 { r.duel.friendly = false };
+    r
 }
 
 // Everybody goes on, with what they have.

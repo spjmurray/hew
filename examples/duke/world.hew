@@ -11,7 +11,7 @@ use pics { ACCESSSWITCH, ACCESSSWITCH2, ALIENSWITCH, APLAYER, BIGORBIT1, BOSS1, 
             MUSICANDSFX, OCTABRAIN, ORGANTIC, PIGCOP, PIGCOPDIVE, PIGCOPSTAYPUT, POWERSWITCH1,
             POWERSWITCH2, PULLSWITCH, RAT, RECON, ROTATEGUN, SHARK, SLOTDOOR, SPACEDOORSWITCH,
             SPACELIGHTSWITCH, S_DUKE_JETPACK_IDLE, S_DUKE_JETPACK_ON, TECHSWITCH }
-use ears { Ears, Listener, Silent, all_stop, last_stops, making, marked, owned, placed_sound, plain, stops }
+use ears { yelled, Ears, Listener, Silent, all_stop, last_stops, making, marked, owned, placed_sound, plain, stops }
 use small { slot, U32, big, sh, signed, lg, I32, circle, Pos, far, grid }
 use map { Map, Sector, Wall, Sprite, NONE, sector_ok, wall_ok }
 use fixed { Turn, Near, Deg, Sines, Arcs, Across, angle_of, clip, low, high, has, sine, cosine }
@@ -481,6 +481,14 @@ fn sound(w: &mut World, n: i64, by: u32) -> bool
 {
     let s = if by <= 4095 { w.o.ss[by] } else { w.o.ss[0] };
     sound_at(w, n, by, s.x, s.y, s.z)
+}
+
+// One of the ten that anybody can have heard.
+fn shouted(w: &mut World, n: u32) -> bool
+    requires n <= 9
+    uses     { clock.deadline }
+{
+    yelled(w.ears, w.m, w.o, 450 + n)
 }
 
 fn sound_at(w: &mut World, n: i64, by: u32, x: i32, y: i32, z: i32) -> bool

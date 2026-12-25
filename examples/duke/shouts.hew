@@ -1,0 +1,71 @@
+// The ten things that can be shouted: `DUKE.RTS`, an archive of another sort,
+// whose first entry says what it is and is not a sound.
+
+use io { Byte }
+use bytes { le32, inside }
+use con { Noise, Name }
+use ears { File }
+
+// What comes between the menus and the maps: what can be shouted, from `at`, and
+// then who is playing and which of them is here.
+type Fore = { at: u32, loud: u32, who: u32, me_: u32 }
+
+fn before_maps(xs: list<Byte>, from: u32, end: u32) -> Fore
+    requires from <= end, end <= len(xs), len(xs) <= 67108864
+    ensures  result.at >= from, result.at <= result.who, result.who <= end, inside(result.at, result.loud, len(xs))
+    uses     { }
+{
+    if end - from < 104 { Fore { at: end, loud: 0, who: end, me_: 0 } } else {
+        let who = end - 104;
+        let n = le32(xs, end - 4);
+        if n > who - from { Fore { at: who, loud: 0, who: who, me_: le32(xs, who + 96) } } else { Fore { at: who - n, loud: n, who: who, me_: le32(xs, who + 96) } }
+    }
+}
+
+// How one is heard: before anything else, if Duke is to talk and nobody has
+// locked such things away.
+fn as_shouts(ns: list<Noise>) -> list<Noise>
+    requires len(ns) <= 450
+    ensures  len(result) == len(ns) + 10
+    uses     { clock.deadline }
+{
+    let none = Name { a: 0, b: 0, c: 0, n: 0 };
+    let out = ns;
+    while len(out) < len(ns) + 10
+        invariant len(out) <= len(ns) + 10, len(out) >= len(ns), len(ns) <= 450
+        decreases len(ns) + 10 - len(out)
+    {
+        out = append(out, Noise { file: none, low: 0, high: 0, priority: 255, how: 12, volume: 0 })
+    };
+    out
+}
+
+// Where the ten are, or a size of 0, after where everything else is.
+fn shouts(xs: list<Byte>, at: u32, size: u32, fs: list<File>) -> list<File>
+    requires len(xs) <= 67108864, inside(at, size, len(xs)), len(fs) <= 450
+    ensures  len(result) == len(fs) + 10
+    uses     { clock.deadline }
+{
+    let ok = size >= 12 && le32(xs, at) == 1145132873;
+    let n = if ok { le32(xs, at + 4) } else { 0 };
+    let list_ = if ok { le32(xs, at + 8) } else { 0 };
+    let out = fs;
+    while len(out) < len(fs) + 10
+        invariant len(out) <= len(fs) + 10, len(out) >= len(fs), len(fs) <= 450, len(xs) <= 67108864, inside(at, size, len(xs))
+        decreases len(fs) + 10 - len(out)
+    {
+        let i = len(out) - len(fs) + 1;
+        out = append(out, if i < n && list_ <= size && size - list_ >= (i + 1) * 16 { shout(xs, at, size, at + list_ + i * 16) } else { File { at: 0, size: 0 } })
+    };
+    out
+}
+
+fn shout(xs: list<Byte>, at: u32, size: u32, e: u32) -> File
+    requires len(xs) <= 67108864, inside(at, size, len(xs)), inside(e, 16, len(xs))
+    ensures  result.size > 0 ==> inside(result.at, result.size, len(xs))
+    uses     { }
+{
+    let from = le32(xs, e);
+    let n = le32(xs, e + 4);
+    if from <= size && n <= size - from { File { at: at + from, size: n } } else { File { at: 0, size: 0 } }
+}

@@ -95,6 +95,9 @@ source alone.
 | 69 | `GAMEDEF.C`, `parse`, 2600 | Coming back to life among several sets where a body was a tick ago to its height and not its y: `bposy` is given `oposz`. It is drawn for one tick on its way from there | shown: the same; kept here |
 | 70 | `SECTOR.C`, `checksectors`, 2973 | Opening something at a mirror ends there only if it is the player being looked at, and only if the mirror is not already sounding. Two machines playing together look at different players, so they part company | read; here it is so for everybody, and in the copy compared with |
 | 71 | `SECTOR.C`, `animatecamsprite`'s owner, 394 | Whose camera a screen shows is asked of the player being looked at, on each machine for itself | read; that is only drawn, and is so here |
+| 72 | `MENUES.C`, `menus`, 2724 | Choosing a map for several, whether what is killed comes back is asked of how hard the last game was and not the next, and as 3 where that is 4 at its hardest | read; here it is asked of the next |
+| 73 | `GAME.C`, `typemode`, 2167 | "SEND MESSAGE TO..." asks if a key is past 1 *or* before the last, as every key is. Any other than those listed sends to all, and escape gives up only because it comes before 1 | read; kept here |
+| 74 | `MENUES.C`, `menus`, 2828 | In the shareware USER MAP has nothing of its own to do and goes on to what START GAME does | read; kept here |
 
 JFDuke, which the comparisons run, has some of its own. `MV_16BitReverb` in
 `mix.c` was assembler, and its C takes the sign with the top byte, so an echo

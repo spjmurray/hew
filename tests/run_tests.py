@@ -4022,7 +4022,7 @@ with tempfile.TemporaryDirectory() as _t:
                           ("con", 1000), ("load", 200), ("keep", 700), ("save", 100),
                           ("options", 30), ("pane", 200), ("dash", 150), ("settled", 110), ("pcx", 90), ("lock", 50),
                           ("dials", 50), ("coarse", 80), ("amp", 170), ("reel", 350), ("board", 65),
-                          ("bots", 1000), ("club", 70), ("talk", 120), ("totals", 140)):
+                          ("bots", 1000), ("club", 220), ("talk", 230), ("totals", 140), ("contest", 35), ("shouts", 70)):
         _x = os.path.join(DUKE, _file + ".hew")
         _own = {d.name for d in hewast.parse(open(_x, encoding="utf-8").read(), _x)
                 if hasattr(d, "name")}
@@ -4072,6 +4072,10 @@ with tempfile.TemporaryDirectory() as _t:
             ("club.hew", "if n + 1 < len(w.seats) { n + 1 } else { 0 }", "n + 1", "next_eyes"),
             ("totals.hew", "if n < len(names) { names[n].cs } else { none }", "names[n].cs", "standing"),
             ("talk.hew", "while i < len(t.lines) && i < 3", "while i < len(t.lines)", "utter"),
+            ("talk.hew", "sign < 127 && len(t.typed) < 30", "sign < 127", "told_to"),
+            ("shouts.hew", "if end - from < 104 {", "if false {", "before_maps"),
+            ("shouts.hew", "if from <= size && n <= size - from {", "if from <= size {", "shout"),
+            ("contest.hew", "if c.level >= last { 0 } else { c.level + 1 }", "c.level + 1", "changed"),
             ("menu.hew", "if m.at == 0 { n - 1 } else { m.at - 1 }", "m.at - 1", "pointed")]:
         _dir = os.path.join(_t, _file + _fn)
         shutil.copytree(DUKE, _dir)
@@ -4274,11 +4278,57 @@ case("duke: how far off somebody fights depends on what both of them hold",
 _p = os.path.join(DUKE, "talk.hew")
 _it = Interp(hewc.program(_p)[0], _p)
 _line = lambda n, left: _rec("Line", {"cs": [_rec("Digit", {"d": n})], "left": left})
-_talk = lambda *ls: _rec("Talk", {"lines": list(ls), "bot": 155, "mode": 0, "typed": []})
+_talk = lambda *ls: _rec("Talk", {"lines": list(ls), "bot": 155, "mode": 0, "typed": [], "hoarse": 0})
 _t = _talk(*[_line(_k, 9 - _k) for _k in range(4)])
 _it.call("utter", [_t, [_rec("Digit", {"d": 77})]])
 case("duke: four things said are kept, and the oldest goes",
      [_l.fields["cs"][0].fields["d"] for _l in _t.fields["lines"]] == [77, 0, 1, 2], f"{_t}")
+_t = _talk()
+_it.call("speaks", [_t])
+_says = lambda keys, n: [_it.call("told_to", [_t, _k, _c, n]) for _k, _c in keys]
+_got = _says([(11, 104), (12, 105), (30, 33), (42, 8), (40, 13)], 4)
+case("duke: what is typed is in capitals, and one can go back",
+     _got == [9] * 5 and [_d.fields["d"] for _d in _t.fields["typed"]] == [72, 73] and _t.fields["mode"] == 2, f"{_got} {_t}")
+_got = []
+for _k, _c in ((40, 13), (4, 97), (31, 50), (38, 57), (39, 48), (44, 32), (41, 27)):
+    _t.fields["mode"] = 2
+    _got.append((_it.call("told_to", [_t, _k, _c, 4]), _t.fields["mode"]))
+case("duke: and is for all, for one, or for nobody after all",
+     _got == [(8, 0), (8, 0), (1, 0), (8, 0), (9, 2), (9, 0), (9, 0)], f"{_got}")
+_t.fields["mode"] = 1
+case("duke: with two playing nobody is asked", _says([(40, 13)], 2) == [8] and _t.fields["mode"] == 0)
+_p = os.path.join(DUKE, "contest.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+
+
+def _round(line, full, atomic, c, *fields):
+    out = []
+    for _ in range(12):
+        c = _it.call("changed", [c, line, full, atomic])
+        out.append(tuple(c.fields[f] for f in fields))
+    return out
+
+
+_c = _it.call("contest", [])
+_got = [_round(0, False, False, _c, "kind")[:4], _round(1, False, False, _c, "episode")[:2], _round(1, True, True, _c, "episode")[:5],
+        _round(2, False, False, _c, "level")[4:7], _round(2, True, False, _c, "level")[5:8],
+        _round(3, False, False, _c, "monsters", "skill")[:6]]
+case("duke: a game for several is chosen a line at a time, and round again",
+     _got == [[(1,), (2,), (0,), (1,)], [(0,), (0,)], [(1,), (2,), (3,), (0,), (1,)], [(5,), (0,), (1,)], [(6,), (0,), (1,)],
+              [(True, 0), (True, 1), (True, 2), (True, 3), (False, 0), (True, 0)]], f"{_got}")
+case("duke: hurting friends is only for those who have some",
+     _round(5, False, False, _c, "friendly")[:2] == [(True,), (True,)])
+_p = os.path.join(DUKE, "shouts.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_wad = b"IWAD" + struct.pack("<2I", 4, 17) + b"abcde" + struct.pack("<2I8s", 0, 0, b"") + b"".join(
+    struct.pack("<2I8s", _a, _n, b"") for _a, _n in ((12, 3), (15, 2), (15, 900)))
+_file = lambda fs: [(_f.fields["at"], _f.fields["size"]) for _f in fs]
+_xs = [_rec("Byte", {"b": _k}) for _k in b"zz" + _wad]
+_got = _file(_it.call("shouts", [_xs, 2, len(_wad), []]))
+case("duke: what can be shouted is found, but for its first and what is not there",
+     _got == [(14, 3), (17, 2)] + [(0, 0)] * 8, f"{_got}")
+_xs[2] = _rec("Byte", {"b": 0})
+case("duke: and nothing is, in what is not such a file", _file(_it.call("shouts", [_xs, 2, len(_wad), []])) == [(0, 0)] * 10)
 _p = os.path.join(DUKE, "totals.hew")
 _it = Interp(hewc.program(_p)[0], _p)
 _row = lambda ts, slips: _rec("Row", {"name": [], "pal": 9, "tally": [_rec("Score", {"n": _n}) for _n in ts + [0] * 5], "slips": slips})

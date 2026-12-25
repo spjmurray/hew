@@ -7,15 +7,16 @@ use fixed { Sines, clip, low, sine }
 use space { halve }
 use small { Pos, circle, mag }
 use atlas { Atlas }
-use hud { Mark, Digit, centred, stride }
+use hud { Mark, Digit, Named, centred, stride, minor, minor_dim }
 
 // `left` is how many ticks it has yet to be up.
 type Line = { cs: list<Digit>, left: u32 }
 
 // `bot` is where the newest line is, and `mode` what is being done: nothing,
-// typing, or saying who it is for.
-type Talk = { lines: list<Line>, bot: i64, mode: u32, typed: list<Digit> }
-    where len(lines) <= 4, bot >= 0, bot <= 256, mode <= 2, len(typed) <= 30
+// typing, or saying who it is for. `hoarse` is how long until anything can be
+// shouted again.
+type Talk = { lines: list<Line>, bot: i64, mode: u32, typed: list<Digit>, hoarse: u32 }
+    where len(lines) <= 4, bot >= 0, bot <= 256, mode <= 2, len(typed) <= 30, hoarse <= 7
 
 fn silence() -> Talk
     ensures len(result.lines) == 0
@@ -23,7 +24,7 @@ fn silence() -> Talk
 {
     let ls: list<Line> = [];
     let cs: list<Digit> = [];
-    Talk { lines: ls, bot: 155, mode: 0, typed: cs }
+    Talk { lines: ls, bot: 155, mode: 0, typed: cs, hoarse: 0 }
 }
 
 // Where the newest line belongs.
@@ -70,10 +71,110 @@ fn fades(t: &mut Talk, size: i64) -> bool
         if t.lines[i].left > 0 { t.lines[i].left = t.lines[i].left - 1 };
         i = i + 1
     };
+    if t.hoarse > 0 { t.hoarse = t.hoarse - 1 };
     let to = seat_of(size) - (if t.mode != 0 { 8 } else { 0 });
     let at = shown_at(t, size);
     t.bot = if mag(to - at) > 16 || size > 8 { to } else { if to > at { at + 1 } else { if to < at { at - 1 } else { at } } };
     true
+}
+
+// Something is about to be typed.
+fn speaks(t: &mut Talk) -> bool
+    ensures t.mode == 1, len(t.typed) == 0
+    uses    { }
+{
+    let none: list<Digit> = [];
+    t.typed = none;
+    t.mode = 1;
+    true
+}
+
+fn less_one(cs: list<Digit>) -> list<Digit>
+    requires len(cs) <= 30
+    ensures  len(result) <= 30
+    uses     { clock.deadline }
+{
+    let out: list<Digit> = [];
+    let i: u32 = 0;
+    while i + 1 < len(cs)
+        invariant len(cs) <= 30, len(out) == i, i <= 30
+        decreases if i < len(cs) { len(cs) - i } else { 0 }
+    {
+        out = append(out, cs[i]);
+        i = i + 1
+    };
+    out
+}
+
+// A key while typing, or while saying who it is for: 0 to 7 are the players, 8
+// all of them, and 9 nobody yet or nobody at all. With two there is no asking.
+// The original means anything else to be for all, and to let 27 give up, but
+// asks if a key is past 1 or before the last, as they all are: what comes before
+// 0 gives up, 0 is waited out, and what comes after the last player is for all.
+fn told_to(t: &mut Talk, key: u32, sign: u32, players: u32) -> u32
+    ensures result <= 9, result <= 8 ==> t.mode == 0
+    uses    { clock.deadline }
+{
+    let enter = key == 40 || key == 88;
+    if t.mode == 1 {
+        if enter { if players < 3 { t.mode = 0; 8 } else { t.mode = 2; 9 } } else {
+            if key == 41 { t.mode = 0; true } else {
+                if key == 42 { t.typed = less_one(t.typed); true } else {
+                    if sign >= 32 && sign < 127 && len(t.typed) < 30 {
+                        t.typed = append(t.typed, Digit { d: if sign >= 97 && sign <= 122 { sign - 32 } else { sign } });
+                        true
+                    } else { false }
+                }
+            };
+            9
+        }
+    } else { if t.mode != 2 { 9 } else {
+        if enter || sign == 65 || sign == 97 { t.mode = 0; 8 } else {
+            if key == 41 || sign > 0 && sign < 48 { t.mode = 0; 9 } else {
+                if sign < 49 { 9 } else { t.mode = 0; if sign - 49 < players && sign - 49 <= 7 { sign - 49 } else { 8 } }
+            }
+        }
+    } }
+}
+
+// What has just been said to everybody is where it was typed, and not above.
+fn dropped(t: &mut Talk, size: i64) -> bool
+    uses { }
+{
+    t.bot = low(shown_at(t, size) + 8, 256);
+    true
+}
+
+// Who it might be for.
+fn whom(ms: &mut list<Mark>, names: list<Named>, me_: u32, players: u32) -> bool
+    requires players <= 8
+    uses     { clock.deadline }
+{
+    let y: i64 = 58;
+    let i: u32 = 0;
+    while i < players && i < len(names)
+        invariant i <= players, players <= 8, y == 58 + Pos(i) * 7
+        decreases players - i
+    {
+        if i == me_ { small_text(ms, 120, y, [Digit { d: 65 }, Digit { d: 47 }, Digit { d: 69 }, Digit { d: 78 }, Digit { d: 84 }, Digit { d: 69 }, Digit { d: 82 }, Digit { d: 32 },
+                                              Digit { d: 45 }, Digit { d: 32 }, Digit { d: 65 }, Digit { d: 76 }, Digit { d: 76 }]) } else {
+            small_text(ms, 144, y, [Digit { d: 49 + i }, Digit { d: 32 }, Digit { d: 45 }]);
+            small_text(ms, 162, y, names[i].cs)
+        };
+        y = y + 7;
+        i = i + 1
+    };
+    small_text(ms, 136, y, [Digit { d: 69 }, Digit { d: 83 }, Digit { d: 67 }, Digit { d: 32 }, Digit { d: 45 }, Digit { d: 32 },
+                            Digit { d: 65 }, Digit { d: 66 }, Digit { d: 79 }, Digit { d: 82 }, Digit { d: 84 }])
+}
+
+// Small letters over their own shadow.
+fn small_text(ms: &mut list<Mark>, x: i64, y: i64, cs: list<Digit>) -> bool
+    requires x >= 0, x <= 319, y >= 0, y <= 200
+    uses     { clock.deadline }
+{
+    minor_dim(ms, x + 1, y + 1, 26, 0, cs);
+    minor(ms, x, y, 0, cs)
 }
 
 // How far down the lines go, for what the game says of a killing goes above them.

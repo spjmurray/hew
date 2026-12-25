@@ -118,8 +118,9 @@ def main():
     name = sys.argv[3] if len(sys.argv) > 3 else "E1L1.MAP"
     skill = int(sys.argv[4]) if len(sys.argv) > 4 else 2 if len(sys.argv) > 3 else 0
     many, kind, hurts = (int(os.environ.get(k, d)) for k, d in (("PLAYERS", 1), ("COOP", 0), ("FFIRE", 0)))
-    if len(sys.argv) > 3 and many > 1:
+    if many > 1:
         skill = skill % 16 + 16 * (min(many, 8) - 1) + 512 * (kind % 3) + 2048 * bool(hurts)
+    names = [os.environ.get("NAME", "")] + [""] * 7
     frames = int(sys.argv[5]) if len(sys.argv) > 5 else 0
     beside = os.path.dirname(os.path.abspath(grp))
     folder = os.environ.get("SAVES", beside)
@@ -131,6 +132,9 @@ def main():
         raise SystemExit(f"{own}: the shareware plays no maps but its own")
     front = (grp + open(os.path.join(HERE, "duke.glsl"), "rb").read()
              + open(os.path.join(HERE, "menu.txt"), "rb").read())
+    loud = found(b"", "DUKE.RTS", folder, beside)
+    front += (loud + b"".join(n.encode("ascii", "replace")[:10].ljust(12, b"\0") for n in names)
+              + struct.pack("<2I", 0, len(loud)))
     back = b"".join(demos) + b"".join(saves) + bytes(16000)
     board = maps(os.environ.get("MAPS", beside), own, MOST - len(front) - len(back) - 4096)
     name = "E1L1.MAP" if own else name

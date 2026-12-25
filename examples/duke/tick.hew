@@ -150,23 +150,26 @@ fn wills(w: &mut World, b: Book, ks: list<Wish>) -> bool
     true
 }
 
-// When it is over for one it is over for all.
+// When it is over for one it is over for all, and they all go where that one
+// is going.
 fn leaves_all(w: &mut World) -> bool
     uses { clock.deadline }
 {
     if alone(w) { true } else {
         let n: u32 = 0;
         let over: i32 = 0;
+        let last = false;
+        let secret: i32 = 0;
         while n < 8
             invariant n <= 8
             decreases 8 - n
         {
-            if playing(w, n) { sit(w, n); if w.me.over != 0 { over = w.me.over } };
+            if playing(w, n) { sit(w, n); if w.me.over != 0 { over = w.me.over; last = w.me.last; secret = w.me.secret } };
             n = n + 1
         };
         let v = w.view;
         sit(w, v);
-        if over != 0 { w.me.over = over };
+        if over != 0 { w.me.over = over; w.me.last = last; w.me.secret = secret };
         true
     }
 }
