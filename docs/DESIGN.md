@@ -1818,8 +1818,11 @@ checked at run time, as are the widths.
   neither it nor what it came from is written while it is in scope.
 - **A sum that can contain itself is a pointer to a node**, one `malloc` for
   each value that carries anything. One that does not is its tag, in place
-  of the pointer. Freeing or copying puts each part on a list rather than
-  calling itself, so depth costs heap and never C stack. Printing does
+  of the pointer. Copying puts each part on a list rather than
+  calling itself, so depth costs heap and never C stack. Freeing calls itself
+  a hundred deep, which is quicker, and goes by the list below that.
+  `-DHEW_POOL` cuts nodes from blocks and keeps the spare ones, to time what
+  §10's memory might save. Printing does
   descend, and stops with an error when the stack runs out. A record that
   reaches itself through a list alone has no node to be, and is refused.
 - **Every back-edge still polls** (law 12): one relaxed load, set by a timer

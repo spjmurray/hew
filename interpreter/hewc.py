@@ -639,23 +639,31 @@ static void {name}_copy({name} *a, const {name} *b) {{
         vs, union, free, copy = self.payloads(t)
         full = [k for k, (_, ps, _) in enumerate(vs) if ps]
         many = len(full) > 1
+        let_go = re.sub(
+            rf"{name}_drop\(&(a->\S+)\);",
+            rf"if (!calls) {name}_drop(&\1); else if ({name}_IS_NODE(\1)) "
+            rf"{name}_let_go(\1, calls - 1);", free(f"{name}_TAG(a)"))
         self.struct_c.append(f"""\
 struct {name}_node {{ {"uint32_t tag; " * many}{union}}};
 #define {name}_IS_NODE(p) ((uintptr_t)(p) >= {len(vs)})
 #define {name}_TAG(p) ({name}_IS_NODE(p) ? {"(p)->tag" if many else full[0]} \\
     : (uint32_t)(uintptr_t)(p))
+HEW_POOL_OF({name})
 static inline {name} {name}_new(uint32_t tag) {{
-    {name} a = malloc(sizeof *a);
-    if (!a) hew_die("out of memory");
+    {name} a = HEW_NODE({name});
     *a = (struct {name}_node){{0}};
     {"a->tag = tag" if many else "(void)tag"};
     return a;
 }}
+// A tree is let go by calls while it is shallow, which is quicker, and by the
+// list below that.
+static void {name}_let_go({name} a, unsigned calls) {{
+    {let_go}
+    HEW_NODE_FREE({name}, a);
+}}
 static void {name}_free_node(void *p, const void *none) {{
-    {name} a = p;
     (void)none;
-    {free(f"{name}_TAG(a)")}
-    free(a);
+    {name}_let_go(p, HEW_CALLS);
 }}
 static void {name}_copy_node(void *to, const void *from) {{
     const struct {name}_node *b = from;
@@ -669,7 +677,12 @@ static inline void {name}_drop({name} *a) {{
 static inline void {name}_dup({name} *a, const {name} *b) {{
     if ({name}_IS_NODE(*b)) hew_later({name}_copy_node, a, *b);
     else *a = *b;
-}}""" + DRAINED.replace("NAME", name))
+}}
+static inline void {name}_free({name} *a) {{
+    size_t from = hew_njobs;
+    if ({name}_IS_NODE(*a)) {name}_let_go(*a, HEW_CALLS);
+    hew_finish(from);
+}}""" + COPIED.replace("NAME", name))
         self.struct_c.append(f"static void {name}_show(const {name} *a) {{ "
                              f"HEW_DEEP(0, \"printing\"); "
                              + self.show_sum(vs, f"{name}_TAG(*a)",
@@ -2042,6 +2055,46 @@ __attribute__((unused)) static void *hew_grow(
 DEEP = r"""
 #include <pthread.h>
 
+// How deep it may call before it goes by the list. It adds up to far less than
+// what is left below `hew_floor`.
+#define HEW_CALLS 100
+
+// A node is one `malloc`. With HEW_POOL it is cut from a block and goes back on
+// a list of its type's own, and no block is given back. It is there to time
+// what memory of a request's own might save (DESIGN 10), and is not that.
+#ifdef HEW_POOL
+#define HEW_POOL_OF(T) \
+    static union T##_slot { union T##_slot *next; struct T##_node node; } \
+        *T##_spare, *T##_block; \
+    static uint32_t T##_left; \
+    __attribute__((noinline, cold)) static void T##_more(void) { \
+        T##_left = (1u << 20) / sizeof *T##_block; \
+        T##_block = malloc(T##_left * sizeof *T##_block); \
+        if (!T##_block) hew_die("out of memory"); \
+    } \
+    static inline T T##_take(void) { \
+        union T##_slot *s = T##_spare; \
+        if (s) { T##_spare = s->next; return &s->node; } \
+        if (!T##_left) T##_more(); \
+        return &T##_block[--T##_left].node; \
+    } \
+    static inline void T##_give(T a) { \
+        union T##_slot *s = (union T##_slot *)a; \
+        s->next = T##_spare; \
+        T##_spare = s; \
+    }
+#define HEW_NODE(T) T##_take()
+#define HEW_NODE_FREE(T, a) T##_give(a)
+#else
+#define HEW_POOL_OF(T)
+static inline void *hew_node(size_t size) {
+    void *p = malloc(size);
+    if (!p) hew_die("out of memory");
+    return p;
+}
+#define HEW_NODE(T) hew_node(sizeof(struct T##_node))
+#define HEW_NODE_FREE(T, a) free(a)
+#endif
 typedef void hew_do(void *, const void *);
 static struct hew_job { hew_do *f; void *a; const void *b; } *hew_jobs;
 static size_t hew_njobs, hew_maxjobs;
@@ -2083,12 +2136,7 @@ static void hew_stack(void) {
 # `free` and `copy` of a type that can contain itself, from `drop` and `dup`,
 # which put off anything that could go deeper. The copy is finished before
 # what it replaces is freed: either may be part of the other.
-DRAINED = """
-static inline void NAME_free(NAME *a) {
-    size_t from = hew_njobs;
-    NAME_drop(a);
-    hew_finish(from);
-}
+COPIED = """
 static void NAME_copy(NAME *a, const NAME *b) {
     if (a == b) return;
     NAME t = {0};
@@ -2098,6 +2146,12 @@ static void NAME_copy(NAME *a, const NAME *b) {
     NAME_free(a);
     *a = t;
 }"""
+DRAINED = """
+static inline void NAME_free(NAME *a) {
+    size_t from = hew_njobs;
+    NAME_drop(a);
+    hew_finish(from);
+}""" + COPIED
 
 
 # What `std/` declares and does not define.

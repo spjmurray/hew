@@ -56,6 +56,8 @@ BENCH = {
                          ("exchange/change/cases.py", "changed-day"),
                          "5000000"),
 }
+# hew built another way, as a row of its own. A pool breaks the game's rules.
+ALSO = {"binary-trees": [("hew, pool", ["-DHEW_POOL"])]}
 # The hash of an answer known from outside: 10,000 digits of pi, as the game
 # lays them out, checked against a published million. And binary-trees at 21,
 # as the Rust entry with a `Box` for each node prints it. And the exchange, as
@@ -437,6 +439,10 @@ def main():
                                        check=True)
             hewc.build(os.path.join(HERE, src), entry, exe)
             field = [("hew", [exe, *args])]
+            for label, flags in ALSO.get(name, ()):
+                own = os.path.join(tmp, f"hew{len(field)}")
+                hewc.build(os.path.join(HERE, src), entry, own, flags)
+                field.append((label, [own, *args]))
             for label, f, extra in RIVALS[name]:
                 p = os.path.join(a.rivals, f)
                 if a.rivals and os.path.exists(p):

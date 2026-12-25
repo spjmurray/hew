@@ -3150,6 +3150,12 @@ with tempfile.TemporaryDirectory() as _t:
          b"16\t trees of depth 10\t check: 32752\n"
          b"long lived tree of depth 10\t check: 2047\n"
          and _c.returncode == 0, str(_c.stdout) + str(_c.stderr))
+    hewc.build(_p, "main", _b + "_pool", ["-DHEW_POOL",
+                                          "-fsanitize=address,undefined"])
+    _pool = subprocess.run([_b + "_pool"], input=b"10\n", capture_output=True)
+    case("binary-trees: with a pool, the same bytes",
+         _pool.stdout == _c.stdout and _pool.returncode == 0,
+         str(_pool.stderr)[-300:])
     _c = subprocess.run([_b], input=b"0\n", capture_output=True)
     _i = subprocess.run([sys.executable, os.path.join(
         ROOT, "interpreter", "hew.py"), "run", _p, "main"], input=b"0\n",
