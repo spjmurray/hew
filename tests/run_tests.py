@@ -1528,12 +1528,17 @@ for _frag, _src in (
          "linear type N = { a: u8 } discharged_by shut "
          "fn shut(n: N) -> bool uses { } "
          "fn f(m: map<N, u32>) -> u32 uses { } { 0 }"),
-        ("no order to put records in: use a map",
-         "type N = { a: u8 } "
+        ("the keys of an ordered are integers, or records of nothing but",
+         "type N = { a: u8, b: bool } "
          "fn f(m: ordered<N, u32>) -> u32 uses { } { 0 }"),
         ("a key given to has has type O, expected N",
          "type N = { a: u8 } type O = { a: u8 } "
          "fn f(m: map<N, u32>, k: O) -> bool uses { } { has(m, k) }"),
+        ("`<` wants integers, or records of nothing else",
+         "type N = { a: bool } fn f(j: N, k: N) -> bool uses { } { j < k }"),
+        ("cannot compare N with O",
+         "type N = { a: u8 } type O = { a: u8 } "
+         "fn f(j: N, k: O) -> bool uses { } { j < k }"),
         ("scatter does not accept",
          "type N = { a: bool } "
          "fn f(k: N) -> u32 uses { } { scatter(0, k, 7) }"),
@@ -1694,6 +1699,40 @@ fn high(n: u32) -> list<Alias> uses { clock.deadline }
     };
     keys(m)
 }
+type When = { day: i32, slot: u8, who: u64 } where slot <= 99
+type Job = { cost: u32 }
+type Diary = { days: ordered<When, Job>, deep: ordered<When, map<When, u32>> }
+fn at(i: u32) -> When requires i <= 100000 uses { }
+{ if i % 3 == 0 { When { who: i, slot: 7, day: -5 } } else {
+  if i % 3 == 1 { When { day: -5, slot: 9, who: i / 2 } } else { When { day: 4, who: 18446744073709551615, slot: 0 } } } }
+fn plan(n: u32) -> list<When>
+    requires n <= 100000
+    uses { clock.deadline }
+{
+    let o: ordered<When, Job> = [];
+    let i = 0;
+    while i < n invariant i <= n, n <= 100000, len(o) <= i decreases n - i {
+        let k = at(i);
+        if has(o, k) { o[k].cost = i; true } else { o = keep(o, k, Job { cost: i }); true };
+        if i % 7 == 6 { o = forget(o, at(i - 3)); true } else { true };
+        i = i + 1
+    };
+    let ks = keys(o);
+    if len(o) > 1 && lowest(o) < highest(o) {
+        let a = lowest(o); let b = highest(o);
+        let c = key_above(o, a); let d = key_below(o, b);
+        if len(ks) < 4000000 { ks = append(ks, a); ks = append(ks, b); ks = append(ks, c); ks = append(ks, d); true } else { true }
+    } else { true };
+    ks
+}
+fn order(a: i32, b: u8, c: i32, d: u8) -> u32 requires b <= 99, d <= 99 uses { }
+{ let x = When { who: 1, day: a, slot: b }; let y = When { day: c, slot: d, who: 1 };
+  (if x < y { 1 } else { 0 }) + (if x > y { 2 } else { 0 }) + (if x <= y { 4 } else { 0 }) + (if x >= y { 8 } else { 0 }) }
+fn diary(n: u32) -> Diary requires n <= 9 uses { }
+{ let a: map<When, u32> = []; let k = at(n); a = keep(a, k, 3);
+  let days: ordered<When, Job> = []; let deep: ordered<When, map<When, u32>> = [];
+  let r = Diary { days: days, deep: deep };
+  r.deep = keep(r.deep, k, a); r.deep = keep(r.deep, at(n + 1), a); r }
 '''
 
 print("proofs")
@@ -2055,6 +2094,7 @@ fn other(n: u32) -> u32
         "merged_type": lambda: [False, [Record("Cell", {"v": 0})] * 2, []],
         "element_bounds": lambda: [[Record("Cell", {"v": 0})], 4294967295],
         "hash_known": lambda: [5], "map_keys": lambda: [7],
+        "lowest_bounds": lambda: [255],
     }
     _dir = os.path.join(ROOT, "tests", "unsound")
     # These are not the prover's to refuse: the checker does, before it.
@@ -2116,6 +2156,18 @@ fn other(n: u32) -> u32
     case("of maps, whichever it was, one that is left with a key is not empty",
          _ks == {"PROVED"}, f"{_ks}")
 
+    # And what may, of the order of records: all that an order is.
+    for _claim, _need in (("j < k", "j.a < k.a"), ("j < k", "j.a == k.a, j.b < k.b"),
+                          ("j < l", "j < k, k < l"), ("!(k < j)", "j < k"),
+                          ("j == k", "!(j < k), !(k < j)")):
+        _c = Checker(parse("type N = { a: u8, b: i32 } fn f(j: N, k: N, l: N) "
+                           f"-> bool requires {_need} ensures {_claim} "
+                           "uses { } { true }", "<maps>"), "<maps>")
+        assert _c.check() == [], _c.errors
+        _ks = [o.result.kind for o in hewvc.verify(_c) if "body" in o.kind]
+        case(f"of records, where {_need}, proves: {_claim}", _ks == ["PROVED"],
+             f"{_ks}")
+
     # What may not be believed of a map: each is false of some map, or relies
     # on there being none like it.
     for _says, _ps, _claim, _need in (
@@ -2145,6 +2197,12 @@ fn other(n: u32) -> u32
              "len(m) > 0, k < highest(m), k < 100"),
             ("one field of a key is all of it", "m: map<N, V>, j: N, k: N",
              "has(m, k)", "has(m, j), j.a == k.a"),
+            ("less in a later field is less", "j: N, k: N", "j < k",
+             "j.b < k.b"),
+            ("less is less in the first field", "j: N, k: N", "j.a < k.a",
+             "j < k"),
+            ("the ends differ in the first field", "m: ordered<N, V>",
+             "lowest(m).a < highest(m).a", "len(m) > 1"),
             ("one field of a key is what is hashed",
              "s: u64, j: N, k: N, m: u32",
              "scatter(s, j, m) == scatter(s, k, m)", "j.a == k.a"),
@@ -3488,17 +3546,18 @@ fn slim(n: u32) -> u32 decreases n uses { clock.deadline }
              _g.stdout[:60] + _g.stderr)
         case(f"and its hash {'changes' if _changes else 'does not change'}",
              _got[1:2] == [_changes], f"{_got[:2]}")
-    # Nor does its proof know what a key is: one of any other sort does.
-    _s = open(os.path.join(_core, "hashed.hew")).read()
-    assert _s.count("type Id    = u64") == 1
-    _p = os.path.join(_t, "record_hashed.hew")
-    with open(_p, "w") as _o:
-        _o.write(_s.replace("type Id    = u64",
-                            "type Id    = { a: u64, b: i64, n: u32 }"))
-    _, _c = hewmod.program(_p)
-    _v = hewvc.verify(_c)              # as `check` asks: the quick way gives up
-    case("what a map runs proves with a record for a key, all of it",
-         len(_v) > 600 and all(o.result.kind == "PROVED" for o in _v))
+    # Nor does the proof of either know what a key is: another sort does.
+    for _n, _all in (("hashed", 600), ("ordered", 1400)):
+        _s = open(os.path.join(_core, _n + ".hew")).read()
+        assert _s.count("type Id    = u64") == 1
+        _p = os.path.join(_t, f"record_{_n}.hew")
+        with open(_p, "w") as _o:
+            _o.write(_s.replace("type Id    = u64",
+                                "type Id    = { a: u64, b: i64, n: u32 }"))
+        _, _c = hewmod.program(_p)
+        _v = hewvc.verify(_c)          # as `check` asks: the quick way gives up
+        case(f"{_n}.hew proves with a record for a key, all of it",
+             len(_v) > _all and all(o.result.kind == "PROVED" for o in _v))
     for _why, _a, _z, _fn in (
             ("changes its hash and leaves its entries",
              "        rehash(es, hs, i, len(hs), fresh)\n", "        true\n",
@@ -3529,6 +3588,9 @@ fn slim(n: u32) -> u32 decreases n uses { clock.deadline }
                         ("h", ([4], [40])),
                         ("names", ([10], [333])), ("nest", ([4],)),
                         ("alike", ([4, 4], [4, 5])), ("high", ([10], [200])),
+                        ("plan", ([10], [400])), ("diary", ([4],)),
+                        ("order", ([-1, 5, -1, 5], [-1, 5, 1, 2],
+                                   [3, 5, 3, 4])),
                         ("hashed", ([0, 77, -5, 3, 1023],
                                     [99, 2**64 - 1, -5, 200, 2**32 - 1])),
                         ("far", ([40, 1], [400, 1048576], [400, 4294967296]))):

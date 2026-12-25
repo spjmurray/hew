@@ -103,6 +103,20 @@ fn count_up(m: ordered<i32, Val>) -> u32
     };
     n
 }
+// A record is less than another by the first field that differs, as declared: so
+// by day, and within a day by slot.
+type When = { day: i32, slot: u8 }
+
+fn soonest(m: ordered<When, Val>) -> When
+    requires len(m) > 0
+    ensures  has(m, result),
+             all q in keys(m) :: result.day < q.day
+                 || result.day == q.day && result.slot <= q.slot
+    uses     { clock.deadline }
+{
+    lowest(m)
+}
+
 // Taking out what is not the least leaves the least.
 fn ends(m: ordered<i32, Val>, a: i32) -> i32
     requires has(m, a), a != lowest(m)

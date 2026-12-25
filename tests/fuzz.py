@@ -39,6 +39,7 @@ type Out = { a: In, b: In, c: u32, xs: list<In>,
             t: u32, q: In, n: i32 }
     where c <= 60
 type At  = { n: i32, k: u32 }
+type Byte = u8 where this <= 255
 type S   = | Nil | One(u32) | Two(In)
 
 fact twice(n: Low) -> u32 { n * 2 }
@@ -71,7 +72,8 @@ class Gen:
         self.masks = r.random() < 0.25
         # Of its own, so that a seed still gives the program it did.
         self.maps = random.Random(repr(r.getstate())).random() < 0.35
-        self.asked = {"m": "1", "h": "-1", "c": "At { k: 1, n: -1 }"}
+        self.asked = {"m": "1", "h": "-1", "c": "(At { k: 1, n: -1 })",
+                      "d": "(At { n: 0, k: 1 })"}
 
     def low(self, n):
         """The low part of a number: as a remainder, or as a mask, which
@@ -150,8 +152,8 @@ class Gen:
 
     def key(self, m):
         r, e = self.r, self.num
-        if m == "c":
-            return f"At {{ k: {self.key('m')}, n: {self.key('h')} }}"
+        if m in "cd":
+            return f"(At {{ k: {self.key('m')}, n: {self.key('h')} }})"
         return r.choice([str(r.randint(0, 5)), f"({e(0)} {self.low(8)})"]) \
             if m == "m" else r.choice(
                 [str(r.randint(-3, 3)), "n", f"(n % {r.randint(2, 5)})"])
@@ -159,7 +161,7 @@ class Gen:
     def mapped(self):
         """A map changed, or asked something."""
         r, e = self.r, self.num
-        m = r.choice("mhhcc")
+        m = r.choice("mhhccdd")
         k, j = self.key(m), self.key(m)
         if not re.search(r"\b[a-z][.\w]*\b(?!:)", k):
             self.asked[m] = k
@@ -186,12 +188,27 @@ class Gen:
                     f"({m}[{k}], Low({e(0)} {self.low(16)})) }} else {{ true }}",
             lambda: f"if {self.cond()} {{ {m} = forget({m}, {k}); true }} else "
                     f"{{ {m} = keep({m}, {k}, {v}); true }}",
-            lambda: f"t = if len({m}) > 1 && keys({m})[0]{'.k' * (m == 'c')} "
-                    f"< keys({m})[1]{'.k' * (m == 'c')} {{ 1 }} else {{ 2 }}",
+            lambda: f"t = if len({m}) > 1 && keys({m})[0]{'.k' * (m in 'cd')} "
+                    f"< keys({m})[1]{'.k' * (m in 'cd')} {{ 1 }} else {{ 2 }}",
             lambda: f"t = if all z in keys({m}) :: {m}[z].v < "
                     f"{r.randint(3, 20)} {{ 1 }} else {{ 0 }}"]
+        if m == "d":
+            opts += [
+                lambda: f"d = keep(keep(d, {k}, {v}), {j}, {v}); "
+                        f"n = {r.choice(['lowest', 'highest'])}(d).n",
+                lambda: f"t = if {k} < {j} {{ 1 }} else {{ if {k} >= {j} "
+                        "{ 2 } else { 3 } }",
+                lambda: f"if len(d) > 0 && {k} < highest(d) {{ n = "
+                        f"key_above(d, {k}).n; true }} else {{ n = 4; true }}",
+                lambda: f"if len(d) > 0 && {k} > lowest(d) {{ n = "
+                        f"key_below(d, {k}).n; true }} else {{ n = 5; true }}"] * 2
         if m == "h":
             opts += [
+                # A key that does not fit, where it is not made.
+                lambda: "if x < 10 { let b: ordered<u8, In> = []; "
+                        "b = keep(b, Byte(x + 246), q); t = if "
+                        f"{r.choice(['lowest', 'highest'])}(b) > 250 "
+                        "{ 1 } else { 2 }; true } else { true }",
                 lambda: f"h = keep(keep(h, {k}, {v}), {j}, {v}); "
                         f"n = {r.choice(['lowest', 'highest'])}(h)",
                 lambda: f"h = keep(keep(h, {k}, {v}), 9, {v}); n = if {j} < 9 "
@@ -288,7 +305,7 @@ class Gen:
             "    uses { clock.deadline }\n"
             "{ let t = 0 + x; let q = In { v: Low(3) }; "
             + ("let m: map<u32, In> = []; let h: ordered<i32, In> = []; "
-               "let c: map<At, In> = []; "
+               "let c: map<At, In> = []; let d: ordered<At, In> = []; "
                if self.maps else "") + f"{self.body};\n"
             "  o.t = t; o.q = q; o.n = n;"
             f"  {self.tail} }}\n")
@@ -401,6 +418,14 @@ def breakages():
                               + a[1].path[len(base.path) + 1:])
         return merge
 
+    def fits_anyway(orig):
+        def extreme(self, *a):
+            out = orig(self, *a)
+            for f in self.ranges_of(out, 0):
+                self.define(f)
+            return out
+        return extreme
+
     def no_writeback(orig):
         def write(self, place, val, st, line):
             if sys._getframe(1).f_code.co_name == "hand_back" \
@@ -471,6 +496,7 @@ def breakages():
          lambda orig: lambda self, n, a, st: a[0]),
         ("4: one more key is as many keys", E, "one_more",
          lambda orig: lambda self, big, small: big == small),
+        ("5: a key fits its type on every path", E, "extreme", fits_anyway),
         ("4: the lowest key is the highest", E, "extreme",
          lambda orig: lambda self, name, rep, m, more, there, first, *a: orig(
              self, name, rep, m, more, there,

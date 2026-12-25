@@ -153,6 +153,7 @@ trusted kernel. Unaddressed.
 | `refutes`, `lemma`, `assume` | **designed**, Z3-modelled only |
 | codegen: integers, `bool`, records, sums, `match`, types that contain themselves, lists, loops, recursion, `fn` and `fact` | **implemented** — `hewc.py`, through C; see §12o |
 | codegen: a record inside itself with no sum between, comparing sums, or records of more than integers, strings, sets, tuples, `linear`, effects, `fails`, `within`, quantifiers in code, a program's own host functions | **missing** — refused by name |
+| `<` on records of integers: the first field that differs, as declared | **implemented** — §12r |
 | `scatter`: a hash a proof knows only to be a function and in range | **implemented** — §12q |
 | `map` and `ordered`: a hash and a tree, and the author picks | **implemented** — §12r. They run the proved code in `core/` |
 | `==` of two maps in compiled code | **missing** — refused by name |
@@ -1931,13 +1932,16 @@ order; to a `map`, a record goes in as it is. The rows grow, and the hash is cha
 row passes sixteen, so nobody can choose keys that make a map slow. No program
 can see which hash it has: `keys` goes by slots.
 
-**A `map` can have a record of integers for a key**, because nothing in
-`core/hashed.hew` looks inside one: a key is compared, copied and given to
-`scatter`, which takes either sort. The suite proves the file again with a
-record there. `scatter` puts the seed into every field's step. Joining the
+**A key can be a record of integers**, because nothing in `core/` looks inside
+one: a key is compared, copied and, for a `map`, given to `scatter`, which takes
+either sort. The suite proves both files again with a record there. `scatter` puts the seed into every field's step. Joining the
 fields first and seeding what came out would let two keys that met there meet
-under any seed. An `ordered` keeps to integers, since nothing says which of two
-records is first.
+under any seed.
+
+For an `ordered` that wanted an order, which is the language's and not the map's:
+`<` on two records of integers goes by the first field that differs, as declared.
+`ordered` first shipped refusing records on the ground that they had no order.
+The ground was the gap.
 
 **`has` and then `m[k]` look once.** The second looks first where the first found
 it. The key is there if that place is in use and has that key, which is all
@@ -1962,6 +1966,10 @@ a hundred million has that long to wait.
 
 The first cut of `keys` let a position below zero hold a key. No map is like
 that, so it was a contradiction, and everything proved: `tests/unsound/map_keys.hew`.
+A second went out with the types. `lowest` and its like said everywhere that the
+key fits its type, and a key made on a branch not taken need not: law 5, as for
+an element of a list (§12p). It is said now where the key is asked for.
+`tests/unsound/lowest_bounds.hew`, and `fuzz.py --break` undoes the mend.
 
 ## 13. Evidence
 

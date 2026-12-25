@@ -7,8 +7,8 @@ one. So what is trusted here is that a proof for one type of value or key holds
 for another, and what `hewc.py` does with the answers.
 
 Keys that are integers are `u64` in there. A signed one has its top bit turned
-over on the way in and back on the way out, which keeps their order. A `map`
-may have a record of integers for a key, and then that is its `Id`.
+over on the way in and back on the way out, which keeps their order. A key can
+be a record of integers instead, and then that is its `Id`.
 """
 from __future__ import annotations
 import os
@@ -66,7 +66,7 @@ def with_cores(decls, checker, path):
         for d in read_module(os.path.join(CORE, FILE[t.name])):
             if isinstance(d, TypeDecl):
                 own = {"Val": t.args[1]}
-                if t.name == "map" and key_fields(t.args[0], checker.types):
+                if key_fields(t.args[0], checker.types):
                     own["Id"] = t.args[0]
                 if d.name in own:
                     d = TypeDecl(d.name, "alias", [], [], ref_of(own[d.name]),

@@ -481,7 +481,26 @@ class Engine:
         return self.fit(x, ty, st, line, f"the value fits {ty}")
 
     def compare(self, op, a, b):
+        fields = T.key_fields(T.strip(a.ty), self.types)
+        if fields:
+            return self.compare_records(op, a, b, [f for f, _ in fields])
         return self.e.num.compare(op, self.exact(a), self.exact(b))
+
+    def compare_records(self, op, a, b, names):
+        """The first field that differs says which is less."""
+        z3 = self.z3
+        if op in (operator.eq, operator.ne):
+            return op(a.term, b.term)
+        if op in (operator.gt, operator.le):
+            a, b = b, a                     # a > b is b < a, and a <= b its denial
+        d = self.types[T.underlying(T.strip(a.ty), self.types).name]
+        x, y = self.where_env(d, a.term), self.where_env(d, b.term)
+        less = None
+        for f in reversed(names):
+            here = self.compare(operator.lt, x[f], y[f])
+            less = here if less is None else z3.Or(here, z3.And(
+                self.compare(operator.eq, x[f], y[f]), less))
+        return less if op in (operator.lt, operator.gt) else z3.Not(less)
 
     # ── places
     def write(self, place, val, st, line):
@@ -773,9 +792,6 @@ class Engine:
             got = among(v)
             held = z3.Select(has, v.term)
             return held if got is None else z3.And(held, got)
-        small = self.e.num.in_type(out.term, *self.num(K))
-        if small is not None:
-            self.define(small)
         self.define(z3.Implies(there, z3.And(one_of(out), z3.ForAll(
             [q], z3.Implies(one_of(Val(q, K)),
                             self.compare(first, out, Val(q, K)))))))
@@ -991,6 +1007,9 @@ class Engine:
             a = self.coerce(a, rep.args[0], st, n.line)
             return Val(mem(a.term, b.term), T.BOOL), st
         if not (self.num(a.ty) and self.num(b.ty)):
+            if op in COMPARE and a.term.sort() == b.term.sort() \
+                    and T.key_fields(T.strip(a.ty), self.types):
+                return Val(self.compare(COMPARE[op], a, b), T.BOOL), st
             if op not in ("==", "!=") or a.term.sort() != b.term.sort():
                 raise Unmodelled(f"`{op}` on {a.ty} and {b.ty}")
             eq = a.term == b.term
@@ -1249,7 +1268,10 @@ class Engine:
         builtin = getattr(self, "b_" + name, None)
         if builtin is not None:
             args, st = self.args(n.args, [None] * len(n.args), st)
-            return builtin(n, args, st), st
+            out = builtin(n, args, st)
+            # That a key is one its type can hold is so where it was asked for,
+            # and not of what a branch not taken would have made (law 5).
+            return out, self.typed(out, st) if name in T.ORDER_OPS else st
         if name in self.c.variant_owner:
             args, st = self.args(n.args, self.tc.variant_payload[name], st)
             return self.variant(name, args, st, n.line)

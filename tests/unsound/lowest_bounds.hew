@@ -1,0 +1,17 @@
+// `lowest` was said to fit its type wherever it was written, and not only where
+// it was reached. Of 255 the `if` makes no map, but one that held 256 was still
+// spoken of, whose least key was 256 and fitted a u8. So there was no 255.
+type Val = { v: u32 }
+fn lies(x: u8) -> bool
+    ensures x < 255
+    uses    { clock.deadline }
+{
+    let k: u8 = 0;
+    let o: ordered<u8, Val> = [];
+    if x < 255 {
+        o = keep(o, x + 1, Val { v: 1 });
+        k = lowest(o);
+        true
+    } else { true };
+    k <= 255
+}

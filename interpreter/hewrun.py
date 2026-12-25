@@ -1976,8 +1976,9 @@ class Interp:
         return self.fit(n, {
             "+": lambda: a + b, "-": lambda: a - b, "*": lambda: a * b,
             "==": lambda: a == b, "!=": lambda: a != b,
-            "<": lambda: a < b, ">": lambda: a > b,
-            "<=": lambda: a <= b, ">=": lambda: a >= b,
+            "<": lambda: ranked(a) < ranked(b), ">": lambda: ranked(a) > ranked(b),
+            "<=": lambda: ranked(a) <= ranked(b),
+            ">=": lambda: ranked(a) >= ranked(b),
             "&": lambda: a & b, "|": lambda: a | b, "^": lambda: a ^ b,
         }[op]())
 
@@ -2104,6 +2105,12 @@ def scatter(seed, key, mask):
     return x & mask
 
 
+def ranked(v):
+    """What Python can put in order: a record's fields, as declared, which is
+       how one is held."""
+    return tuple(v.fields.values()) if isinstance(v, Record) else v
+
+
 class Table:
     """A `map` or an `ordered`: a value, so whatever changes one makes
        another. A map's keys are in slots, and `keys` gives them in that
@@ -2145,7 +2152,7 @@ class Table:
             if len(out.ks) >= MOST_KEYS:
                 raise LookupError("`keep` in a map with no room for one more")
             if self.ordered:
-                bisect.insort(out.ks, k)
+                bisect.insort(out.ks, k, key=ranked)
             else:
                 out.ks.append(k)
         out[k] = v
@@ -2178,13 +2185,13 @@ class Table:
         return self.ks[-1]
 
     def key_above(self, k):
-        i = bisect.bisect_right(self.ks, k)
+        i = bisect.bisect_right(self.ks, ranked(k), key=ranked)
         if i == len(self.ks):
             raise LookupError(f"no key is above {k}")
         return self.ks[i]
 
     def key_below(self, k):
-        i = bisect.bisect_left(self.ks, k)
+        i = bisect.bisect_left(self.ks, ranked(k), key=ranked)
         if i == 0:
             raise LookupError(f"no key is below {k}")
         return self.ks[i - 1]

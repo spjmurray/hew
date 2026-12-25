@@ -1,5 +1,5 @@
 // What an `ordered` runs, proved: `set_key`, `lose_key`, `all_keys` and the
-// questions of order, over any `u64` keys. See docs/MAP.md.
+// questions of order, over any keys. See docs/MAP.md.
 //
 // Blocks of up to 128 ascending keys, and a directory of them, also ascending.
 // The directory's first `nd` entries are in use, and the rest have the spare
@@ -9,10 +9,13 @@
 // reads them. So what is said of them is said of every key: that is how `set_key`
 // says that no other key has changed.
 
+// What a key is. Nothing here looks inside one: they are compared and copied, so
+// anything with an order does.
+type Id    = u64
 type Val   = { v: u32 }
-type Item  = { k: u64, v: Val }
+type Item  = { k: Id, v: Val }
 type Block = { at: list<Item> } where len(at) == 128
-type Dir   = { lo: u64, b: u32, n: u32 }
+type Dir   = { lo: Id, b: u32, n: u32 }
 
 // The first `nd` of `dir` are in use. The rest have the spare blocks.
 fact sited(dir: list<Dir>, nd: u32, blocks: u32) -> bool
@@ -36,7 +39,7 @@ fact rising(at: list<Item>, n: u32) -> bool
     n <= len(at) && (all j in 0 .. n :: all i in 0 .. j :: at[i].k < at[j].k)
 }
 
-fn block_of(dir: list<Dir>, nd: u32, key: u64) -> u32
+fn block_of(dir: list<Dir>, nd: u32, key: Id) -> u32
     requires nd >= 1,
              climbing(dir, nd)
     ensures  result < nd,
@@ -60,7 +63,7 @@ fn block_of(dir: list<Dir>, nd: u32, key: u64) -> u32
 }
 
 // How many of the first n are below key.
-fn rank(at: list<Item>, n: u32, key: u64) -> u32
+fn rank(at: list<Item>, n: u32, key: Id) -> u32
     requires rising(at, n)
     ensures  result <= n,
              all i in 0 .. result :: at[i].k < key,
@@ -83,7 +86,7 @@ fn rank(at: list<Item>, n: u32, key: u64) -> u32
 }
 
 // Item i and those after it go up one, and this goes in at i.
-fn wedge(at: &mut list<Item>, n: u32, i: u32, key: u64, val: Val) -> bool
+fn wedge(at: &mut list<Item>, n: u32, i: u32, key: Id, val: Val) -> bool
     requires n < len(at), i <= n
     ensures  len(at) == old(len(at)),
              at[i].k == key,
@@ -162,7 +165,7 @@ fn copy(at: &mut list<Item>, to: u32, xs: list<Item>, from: u32, many: u32) -> b
 
 // Entry nd, the first not in use, comes down to place d, with this in it but
 // for its block, and those from d go up one.
-fn enter(dir: &mut list<Dir>, nd: u32, d: u32, lo: u64, n: u32) -> bool
+fn enter(dir: &mut list<Dir>, nd: u32, d: u32, lo: Id, n: u32) -> bool
     requires nd < len(dir), d <= nd
     ensures  len(dir) == old(len(dir)),
              all e in 0 .. d :: dir[e] == old(dir)[e],
@@ -250,7 +253,7 @@ fact before(dir: list<Dir>, nd: u32, pool: list<Block>) -> bool
             pool[dir[d].b].at[i].k < dir[e].lo))
 }
 // The abstraction: q is held, with w.
-fact holds(dir: list<Dir>, nd: u32, pool: list<Block>, q: u64, w: Val) -> bool
+fact holds(dir: list<Dir>, nd: u32, pool: list<Block>, q: Id, w: Val) -> bool
 {
     nd <= len(dir) &&
     (any d in 0 .. nd :: dir[d].b < len(pool) && dir[d].n <= 128 &&
@@ -258,7 +261,7 @@ fact holds(dir: list<Dir>, nd: u32, pool: list<Block>, q: u64, w: Val) -> bool
             pool[dir[d].b].at[i].k == q && pool[dir[d].b].at[i].v == w))
 }
 
-fact absent(dir: list<Dir>, nd: u32, pool: list<Block>, p: u64) -> bool
+fact absent(dir: list<Dir>, nd: u32, pool: list<Block>, p: Id) -> bool
 {
     nd <= len(dir) &&
     (all d in 0 .. nd :: dir[d].b < len(pool) && dir[d].n <= 128 &&
@@ -266,7 +269,7 @@ fact absent(dir: list<Dir>, nd: u32, pool: list<Block>, p: u64) -> bool
 }
 
 // q is held, with something.
-fact is_held(dir: list<Dir>, nd: u32, pool: list<Block>, q: u64) -> bool
+fact is_held(dir: list<Dir>, nd: u32, pool: list<Block>, q: Id) -> bool
 {
     nd <= len(dir) &&
     (any d in 0 .. nd :: dir[d].b < len(pool) && dir[d].n <= 128 &&
@@ -278,7 +281,7 @@ type Put  = { nd: u32, d: u32, i: u32 }
 type Size = { nd: u32, n: u32 }      // blocks in use, and how many keys
 
 // Where key is, or would go.
-fn place(dir: list<Dir>, nd: u32, pool: list<Block>, key: u64) -> Spot
+fn place(dir: list<Dir>, nd: u32, pool: list<Block>, key: Id) -> Spot
     requires sited(dir, nd, len(pool)),
              apart(dir),
              climbing(dir, nd),
@@ -304,7 +307,7 @@ fn place(dir: list<Dir>, nd: u32, pool: list<Block>, key: u64) -> Spot
 }
 
 // One more block, and a place for it after all the others.
-fn build(dir: &mut list<Dir>, pool: &mut list<Block>, v: Val) -> bool
+fn build(dir: &mut list<Dir>, pool: &mut list<Block>, k: Id, v: Val) -> bool
     requires len(pool) < 4294967295, len(dir) < 4294967295
     ensures  len(pool) == old(len(pool)) + 1,
              len(dir) == old(len(dir)) + 1,
@@ -313,14 +316,14 @@ fn build(dir: &mut list<Dir>, pool: &mut list<Block>, v: Val) -> bool
              all b in 0 .. old(len(pool)) :: pool[b] == old(pool)[b]
     uses     { clock.deadline }
 {
-    let at = no_items(v);
-    dir = append(dir, Dir { lo: 0, b: len(pool), n: 0 });
+    let at = no_items(k, v);
+    dir = append(dir, Dir { lo: k, b: len(pool), n: 0 });
     pool = append(pool, Block { at: at });
     true
 }
 
 // Every block is in use, and now one is not.
-fn more(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, p: u64, q: u64, w: Val) -> bool
+fn more(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, p: Id, q: Id, w: Val) -> bool
     requires len(pool) < 4294967295, len(dir) < 4294967295, nd == len(dir),
              sited(dir, nd, len(pool)),
              apart(dir),
@@ -342,11 +345,12 @@ fn more(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, p: u64, q: u64, w:
     uses     { clock.deadline }
 {
     let v = pool[dir[0].b].at[0].v;
-    build(dir, pool, v)
+    let k = dir[0].lo;
+    build(dir, pool, k, v)
 }
 
 // A spare block, if there is none.
-fn grow(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, p: u64, q: u64, w: Val) -> bool
+fn grow(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, p: Id, q: Id, w: Val) -> bool
     requires len(pool) < 4294967295, len(dir) < 4294967295,
              sited(dir, nd, len(pool)),
              apart(dir),
@@ -372,7 +376,7 @@ fn grow(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, p: u64, q: u64, w:
 
 // The items of block d from `half` on go to a spare one.
 fn split(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, d: u32, half: u32,
-         p: u64, q: u64, w: Val) -> u32
+         p: Id, q: Id, w: Val) -> u32
     requires nd < len(dir), d < nd, dir[d].n <= 128, half >= 1, half < dir[d].n,
              sited(dir, nd, len(pool)),
              apart(dir),
@@ -409,7 +413,7 @@ fn split(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, d: u32, half: u32
 // Room at place i of block d, which key goes in. A key goes below the first
 // of a block only in the first block.
 fn put_in(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, d: u32, i: u32,
-          key: u64, val: Val, q: u64, w: Val) -> bool
+          key: Id, val: Val, q: Id, w: Val) -> bool
     requires d < nd, nd <= len(dir), dir[d].n < 128, i <= dir[d].n,
              i == 0 ==> d == 0,
              sited(dir, nd, len(pool)),
@@ -445,7 +449,7 @@ fn put_in(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, d: u32, i: u32,
 
 // Item i of block d, which is not all there is in it, goes.
 fn pull_from(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, d: u32, i: u32,
-             q: u64, w: Val) -> bool
+             q: Id, w: Val) -> bool
     requires d < nd, nd <= len(dir), dir[d].n <= 128, i < dir[d].n,
              nd > 1 ==> dir[d].n >= 2,
              sited(dir, nd, len(pool)),
@@ -476,7 +480,7 @@ fn pull_from(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, d: u32, i: u3
 }
 
 // The one item of block d goes, and the block with it.
-fn drop_block(dir: &mut list<Dir>, nd: u32, pool: list<Block>, d: u32, q: u64, w: Val) -> u32
+fn drop_block(dir: &mut list<Dir>, nd: u32, pool: list<Block>, d: u32, q: Id, w: Val) -> u32
     requires d < nd, nd <= len(dir), nd >= 2, dir[d].n == 1,
              sited(dir, nd, len(pool)),
              apart(dir),
@@ -502,7 +506,7 @@ fn drop_block(dir: &mut list<Dir>, nd: u32, pool: list<Block>, d: u32, q: u64, w
 }
 
 // Block d + 1 goes on the end of block d.
-fn join(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, d: u32, q: u64, w: Val) -> u32
+fn join(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, d: u32, q: Id, w: Val) -> u32
     requires nd <= len(dir), d < nd, d + 1 < nd, dir[d].n >= 1, dir[d + 1].n <= 128,
              dir[d].n <= 128 - dir[d + 1].n,
              sited(dir, nd, len(pool)),
@@ -533,7 +537,7 @@ fn join(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, d: u32, q: u64, w:
 
 // Another value for item i of block d.
 fn set_in(dir: list<Dir>, nd: u32, pool: &mut list<Block>, d: u32, i: u32, val: Val,
-          q: u64, w: Val) -> bool
+          q: Id, w: Val) -> bool
     requires d < nd, nd <= len(dir), dir[d].n <= 128, i < dir[d].n,
              sited(dir, nd, len(pool)),
              apart(dir),
@@ -558,8 +562,8 @@ fn set_in(dir: list<Dir>, nd: u32, pool: &mut list<Block>, d: u32, i: u32, val: 
 }
 
 // A key that is not held.
-fn put_new(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, key: u64, val: Val,
-           q: u64, w: Val) -> Put
+fn put_new(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, key: Id, val: Val,
+           q: Id, w: Val) -> Put
     requires len(pool) < 4294967294, len(dir) < 4294967294,
              absent(dir, nd, pool, key),
              sited(dir, nd, len(pool)),
@@ -599,7 +603,7 @@ fn put_new(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, key: u64, val: 
 }
 
 // Block d and the next become one while they would half fill it.
-fn tidy(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, d: u32, q: u64, w: Val) -> u32
+fn tidy(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, d: u32, q: Id, w: Val) -> u32
     requires nd <= len(dir), d < nd,
              sited(dir, nd, len(pool)),
              apart(dir),
@@ -642,7 +646,7 @@ fn tidy(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, d: u32, q: u64, w:
 
 // Item i of block d goes.
 fn take(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, d: u32, i: u32,
-        q: u64, w: Val) -> u32
+        q: Id, w: Val) -> u32
     requires d < nd, nd <= len(dir), dir[d].n <= 128, i < dir[d].n,
              sited(dir, nd, len(pool)),
              apart(dir),
@@ -675,7 +679,7 @@ fn take(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, d: u32, i: u32,
 
 // ── what `ordered` stands on
 
-fn no_items(v: Val) -> list<Item>
+fn no_items(k: Id, v: Val) -> list<Item>
     ensures len(result) == 128
     uses    { clock.deadline }
 {
@@ -683,13 +687,13 @@ fn no_items(v: Val) -> list<Item>
     while len(at) < 128
         invariant len(at) <= 128
         decreases 128 - len(at)
-    { at = append(at, Item { k: 0, v: v }) };
+    { at = append(at, Item { k: k, v: v }) };
     at
 }
 
 // `key` reads `val`, and every other key as before.
-fn set_key(dir: &mut list<Dir>, nd: u32, n: u32, pool: &mut list<Block>, key: u64, val: Val,
-        q: u64, w: Val) -> Size
+fn set_key(dir: &mut list<Dir>, nd: u32, n: u32, pool: &mut list<Block>, key: Id, val: Val,
+        q: Id, w: Val) -> Size
     requires n < 4294967295,
              len(pool) < 4294967294, len(dir) < 4294967294,
              sited(dir, nd, len(pool)),
@@ -721,8 +725,8 @@ fn set_key(dir: &mut list<Dir>, nd: u32, n: u32, pool: &mut list<Block>, key: u6
 }
 
 // `key` is not held, and every other key is as before.
-fn lose_key(dir: &mut list<Dir>, nd: u32, n: u32, pool: &mut list<Block>, key: u64,
-          q: u64, w: Val) -> Size
+fn lose_key(dir: &mut list<Dir>, nd: u32, n: u32, pool: &mut list<Block>, key: Id,
+          q: Id, w: Val) -> Size
     requires sited(dir, nd, len(pool)),
              apart(dir),
              climbing(dir, nd),
@@ -752,7 +756,7 @@ fn lose_key(dir: &mut list<Dir>, nd: u32, n: u32, pool: &mut list<Block>, key: u
 }
 
 // The least key held and the greatest. dir[0].n is 0 only when nothing is.
-fn least_key(dir: list<Dir>, nd: u32, pool: list<Block>, q: u64) -> u64
+fn least_key(dir: list<Dir>, nd: u32, pool: list<Block>, q: Id) -> Id
     requires sited(dir, nd, len(pool)),
              apart(dir),
              climbing(dir, nd),
@@ -767,7 +771,7 @@ fn least_key(dir: list<Dir>, nd: u32, pool: list<Block>, q: u64) -> u64
     pool[dir[0].b].at[0].k
 }
 
-fn most_key(dir: list<Dir>, nd: u32, pool: list<Block>, q: u64) -> u64
+fn most_key(dir: list<Dir>, nd: u32, pool: list<Block>, q: Id) -> Id
     requires sited(dir, nd, len(pool)),
              apart(dir),
              climbing(dir, nd),
@@ -782,10 +786,10 @@ fn most_key(dir: list<Dir>, nd: u32, pool: list<Block>, q: u64) -> u64
     pool[dir[nd - 1].b].at[dir[nd - 1].n - 1].k
 }
 
-type Next = { k: u64, there: bool }
+type Next = { k: Id, there: bool }
 
 // The least key above `key`, if there is one.
-fn next_key(dir: list<Dir>, nd: u32, pool: list<Block>, key: u64, q: u64) -> Next
+fn next_key(dir: list<Dir>, nd: u32, pool: list<Block>, key: Id, q: Id) -> Next
     requires sited(dir, nd, len(pool)),
              apart(dir),
              climbing(dir, nd),
@@ -801,13 +805,13 @@ fn next_key(dir: list<Dir>, nd: u32, pool: list<Block>, key: u64, q: u64) -> Nex
     let i = if s.found { s.i + 1 } else { s.i };
     if i < dir[s.d].n { Next { k: pool[dir[s.d].b].at[i].k, there: true } } else {
         if s.d + 1 < nd { Next { k: dir[s.d + 1].lo, there: true } } else {
-            Next { k: 0, there: false }
+            Next { k: key, there: false }
         }
     }
 }
 
 // The greatest key below `key`, if there is one.
-fn prev_key(dir: list<Dir>, nd: u32, pool: list<Block>, key: u64, q: u64) -> Next
+fn prev_key(dir: list<Dir>, nd: u32, pool: list<Block>, key: Id, q: Id) -> Next
     requires sited(dir, nd, len(pool)),
              apart(dir),
              climbing(dir, nd),
@@ -824,14 +828,14 @@ fn prev_key(dir: list<Dir>, nd: u32, pool: list<Block>, key: u64, q: u64) -> Nex
         if s.d >= 1 {
             let e = s.d - 1;
             Next { k: pool[dir[e].b].at[dir[e].n - 1].k, there: true }
-        } else { Next { k: 0, there: false } }
+        } else { Next { k: key, there: false } }
     }
 }
 
-type Key = { k: u64 }
+type Key = { k: Id }
 
 // Every key, ascending. `lim` places are room for them all.
-fn all_keys(dir: list<Dir>, nd: u32, pool: list<Block>, q: u64) -> list<Key>
+fn all_keys(dir: list<Dir>, nd: u32, pool: list<Block>, q: Id) -> list<Key>
     requires nd <= 33554431,
              sited(dir, nd, len(pool)),
              apart(dir),
@@ -901,7 +905,7 @@ fn all_keys(dir: list<Dir>, nd: u32, pool: list<Block>, q: u64) -> list<Key>
 type Ordered = { dir: list<Dir>, nd: u32, pool: list<Block>, n: u32 }
 
 // Nothing held. `v` is what the empty places have in them.
-fn nothing(v: Val, q: u64, w: Val) -> Ordered
+fn nothing(v: Val, q: Id, w: Val) -> Ordered
     ensures sited(result.dir, result.nd, len(result.pool)),
              apart(result.dir),
              climbing(result.dir, result.nd),
@@ -911,7 +915,7 @@ fn nothing(v: Val, q: u64, w: Val) -> Ordered
              !holds(result.dir, result.nd, result.pool, q, w)
     uses     { clock.deadline }
 {
-    let dir = [Dir { lo: 0, b: 0, n: 0 }];
-    let pool = [Block { at: no_items(v) }];
+    let dir = [Dir { lo: q, b: 0, n: 0 }];
+    let pool = [Block { at: no_items(q, v) }];
     Ordered { dir: dir, nd: 1, pool: pool, n: 0 }
 }

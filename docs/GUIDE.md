@@ -511,10 +511,13 @@ fn note_all(xs: list<Item>) -> map<u64, Seen>
 }
 ```
 
-- A key is any integer type. That of a `map` can also be a record of nothing but
-  integers, which is how to look something up by name: pack the letters into
-  `u64`s, and have fields enough for the longest, since two keys are one only if
-  every field is. An `ordered` has no order to put records in.
+- A key is any integer type, or a record of nothing but integers. That is how to
+  look something up by name: pack the letters into `u64`s, and have fields enough
+  for the longest, since two keys are one only if every field is.
+- **Records of integers can be compared with `<`**, and `ordered` goes by that. The
+  first field that differs decides, in the order the type declares them: so
+  `{ day: i32, slot: u8 }` is in order of day, and of slot within one. To have
+  names in alphabetical order, put the first letter in the top byte.
 - A value is anything but a linear one, which `forget` would lose.
 - `m[k] = v` is not an assignable place. Use `keep`, or write a field.
 - `keys` of an `ordered` is ascending, and a proof may lean on it. That of a

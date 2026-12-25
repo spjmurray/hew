@@ -875,6 +875,10 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
         if op in ("==", "!=") and ta == tb and self.key_fields(ta):
             return Val(("!" if op == "!=" else "") + self.same(ta, a.c, b.c),
                        BOOL)
+        if op in ("<", ">", "<=", ">=") and ta == tb and self.key_fields(ta):
+            x, y = (a, b) if op in ("<", ">=") else (b, a)
+            return Val(("!" if "=" in op else "")
+                       + self.before(ta, x.c, y.c), BOOL)
         if not (is_num(ta) and is_num(tb)):
             self.refuse(f"`{op}` on {ta} and {tb}")
         # C converts a negative operand to unsigned when the other one is.
@@ -1215,6 +1219,15 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
                                   for f, _ in self.key_fields(t)) + ";") \
             + f"({a}, {b})"
 
+    def before(self, t, a, b):
+        """Whether one of these records is less than another, as C."""
+        *most, last = [f for f, _ in self.key_fields(t)]
+        return self.record_fn(
+            t, "before", "bool", f"{self.ctype(t)} a, {self.ctype(t)} b",
+            "".join(f"if (a.m_{f} != b.m_{f}) return a.m_{f} < b.m_{f}; "
+                    for f in most) + f"return a.m_{last} < b.m_{last};") \
+            + f"({a}, {b})"
+
     def scatter(self, seed, k, mask):
         """`scatter`, of either sort of key. hewrun.py has the same."""
         t = self.norm(k.ty)
@@ -1311,16 +1324,16 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
         if t is None:
             return Val(self.find(m, k)[1], ty.args[1], place=m.place)
         want = self.key_in(m, k)
+        K = ty.args[0] if self.key_fields(ty.args[0]) else Prim("u64")
         if ty.name == "map":
             there = (f"{t} != 0 && {t} <= {m.c}.m_n && "
-                     + self.same(ty.args[0] if self.key_fields(ty.args[0])
-                                 else Prim("u64"),
-                                 f"{m.c}.m_es.at[{t}].m_key", want))
+                     + self.same(K, f"{m.c}.m_es.at[{t}].m_key", want))
         else:
             d = f"{m.c}.m_dir.at[{t}.m_d]"
             there = (f"{t}.m_found && {t}.m_d < {m.c}.m_nd && "
                      f"{t}.m_i < {d}.m_n && "
-                     f"{m.c}.m_pool.at[{d}.m_b].m_at.at[{t}.m_i].m_k == {want}")
+                     + self.same(K, f"{m.c}.m_pool.at[{d}.m_b].m_at"
+                                    f".at[{t}.m_i].m_k", want))
         self.emit(f"if (__builtin_expect(!({there}), 0)) {{")
         self.emit(f"{t} = {self.look(m, want)}; }}")
         return Val(self.spot(m, t)[1], ty.args[1], place=m.place)
@@ -1345,7 +1358,8 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
             # proves that it takes more keys than there can be.
             self.die_if(f"{pool}.len >= 4294967294u || {d}.len >= 4294967294u",
                         "out of memory")
-        t = self.core_call(m, code, d, nd, f"{m.c}.m_n", pool, *more, "0", z)
+        t = self.core_call(m, code, d, nd, f"{m.c}.m_n", pool, *more,
+                           self.no_key(m), z)
         self.emit(f"{nd} = {t}.m_nd; {m.c}.m_n = {t}.m_n;")
 
     def kept(self, m, v):
@@ -1391,11 +1405,11 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
             # is a sum over them all, and nothing proves that either.
             self.die_if(f"!{parts[0]}.at[0].m_n", "a map has lost count")
             code = "least_key" if name == "lowest" else "most_key"
-            c = self.core_call(m, code, *parts, "0")
+            c = self.core_call(m, code, *parts, self.no_key(m))
         else:
             k = self.key_in(m, rest[0])
             code = "next_key" if name == "key_above" else "prev_key"
-            t = self.core_call(m, code, *parts, k, "0")
+            t = self.core_call(m, code, *parts, k, self.no_key(m))
             self.die_if(f"!{t}.m_there", "a map has lost a key")
             c = f"{t}.m_k"
         t = self.fresh(K)

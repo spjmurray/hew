@@ -148,17 +148,12 @@ def _resolve_base(name, ref, decls, where, errs):
                          f"hole is what a type checker exists to refuse"))
             return None
         if name in MAPS:
-            ints = is_int(underlying(args[0], decls))
-            if name == "ordered" and not ints:
-                more = ". There is no order to put records in: use a map" \
-                    if key_fields(args[0], decls) else ""
-                errs.append((ref.line, f"{where}: the keys of an ordered are "
-                                       f"integers, not {args[0]}{more}"))
-                return None
-            if not ints and not key_fields(args[0], decls):
-                errs.append((ref.line, f"{where}: the keys of a map are "
-                                       f"integers, or records of nothing but "
-                                       f"integers, not {args[0]}"))
+            if not is_int(underlying(args[0], decls)) \
+                    and not key_fields(args[0], decls):
+                errs.append((ref.line, f"{where}: the keys of "
+                                       f"{'a map' if name == 'map' else 'an ordered'}"
+                                       f" are integers, or records of nothing "
+                                       f"but integers, not {args[0]}"))
                 return None
             if holds_linear(args[1], decls):
                 errs.append((ref.line, f"{where}: a {name} cannot hold a "
@@ -175,8 +170,9 @@ def _resolve_base(name, ref, decls, where, errs):
 
 
 def key_fields(t, decls):
-    """The fields of a record that can be the key of a `map`, each with its
-       type: a plain one, of nothing but integers. Otherwise none."""
+    """The fields of a record that can be a key, each with its type: a plain
+       one, of nothing but integers. Otherwise none. Of two such the lesser is
+       the one with less in the first field, as declared, where they differ."""
     t = underlying(t, decls)
     d = decls.get(t.name) if isinstance(t, Named) else None
     if d is None or d.kind != "record" or d.linear:
@@ -814,11 +810,18 @@ class TypeChecker:
                     and not assignable(b, a, self.c.types):
                 self.err(ln, f"{r.where()}: cannot compare {a} with {b}")
             return BOOL
+        if op in ("<", ">", "<=", ">=") and a is not None and b is not None \
+                and key_fields(strip(a), self.c.types) \
+                and key_fields(strip(b), self.c.types):
+            if not assignable(a, b, self.c.types) \
+                    and not assignable(b, a, self.c.types):
+                self.err(ln, f"{r.where()}: cannot compare {a} with {b}")
+            return BOOL
         if op in ("<", ">", "<=", ">="):
             for t in (a, b):
                 if t is not None and not is_int(underlying(t, self.c.types)):
                     self.err(ln, f"{r.where()}: `{op}` wants integers, "
-                                 f"not {t}")
+                                 f"or records of nothing else, not {t}")
             return BOOL
         # arithmetic and bitwise
         for t in (a, b):
