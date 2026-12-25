@@ -11,8 +11,8 @@ use fixed { clip, has, sine, cosine }
 use space { halve }
 use things { Status, first, after, remove, to_status }
 use small { U32, Pos, sh, uc, big, lg, mag, signed, slot, circle, with, only }
-use world { faces, World, Book, Made, rand, chance, heard, sense, sized, place, make, shift, makeitfall }
-use stir { way, turning, apart, from_player }
+use world { sit, playing, faces, World, Book, Made, rand, chance, heard, sense, sized, place, make, shift, makeitfall }
+use stir { heeds, way, turning, apart, from_player }
 use spawn { spawn }
 use act { hit_by }
 use hurt { look_away }
@@ -27,7 +27,7 @@ fn slimes(w: &mut World, b: Book, i: u32) -> bool
     let n = w.o.ss[i].sector;
     let sky = if n < len(w.m.sectors) { has(w.m.sectors[n].floor_stat, 1) } else { true };
     if sky { remove(w.o, i) } else {
-        let x = from_player(w, i);
+        let x = heeds(w, i);
         if x > 20480 && dozes(w, i) { true } else {
             if w.hs[i].h.a == -5 { thaws(w, b, i, x) } else {
                 w.o.ss[i].stat = if x < 1596 { 0 } else { 257 };
@@ -146,11 +146,32 @@ fn puddles(w: &mut World, b: Book, i: u32) -> bool
 }
 
 // One more gone, and off the player if that is where it was.
+// Each machine in the original counts it for its own player.
+fn all_tallied(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    let was = w.who;
+    let k: u32 = 0;
+    while k < 8
+        invariant k <= 8
+        decreases 8 - k
+    {
+        if playing(w, k) {
+            sit(w, k);
+            w.dead = w.dead % 65535 + 1;
+            true
+        } else { true };
+        k = k + 1
+    };
+    sit(w, was);
+    true
+}
+
 fn tallied(w: &mut World, i: u32) -> bool
     requires i <= 4095
-    uses     { }
+    uses     { clock.deadline }
 {
-    w.dead = w.dead % 65535 + 1;
+    all_tallied(w);
     if w.me.rider == i { w.me.rider = NONE() };
     true
 }

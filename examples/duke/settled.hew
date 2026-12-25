@@ -41,7 +41,7 @@ fn settled(v: Options) -> list<Byte>
     yes(o, v.detail); yes(o, v.shadows); yes(o, v.tilting); much(o, v.size); much(o, v.bright);
     much(o, v.speed); yes(o, v.flip); yes(o, v.sound); yes(o, v.music); much(o, v.loud);
     much(o, v.tune); yes(o, v.talk); yes(o, v.ambience); yes(o, v.crossed); yes(o, v.locked);
-    yes(o, v.cross); yes(o, v.aiming); yes(o, v.running); yes(o, v.messages); much(o, 0);
+    yes(o, v.cross); yes(o, v.aiming); yes(o, v.running); yes(o, v.messages); yes(o, v.arms);
     let n = len(v.word);
     o = append(o, Byte { b: Octet(n) });
     let i: u32 = 0;
@@ -93,6 +93,7 @@ fn settling(xs: list<Byte>) -> Options
         o.aiming = at(xs, 20) != 0;
         o.running = at(xs, 21) != 0;
         o.messages = at(xs, 22) != 0;
+        o.arms = at(xs, 23) != 0;
         o.word = spelt(xs);
         o
     } }

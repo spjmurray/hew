@@ -7,6 +7,8 @@ use small { Pos }
 use hud { Mark }
 use overlay { Room, Span, Far }
 
+type Bars = i64 where this >= 0, this <= 2
+
 type Fit = i64 where this >= 0, this <= 64
 
 // So many of `of` parts of `n`.
@@ -27,12 +29,13 @@ fn at_least(v: i64, least: i64, most: i64) -> i64
 }
 
 // Where the world is seen.
-fn picture_of(size: Fit, w: Span, h: Span) -> Room
+// `bars` is how many lines there are along the top, of eight each.
+fn picture_of(size: Fit, w: Span, h: Span, bars: Bars) -> Room
     uses { }
 {
     let less = if size > 8 { size - 8 } else { 0 };
     let x = share(w, less, 160);
-    let y = share(h, less, 200);
+    let y = share(h, less + (if size > 0 { bars * 8 } else { 0 }), 200);
     let foot = if size >= 8 { share(h, 166 - less, 200) } else { h };
     let wide = at_least(w - 2 * x, 16, 4096);
     let tall = at_least(foot - y, 16, 4096);
@@ -48,17 +51,17 @@ fn plain(lo: i64, hi: i64, top: i64, foot: i64) -> Room
            top: Far(at_least(top, 0, 4095)), foot: Far(at_least(foot, 0, 4095)) }
 }
 
-fn wall_room(w: Span, h: Span) -> Room
+fn wall_room(w: Span, h: Span, bars: Bars) -> Room
     uses { }
 {
-    plain(0, w - 1, 0, share(h, 166, 200) - 1)
+    plain(0, w - 1, share(h, bars * 8, 200), share(h, 166, 200) - 1)
 }
 
-fn edge_room(v: Room, w: Span, h: Span) -> Room
+fn edge_room(v: Room, w: Span, h: Span, bars: Bars) -> Room
     uses { }
 {
     let lowest = share(h, 166, 200) - 1;
-    plain(v.right - 4, at_least(v.right + v.w + 3, 0, w - 1), v.down - 4, if v.down + v.h + 3 < lowest { v.down + v.h + 3 } else { lowest })
+    plain(v.right - 4, at_least(v.right + v.w + 3, 0, w - 1), at_least(v.down - 4, bars * 8, 4095), if v.down + v.h + 3 < lowest { v.down + v.h + 3 } else { lowest })
 }
 
 fn tile(ms: &mut list<Mark>, x: i64, y: i64, turn: u32, pic: u32, shade: i64) -> bool
@@ -71,7 +74,7 @@ fn tile(ms: &mut list<Mark>, x: i64, y: i64, turn: u32, pic: u32, shade: i64) ->
     }
 }
 
-fn walled(w: Span, h: Span) -> list<Mark>
+fn walled(w: Span, h: Span, bars: Bars) -> list<Mark>
     uses { clock.deadline }
 {
     let ms: list<Mark> = [];
@@ -81,7 +84,7 @@ fn walled(w: Span, h: Span) -> list<Mark>
         decreases 1024 - n
     {
         let x = Pos(n % 32) * 128;
-        let y = Pos(n / 32) * 128;
+        let y = share(h, bars * 8, 200) + Pos(n / 32) * 128;
         if x < w && y < share(h, 166, 200) { tile(ms, x, y, 0, BIGHOLE(), 8) } else { true };
         n = n + 1
     };

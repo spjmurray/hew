@@ -9,7 +9,7 @@ use things { Things }
 use clip { Bulk, Hit, Vect, Freed, clipmove, pushmove, getzrange }
 
 type Rise = i64 where this >= -16777216, this <= 16777216
-type Fast = i64 where this >= -16777216, this <= 16777216
+type Fast = i64 where this >= -2147483648, this <= 2147483647
 type Tick = i64 where this >= -65536, this <= 65536
 type Seed = u32 where this <= 4294967295
 
@@ -106,13 +106,14 @@ type Ground = {
 }
 
 // What the feet are doing that is not up to the keys.
-type Feet = { stop: bool, quick: bool, kicking: bool, warm_x: i64, warm_y: i64, grip: i64, turned: i64, pull: i64 }
+type Feet = { stop: bool, quick: bool, kicking: bool, warm_x: i64, warm_y: i64, grip: i64, turned: i64, pull: i64,
+              small: bool }
     where turned >= 0, turned <= 2047, pull >= 0, pull <= 32767, grip >= 8192, grip <= 65536, warm_x >= -23040, warm_x <= 23040, warm_y >= -23040, warm_y <= 23040
 
 fn free() -> Feet
     uses { }
 {
-    Feet { stop: false, quick: false, kicking: false, warm_x: 0, warm_y: 0, grip: GRIP(), turned: 0, pull: PULL() }
+    Feet { stop: false, quick: false, kicking: false, warm_x: 0, warm_y: 0, grip: GRIP(), turned: 0, pull: PULL(), small: false }
 }
 
 fn ground(m: Map, o: Things, a: Atlas, t: Sines, p: Player) -> Ground
@@ -165,7 +166,8 @@ fn tilted(m: Map, t: Sines, p: Player, g: Ground, w: Wish) -> Tick
 }
 
 type Fall = { z: Rise, vz: Tick, grounded: bool, jump: i64, jumped: bool, falling: i64,
-              landed: i64, halted: bool, hurt: i64, sway: u32, sink: Tick, dead: bool, seed: Seed }
+              landed: i64, halted: bool, hurt: i64, sway: u32, sink: Tick, dead: bool, seed: Seed,
+              rests: bool }              // it was the ground that bore the weight
     where jump >= 0, jump <= 2048, falling >= 0, falling <= 255, landed >= 0, landed <= 64,
           sway <= 2047, hurt >= 0, hurt <= 255
 
@@ -174,7 +176,7 @@ fn still(p: Player) -> Fall
 {
     Fall { z: p.z, vz: p.vz, grounded: p.grounded, jump: p.jump, jumped: p.jumped,
            falling: p.falling, landed: p.landed, halted: false, hurt: 0,
-           sway: p.sway, sink: p.sink, dead: false, seed: p.seed }
+           sway: p.sway, sink: p.sink, dead: false, seed: p.seed, rests: false }
 }
 
 fn toward(v: Tick, by: i64) -> Tick
@@ -198,7 +200,7 @@ fn swim(t: Sines, p: Player, g: Ground, w: Wish) -> Fall
     Fall { z: rise(if hit { g.ceil + 1024 } else { up }), vz: if hit { Tick(0) } else { vz },
            grounded: p.grounded, jump: 0, jumped: p.jumped, falling: p.falling, landed: p.landed,
            halted: false, hurt: 0, sway: sway, sink: tick(halve(sine(t, Deg(sway)), 128)),
-           dead: false, seed: p.seed }
+           dead: false, seed: p.seed, rests: false }
 }
 
 // In the air.
@@ -220,7 +222,7 @@ fn drop(m: Map, p: Player, g: Ground, f: Fall, high_: i64, pull: i64, out: &mut 
     };
     Fall { z: f.z, vz: vz, grounded: false, jump: f.jump, jumped: f.jumped, falling: far,
            landed: f.landed, halted: false, hurt: clip(high(hurt, 0), 255), sway: f.sway, sink: f.sink,
-           dead: lands && far > 62, seed: d.seed }
+           dead: lands && far > 62, seed: d.seed, rests: false }
 }
 
 // On the ground, or near enough.
@@ -250,7 +252,7 @@ fn stand(p: Player, g: Ground, w: Wish, f: Fall, high_: i64) -> Fall
     Fall { z: rise(z), vz: tick(vz), grounded: true, jump: if go { 1 } else { f.jump },
            jumped: if !up { false } else { f.jumped || go },
            falling: 0, landed: low(hard, 64), halted: false, hurt: 0,
-           sway: f.sway, sink: f.sink, dead: false, seed: f.seed }
+           sway: f.sway, sink: f.sink, dead: false, seed: f.seed, rests: true }
 }
 
 fn leap(t: Sines, g: Ground, w: Wish, f: Fall) -> Fall
@@ -266,18 +268,18 @@ fn leap(t: Sines, g: Ground, w: Wish, f: Fall) -> Fall
                grounded: f.grounded && !(on && !wet),
                jump: if on && !wet { f.jump + 180 } else { 0 },
                jumped: jumped, falling: f.falling, landed: f.landed, halted: false,
-               hurt: f.hurt, sway: f.sway, sink: f.sink, dead: f.dead, seed: f.seed }
+               hurt: f.hurt, sway: f.sway, sink: f.sink, dead: f.dead, seed: f.seed, rests: f.rests }
     }
 }
 
-fn upright(m: Map, t: Sines, p: Player, g: Ground, w: Wish, pull: i64, out: &mut list<Cue>) -> Fall
+fn upright(m: Map, t: Sines, p: Player, g: Ground, w: Wish, pull: i64, small: bool, out: &mut list<Cue>) -> Fall
     requires p.sector < len(m.sectors), pull >= 0, pull <= 32767
     uses     { }
 {
     let f = still(p);
     let wade = g.kind == 1 && !g.bridged;
-    let high_: i64 = if wade { 8704 } else { 10240 };
-    if wade {
+    let high_: i64 = if wade { if small { 3072 } else { 8704 } } else { 10240 };
+    if wade && !small {
         f.sway = (f.sway + 32) % 2048;
         f.sink = tick(halve(sine(t, Deg(f.sway)), 64))
     };
@@ -287,7 +289,7 @@ fn upright(m: Map, t: Sines, p: Player, g: Ground, w: Wish, pull: i64, out: &mut
             && p.z >= g.floor - high_ - 4096 {
             Fall { z: rise(g.floor - high_), vz: f.vz, grounded: true, jump: f.jump,
                    jumped: f.jumped, falling: f.falling, landed: f.landed, halted: false,
-                   hurt: 0, sway: f.sway, sink: f.sink, dead: false, seed: f.seed }
+                   hurt: 0, sway: f.sway, sink: f.sink, dead: false, seed: f.seed, rests: f.rests }
         } else { drop(m, p, g, f, high_, pull, out) }
     } else { stand(p, g, w, f, high_) };
     f = leap(t, g, w, f);
@@ -296,7 +298,7 @@ fn upright(m: Map, t: Sines, p: Player, g: Ground, w: Wish, pull: i64, out: &mut
     Fall { z: rise(if hit { g.ceil + 1024 } else { z }), vz: if hit { Tick(128) } else { f.vz },
            grounded: f.grounded, jump: if hit { 0 } else { f.jump }, jumped: f.jumped,
            falling: f.falling, landed: f.landed, halted: hit && f.vz < 0, hurt: f.hurt,
-           sway: f.sway, sink: f.sink, dead: f.dead, seed: f.seed }
+           sway: f.sway, sink: f.sink, dead: f.dead, seed: f.seed, rests: f.rests }
 }
 
 type Pull = { x: i64, y: i64 }
@@ -338,7 +340,7 @@ fn rub(v: Fast, push: i64, grip: i64) -> Fast
     requires push >= -69120, push <= 69120, grip >= 0, grip <= 65536
     uses     { }
 {
-    Fast(clip(halve((v + push * 256) * grip, 65536), 16777216))
+    Fast(clip(halve((v + push * 256) * grip, 65536), 2147483647))
 }
 
 fn look(p: Player, w: Wish, landed: i64) -> Player
@@ -429,9 +431,16 @@ fn walk(m: Map, t: Sines, p: Player, g: Ground, w: Wish, f: Fall, k: Feet, luck:
         let ux = rub(vx, if stop { 0 } else { ax * by_ }, grip);
         let uy = rub(vy, if stop { 0 } else { ay * by_ }, grip);
         let slow = mag(ux) < 2048 && mag(uy) < 2048;
-        Walk { vx: if slow { Fast(0) } else { ux }, vy: if slow { Fast(0) } else { uy },
+        Walk { vx: if slow { Fast(0) } else { crept(ux, k) }, vy: if slow { Fast(0) } else { crept(uy, k) },
                angle: angle, stepped: s.stepped, seed: s.seed }
     }
+}
+
+// Little legs.
+fn crept(v: Fast, k: Feet) -> Fast
+    uses { }
+{
+    if k.small { Fast(clip(halve(v * (k.grip - k.grip / 2 + k.grip / 4), 65536), 2147483647)) } else { v }
 }
 
 type Trod = { stepped: i64, seed: Seed } where stepped >= -1, stepped <= 1
@@ -474,7 +483,7 @@ fn step(m: Map, o: Things, a: Atlas, t: Sines, r: Arcs, p: Player, w: Wish, out:
     let tilt = tilted(m, t, p, g, w);
     let speed = low(rough_length(Near(p.x - p.was_x), Near(p.y - p.was_y)), 65536);
     let bob = Deg((p.bob + (if p.grounded { clip(speed, 65536) / 2 } else { 0 })) % 2048);
-    let f = if g.kind == 2 { swim(t, p, g, w) } else { upright(m, t, p, g, w, PULL(), out) };
+    let f = if g.kind == 2 { swim(t, p, g, w) } else { upright(m, t, p, g, w, PULL(), false, out) };
     let b = scald(m, p, g, f, out);
     let v = walk(m, t, p, g, w, f, free(), b.seed, bob, out);
     let foot: i64 = if g.kind == 1 || g.bridged { 1024 } else { 5120 };

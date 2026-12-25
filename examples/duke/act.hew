@@ -5,7 +5,8 @@
 // to be the end of the thing that said them.
 
 use ears { making }
-use pics { ACTIVATOR, APLAYER, ATOMICHEALTH, BLOODPOOL, CANWITHSOMETHING, COMMANDER, DRONE, EGG,
+use pics { AIRTANK, BOOTS, CHAINGUNSPRITE, DEVISTATORSPRITE, EXPLOSION2, FIRSTAID, FIRSTGUNSPRITE, FREEZESPRITE, HEATSENSOR,
+            HOLODUKE, JETPACK, RPGSPRITE, SHOTGUNSPRITE, SHRINKERSPRITE, STEROIDS, TRIPBOMBSPRITE, ACTIVATOR, APLAYER, ATOMICHEALTH, BLOODPOOL, CANWITHSOMETHING, COMMANDER, DRONE, EGG,
             EXPLODINGBARREL, FEM1, FEM10, FEM2, FEM3, FEM4, FEM5, FEM6, FEM7, FEM8, FEM9,
             FIREBARREL, FREEZEBLAST, GLASSPIECES, HEAVYHBOMB, HORSEONSIDE, HYDRENT, JIBS6,
             MIRROR, MONEY, NAKED1, NUKEBARREL, NUKEBARRELDENTED, NUKEBARRELLEAKED, OCTABRAIN,
@@ -18,9 +19,9 @@ use fixed { Turn, clip, low, high, has, sine, cosine }
 use space { Grid, High, halve, heights, sector_at }
 use things { Status, first, after, remove, to_sector, to_status }
 use clip { Bulk, pushmove }
-use player { Fast, Player, tick, rise }
+use player { Tick, Fast, Player, tick, rise }
 use small { I32, U32, Pos, sh, sc, big, lg, mag, signed, slot, circle, far, grid, with, only }
-use world { grip, World, Book, Mind, Made, rand, chance, sound, heard, say, badguy, among, sense,
+use world { turns_to, alone, aloud, viewer, whose, sit, had, has_had, other, Had, Start, Arm, grip, World, Book, Mind, Made, rand, chance, sound, heard, say, badguy, among, sense,
             sized, tag_bits, kind_of, shut, locked, limit, floor_at, place, go, starry, once, hush, gravity }
 use seen { cansee }
 use stir { way, turning, guts, flash }
@@ -174,11 +175,33 @@ fn question2(w: &mut World, b: Book, i: u32, x: i64, k: i32, v: i32, v2: i32) ->
     if k == 73 { lg(s.z) - w.hs[i].h.ceil <= lg(v) * 256 } else {
     if k == 63 { has(w.me.button, 536870912) } else {
     if k == 70 { dodged(w, b, i) } else {
-    if k == 71 { w.skill == 4 && badguy(s.pic) } else {
+    if k == 71 { if badguy(s.pic) { w.skill == 4 } else { if to_carry(s.pic) { w.rules.gear } else { w.rules.items } } } else {
+    if k == 65 { !alone(w) } else {
+    if k == 94 { twice(w, i, v) } else {
     if k == 78 { w.o.ss[w.you].extra < v } else {
     if k == 75 { wanting(w, v, v2, s.pal, limit(b, 2)) } else {
     if k == 82 { let m = tag_bits(w.hs[i].h.moved); m / 16384 % 4 > 1 } else {
-    if k == 90 { roomy(w, i) } else { false } } } } } } } } } } } } } } } } } } }
+    if k == 90 { roomy(w, i) } else { false } } } } } } } } } } } } } } } } } } } } }
+}
+
+fn to_carry(p: u32) -> bool
+    uses { }
+{
+    p == FIRSTAID() || p == STEROIDS() || p == HEATSENSOR() || p == BOOTS() || p == JETPACK() || p == HOLODUKE()
+        || p == AIRTANK()
+}
+
+// `ifgotweaponce`: a thing left lying for the others is had by each but once.
+fn twice(w: &mut World, i: u32, v: i32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    if alone(w) || w.rules.kind == 0 { false } else {
+        if v == 0 { had(w, s.pic) && s.owner == signed(i) } else {
+            if len(w.seats[w.who].had) >= 16 { false } else { has_had(w, s.pic); s.owner == signed(i) }
+        }
+    }
 }
 
 fn tag_word(v: i32) -> u32
@@ -224,7 +247,7 @@ fn hit_by(w: &mut World, b: Book, i: u32) -> bool
     let s = w.o.ss[i];
     if h.extra < 0 || s.extra < 0 { w.hs[i].h.extra = -1; false } else {
         if s.pic == APLAYER() {
-            if w.powers.god && h.pic != signed(SHRINKSPARK()) { false } else { knocked(w, b, i, h); taken(w, i, h.pic) }
+            if w.powers.god && h.pic != signed(SHRINKSPARK()) || a_friends(w, h.owner) { false } else { knocked(w, b, i, h); taken(w, i, h.pic) }
         } else {
             if h.extra == 0 && h.pic == signed(SHRINKSPARK()) && s.x_repeat < 24 { false } else {
                 w.o.ss[i].extra = sh(lg(s.extra) - h.extra);
@@ -237,6 +260,14 @@ fn hit_by(w: &mut World, b: Book, i: u32) -> bool
             }
         }
     }
+}
+
+// All together, and not to hurt each other.
+fn a_friends(w: World, owner: i32) -> bool
+    uses { }
+{
+    let k = slot(owner);
+    w.rules.kind == 1 && !w.rules.friendly && k <= 4095 && (if k <= 4095 { w.o.ss[k].pic == APLAYER() } else { false })
 }
 
 fn taken(w: &mut World, i: u32, pic: i32) -> bool
@@ -273,6 +304,8 @@ fn knocked(w: &mut World, b: Book, i: u32, h: Mind) -> bool
     if k <= 4095 && left <= 0 && h.pic != signed(FREEZEBLAST()) {
         w.o.ss[i].extra = 0;
         w.me.by = k;
+        let n = whose(w, k);
+        if w.o.ss[k].pic == APLAYER() && n <= 7 { w.seats[w.who].foe = n };
         w.hs[i].h.owner = signed(w.you)
     } else { w.o.ss[i].extra = left };
     let a = circle(h.angle);
@@ -283,7 +316,7 @@ fn knocked(w: &mut World, b: Book, i: u32, h: Mind) -> bool
 fn quick(v: i64) -> Fast
     uses { }
 {
-    Fast(clip(v, 16777216))
+    Fast(clip(v, 2147483647))
 }
 
 fn push(w: &mut World, dx: i64, dy: i64) -> bool
@@ -366,7 +399,7 @@ fn a_way_round(w: &mut World, b: Book, i: u32, k: u32) -> bool
 {
     if tag_bits(w.hs[i].h.a) % 64 != 0 { false } else {
         let t = w.o.ss[k];
-        let wide: i64 = if w.skill < 3 { 1024 } else { if rand(w) % 2 == 0 { 2048 } else { 1024 } };
+        let wide: i64 = if alone(w) && w.skill < 3 { 1024 } else { if rand(w) % 2 == 0 { 2048 } else { 1024 } };
         let a = lg(t.angle);
         let end = a + 2048;
         let left: u32 = 8;
@@ -441,11 +474,21 @@ fn kin(w: World, pic: u32, k: u32) -> bool
     if k <= 4095 { w.o.ss[k].pic == pic } else { false }
 }
 
+// How far round the nearest of the others would have to turn to face the one
+// in the seat.
+fn faced_by(w: World, b: Book) -> i64
+    uses { clock.deadline }
+{
+    let n = other(w).who;
+    let q = if n == w.who || n >= len(w.seats) { w.p } else { w.seats[n].c.p };
+    turning(Pos(q.angle), Pos(way(b, w.p.x - q.x, w.p.y - q.y)))
+}
+
 // `ifp`: any of these about the player. The first that applies settles it,
 // but only the last, whether they face it, can settle it for no.
 fn you_are(w: World, b: Book, i: u32, l: u32) -> bool
     requires i <= 4095
-    uses     { }
+    uses     { clock.deadline }
 {
     let s = w.o.ss[i];
     let v = s.x_vel;
@@ -462,7 +505,9 @@ fn you_are(w: World, b: Book, i: u32, l: u32) -> bool
         || has(l, 16384) && you.x_repeat > 32 && you.extra > 0 && w.me.leaving == 0
         || has(l, 32768) && you.extra <= 0 { true } else {
         if has(l, 65536) {
-            let d = turning(Pos(p.angle), Pos(way(b, lg(s.x) - p.x, lg(s.y) - p.y)));
+            let d = if s.pic == APLAYER() && !alone(w) { faced_by(w, b) } else {
+                turning(Pos(p.angle), Pos(way(b, lg(s.x) - p.x, lg(s.y) - p.y)))
+            };
             d > -128 && d < 128
         } else { false }
     }
@@ -539,12 +584,12 @@ fn deed(w: &mut World, b: Book, i: u32, k: i32, at: u32) -> u32
     if k == 11 { w.o.ss[i].extra = sh(v); 0 } else {
     if k == 95 { recoloured(w, i); 0 } else {
     if k == 97 { let n = w.o.ss[i].y_vel; once(w, n, i); 0 } else {
-    if k == 96 { if w.o.ss[i].pic != APLAYER() && w.me.kicked == 0 { w.me.kicked = 14 }; 0 } else {
+    if k == 96 { boots(w, i); 0 } else {
     if k == 28 { resized(w, b, i, v, u); 0 } else {
     if k == 13 { shoot(w, b, i, tag_bits(v)); 0 } else {
     if k == 87 { once(w, v, i); 0 } else {
     if k == 15 { sound(w, v, i); 0 } else {
-    if k == 92 { let you = w.you; sound(w, v, you); 0 } else {
+    if k == 92 { if aloud(w) { let you = viewer(w); sound(w, v, you) } else { true }; 0 } else {
     if k == 84 { w.me.tips = 26; 0 } else {
     if k == 16 { falls(w, b, i); 0 } else {
     if k == 2 || k == 23 { armed(w, b, v, u, k == 23) } else { deed2(w, b, i, k, at) } } } } } } } } } } } } } }
@@ -579,7 +624,8 @@ fn deed2(w: &mut World, b: Book, i: u32, k: i32, at: u32) -> u32
     if k == 52 { w.hs[i].h.a = sh(v); 0 } else {
     if k == 47 { w.hs[i].h.a = 0; 0 } else {
     if k == 40 { w.o.ss[i].stat = tag_bits(sh(v)); 0 } else {
-    if k == 42 { w.me.over = 2; 2 } else { deed3(w, b, i, k, at) } } } } } } } } } } } } } }
+    if k == 42 { if alone(w) { w.me.over = 2; 2 } else { risen(w, b, i); 0 } } else {
+    if k == 104 { drops(w, b, i); 0 } else { deed3(w, b, i, k, at) } } } } } } } } } } } } } } }
 }
 
 fn deed3(w: &mut World, b: Book, i: u32, k: i32, at: u32) -> u32
@@ -590,7 +636,7 @@ fn deed3(w: &mut World, b: Book, i: u32, k: i32, at: u32) -> u32
     let u = cell(b, at + 2);
     if k == 48 { let pal = w.o.ss[i].pal; given(w, v, u, pal, limit(b, 2)); 0 } else {
     if k == 50 { blasted(w, b, i, at); 0 } else {
-    if k == 58 { guts(w, b, i, tag_bits(v), few(u)); 0 } else {
+    if k == 58 { let o = w.you; guts(w, b, i, tag_bits(v), few(u), o); 0 } else {
     if k == 66 { opened(w, b, i); 0 } else {
     if k == 74 {
         if w.o.ss[i].pic != APLAYER() { w.hs[i].h.turn = sh(Pos(w.o.ss[i].pal)) };
@@ -647,11 +693,175 @@ fn acting(w: &mut World, i: u32, v: i32) -> bool
     true
 }
 
+// A kick at whoever it is: at a player, by the nearest of the others.
+fn boots(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let him = w.o.ss[i].pic == APLAYER();
+    if him && alone(w) { false } else {
+        let n = if him { other(w).who } else { w.who };
+        let was = sit(w, n);
+        if w.me.kicked == 0 { w.me.kicked = 14 };
+        sit(w, was);
+        true
+    }
+}
+
+fn lies_as(k: u32) -> u32
+    uses { }
+{
+    if k == 1 { FIRSTGUNSPRITE() } else { if k == 2 { SHOTGUNSPRITE() } else { if k == 3 { CHAINGUNSPRITE() } else {
+    if k == 4 { RPGSPRITE() } else { if k == 5 || k == 10 { HEAVYHBOMB() } else { if k == 6 || k == 11 { SHRINKERSPRITE() } else {
+    if k == 7 { DEVISTATORSPRITE() } else { if k == 8 { TRIPBOMBSPRITE() } else { FREEZESPRITE() } } } } } } } }
+}
+
+// What a player had in hand is left behind, as often as not.
+fn drops(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let k = w.me.weapon;
+    let you = w.you;
+    if k < 1 || k > 11 { false } else {
+        if rand(w) % 2 == 1 { spawn(w, b, you, lies_as(U32(lg(k)))); true } else {
+            if k == 4 || k == 5 { spawn(w, b, you, EXPLOSION2()); true } else { false }
+        }
+    }
+}
+
+// Alive again: all together, where they began; if not, anywhere there is.
+fn risen(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let n = len(w.starts);
+    let k = if w.rules.kind != 1 && n > 0 { rand(w) % n } else { w.who };
+    let s = if k < len(w.starts) { w.starts[k] } else { if len(w.starts) > 0 { w.starts[0] } else { Start { x: big(w.p.x), y: big(w.p.y), z: big(w.p.z), angle: 0, sector: w.p.sector } } };
+    stood_at(w, s);
+    let p = w.p;
+    w.o.ss[i].x = big(p.x);
+    w.o.ss[i].y = big(p.y);
+    w.o.ss[i].z = big(p.z);
+    w.hs[i].h.was_x = big(p.x);
+    w.hs[i].h.was_y = big(p.z);
+    place(w, i, big(p.x), big(p.y), big(p.z + 9728));
+    whole(w, b, i);
+    unhurt(w, b);
+    rearmed(w, b)
+}
+
+fn stood_at(w: &mut World, s: Start) -> bool
+    uses { clock.deadline }
+{
+    w.p.x = grid(s.x);
+    w.p.y = grid(s.y);
+    w.p.z = rise(s.z);
+    w.p.was_x = grid(s.x);
+    w.p.was_y = grid(s.y);
+    turns_to(w, lg(s.angle));
+    w.me.old_x = s.x;
+    w.me.old_y = s.y;
+    w.me.old_z = s.z;
+    w.p.sector = sector_at(w.m, s.sector, far(s.x), far(s.y));
+    true
+}
+
+fn whole(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    w.o.ss[i].stat = 257;
+    w.o.ss[i].shade = -12;
+    w.o.ss[i].clip = 64;
+    w.o.ss[i].x_repeat = 42;
+    w.o.ss[i].y_repeat = 36;
+    w.o.ss[i].owner = signed(i);
+    w.o.ss[i].x_off = 0;
+    w.o.ss[i].pal = w.me.tone;
+    w.o.ss[i].extra = sh(limit(b, 2));
+    w.hs[i].h.extra = -1;
+    w.hs[i].h.owner = signed(i);
+    w.hs[i].h.sound = 0;
+    w.hs[i].h.moved = 0;
+    w.hs[i].h.turn = 0;
+    w.hs[i].h.keep = -1;
+    w.hs[i].h.looks = 0;
+    true
+}
+
+fn unhurt(w: &mut World, b: Book) -> bool
+    uses { }
+{
+    w.p.horizon = Tick(100);
+    w.p.tilt = Tick(0);
+    w.p.vx = Fast(0);
+    w.p.vy = Fast(0);
+    w.p.falling = 0;
+    w.me.last_health = sh(limit(b, 2));
+    w.me.want = -1;
+    w.me.crane = NONE();
+    w.me.by = NONE();
+    w.me.dead = 0;
+    w.me.flash = 0;
+    w.me.prints = 0;
+    w.me.said = 0;
+    w.me.said_for = 0;
+    w.me.lean = 0;
+    let n = w.who;
+    if n <= 7 { w.seats[n].foe = n };
+    let none: list<Had> = [];
+    w.seats[n].had = none;
+    true
+}
+
+fn rearmed(w: &mut World, b: Book) -> bool
+    uses { clock.deadline }
+{
+    let k: u32 = 1;
+    while k < 12
+        invariant k >= 1, k <= 12
+        decreases 12 - k
+    {
+        w.arms[k].got = k == 1 || k == 10;
+        w.arms[k].shots = if k == 1 { 48 } else { 0 };
+        k = k + 1
+    };
+    w.arms[0].got = true;
+    w.me.raised = 6;
+    w.me.kick = 5;
+    w.me.weapon = 1;
+    w.me.last_weapon = -1;
+    w.me.empty = 0;
+    w.me.relieved = 0;
+    w.me.holstered = false;
+    emptied(w, sh(limit(b, 3)))
+}
+
+fn emptied(w: &mut World, armour: i32) -> bool
+    uses { }
+{
+    w.me.icon = 0;
+    w.me.boots = 0;
+    w.me.scuba = false;
+    w.me.scuba_air = 0;
+    w.me.heat = 0;
+    w.me.heat_on = false;
+    w.me.jet = 0;
+    w.me.jet_fuel = 0;
+    w.me.shield = armour;
+    w.me.decoy = NONE();
+    w.me.holo = 0;
+    w.me.first_aid = 0;
+    w.me.steroids = 0;
+    true
+}
+
 fn recoloured(w: &mut World, i: u32) -> bool
     requires i <= 4095
     uses     { }
 {
-    w.o.ss[i].pal = if w.o.ss[i].pic == APLAYER() { 0 } else { tag_bits(w.hs[i].h.turn) % 256 };
+    w.o.ss[i].pal = if w.o.ss[i].pic == APLAYER() { w.me.tone } else { tag_bits(w.hs[i].h.turn) % 256 };
     w.hs[i].h.turn = 0;
     true
 }
@@ -751,7 +961,8 @@ fn lands(w: &mut World, b: Book, i: u32) -> bool
     if badguy(s.pic) || s.pic == APLAYER() && s.owner >= 0 {
         if s.z_vel > 3084 && s.extra <= 1 {
             if s.pal != 1 && s.pic != DRONE() && !(s.pic == APLAYER() && s.extra > 0) {
-                guts(w, b, i, JIBS6(), 15);
+                let o = w.you;
+                guts(w, b, i, JIBS6(), 15, o);
                 heard(w, S_SQUISHED(), i);
                 spawn(w, b, i, BLOODPOOL());
                 true
@@ -1361,7 +1572,7 @@ fn pace(w: &mut World, b: Book, i: u32, x: i64) -> Pace
             if s.pic == DRONE() || s.pic == SHARK() || s.pic == COMMANDER() { Pace { v: v, a: a, go: true } } else {
                 let t = tag_bits(w.hs[i].h.a);
                 let held = w.me.stamping == i;
-                if w.hs[i].h.was_z != s.z || w.skill < 2 {
+                if w.hs[i].h.was_z != s.z || alone(w) && w.skill < 2 {
                     Pace { v: v * 2, a: a, go: t % 2 == 0 && !held }
                 } else { Pace { v: v * 4, a: a, go: t % 4 == 0 && !held } }
             }
@@ -1502,5 +1713,7 @@ fn settles(w: &mut World, i: u32) -> bool
     uses     { }
 {
     let s = w.o.ss[i];
-    if s.status == 1 && !(badguy(s.pic) && (s.x_repeat > 60 || w.skill == 4 && s.extra <= 0)) || s.status == 6 && drowsy(s.pic) { nods(w, i) } else { true }
+    let kept = badguy(s.pic) && (s.x_repeat > 60 || w.skill == 4 && s.extra <= 0)
+        || !badguy(s.pic) && w.rules.items && has(s.stat, 32768);
+    if s.status == 1 && !kept || s.status == 6 && drowsy(s.pic) { nods(w, i) } else { true }
 }

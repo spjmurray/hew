@@ -112,7 +112,7 @@ fn seen_by(s: &mut Screen, w: &mut World, b: Book, k: Kit, sky: Backdrop, e: Eye
     let m = w.m;
     let clock = w.ticks % 1000000 * 4;
     let vs = look(m, e);
-    let ss = cast_of(w, b, View { x: e.x, y: e.y, angle: e.angle, clock: clock, part: 65536, back: false, mirror: true, shadows: shadows, locked: w.ears.locked }, vs);
+    let ss = cast_of(w, b, View { x: e.x, y: e.y, angle: e.angle, clock: clock, part: 65536, back: false, mirror: true, shadows: shadows, locked: w.ears.locked, arms: false }, vs);
     let cs: list<Corner> = [];
     let ps: list<Pass> = [];
     world(cs, ps, m, e, k.atlas, k.remaps, clock, vs, sky.h);

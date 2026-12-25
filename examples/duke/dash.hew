@@ -3,17 +3,18 @@
 // is, `size`: under 4 there is none, at 4 there are two boxes in a corner, and
 // from 8 a bar all the way across, which the picture stops at.
 
-use pics { CROSSHAIR, BOTTOMSTATUSBAR, ACCESS_ICON, THREEBYFIVE, MINIFONT }
+use pics { CROSSHAIR, BOTTOMSTATUSBAR, FRAGBAR, KILLSICON, ACCESS_ICON, THREEBYFIVE, MINIFONT }
 use io { Byte }
 use map { NONE }
 use con { Quote }
 use atlas { Atlas }
 use fixed { clip }
-use small { Pos, lg, slot, only }
+use small { big, Pos, lg, slot, only }
 use space { halve }
-use world { World, Book }
+use world { World, Book, spot, kills_of }
 use gear { Kind, most }
-use hud { Mark, How, Digit, add, digits, figures, little, extras, pack, bar, said }
+use talk { Talk, spoken, above_all }
+use hud { Mark, How, Digit, Named, minor, add, digits, figures, little, extras, pack, bar, said }
 
 fn shaded(ms: &mut list<Mark>, x: i64, y: i64, digit: u32, shade: i64, pal: u32) -> bool
     requires digit <= 11
@@ -79,16 +80,84 @@ fn order(ms: &mut list<Mark>, x: i64, y: i64) -> bool
     true
 }
 
-fn dash(ms: &mut list<Mark>, w: World, b: Book) -> bool
+// A number as it is said: less than nothing has its sign.
+fn signed_digits(n: i64) -> list<Digit>
+    requires n >= -999999, n <= 999999
+    uses     { clock.deadline }
+{
+    let out: list<Digit> = [];
+    if n < 0 { out = append(out, Digit { d: 45 }) };
+    let ds = digits(if n < 0 { 0 - n } else { n });
+    let i: u32 = 0;
+    while i < len(ds)
+        invariant i <= len(ds), len(ds) <= 6, len(out) <= 1 + i, all j in 0 .. len(ds) :: ds[j].d <= 9
+        decreases len(ds) - i
+    {
+        out = append(out, Digit { d: 48 + ds[i].d });
+        i = i + 1
+    };
+    out
+}
+
+// Along the top: everybody, and how many they have killed, less themselves.
+fn frags(ms: &mut list<Mark>, w: World, names: list<Named>, bars: i64) -> bool
+    requires bars >= 0, bars <= 2
+    uses     { clock.deadline }
+{
+    let k: i64 = 0;
+    while k < bars
+        invariant k >= 0, k <= bars, bars <= 2
+        decreases bars - k
+    {
+        if len(ms) < 4096 {
+            ms = append(ms, Mark { x: if k == 0 { 0 } else { 319 }, y: k * 524288, size: 65600, turn: 0, pic: FRAGBAR(),
+                                   shade: 0, pal: 0, stat: 90 })
+        };
+        k = k + 1
+    };
+    let n: u32 = 0;
+    while n < len(w.seats)
+        invariant n <= len(w.seats), len(w.seats) <= 8
+        decreases len(w.seats) - n
+    {
+        if w.seats[n].here {
+            let x = 73 * Pos(n % 4);
+            let y = 2 + 8 * Pos(n / 4);
+            let pal = w.o.ss[spot(w, n).you].pal;
+            if n < len(names) { minor(ms, 21 + x, y, pal, names[n].cs) } else { true };
+            minor(ms, 67 + x, y, pal, signed_digits(net(w, n)))
+        } else { true };
+        n = n + 1
+    };
+    true
+}
+
+fn net(w: World, n: u32) -> i64
+    ensures result >= -999999, result <= 999999
+    uses    { clock.deadline }
+{
+    if n < len(w.seats) { clip(lg(kills_of(w, n)) - w.seats[n].slips, 999999) } else { 0 }
+}
+
+fn cards(ms: &mut list<Mark>, access: u32) -> bool
+    uses { }
+{
+    if only(access, 4) != 0 { add(ms, 275, 182, ACCESS_ICON(), 0, 23, 26) } else { true };
+    if only(access, 2) != 0 { add(ms, 288, 182, ACCESS_ICON(), 0, 21, 26) } else { true };
+    if only(access, 1) != 0 { add(ms, 281, 189, ACCESS_ICON(), 0, 0, 26) } else { true }
+}
+
+fn dash(ms: &mut list<Mark>, w: World, b: Book, bars: i64) -> bool
     uses { clock.deadline }
 {
     let m = w.me;
     let a = b.atlas;
     let g = m.weapon;
     add(ms, 0, 166, BOTTOMSTATUSBAR(), 4, 0, 90);
-    if only(m.access, 4) != 0 { add(ms, 275, 182, ACCESS_ICON(), 0, 23, 26) } else { true };
-    if only(m.access, 2) != 0 { add(ms, 288, 182, ACCESS_ICON(), 0, 21, 26) } else { true };
-    if only(m.access, 1) != 0 { add(ms, 281, 189, ACCESS_ICON(), 0, 0, 26) } else { true };
+    if bars == 0 { cards(ms, m.access) } else {
+        add(ms, 277, 173, KILLSICON(), 0, 0, 26);
+        figures(ms, a, 287, 183, whole(big(net(w, w.who))))
+    };
     line(ms, w, b, 2, Kind(1), 96, 182, true, g == 1);
     line(ms, w, b, 3, Kind(2), 96, 188, true, g == 2);
     line(ms, w, b, 4, Kind(3), 96, 194, true, g == 3);
@@ -116,14 +185,16 @@ fn whole(n: i32) -> i64
     if v < 0 { 0 } else { v }
 }
 
-fn hud(w: World, b: Book, xs: list<Byte>, quotes: list<Quote>, how: How) -> list<Mark>
+fn hud(w: World, b: Book, xs: list<Byte>, quotes: list<Quote>, how: How, talk: Talk) -> list<Mark>
     uses { clock.deadline }
 {
     let ms: list<Mark> = [];
     let a = b.atlas;
     if w.me.browsing > 0 { pack(ms, w, how.size) } else { true };
-    if how.size >= 8 { dash(ms, w, b) } else { if how.size >= 4 { bar(ms, w, a) } else { true } };
-    said(ms, w, a, xs, quotes, how);
+    if how.size >= 4 && how.bars > 0 { frags(ms, w, how.names, how.bars) } else { true };
+    if how.size >= 8 { dash(ms, w, b, how.bars) } else { if how.size >= 4 { bar(ms, w, a) } else { true } };
+    spoken(ms, a, talk, how.size);
+    said(ms, w, a, xs, quotes, how, above_all(talk, how.size));
     if how.cross && w.me.camera == NONE() && how.up == 0 {
         add(ms, 160 - halve(clip(lg(w.me.glance), 65536), 2), 100, CROSSHAIR(), 0, 0, 3)
     } else { true };

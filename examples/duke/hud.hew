@@ -2,8 +2,8 @@
 // the game has to say, and the crosshair. All of it is a list of pictures to
 // put on a screen 320 by 200, in the order the original puts them.
 
-use pics { DEVISTATOR, FREEZE, AIRTANK_ICON, AMMOBOX, ARROW, BOOT_ICON, CHAINGUN, CRACKKNUCKLES, CROSSHAIR,
-            DIGITALNUM, FIRSTAID_ICON, FIRSTGUN, HANDHOLDINGACCESS, HANDHOLDINGLASER,
+use pics { DEVISTATOR, FREEZE, AIRTANK_ICON, AMMOBOX, ARROW, BOOT_ICON, CAMCORNER, CAMLIGHT, STATIC, CHAINGUN, CRACKKNUCKLES, CROSSHAIR,
+            DIGITALNUM, FIST, FIRSTAID_ICON, FIRSTGUN, HANDHOLDINGACCESS, HANDHOLDINGLASER,
             HANDREMOTE, HANDTHROW, HEALTHBOX, HEAT_ICON, HOLODUKE_ICON, INVENTORYBOX,
             JETPACK_ICON, KNEE, MINIFONT, RPGGUN, SCUBAMASK, SHOTGUN, SHRINKER, STARTALPHANUM,
             STEROIDS_ICON, THREEBYFIVE, TIP }
@@ -15,7 +15,7 @@ use space { halve }
 use atlas { Atlas }
 use con { Quote }
 use small { U32, Pos, lg, mag, slot, circle, signed }
-use world { World, Book }
+use world { World, Book, alone }
 
 // `x`, `y` and `size` are 65536ths; `turn` is out of 2048. Of `stat`, 1 is
 // seen through, 4 is upside down, 16 is placed by its corner and not its
@@ -364,7 +364,8 @@ fn weapon(ms: &mut list<Mark>, w: World, b: Book, jig: u32) -> bool
         let h = Hand { x: clip(12 - sine(b.sines, circle(halve(sway, 2) + 512)) / 1536, 4096),
                        arc: mag(look) / 9,
                        up: 80 - clip(lg(m.raised), 1024) * clip(lg(m.raised), 1024)
-                           - mag(halve(sine(b.sines, circle(halve(sway, 2))), 1024)) - land,
+                           - (if s.x_repeat < 32 { mag(halve(sine(b.sines, circle(sway * 4)), 512)) } else {
+                                  mag(halve(sine(b.sines, circle(halve(sway, 2))), 1024)) }) - land,
                        aside: halve(look, 2), shade: shade, pal: pal, jig: jig };
         let arms = h;
         arms.arc = clip(h.arc - land, 1024);
@@ -375,9 +376,23 @@ fn weapon(ms: &mut list<Mark>, w: World, b: Book, jig: u32) -> bool
                 let r = in_trousers(w, h);
                 if n < 5 || n > 9 { held(ms, r, 80, 250, KNEE(), 6) } else { held(ms, r, 144, 214, KNEE() + 1, 6) }
             } else { true };
-            fires(ms, w, b, h, if m.last_weapon >= 0 { m.last_weapon } else { m.weapon }, frozen)
+            if s.x_repeat < 40 { fists(ms, w, b, h) } else { fires(ms, w, b, h, if m.last_weapon >= 0 { m.last_weapon } else { m.weapon }, frozen) }
         }
     }
+}
+
+// One made small has nothing but these, and they swing with the running.
+fn fists(ms: &mut list<Mark>, w: World, b: Book, h: Hand) -> bool
+    uses { }
+{
+    let r = h;
+    if w.me.jet == 0 { r.arc = clip(h.arc + 32 - halve(lg(w.o.ss[w.you].x_vel), 2), 1024) };
+    r.up = 0;
+    let v = sine(b.sines, circle(lg(w.me.fists)));
+    let x = halve(v, 1024);
+    let y = mag(halve(v, 256));
+    held(ms, r, 250 + x, 258 - y, FIST(), 2);
+    held(ms, r, 40 - x, 200 + y, FIST(), 6)
 }
 
 fn fires(ms: &mut list<Mark>, w: World, b: Book, h: Hand, k: i32, frozen: bool) -> bool
@@ -684,7 +699,7 @@ fn pack(ms: &mut list<Mark>, w: World, size: i64) -> bool
     uses { clock.deadline }
 {
     let y: i64 = if size > 4 { 154 } else { 172 };
-    let x: i64 = if size == 4 { 225 } else { 160 };
+    let x: i64 = if size == 4 { if alone(w) { 225 } else { 216 } } else { 160 };
     let n: u32 = 1;
     while n <= 7
         invariant n >= 1, n <= 8, x >= 83, x <= 225
@@ -717,7 +732,7 @@ fn pack(ms: &mut list<Mark>, w: World, size: i64) -> bool
 
 // ── the lot ───────────────────────────────────────────────────────────
 
-fn said(ms: &mut list<Mark>, w: World, a: Atlas, xs: list<Byte>, quotes: list<Quote>, how: How) -> bool
+fn said(ms: &mut list<Mark>, w: World, a: Atlas, xs: list<Byte>, quotes: list<Quote>, how: How, killing: i64) -> bool
     uses { clock.deadline }
 {
     let t = w.me.said_for;
@@ -728,17 +743,76 @@ fn said(ms: &mut list<Mark>, w: World, a: Atlas, xs: list<Byte>, quotes: list<Qu
         // that it is to say no more is the last thing it says
         if q.at > 4000000000 || !how.tells && k != 24 { true } else {
             if k == 26 { centred(ms, a, how.song, 0, 0, 0, stat) } else {
-                words(ms, a, xs, q, if k == 115 || k == 116 { 151 } else { 0 }, 0, stat)
+                if k == 115 || k == 116 {
+                    centred(ms, a, killed(w.me.told, k == 115, how.names), killing, 0, 0, stat)
+                } else { words(ms, a, xs, q, if how.size > 0 { how.bars * 8 } else { 0 }, 0, stat) }
             }
         }
     }
+}
+
+// Who was killed, or who by.
+fn killed(n: u32, by: bool, names: list<Named>) -> list<Digit>
+    uses { clock.deadline }
+{
+    let cs = [Digit { d: 75 }, Digit { d: 73 }, Digit { d: 76 }, Digit { d: 76 }, Digit { d: 69 }, Digit { d: 68 }, Digit { d: 32 }];
+    if by { cs = append(append(append(cs, Digit { d: 66 }), Digit { d: 89 }), Digit { d: 32 }) };
+    if n < len(names) {
+        let i: u32 = 0;
+        while i < len(names[n].cs) && i < 32
+            invariant i <= 32, len(cs) <= 10 + i
+            decreases 32 - i
+        {
+            cs = append(cs, names[n].cs[i]);
+            i = i + 1
+        };
+        true
+    } else { true };
+    cs
 }
 
 // Which way it is looked at: `back` over the shoulder, `up` 1 with the map over
 // it and 2 with nothing but, `size` how big, and `cross` with a mark in the
 // middle. `tells` is that what the game has to say is shown, and `song` what is
 // said for the name of the music.
-type How = { back: bool, up: u32, size: i64, cross: bool, tells: bool, song: list<Digit> }
+type How = { back: bool, up: u32, size: i64, cross: bool, tells: bool, song: list<Digit>, bars: i64, names: list<Named> }
+    where bars >= 0, bars <= 2
+
+type Named = { cs: list<Digit> }
+
+// How many lines of who has killed how many there are along the top.
+fn bars_of(w: World) -> i64
+    ensures result >= 0, result <= 2
+    uses    { }
+{
+    if alone(w) || w.rules.kind == 1 { 0 } else { if len(w.seats) > 4 { 2 } else { 1 } }
+}
+
+// What says that it is a camera: a mark in each corner and a light that comes
+// and goes, or nothing but snow if it is broken.
+fn by_camera(ms: &mut list<Mark>, broken: bool, jig: u32) -> bool
+    uses { clock.deadline }
+{
+    if !broken {
+        add(ms, 24, 33, CAMCORNER(), 0, 0, 2);
+        add(ms, 294, 34, CAMCORNER() + 1, 0, 0, 2);
+        if len(ms) < 4095 {
+            ms = append(ms, Mark { x: 1441792, y: 10682368, size: 65536, turn: 512, pic: CAMCORNER() + 1, shade: 0, pal: 0, stat: 6 });
+            ms = append(ms, Mark { x: 19660800, y: 10682368, size: 65536, turn: 512, pic: CAMCORNER() + 1, shade: 0, pal: 0, stat: 2 })
+        };
+        if has(jig, 4) { add(ms, 46, 32, CAMLIGHT(), 0, 0, 2) } else { true }
+    } else {
+        let n: u32 = 0;
+        while n < 28
+            invariant n <= 28
+            decreases 28 - n
+        {
+            add(ms, Pos(n / 4) * 64, Pos(n % 4) * 64, STATIC(), 0, 0, 2 + jig % 8 / 2 * 16);
+            n = n + 1
+        };
+        true
+    }
+}
 
 // What is nearest the eye, under any map.
 fn hands(w: World, b: Book, jig: u32, how: How) -> list<Mark>
@@ -746,6 +820,8 @@ fn hands(w: World, b: Book, jig: u32, how: How) -> list<Mark>
 {
     let ms: list<Mark> = [];
     let a = b.atlas;
+    let c = w.me.camera;
+    if how.up != 2 && c < 4096 { by_camera(ms, w.hs[c].h.a != 0, jig) } else { true };
     if how.back || how.up == 2 { ms } else {
     weapon(ms, w, b, jig);
     if w.me.scuba && w.me.camera == NONE() && w.p.sector < len(w.m.sectors) {

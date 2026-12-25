@@ -63,6 +63,16 @@ like. With it the shrinker's key goes to and fro between that and the expander. 
 well, so N has to be the very next key, and the player stands still until the
 word is done with. At the hardest skill there are none.
 
+### With others
+
+`PLAYERS=4 python3 examples/duke/duke.py ./duke DUKE3D.GRP E1L1.MAP` has that
+many, up to 8, and the machine plays all but the first, as the original's could.
+It is each for himself; with `COOP=1` it is all on one side, and with `COOP=2`
+each for himself with nothing coming back once taken. `FFIRE=1` lets friends be
+hurt. K looks through the eyes of somebody on the same side, and O shows what the
+others are holding. Nothing stops for the menus, and nothing is recorded.
+Several machines playing together is not here yet.
+
 ## Where things are
 
 | | |
@@ -93,6 +103,8 @@ word is done with. At the hardest skill there are none.
 | `film` `cinema` | the full game's films: unwinding one, and showing it |
 | `words` `cheat` | the cheats: knowing one when it is typed, and what it does |
 | `board` | maps of somebody's own |
+| `club` `bots` | who is playing, and those nobody is playing |
+| `talk` `totals` | what they say, and who killed whom |
 | `tape` `reel` | the recordings that play behind them, and making one |
 | `load` `amp` `duke` | putting it together |
 
@@ -119,6 +131,7 @@ unit, by a script that says what it compares:
 | `ARMS=1 worldcheck.py` | the same, forever changing between the shrinker and what is either side of it |
 | `LOCK=1 worldcheck.py` | the same, with the parental lock on and no shadows |
 | `KEEP=1 worldcheck.py` | the same, saved and loaded every seventh tick |
+| `PLAYERS=4`, with `COOP=1`, `FFIRE=1`, `ARMED=1` or `BOTS=1` | the same, for that many: on one side, hurting friends, with everything, or playing by themselves |
 | `FULL=1`, `SEED=3 worldcheck.py` | the same, as if it were the full game; and another player |
 | `menucheck.py` | the title, and thousands of presses in the menus: every picture, page and sound. `FULL=1` and `ATOMIC=1` for the other editions |
 | `tallycheck.py` | what is up between levels, against the released `dobonus` itself |
@@ -135,7 +148,10 @@ says otherwise. That is also the count of what was found, there and in hew.
 
 ## What is not here
 
-- Other players.
+- Several machines playing together, and the menus for that.
+- A shot that goes clean off the map is stopped at 131072 either way, which is
+  as far as a map can go. The original's flies on. Two runs in 120 with several
+  players showed it.
 - Neither the full game nor the Atomic Edition has been tried with its own
   `GRP`. Their episodes, menus, weapons and monsters, the bosses among them, do
   what the original's do tick by tick, but with the shareware's, which has their

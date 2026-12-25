@@ -9,7 +9,7 @@ use fixed { clip, low, high }
 use things { Things, first, after }
 use space { halve }
 use small { I32, U32, Pos, sh, big, lg, signed, slot, mag, with, only }
-use world { World, Book, Way, among, badguy, say, next_height, call, kind_of, shut, flipped, locked,
+use world { sit, playing, World, Book, Way, among, badguy, say, next_height, call, kind_of, shut, flipped, locked,
             tagged, floor_at, ceil_at, tag_bits }
 use player { Tick, rise }
 use spawn { spawn }
@@ -123,15 +123,37 @@ fn driven(w: &mut World, d: Way) -> bool
 }
 
 // A floor takes what is on it with it.
+// The players on a floor that moves go with it.
+fn lifted_all(w: &mut World, n: u32, floor: i64, v: i64) -> bool
+    requires v >= -8589934592, v <= 8589934592, floor >= -2147483648, floor <= 2147483647
+    uses     { clock.deadline }
+{
+    let was = w.who;
+    let k: u32 = 0;
+    while k < 8
+        invariant k <= 8, v >= -8589934592, v <= 8589934592, floor >= -2147483648, floor <= 2147483647
+        decreases 8 - k
+    {
+        if playing(w, k) {
+            sit(w, k);
+            if w.p.sector == n && floor - w.p.z < 16384 && w.o.ss[w.you].owner >= 0 {
+                w.p.z = rise(w.p.z + v);
+                w.p.vz = Tick(0)
+            };
+            true
+        } else { true };
+        k = k + 1
+    };
+    sit(w, was);
+    true
+}
+
 fn lifted(w: &mut World, n: u32, v: i64) -> bool
     requires n < len(w.m.sectors), v >= -8589934592, v <= 8589934592
     uses     { clock.deadline }
 {
     let floor = lg(w.m.sectors[n].floor_z);
-    if w.p.sector == n && floor - w.p.z < 16384 && w.o.ss[w.you].owner >= 0 {
-        w.p.z = rise(w.p.z + v);
-        w.p.vz = Tick(0)
-    };
+    lifted_all(w, n, floor, v);
     let j = first(w.o.sects, n);
     let left: u32 = 4096;
     while j != NONE() && left > 0

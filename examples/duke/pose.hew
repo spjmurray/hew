@@ -2,7 +2,8 @@
 // lit, and where between two ticks. The original's `animatesprites`. Nothing
 // here moves anything.
 
-use pics { APLAYER, ARMJIB1, ATOMICHEALTH, BLIMP, BLOODPOOL, BLOODSPLAT1, BLOODSPLAT4,
+use pics { FIRSTGUNSPRITE, SHOTGUNSPRITE, CHAINGUNSPRITE, RPGSPRITE, HEAVYHBOMB, SHRINKERSPRITE, DEVISTATORSPRITE,
+            TRIPBOMBSPRITE, FREEZESPRITE, GROWSPRITEICON, APLAYER, ARMJIB1, ATOMICHEALTH, BLIMP, BLOODPOOL, BLOODSPLAT1, BLOODSPLAT4,
             BULLETHOLE, BURNING, BURNING2, CAMERA1, CHAINGUN, CHAIR3, COMMANDER, COOLEXPLOSION1,
             CRACK1, CRACK4, CRANEPOLE, CRYSTALAMMO, DOMELITE, DRONE, DUKEGUN, DUKELEG,
             DUKELYINGDEAD, DUKETORSO, EXPLOSION2, EXPLOSION2BOT, FIRE, FIRE2, FIRELASER,
@@ -18,7 +19,7 @@ use pics { APLAYER, ARMJIB1, ATOMICHEALTH, BLIMP, BLOODPOOL, BLOODSPLAT1, BLOODS
 use map { Sprite, NONE }
 use fixed { Deg, clip, high, low, has, sine, cosine }
 use small { U32, Pos, sh, sc, big, lg, signed, slot, circle, with, only }
-use world { World, Book, Mind, among, badguy, ruled, rule_cell, limit }
+use world { Chair, alone, whose, World, Book, Mind, among, badguy, ruled, rule_cell, limit }
 use space { halve }
 use stir { way }
 use act { through }
@@ -26,14 +27,33 @@ use lock { unsuitable }
 
 // `part` is how far on from the last tick, in 65536ths.
 // `back` is that this is from over the shoulder, and `mirror` that it is not the
-// player who looks. `locked` is that some things are not for children.
-type View = { x: i64, y: i64, angle: Deg, clock: u32, part: i64, back: bool, mirror: bool, shadows: bool, locked: bool }
+// player who looks. `locked` is that some things are not for children, and `arms`
+// that what the others hold is to be seen over them.
+type View = { x: i64, y: i64, angle: Deg, clock: u32, part: i64, back: bool, mirror: bool, shadows: bool, locked: bool,
+              arms: bool }
     where x >= -262144, x <= 262144, y >= -262144, y <= 262144, part >= 0, part <= 65536
 
 // `more` is that its own rules and shadow are still to come.
 type Look = { t: Sprite, more: bool }
 
-type Seen = { t: Sprite, dark: bool, shadow: Sprite, looks: i32 }
+// `armed` is that `gun` is to be drawn over it.
+type Seen = { t: Sprite, dark: bool, shadow: Sprite, looks: i32, armed: bool, gun: Sprite }
+
+// As much of a player as is to be seen on them. `mine` is that it is through
+// this one's eyes.
+type Worn = { mine: bool, tone: u32, wired: bool, craned: bool, weapon: i32, alive: bool,
+              x: i64, y: i64, z: i64, old_x: i32, old_y: i32, old_z: i32 }
+    where x >= -262144, x <= 262144, y >= -262144, y <= 262144, z >= -67108864, z <= 67108864
+
+fn worn(w: World, n: u32) -> Worn
+    uses { }
+{
+    let c = if n == w.who || n >= len(w.seats) { Chair { p: w.p, you: w.you, me: w.me, arms: w.arms, under: w.under, dead: w.dead } }
+            else { w.seats[n].c };
+    Worn { mine: n == w.view || alone(w), tone: c.me.tone, wired: c.me.camera != NONE(), craned: c.me.crane != NONE(),
+           weapon: c.me.weapon, alive: w.o.ss[c.you].extra > 0, x: clip(c.p.x, 262144), y: clip(c.p.y, 262144),
+           z: clip(c.p.z, 67108864), old_x: c.me.old_x, old_y: c.me.old_y, old_z: c.me.old_z }
+}
 
 fn dim(t: Sprite, shade: i64) -> Sprite
     uses { }
@@ -50,7 +70,9 @@ fn noted(w: &mut World, i: u32, p: Seen) -> bool
     uses     { }
 {
     w.hs[i].h.looks = p.looks;
-    if w.o.ss[i].pic == APLAYER() && w.o.ss[i].owner >= 0 { w.o.ss[i].y_off = off_ground(w, i, w.o.ss[i]) };
+    if w.o.ss[i].pic == APLAYER() && w.o.ss[i].owner >= 0 {
+        w.o.ss[i].y_off = off_ground(w, i, w.o.ss[i], worn(w, whose(w, i)).craned)
+    };
     true
 }
 
@@ -125,7 +147,10 @@ fn lit_by(w: World, v: View, i: u32) -> Sprite
     if red && s.pal == 6 { dim(s, -127) } else {
     if red || p == BULLETHOLE() || among(p, CRACK1(), CRACK4()) { dim(s, 16) } else {
     if p == NEON1() || p == NEON2() || p == NEON3() || p == NEON4() || p == NEON5() || p == NEON6()
-        || p == RESPAWNMARKERRED() || p == RESPAWNMARKERYELLOW() || p == RESPAWNMARKERGREEN() { s } else {
+        { s } else {
+    if p == RESPAWNMARKERRED() || p == RESPAWNMARKERYELLOW() || p == RESPAWNMARKERGREEN() {
+        if w.rules.markers { s } else { hidden(s) }
+    } else {
     if feet_mark(p) && s.shade == 127 { s } else {
     let always = feet_mark(p) || p == CHAIR3() || among(p, GREENSLIME(), GREENSLIME() + 7);
     if !always && (has(s.stat, 16) || badguy(p) && s.extra > 0 || s.status == 10) { s } else {
@@ -134,7 +159,7 @@ fn lit_by(w: World, v: View, i: u32) -> Sprite
             let c = w.m.sectors[s.sector];
             dim(t, clip(lg(if has(c.ceil_stat, 1) { c.ceil_shade } else { c.floor_shade }), 127))
         }
-    } } } } }
+    } } } } } }
 }
 
 // ── between two ticks ─────────────────────────────────────────────────
@@ -155,10 +180,11 @@ fn midway(w: World, v: View, i: u32, t: Sprite) -> Sprite
     let h = w.hs[i].h;
     let r = t;
     let rest = Rest(65536 - v.part);
-    if s.status != 1 && s.pic == APLAYER() && w.me.camera == NONE() && s.owner >= 0 {
-        r.x = back(s.x, big(lg(s.x) - w.p.x + w.me.old_x), rest);
-        r.y = back(s.y, big(lg(s.y) - w.p.y + w.me.old_y), rest);
-        r.z = big(lg(w.me.old_z) + halve(clip(w.p.z - w.me.old_z, 16777216) * v.part, 65536) + 10240)
+    let o = worn(w, whose(w, i));
+    if s.status != 1 && s.pic == APLAYER() && !o.wired && s.owner >= 0 {
+        r.x = back(s.x, big(lg(s.x) - o.x + o.old_x), rest);
+        r.y = back(s.y, big(lg(s.y) - o.y + o.old_y), rest);
+        r.z = big(lg(o.old_z) + halve(clip(o.z - o.old_z, 16777216) * v.part, 65536) + 10240)
     } else {
         if s.status == 0 && s.pic != CRANEPOLE() || s.status == 10 || s.status == 6 || s.status == 4
             || s.status == 5 || s.status == 1 {
@@ -216,7 +242,7 @@ fn burning(w: World, b: Book, v: View, s: Sprite, t: Sprite) -> Sprite
     if k > 4095 { t } else {
         if w.o.ss[k].status != 10 { t } else {
             let r = t;
-            if w.o.ss[k].y_vel == 0 && !v.back { r.x_repeat = 0; r } else {
+            if worn(w, whose(w, k)).mine && !v.back && !v.mirror { r.x_repeat = 0; r } else {
                 let a = way(b, v.x - lg(t.x), v.y - lg(t.y));
                 r.angle = signed(a);
                 r.x = big(lg(w.o.ss[k].x) + halve(cosine(b.sines, a), 1024));
@@ -229,24 +255,53 @@ fn burning(w: World, b: Book, v: View, s: Sprite, t: Sprite) -> Sprite
 
 // How far up his picture is while he is off the ground. The original has it
 // from the picture before.
-fn off_ground(w: World, i: u32, t: Sprite) -> i32
+fn off_ground(w: World, i: u32, t: Sprite, craned: bool) -> i32
     requires i <= 4095
     uses     { }
 {
     let s = w.o.ss[i];
     let n = s.sector;
     let wading = if n < len(w.m.sectors) { circle(lg(w.m.sectors[n].lotag)) == 1 } else { true };
-    if w.me.crane != NONE() || wading { t.y_off } else {
+    if craned || wading { t.y_off } else {
         let l = lg(s.z) - w.hs[i].h.floor + 768;
         if l > 1024 && s.y_repeat > 32 && s.extra > 0 { sc(l / (Pos(s.y_repeat) * 4)) } else { 0 }
     }
 }
 
-fn player_like(w: World, i: u32, v: View, t: Sprite) -> Look
+// What a player holds, small, over them.
+fn held(w: World, i: u32, t: Sprite, o: Worn) -> Sprite
+    requires i <= 4095
+    uses     { }
+{
+    let k = o.weapon;
+    let s = w.o.ss[i];
+    let r = t;
+    r.stat = 0;
+    r.pal = 0;
+    if s.owner != -1 { r.y_off = off_ground(w, i, t, o.craned) };
+    r.z = big(if s.owner >= 0 { o.z - 3072 } else { lg(s.z) - 13056 });
+    r.x_repeat = if k == 5 { 10 } else { 16 };
+    r.y_repeat = r.x_repeat;
+    r.pic = if k == 1 { FIRSTGUNSPRITE() } else { if k == 2 { SHOTGUNSPRITE() } else { if k == 3 { CHAINGUNSPRITE() } else {
+            if k == 4 { RPGSPRITE() } else { if k == 5 || k == 10 { HEAVYHBOMB() } else { if k == 6 { SHRINKERSPRITE() } else {
+            if k == 7 { DEVISTATORSPRITE() } else { if k == 8 { TRIPBOMBSPRITE() } else { if k == 9 { FREEZESPRITE() } else {
+            if k == 11 { GROWSPRITEICON() } else { t.pic } } } } } } } } } };
+    r
+}
+
+fn armed(w: World, i: u32, v: View, o: Worn) -> bool
+    requires i <= 4095
+    uses     { }
+{
+    (v.mirror || !o.mine || w.o.ss[i].owner == -1) && !alone(w) && v.arms && o.alive && o.weapon > 0
+}
+
+fn player_like(w: World, i: u32, v: View, t: Sprite, o: Worn) -> Look
     requires i <= 4095
     uses     { }
 {
     let s = w.o.ss[i];
+    let behind = v.back && o.mine && !o.wired;
     let u = if t.pal == 1 { lifted(t, -4608) } else { t };
     if s.owner == -1 {
         let k = eighth(s.angle, v.angle);
@@ -254,14 +309,14 @@ fn player_like(w: World, i: u32, v: View, t: Sprite) -> Look
         let high_ = lg(w.hs[i].h.floor) - s.z > 16384;
         let r = turned(u, u.pic, k, 4, 8);
         r.pic = picture(Pos(r.pic) + (if wet { 390 } else { if high_ { 60 } else { 0 } }));
-        r.pal = w.me.tone;
-        if v.back && w.me.camera == NONE() { r.stat = with(r.stat, 2) };
+        r.pal = o.tone;
+        if behind { r.stat = with(r.stat, 2) };
         Look { t: coloured(r, floor_pal(w, s)), more: false }
     } else {
-        if w.me.camera == NONE() && !v.back && !v.mirror { Look { t: hidden(u), more: false } } else {
+        if o.mine && !o.wired && !v.back && !v.mirror { Look { t: hidden(u), more: false } } else {
             let r = coloured(u, floor_pal(w, s));
-            if w.me.camera == NONE() && !v.mirror { r.stat = with(r.stat, 2) };
-            r.y_off = off_ground(w, i, t);
+            if behind && !v.mirror { r.stat = with(r.stat, 2) };
+            r.y_off = off_ground(w, i, t, o.craned);
             if r.z > w.hs[i].h.floor && r.x_repeat < 32 { r.z = w.hs[i].h.floor };
             Look { t: r, more: true }
         }
@@ -275,7 +330,7 @@ fn dressed(w: World, b: Book, v: View, i: u32, t: Sprite) -> Look
     let s = w.o.ss[i];
     let h = w.hs[i].h;
     let p = s.pic;
-    if p == APLAYER() { player_like(w, i, v, t) } else {
+    if p == APLAYER() { player_like(w, i, v, t, worn(w, whose(w, i))) } else {
     if p == TRIPBOMB() || p == FORCESPHERE() { Look { t: t, more: false } } else {
     if p == VIEWSCREEN() || p == VIEWSCREEN2() { Look { t: tuned(w, i, v, t), more: true } } else {
     if p == CRYSTALAMMO() {
@@ -338,7 +393,7 @@ fn acting(w: World, b: Book, v: View, i: u32, t: Sprite) -> Sprite
 {
     let s = w.o.ss[i];
     let h = w.hs[i].h;
-    let away = s.pic == APLAYER() && w.me.camera != NONE();
+    let away = s.pic == APLAYER() && worn(w, whose(w, i)).wired;
     let e = if away { rule_cell(b, APLAYER(), 1) } else { h.e };
     if !ruled(b, s.pic) { t } else { if e == 0 {
         // with nothing to do it is the other way round in a mirror, and so
@@ -410,7 +465,7 @@ fn framed(w: World, v: View, s: Sprite, t: Sprite) -> Sprite
     if k > 4095 { t } else {
         let o = w.o.ss[k];
         if o.status >= 1024 { t } else {
-        if o.pic == APLAYER() && !v.mirror { hidden(t) } else {
+        if o.pic == APLAYER() && !v.mirror && worn(w, whose(w, k)).mine { hidden(t) } else {
         if has(o.stat, 32768) { t } else {
             let r = t;
             r.pic = picture(lg(w.hs[k].h.looks));
@@ -523,13 +578,16 @@ fn pose(w: World, b: Book, v: View, i: u32) -> Seen
     let s = w.o.ss[i];
     let h = w.hs[i].h;
     let t = lit_by(w, v, i);
-    if s.pic == SECTOREFFECTOR() || v.locked && unsuitable(s) { Seen { t: hidden(t), dark: false, shadow: t, looks: h.looks } } else {
+    if s.pic == SECTOREFFECTOR() || v.locked && unsuitable(s) { Seen { t: hidden(t), dark: false, shadow: t, looks: h.looks, armed: false, gun: t } } else {
         let u = midway(w, v, i, if s.pic == NATURALLIGHTNING() { dim(t, -127) } else { t });
         let l = dressed(w, b, v, i, u);
-        if !l.more { Seen { t: l.t, dark: false, shadow: t, looks: h.looks } } else {
+        let o = worn(w, whose(w, i));
+        let armed_ = if s.pic == APLAYER() { armed(w, i, v, o) } else { false };
+        let gun = if armed_ { held(w, i, if u.pal == 1 { lifted(u, -4608) } else { u }, o) } else { t };
+        if !l.more { Seen { t: l.t, dark: false, shadow: t, looks: h.looks, armed: armed_, gun: gun } } else {
             let r = acting(w, b, v, i, l.t);
             if casts(w, i) && h.looks < 0 {
-                Seen { t: r, dark: false, shadow: t, looks: h.looks + 1 }
+                Seen { t: r, dark: false, shadow: t, looks: h.looks + 1, armed: armed_, gun: gun }
             } else {
                 let z = ground_of(w, i);
                 let dark = v.shadows && casts(w, i) && lg(s.z) - z < 2048 && w.p.z < z;
@@ -538,7 +596,7 @@ fn pose(w: World, b: Book, v: View, i: u32) -> Seen
                 if casts(w, i) && w.me.heat > 0 && w.me.heat_on { q.pal = 6; q.shade = 0 };
                 let e = finished(w, i, v, q);
                 Seen { t: if floor_lies(w, s, MIRROR()) { hidden(e) } else { e },
-                       dark: dark, shadow: shadow(r, z), looks: signed(e.pic) }
+                       dark: dark, shadow: shadow(r, z), looks: signed(e.pic), armed: armed_, gun: gun }
             }
         }
     }

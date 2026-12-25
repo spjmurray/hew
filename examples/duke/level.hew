@@ -15,9 +15,9 @@ use space { sector_at }
 use things { Things, Status, first, after, remove, things }
 use con { Con, Noise, Cell }
 use load { Kit, Number }
-use player { Player, Tick, born }
-use small { Pos, I32, U32, with, only, signed, sh, lg, big, far }
-use world { say, World, Book, Drive, Way, Me, Arm, Head, Mind, Made, Heard, Cycler, Moving, Corner2,
+use player { Player, Tick, born, rise }
+use small { grid, circle, Pos, I32, U32, with, only, signed, sh, lg, big, far }
+use world { Bot, Rules, Seat, Chair, Score, Had, Start, alone, sit, gone, say, World, Book, Drive, Way, Me, Arm, Head, Mind, Made, Heard, Cycler, Moving, Corner2,
             Powers, Slot, make, among, blank_mind, floor_at, ceil_at, tagged, limit }
 use spawn { wake, tag_with }
 
@@ -54,7 +54,7 @@ fn filled(m: Map) -> Map
           sprites: m.sprites }
 }
 
-fn minds() -> list<Head>
+fn no_minds() -> list<Head>
     ensures len(result) == 4096
     uses    { clock.deadline }
 {
@@ -139,9 +139,9 @@ fn fresh(armour: i32) -> Me
          boots: 0, icon: 0, jet: 0, scuba: false, heat_on: false, decoy: NONE(), air: 390, crack: 0,
          knuckles: 1, kicked: 0, kneed: 0, stamping: NONE(), pressed: 0, button: 0, last_health: 0,
          relieved: 0, spat: 0, dead: 0, by: NONE(), camera: NONE(), lamp: 0, flash: 0, red: 0, green: 0,
-         blue: 0, said: 0, said_for: 0, leaving: 0, parting: 0, tips: 0, over: 0, last: false, spent: 0, found: 0, stung: 0, drown: 0,
+         blue: 0, said: 0, said_for: 0, told: 0, leaving: 0, parting: 0, tips: 0, over: 0, last: false, spent: 0, found: 0, stung: 0, drown: 0,
          crane: NONE(), pushing: 0, cued: false, aiming: false, about: 0, turned: false, laps: 0,
-         browsing: 0, turning: 0, glance: 0, lean: 0, hang: 0, secret: 0, paced: 0, tone: 0,
+         browsing: 0, turning: 0, glance: 0, lean: 0, hang: 0, secret: 0, paced: 0, tone: 0, fists: 0,
          firing: false, rider: NONE(), floor: 0, ceil: 0, bridged: false }
 }
 
@@ -187,6 +187,49 @@ fn afresh(b: Book) -> Kept
     Kept { yes: false, me: fresh(limit(b, 3)), arms: arms() }
 }
 
+// Who is to play, by what rules, whose eyes it is seen by, and what each brings.
+type Party = { rules: Rules, view: u32, come: list<Kept> } where len(come) >= 1, len(come) <= 8, view < len(come)
+
+fn by_oneself(k: Kept) -> Party
+    uses { }
+{
+    Party { rules: Rules { kind: 0, friendly: false, markers: true, items: false, gear: false }, view: 0, come: [k] }
+}
+
+// As many as said, from nothing.
+fn party(b: Book, r: Rules, n: Many, view: Which) -> Party
+    uses { clock.deadline }
+{
+    let ks: list<Kept> = [afresh(b)];
+    while len(ks) < n
+        invariant len(ks) >= 1, len(ks) <= 8
+        decreases 8 - len(ks)
+    {
+        ks = append(ks, afresh(b))
+    };
+    Party { rules: r, view: if view < len(ks) { view } else { 0 }, come: ks }
+}
+
+type Many = u32 where this >= 1, this <= 8
+type Which = u32 where this <= 7
+
+// The same to go on to the next level. Those there are to be put in the seat
+// in turn, so it is not left as it was.
+fn on_together(w: World) -> Party
+    uses { clock.deadline }
+{
+    let ks: list<Kept> = [];
+    let n: u32 = 0;
+    while n < len(w.seats)
+        invariant n <= len(w.seats), len(ks) == n
+        decreases len(w.seats) - n
+    {
+        ks = append(ks, if n == w.who { kept(w) } else { Kept { yes: true, me: w.seats[n].c.me, arms: w.seats[n].c.arms } });
+        n = n + 1
+    };
+    Party { rules: w.rules, view: w.view, come: ks }
+}
+
 fn kept(w: World) -> Kept
     uses { }
 {
@@ -225,21 +268,38 @@ fn brought(b: Book, k: Kept) -> Me
     }
 }
 
+// Nobody has anything in mind to start with.
+fn blanks() -> list<Bot>
+    ensures len(result) == 8
+    uses    { clock.deadline }
+{
+    let out: list<Bot> = [];
+    while len(out) < 8
+        invariant len(out) <= 8
+        decreases 8 - len(out)
+    {
+        out = append(out, Bot { foe: 0, x: 0, y: 0, hunt: 0, stuck: 0 })
+    };
+    out
+}
+
 // A level is come into looking off to one side: the odd ones left, the even
 // ones right.
-fn begin(b: Book, at: Map, number: Number, skill: i32, peace: bool, full: bool, k: Kept) -> World
+fn begin(b: Book, at: Map, number: Number, skill: i32, peace: bool, full: bool, pt: Party) -> World
     uses { clock.deadline }
 {
+    let k = first_of(b, pt);
+    let nowhere: list<Start> = [];
     let m = filled(at);
     let none: list<Cycler> = [];
     let still: list<Moving> = [];
     let quiet: list<Heard> = [];
     let mute: list<Noise> = [];
     let absent: list<File> = [];
-    let w = World { full: full, atomic: b.atomic, beams: limit(b, 29), m: m, o: things(m), hs: minds(), p: born(m), you: 0, seed: 17,
+    let w = World { full: full, atomic: b.atomic, beams: limit(b, 29), m: m, o: things(m), hs: no_minds(), p: born(m), you: 0, seed: 17,
                     skill: skill, peace: peace, cyclers: none, movers: still, corners: corners(), used: 0,
                     litter: litter(), dropped: 0, kills: 0, dead: 0, secrets: 0, noise: quiet, ears: ears(b.arcs, mute, absent, false), exit_x: 0,
-                    exit_y: 0, me: brought(b, k), arms: k.arms, powers: Powers { god: false, clip: false, cash: false, monsters: 0 }, drives: drives(), driving: 0,
+                    exit_y: 0, me: brought(b, k), arms: k.arms, seats: chairs(at, pt), who: 0, view: pt.view, rules: pt.rules, starts: nowhere, bots: blanks(), dice: 1, powers: Powers { god: false, clip: false, cash: false, monsters: 0 }, drives: drives(), driving: 0,
                     sky: NONE(), under: 0, luck: 0, quake: 0, ticks: 0, showing: NONE() };
     w.me.glance = if number % 2 == 1 { 512 } else { -512 };
     sectors(w);
@@ -252,15 +312,23 @@ fn begin(b: Book, at: Map, number: Number, skill: i32, peace: bool, full: bool, 
     lifts(w);
     w.p.horizon = Tick(140);
     w.p.centring = 9;
-    enter(w, b);
-    if k.yes && k.me.last_health != 0 { w.o.ss[w.you].extra = k.me.last_health };
-    if on_something_hot(w) { bare(w, limit(b, 3)) } else { true };
+    if alone(w) {
+        enter(w, b);
+        if k.yes && k.me.last_health != 0 { w.o.ss[w.you].extra = k.me.last_health };
+        if on_something_hot(w) { bare(w, limit(b, 3)) } else { true };
+        ready(w, number)
+    } else { gather(w, b, pt, number) };
+    w
+}
+
+fn ready(w: &mut World, number: Number) -> bool
+    uses { }
+{
     w.me.old_x = big(w.p.x); w.me.old_y = big(w.p.y); w.me.old_z = big(w.p.z);
     w.me.old_angle = signed(w.p.angle);
     w.me.last_health = w.o.ss[w.you].extra;
     w.me.tone = w.o.ss[w.you].pal;
-    if number == 1 && !full { say(w, 40) } else { true };
-    w
+    if number == 1 && !w.full { say(w, 40) } else { true }
 }
 
 fn sectors(w: &mut World) -> bool
@@ -572,6 +640,183 @@ fn lift(w: &mut World, i: u32, s: Sprite) -> bool
     }
 }
 
+// ── with others ───────────────────────────────────────────────────────
+
+fn chairs(m: Map, pt: Party) -> list<Seat>
+    ensures len(result) == len(pt.come)
+    uses    { clock.deadline }
+{
+    let out: list<Seat> = [];
+    while len(out) < len(pt.come)
+        invariant len(out) <= len(pt.come)
+        decreases len(pt.come) - len(out)
+    {
+        let k = pt.come[len(out)];
+        let nobody: list<Score> = [];
+        while len(nobody) < 8
+            invariant len(nobody) <= 8
+            decreases 8 - len(nobody)
+        {
+            nobody = append(nobody, Score { n: 0 })
+        };
+        let none: list<Had> = [];
+        let n = len(out);
+        out = append(out, Seat { here: true, c: Chair { p: born(m), you: 0, me: k.me, arms: k.arms, under: 0, dead: 0 },
+                                 tally: nobody, slips: 0, foe: if n <= 7 { n } else { 0 }, had: none })
+    };
+    out
+}
+
+// What the first of them starts with. Against each other nobody brings anything.
+fn first_of(b: Book, pt: Party) -> Kept
+    uses { clock.deadline }
+{
+    let k = pt.come[0];
+    if len(pt.come) < 2 || !k.yes || pt.rules.kind == 1 { k } else {
+        let m = brought(b, k);
+        let r = fresh(limit(b, 3));
+        m.shield = r.shield; m.weapon = r.weapon; m.last_weapon = r.last_weapon; m.kick = r.kick;
+        m.steroids = 0; m.icon = 0; m.holo = 0; m.jet_fuel = 0; m.heat = 0; m.first_aid = 0;
+        m.scuba_air = 0; m.scuba = false; m.boots = 0;
+        m.last_health = k.me.last_health;
+        Kept { yes: true, me: m, arms: arms() }
+    }
+}
+
+// Everybody to where the map has them start: the first where one alone would,
+// and the rest where it says there may be more. What there is over is put away.
+fn gather(w: &mut World, b: Book, pt: Party, number: Number) -> bool
+    uses { clock.deadline }
+{
+    let k = first_of(b, pt);
+    let p = w.p;
+    let first_health = if k.yes && k.me.last_health != 0 { k.me.last_health } else { sh(limit(b, 2)) };
+    w.me.access = if w.rules.kind == 1 { w.me.access } else { 7 };
+    let me = w.me;
+    make(w, b, p.sector, p.x, p.y, p.z,
+         Made { pic: APLAYER(), shade: 0, x_repeat: 0, y_repeat: 0, angle: Pos(p.angle), x_vel: 0,
+                z_vel: 0, owner: 0, status: Status(10) });
+    let i = first(w.o.stats, 10);
+    let left: u32 = 4096;
+    let n: u32 = 0;
+    let tone: u32 = 9;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095, n <= 8, tone >= 9, tone <= 16
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let next = after(w.o.stats, i);
+        let s = w.o.ss[i];
+        if len(w.starts) < 16 {
+            w.starts = append(w.starts, Start { x: s.x, y: s.y, z: s.z, angle: s.angle, sector: s.sector })
+        };
+        if n < len(w.seats) && n < len(pt.come) {
+            sit(w, n);
+            w.p = p;
+            w.me = me;
+            w.arms = k.arms;
+            if pt.rules.kind == 1 && k.yes { given_back(w, pt.come[n]) } else { true };
+            dressed(w, i, n, first_health, tone);
+            if s.pal == 0 { tone = if tone >= 16 { 9 } else { tone + 1 } };
+            if on_something_hot(w) { bare(w, limit(b, 3)) } else { true };
+            ready(w, number);
+            n = n + 1;
+            true
+        } else { remove(w.o, i) };
+        i = next
+    };
+    crowded(w, b, n);
+    sit(w, 0);
+    true
+}
+
+// Together, everybody keeps their own.
+fn given_back(w: &mut World, k: Kept) -> bool
+    uses { }
+{
+    let o = k.me;
+    w.arms = k.arms;
+    w.me.shield = o.shield;
+    w.me.weapon = o.weapon;
+    w.me.icon = o.icon;
+    w.me.first_aid = o.first_aid;
+    w.me.steroids = o.steroids;
+    w.me.holo = o.holo;
+    w.me.jet_fuel = o.jet_fuel;
+    w.me.heat = o.heat;
+    w.me.scuba_air = o.scuba_air;
+    w.me.boots = o.boots;
+    true
+}
+
+// The one in the seat put where a thing is, and it made theirs.
+fn dressed(w: &mut World, i: u32, n: u32, health: i32, tone: u32) -> bool
+    requires i <= 4095, n <= 7
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    w.you = i;
+    w.hs[i].h.owner = signed(i);
+    suit(w.o, i, health);
+    w.o.ss[i].shade = 0;
+    w.o.ss[i].x_off = 0;
+    w.o.ss[i].y_vel = signed(n);
+    w.o.ss[i].pal = if s.pal == 0 { tone } else { s.pal };
+    w.hs[i].h.was_x = s.x;
+    w.hs[i].h.was_y = s.y;
+    w.hs[i].h.was_z = s.z;
+    set_down(w, Start { x: s.x, y: s.y, z: s.z, angle: s.angle, sector: s.sector })
+}
+
+fn set_down(w: &mut World, s: Start) -> bool
+    uses { clock.deadline }
+{
+    w.p.x = grid(s.x);
+    w.p.y = grid(s.y);
+    w.p.z = rise(s.z);
+    w.p.was_x = grid(s.x);
+    w.p.was_y = grid(s.y);
+    w.me.old_x = s.x;
+    w.me.old_y = s.y;
+    w.me.old_z = s.z;
+    w.me.old_angle = s.angle;
+    w.p.angle = circle(s.angle);
+    w.p.sector = sector_at(w.m, s.sector, far(s.x), far(s.y));
+    true
+}
+
+// More than the map has places for. The original has them all be the first,
+// which nobody can play; here they start where the first does.
+fn crowded(w: &mut World, b: Book, from: u32) -> bool
+    requires from <= 8
+    uses     { clock.deadline }
+{
+    let n = from;
+    while n < 8
+        invariant n <= 8
+        decreases 8 - n
+    {
+        if n < len(w.seats) && len(w.starts) > 0 && n >= 1 {
+            let s = w.starts[0];
+            sit(w, 0);
+            let me = w.me;
+            let p = w.p;
+            let has_ = w.arms;
+            let health = w.o.ss[w.you].extra;
+            sit(w, n);
+            w.p = p;
+            w.me = me;
+            w.arms = has_;
+            let i = make(w, b, s.sector, s.x, s.y, s.z,
+                         Made { pic: APLAYER(), shade: 0, x_repeat: 0, y_repeat: 0, angle: s.angle, x_vel: 0,
+                                z_vel: 0, owner: 0, status: Status(10) });
+            if i <= 4095 { dressed(w, i, n, health, 9 + n) } else { false }
+        } else { false };
+        n = n + 1
+    };
+    true
+}
+
 fn on_something_hot(w: World) -> bool
     uses { }
 {
@@ -589,9 +834,10 @@ fn on_something_hot(w: World) -> bool
 fn bare(w: &mut World, shield: i32) -> bool
     uses { clock.deadline }
 {
-    let glance = w.me.glance;
+    let was = w.me;
     w.me = fresh(shield);
-    w.me.glance = glance;
+    w.me.glance = was.glance;
+    w.me.access = was.access;
     w.arms = arms();
     w.arms[1].got = false;
     w.arms[1].shots = 0;

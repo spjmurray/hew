@@ -2,8 +2,8 @@
 //
 //     (cat DUKE3D.GRP duke.glsl menu.txt; pages; tail) | ./tallycheck
 //
-// A page is three numbers: 0 for how a monster ended or 1 for how the level
-// was done, the clock, and whether it is on its way out. The tail is the
+// A page is three numbers: 0 for how a monster ended, 1 for how the level was
+// done, or from 2 to 8 for how many there were against each other, the clock, and whether it is on its way out. The tail is the
 // episode, the level, how long it took, the monsters gone and there were, the
 // secrets found and there were, how hard it was, and how many pages there are.
 
@@ -15,6 +15,10 @@ use hud { Mark }
 use small { Pos }
 use front { Clock }
 use menucheck { put, shown }
+use world { Score as Tally }
+use totals { Row, Page, totals }
+use hud { Digit }
+use small { signed }
 use tally { Score, Sheet, scored, fight, rung, blows, cocks }
 
 fn score(xs: list<Byte>, c: Con, t: u32, e: Episode, n: Number) -> Score
@@ -26,6 +30,32 @@ fn score(xs: list<Byte>, c: Con, t: u32, e: Episode, n: Number) -> Score
             dead: Pos(le32(xs, t + 4) % 65536), kills: Pos(le32(xs, t + 8) % 65536),
             found: Pos(le32(xs, t + 12) % 65536), secrets: Pos(le32(xs, t + 16) % 65536),
             again: le32(xs, t + 20) > 3 }
+}
+
+// So many of them, and what they have done to each other. `tallycheck.py`'s
+// reference has the same.
+fn made_up(n: u32) -> list<Row>
+    requires n <= 8
+    ensures  len(result) == n
+    uses     { clock.deadline }
+{
+    let out: list<Row> = [];
+    while len(out) < n
+        invariant len(out) <= n, n <= 8
+        decreases n - len(out)
+    {
+        let i = len(out);
+        let ts: list<Tally> = [];
+        while len(ts) < 8
+            invariant len(ts) <= 8, i <= 7
+            decreases 8 - len(ts)
+        {
+            ts = append(ts, Tally { n: signed((i * 37 + len(ts) * 13) % 140) })
+        };
+        let slips = Pos(i * 5 % 12);
+        out = append(out, Row { name: [Digit { d: 68 }, Digit { d: 85 }, Digit { d: 75 }, Digit { d: 69 }, Digit { d: 32 }, Digit { d: 65 + i }], pal: 9 + i, tally: ts, slips: slips })
+    };
+    out
 }
 
 fn paged(out: &mut list<Byte>, k: Kit, xs: list<Byte>, from: u32, n: u32, tail: u32) -> bool
@@ -48,10 +78,13 @@ fn paged(out: &mut list<Byte>, k: Kit, xs: list<Byte>, from: u32, n: u32, tail: 
         let t = Clock(le32(xs, at + 4));
         let gone = le32(xs, at + 8) != 0;
         let ms: list<Mark> = [];
-        if le32(xs, at) == 0 { fight(ms, t); put(out, Pos(blows(t))) } else {
+        if le32(xs, at) >= 2 {
+            totals(ms, k.atlas, xs, c.volumes, Page { from: k.shaders.e, end: from, title: c.stages[stage(e, v)].title, atomic: true }, made_up(le32(xs, at) % 9));
+            put(out, 0)
+        } else { if le32(xs, at) == 0 { fight(ms, t); put(out, Pos(blows(t))) } else {
             scored(ms, k.atlas, xs, c.volumes, p, s, t, gone);
             put(out, if cocks(t, gone) { 7 } else { if gone { 6 } else { Pos(rung(t)) } })
-        };
+        } };
         shown(out, ms);
         i = i + 1
     };

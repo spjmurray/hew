@@ -12,11 +12,11 @@ use space { halve, sector_at, meets }
 use player { rise }
 use small { I32, U32, Pos, sh, sc, uc, big, lg, mag, distance, signed, slot, circle, far, grid,
             with, only }
-use world { faces, turns_to, World, Book, Mind, rand, chance, sound, heard, place, put_at, among,
+use world { minds, sit, playing, spot, viewer, whose, one_in, alone, faces, turns_to, World, Book, Mind, rand, chance, sound, heard, place, put_at, among,
             badguy, a_switch, shift, part, makeitfall, kind_of, tag_bits, shut, call, floor_at,
             ceil_at, hush, sounding }
 use seen { cansee }
-use stir { way, turning, apart, from_player, guts_flung, quickkill, scrap, carried, rotated, drag }
+use stir { heeds, way, turning, apart, from_player, guts_flung, quickkill, scrap, carried, rotated, drag }
 use machine { CEILING, moving, activate, activate_sector, fields, shaded, walls_shaded, wall_lit }
 use spawn { spawn }
 use fire { shoot }
@@ -24,8 +24,7 @@ use fire { shoot }
 fn effectors(w: &mut World, b: Book) -> bool
     uses { clock.deadline }
 {
-    w.me.warm_x = 0;
-    w.me.warm_y = 0;
+    unwarmed(w);
     let i = first(w.o.stats, 3);
     let left: u32 = 4096;
     while i != NONE() && left > 0
@@ -35,10 +34,32 @@ fn effectors(w: &mut World, b: Book) -> bool
         left = left - 1;
         let next = after(w.o.stats, i);
         let n = w.o.ss[i].sector;
-        if n < 1024 { effect(w, b, i, n) } else { true };
+        if n < 1024 { let was = minds(w, i); effect(w, b, i, n); sit(w, was); true } else { true };
         i = next
     };
     waves(w)
+}
+
+// Nobody is carried along until a belt says so.
+fn unwarmed(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    let was = w.who;
+    let k: u32 = 0;
+    while k < 8
+        invariant k <= 8
+        decreases 8 - k
+    {
+        if playing(w, k) {
+            sit(w, k);
+            w.me.warm_x = 0;
+            w.me.warm_y = 0;
+            true
+        } else { true };
+        k = k + 1
+    };
+    sit(w, was);
+    true
 }
 
 fn effect(w: &mut World, b: Book, i: u32, n: u32) -> bool
@@ -244,10 +265,32 @@ fn spun(w: &mut World, b: Book, i: u32, j: u32, n: u32, a: i64, dz: i64) -> bool
     w.hs[i].h.c = big(lg(w.hs[i].h.c) + a);
     if a != 0 && has(w.m.sectors[n].floor_stat, 64) {
         let c = w.o.ss[j];
-        if aboard(w, n) { spun_player(w, b, c.x, c.y, a, dz) } else { true };
+        spun_players(w, b, n, Middle { x: c.x, y: c.y }, a, dz);
         spun_things(w, b, n, c.x, c.y, a, dz)
     } else { true };
     reshape(w, b, i)
+}
+
+type Middle = { x: i32, y: i32 }
+
+fn spun_players(w: &mut World, b: Book, n: u32, c: Middle, a: i64, dz: i64) -> bool
+    requires a >= -4294967296, a <= 4294967296, dz >= -512, dz <= 512
+    uses     { clock.deadline }
+{
+    let was = w.who;
+    let k: u32 = 0;
+    while k < 8
+        invariant k <= 8, a >= -4294967296, a <= 4294967296, dz >= -512, dz <= 512
+        decreases 8 - k
+    {
+        if playing(w, k) {
+            sit(w, k);
+            if aboard(w, n) { spun_player(w, b, c.x, c.y, a, dz) } else { true }
+        } else { true };
+        k = k + 1
+    };
+    sit(w, was);
+    true
 }
 
 fn spun_player(w: &mut World, b: Book, x: i32, y: i32, a: i64, dz: i64) -> bool
@@ -360,7 +403,7 @@ fn quake(w: &mut World, b: Book, i: u32, n: u32) -> bool
             w.hs[i].h.e = -1;
             remove(w.o, i)
         } else {
-            if (t + 1) % 32 == 8 { w.quake = 48; let you = w.you; heard(w, S_EARTHQUAKE(), you) } else { true };
+            if (t + 1) % 32 == 8 { w.quake = 48; let you = viewer(w); heard(w, S_EARTHQUAKE(), you) } else { true };
             tilt(w.m, n, h.f);
             quaking(w, b, i, n)
         }
@@ -390,12 +433,31 @@ fn stride(w: World, b: Book, i: u32) -> Push
     Push { x: part(v, cosine(b.sines, a)), y: part(v, sine(b.sines, a)) }
 }
 
+fn borne_along(w: &mut World, n: u32, d: Push) -> bool
+    uses { clock.deadline }
+{
+    let was = w.who;
+    let k: u32 = 0;
+    while k < 8
+        invariant k <= 8
+        decreases 8 - k
+    {
+        if playing(w, k) {
+            sit(w, k);
+            if aboard(w, n) { carried(w, d.x, d.y) } else { true }
+        } else { true };
+        k = k + 1
+    };
+    sit(w, was);
+    true
+}
+
 fn quaking(w: &mut World, b: Book, i: u32, n: u32) -> bool
     requires i <= 4095, n <= 1023
     uses     { clock.deadline }
 {
     let d = stride(w, b, i);
-    if aboard(w, n) { carried(w, d.x, d.y) } else { true };
+    borne_along(w, n, d);
     let j = first(w.o.sects, n);
     let left: u32 = 4096;
     while j != NONE() && left > 0
@@ -627,7 +689,7 @@ fn closer(w: &mut World, b: Book, i: u32, n: u32) -> bool
     let c = w.m.sectors[n];
     let k = kind_of(c.lotag);
     if k == 27 || c.floor_z > c.ceil_z && k != 23 || tag_bits(c.lotag) == 32791 {
-        let held = k != 27 && c.lotag != 30 && c.lotag != 31 && c.lotag != 0 && w.o.ss[w.you].sector == n;
+        let held = k != 27 && c.lotag != 30 && c.lotag != 31 && c.lotag != 0 && one_in(w, n) < 8;
         let t = w.hs[i].h.a;
         if held { true } else {
             if t > w.o.ss[i].hitag {
@@ -756,10 +818,29 @@ fn extend(w: &mut World, b: Book, i: u32, n: u32) -> bool
             ridden(w, b, n, d);
             nudged(w.m, h.b, d.x, d.y);
             nudged(w.m, h.c, d.x, d.y);
-            if aboard(w, n) { ferried(w, d) } else { true };
+            all_ferried(w, n, d);
             panned(w.m, n, halve(d.x, 8), halve(d.y, 8))
         }
     }
+}
+
+fn all_ferried(w: &mut World, n: u32, d: Push) -> bool
+    uses { clock.deadline }
+{
+    let was = w.who;
+    let k: u32 = 0;
+    while k < 8
+        invariant k <= 8
+        decreases 8 - k
+    {
+        if playing(w, k) {
+            sit(w, k);
+            if aboard(w, n) { ferried(w, d) } else { true }
+        } else { true };
+        k = k + 1
+    };
+    sit(w, was);
+    true
 }
 
 fn ferried(w: &mut World, d: Push) -> bool
@@ -958,6 +1039,26 @@ fn run_down(w: &mut World, b: Book, i: u32, n: u32, after_: bool) -> bool
     requires i <= 4095, n <= 1023
     uses     { clock.deadline }
 {
+    let was = w.who;
+    let k: u32 = 0;
+    while k < 8
+        invariant k <= 8
+        decreases 8 - k
+    {
+        if playing(w, k) {
+            sit(w, k);
+            one_run_down(w, b, i, n, after_)
+        } else { true };
+        k = k + 1
+    };
+    sit(w, was);
+    true
+}
+
+fn one_run_down(w: &mut World, b: Book, i: u32, n: u32, after_: bool) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
     if !alive(w) || w.powers.clip { false } else {
         let k = sector_at(w.m, w.p.sector, far(w.p.x), far(w.p.y));
         if k == NONE() || k == n && w.p.sector != n {
@@ -1043,8 +1144,7 @@ fn rolling(w: &mut World, b: Book, i: u32, n: u32, to: u32) -> bool
     } else { true };
     if cramped(w, n) && s.x_vel >= 192 { run_down(w, b, i, n, false) } else { true };
     let d = stride(w, b, i);
-    let c = if w.p.sector < len(w.m.sectors) { w.m.sectors[w.p.sector].lotag } else { 0 };
-    if c != 2 && w.o.ss[w.you].sector == n { railed(w, b, i, q, d) } else { true };
+    all_railed(w, b, i, n, q, d);
     freight(w, b, i, n, q, d);
     reshaped(w, b, i);
     if cramped(w, n) {
@@ -1066,7 +1166,7 @@ fn whistle(w: &mut World, b: Book, i: u32, n: u32) -> bool
             if sounding(w, n) == 0 { sound(w, n, i) } else { true }
         } else {
             if !w.peace && c.floor_pal == 0 && has(c.floor_stat, 1) {
-                if chance(w, 8) && from_player(w, i) < 20480 {
+                if chance(w, 8) && heeds(w, i) < 20480 {
                     w.o.ss[i].angle = signed(way(b, s.x - w.p.x, s.y - w.p.y));
                     shoot(w, b, i, RPG());
                     w.o.ss[i].angle = s.angle;
@@ -1075,6 +1175,27 @@ fn whistle(w: &mut World, b: Book, i: u32, n: u32) -> bool
             } else { true }
         }
     }
+}
+
+fn all_railed(w: &mut World, b: Book, i: u32, n: u32, q: i64, d: Push) -> bool
+    requires i <= 4095, q >= -4096, q <= 4096
+    uses     { clock.deadline }
+{
+    let was = w.who;
+    let k: u32 = 0;
+    while k < 8
+        invariant k <= 8, q >= -4096, q <= 4096
+        decreases 8 - k
+    {
+        if playing(w, k) {
+            sit(w, k);
+            let c = if w.p.sector < len(w.m.sectors) { w.m.sectors[w.p.sector].lotag } else { 0 };
+            if c != 2 && w.o.ss[w.you].sector == n { railed(w, b, i, q, d) } else { true }
+        } else { true };
+        k = k + 1
+    };
+    sit(w, was);
+    true
 }
 
 fn railed(w: &mut World, b: Book, i: u32, q: i64, d: Push) -> bool
@@ -1089,6 +1210,7 @@ fn railed(w: &mut World, b: Book, i: u32, q: i64, d: Push) -> bool
     carried(w, d.x, d.y);
     let faced_ = faces(w);
     turns_to(w, faced_ + q);
+    if !alone(w) { w.me.old_x = big(w.p.x); w.me.old_y = big(w.p.y) };
     if !alive(w) {
         let you = w.you;
         w.o.ss[you].x = big(w.p.x);
@@ -1181,13 +1303,66 @@ fn stopping(w: &mut World, b: Book, i: u32, o: u32, n: u32) -> bool
     }
 }
 
-fn trundled(w: &mut World, b: Book, i: u32, n: u32) -> bool
-    requires i <= 4095, n <= 1023
+// Where one starts goes along with the train it is on.
+fn start_moves(w: &mut World, k: u32, n: u32, d: Push) -> bool
+    uses { }
+{
+    if k >= len(w.starts) { false } else {
+        if w.starts[k].sector != n { false } else {
+            w.starts[k].x = big(lg(w.starts[k].x) + d.x);
+            w.starts[k].y = big(lg(w.starts[k].y) + d.y);
+            true
+        }
+    }
+}
+
+fn all_drawn(w: &mut World, n: u32, d: Push) -> bool
+    uses { clock.deadline }
+{
+    let was = w.who;
+    let k: u32 = 0;
+    while k < 8
+        invariant k <= 8
+        decreases 8 - k
+    {
+        if playing(w, k) {
+            sit(w, k);
+            if w.o.ss[w.you].sector == n {
+                carried(w, d.x, d.y);
+                if !alone(w) { w.me.old_x = big(w.p.x); w.me.old_y = big(w.p.y) };
+                true
+            } else { true };
+            start_moves(w, k, n, d)
+        } else { true };
+        k = k + 1
+    };
+    sit(w, was);
+    true
+}
+
+fn shifted(w: &mut World, j: u32, d: Push) -> bool
+    requires j <= 4095
+    uses     { }
+{
+    let s = w.o.ss[j];
+    if s.pic == SECTOREFFECTOR() || s.pic == LOCATORS() { false } else {
+        let x = big(lg(s.x) + d.x);
+        let y = big(lg(s.y) + d.y);
+        // with several, nothing is drawn between one place and the next
+        let still = !alone(w);
+        w.hs[j].h.was_x = if still { x } else { s.x };
+        w.hs[j].h.was_y = if still { y } else { s.y };
+        w.o.ss[j].x = x;
+        w.o.ss[j].y = y;
+        true
+    }
+}
+
+// Whatever lies in it goes too.
+fn all_shifted(w: &mut World, n: u32, d: Push) -> bool
+    requires n <= 1023
     uses     { clock.deadline }
 {
-    let d = stride(w, b, i);
-    if cramped(w, n) { run_down(w, b, i, n, false) } else { true };
-    if w.o.ss[w.you].sector == n { carried(w, d.x, d.y) } else { true };
     let j = first(w.o.sects, n);
     let left: u32 = 4096;
     while j != NONE() && left > 0
@@ -1195,15 +1370,20 @@ fn trundled(w: &mut World, b: Book, i: u32, n: u32) -> bool
         decreases if j != NONE() { left } else { 0 }
     {
         left = left - 1;
-        let s = w.o.ss[j];
-        if s.pic != SECTOREFFECTOR() && s.pic != LOCATORS() {
-            w.hs[j].h.was_x = s.x;
-            w.hs[j].h.was_y = s.y;
-            w.o.ss[j].x = big(lg(s.x) + d.x);
-            w.o.ss[j].y = big(lg(s.y) + d.y)
-        };
+        shifted(w, j, d);
         j = after(w.o.sects, j)
     };
+    true
+}
+
+fn trundled(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let d = stride(w, b, i);
+    if cramped(w, n) { run_down(w, b, i, n, false) } else { true };
+    all_drawn(w, n, d);
+    all_shifted(w, n, d);
     reshaped(w, b, i);
     if cramped(w, n) {
         run_down(w, b, i, n, true);
@@ -1218,6 +1398,31 @@ fn stain(p: u32) -> bool
 {
     p == BLOODPOOL() || p == PUKE() || p == FOOTPRINTS() || p == FOOTPRINTS2() || p == FOOTPRINTS3()
         || p == FOOTPRINTS4() || p == BULLETHOLE() || among(p, BLOODSPLAT1(), BLOODSPLAT1() + 3)
+}
+
+// Those standing on a belt are drawn along with it.
+fn warmed(w: &mut World, n: u32, x: i64, y: i64) -> bool
+    requires x >= -2048, x <= 2048, y >= -2048, y <= 2048
+    uses     { clock.deadline }
+{
+    let was = w.who;
+    let k: u32 = 0;
+    while k < 8
+        invariant k <= 8, x >= -2048, x <= 2048, y >= -2048, y <= 2048
+        decreases 8 - k
+    {
+        if playing(w, k) {
+            sit(w, k);
+            if aboard(w, n) && mag(w.p.z - w.under) < 12032 {
+                w.me.warm_x = big(lg(w.me.warm_x) + x * 8);
+                w.me.warm_y = big(lg(w.me.warm_y) + y * 8)
+            };
+            true
+        } else { true };
+        k = k + 1
+    };
+    sit(w, was);
+    true
 }
 
 fn belt(w: &mut World, b: Book, i: u32, n: u32) -> bool
@@ -1240,10 +1445,7 @@ fn belt(w: &mut World, b: Book, i: u32, n: u32) -> bool
             if w.o.ss[j].z_vel >= 0 { borne(w, b, j, x, y) } else { true };
             j = next
         };
-        if aboard(w, n) && mag(w.p.z - w.under) < 12032 {
-            w.me.warm_x = big(lg(w.me.warm_x) + x * 8);
-            w.me.warm_y = big(lg(w.me.warm_y) + y * 8)
-        };
+        warmed(w, n, x, y);
         w.m.sectors[n].floor_x = uc(Pos(w.m.sectors[n].floor_x) + halve(v, 128));
         true
     }
@@ -1395,6 +1597,17 @@ fn drop_floor(w: &mut World, i: u32, n: u32) -> bool
     }
 }
 
+fn heaved_up(w: &mut World, j: u32, v: i64) -> bool
+    requires v >= -4294967296, v <= 4294967296
+    uses     { }
+{
+    let n = whose(w, j);
+    let was = sit(w, n);
+    if w.p.grounded { w.p.z = rise(w.p.z + v) };
+    sit(w, was);
+    true
+}
+
 fn heaved(w: &mut World, n: u32, v: i64) -> bool
     requires n <= 1023, v >= -4294967296, v <= 4294967296
     uses     { clock.deadline }
@@ -1408,7 +1621,7 @@ fn heaved(w: &mut World, n: u32, v: i64) -> bool
     {
         left = left - 1;
         let s = w.o.ss[j];
-        if s.pic == APLAYER() && s.owner >= 0 && w.p.grounded { w.p.z = rise(w.p.z + v) };
+        if s.pic == APLAYER() && s.owner >= 0 { heaved_up(w, j, v) } else { true };
         if s.z_vel == 0 && s.status != 3 && s.status != 4 {
             let z = big(lg(s.z) + v);
             w.o.ss[j].z = z;

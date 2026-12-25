@@ -263,7 +263,7 @@ fn cast_of(w: &mut World, b: Book, v: View, vs: list<Visit>) -> list<Sprite>
     let out: list<Sprite> = [];
     let i: u32 = 0;
     while i < 4096
-        invariant i <= 4096, len(on) == 1024, len(out) <= 2 * i
+        invariant i <= 4096, len(on) == 1024, len(out) <= 3 * i
         decreases 4096 - i
     {
         let s = w.o.ss[i];
@@ -271,6 +271,7 @@ fn cast_of(w: &mut World, b: Book, v: View, vs: list<Visit>) -> list<Sprite>
             if on[s.sector].yes {
                 let p = pose(w, b, v, i);
                 noted(w, i, p);
+                if p.armed { out = append(out, p.gun) };
                 if p.dark { out = append(out, p.shadow) };
                 out = append(out, p.t)
             }

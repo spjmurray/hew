@@ -10,6 +10,8 @@ get up again. DUMP=t makes either write the whole world after
 tick t. MONSTERS=BOSS1,BOSS3 puts those in the maps in place of the ones that
 are there: the shareware has the rules of most of the later ones. Prints, for each map, how many ticks were the same, and what was
 different first. LEVELS=0,3,11 plays only those, where 11 is E2L1.
+PLAYERS=4 has that many, COOP=1 has them on one side and 2 has nothing come back, and
+FFIRE=1 lets friends be hurt; ARMED=1 gives them everything.
 ARMS=1 has the player forever changing between the shrinker and what is either side of it."""
 
 import os
@@ -31,6 +33,15 @@ FIELD = {0: "x", 1: "y", 2: "z", 3: "sector", 4: "angle", 5: "horizon", 6: "tilt
          9: "vz", 10: "sink", 11: "health", 12: "grounded", 13: "weapon", 14: "kick",
          15: "access", 16: "seed", 17: "sectors", 18: "walls",
          19: "things", 20: "shots", 21: "shield", 22: "a flash", 23: "dead", 24: "time", 25: "found", 26: "lean"}
+
+
+# What the others' rows have where the first one's has sums.
+MATE = {16: "thing", 17: "frags", 18: "slips", 19: "the first one's frags", 22: "what is said"}
+
+
+def deaths(y):
+    return sum(y[(r + 1) * LINE - LINE + 17] + y[r * LINE + 18] for r in range(len(y) // LINE - MANY, len(y) // LINE - 1)) \
+        + y[(len(y) // LINE - 2) * LINE + 19]
 
 
 def ticks(level, n, wild=False):
@@ -62,6 +73,13 @@ def ticks(level, n, wild=False):
                     bits |= 1 << b
         out.append((ahead, aside, turn, look, bits))
     return b"".join(struct.pack("<5i", *t) for t in out)
+
+
+def crowd(level, n):
+    """What each of them does, a tick at a time."""
+    wild = bool(os.environ.get("WILD"))
+    each = [ticks(level + 1000 * k, n, wild) for k in range(MANY)]
+    return b"".join(p[20 * t:20 * t + 20] for t in range(n) for p in each)
 
 
 def unpacked(b):
@@ -114,8 +132,13 @@ def called(level):
     return f"E{level // 11 + 1}L{level % 11 + 1}.MAP"
 
 
+# How many play, by which rules, and whether friends may be hurt.
+MANY, KIND, FRIENDS = (int(os.environ.get(k, d)) for k, d in (("PLAYERS", 1), ("COOP", 0), ("FFIRE", 0)))
+
+
 def ours(prog, grp, level, skill, peace, play, dump):
-    n = len(play) // 20
+    n = len(play) // (20 * MANY)
+    skill += (MANY - 1) * 16 + (KIND * 512 + FRIENDS * 2048 + 4096 * bool(os.environ.get("ARMED")) + 8192 * bool(os.environ.get("BOTS")) if MANY > 1 else 0)
     tail = called(level).encode().ljust(12, b"\0") + struct.pack("<4i", skill + (256 if os.environ.get("KEEP") else 0), peace | (4 if os.environ.get("FULL") else 0), dump, n)
     p = subprocess.run([prog], input=grp + play + tail, capture_output=True, timeout=300)
     return p.returncode, p.stdout
@@ -287,7 +310,7 @@ def main():
         path = zoo.name
     grp = open(path, "rb").read() + open(os.path.join(HERE, "duke.glsl"), "rb").read()
     good = total = 0
-    plays = [(x, skill, peace, ticks(x, n, bool(os.environ.get("WILD")))) for x in levels]
+    plays = [(x, skill, peace, crowd(x, n)) for x in levels]
     if os.environ.get("DEMO"):
         level, skill, play = recording(os.environ["DEMO"])
         plays = [(level, 4 if os.environ.get("HARD") else skill, 2, play)]
@@ -304,7 +327,8 @@ def main():
             wrong = [t for t in range(min(len(a), len(b))) if a[t] != b[t]]
             same = len(b) - len(wrong)
             good, total = good + same, total + len(b)
-            print(f"{called(level)[:-4]}: {same} of {len(b)} screens the same, {sum(map(len, b))} pictures")
+            print(f"{called(level)[:-4]}: {same} of {len(b)} screens the same, {sum(map(len, b))} pictures"
+                  + "".join(f", {sum(m[4] == n for x in b for m in x)} of {n}" for n in map(int, filter(None, os.environ.get("COUNT", "").split(",")))))
             for t in wrong[:show]:
                 u, v = [m for m in a[t] if m not in b[t]], [m for m in b[t] if m not in a[t]]
                 print(f"      {t}: {u} not {v}")
@@ -372,10 +396,35 @@ def main():
             continue
         a = ours(prog, grp, level, skill, peace, play, -1 - 16 * HOW * (HOW == 48))
         b = theirs(ref, path, level, skill, peace, play, -1)
-        x, y = ints(a[1]), ints(b)
+        x, y = list(ints(a[1])), ints(b)
         rows = min(len(x), len(y)) // LINE
+        told = [False] * MANY
+        for t in range(rows * (MANY > 1)):         # the original tells of a killing only where it is showing
+            k, who = t * LINE + 22, t % MANY       # nor then says anything else to them for a while
+            told[who] = x[k] != y[k] and (x[k] == -1 or y[k] in (115, 116) or told[who])
+            if told[who]:
+                x[k] = y[k]
         first = next((t for t in range(rows)
                       if any(x[t * LINE + k] != y[t * LINE + k] for k in FIELD)), rows)
+        if MANY > 1:                               # a row for each of them, the first last
+            states = len(y) // LINE // MANY
+            state = first // MANY
+            good, total = good + state, total + states
+            if state == states and len(x) == len(y):
+                print(f"{called(level)[:-4]}: all {states} the same, {MANY} players, {deaths(y)} killed")
+                continue
+            state = min(state, rows // MANY - 1)
+            print(f"{called(level)[:-4]}: {state} of {states} the same, code {a[0]}, then")
+            for r in range(state * MANY, min(rows, state * MANY + MANY)):
+                who = MANY - 1 - r % MANY
+                why = [f"{(FIELD if not who else MATE).get(k, FIELD[k])} {x[r * LINE + k]} not {y[r * LINE + k]}"
+                       for k in FIELD if x[r * LINE + k] != y[r * LINE + k]]
+                if why:
+                    print(f"      player {who}: " + ", ".join(why[:8]))
+            if show:
+                explain(ours(prog, grp, level, skill, peace, play, state)[1],
+                        theirs(ref, path, level, skill, peace, play, state), show)
+            continue
         good, total = good + first, total + len(y) // LINE
         if first == len(y) // LINE:
             print(f"{called(level)[:-4]}: all {first} the same")

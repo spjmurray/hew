@@ -6,6 +6,9 @@ MAP is one of the game's, E1L1.MAP, or a file of somebody's own. Those there are
 beside the GRP, or in the folder MAPS names, are in the menu too. As with the
 original, that wants the full game.
 
+PLAYERS is how many play, up to 8, all but the first of them by themselves; COOP is 1
+for all on one side and 2 for nothing coming back, and FFIRE=1 lets friends be hurt.
+
 With no MAP it starts at the title and its menus, and plays any DEMO1.DMO to
 DEMO3.DMO beside the GRP or in it. With FRAMES it plays by itself for that many and says
 how long each took.
@@ -114,6 +117,9 @@ def main():
     exe, grp = sys.argv[1:3]
     name = sys.argv[3] if len(sys.argv) > 3 else "E1L1.MAP"
     skill = int(sys.argv[4]) if len(sys.argv) > 4 else 2 if len(sys.argv) > 3 else 0
+    many, kind, hurts = (int(os.environ.get(k, d)) for k, d in (("PLAYERS", 1), ("COOP", 0), ("FFIRE", 0)))
+    if len(sys.argv) > 3 and many > 1:
+        skill = skill % 16 + 16 * (min(many, 8) - 1) + 512 * (kind % 3) + 2048 * bool(hurts)
     frames = int(sys.argv[5]) if len(sys.argv) > 5 else 0
     beside = os.path.dirname(os.path.abspath(grp))
     folder = os.environ.get("SAVES", beside)

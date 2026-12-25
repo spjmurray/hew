@@ -23,6 +23,7 @@ fact SHOTGUNSPRITE() -> u32 { 28 }
 fact DEVISTATORSPRITE() -> u32 { 29 }
 fact HEALTHBOX() -> u32 { 30 }
 fact AMMOBOX() -> u32 { 31 }
+fact GROWSPRITEICON() -> u32 { 32 }
 fact INVENTORYBOX() -> u32 { 33 }
 fact FREEZEAMMO() -> u32 { 37 }
 fact AMMO() -> u32 { 40 }
@@ -266,6 +267,11 @@ fact CIRCLEPANNELBROKE() -> u32 { 1114 }
 fact PULLSWITCH() -> u32 { 1122 }
 fact MASKWALL8() -> u32 { 1124 }
 fact BIGHOLE() -> u32 { 1141 }
+fact FIST() -> u32 { 1640 }
+fact KILLSICON() -> u32 { 2458 }
+fact FRAGBAR() -> u32 { 2465 }
+fact CAMCORNER() -> u32 { 2482 }
+fact CAMLIGHT() -> u32 { 2484 }
 fact LOADSCREEN() -> u32 { 3281 }
 fact ALIENSWITCH() -> u32 { 1142 }
 fact DOORTILE21() -> u32 { 1144 }

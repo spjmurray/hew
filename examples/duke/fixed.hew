@@ -202,7 +202,7 @@ fn rough_root(n: i64) -> i64
     ensures  result >= 0, result <= 65536
     uses     { clock.deadline }
 {
-    let m = low(n, 2147483647);
+    let m = low(n, 4294967295);
     let top = if m >= 16777216 { m / 16777216 } else { m / 4096 };
     let shift: i64 = if m >= 16777216 { 4096 } else { 1 };
     let up: i64 = 1024;

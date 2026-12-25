@@ -12,7 +12,7 @@ use pics { ACCESSSWITCH, ACCESSSWITCH2, ALIENSWITCH, APLAYER, BIGORBIT1, BOSS1, 
             POWERSWITCH2, PULLSWITCH, RAT, RECON, ROTATEGUN, SHARK, SLOTDOOR, SPACEDOORSWITCH,
             SPACELIGHTSWITCH, S_DUKE_JETPACK_IDLE, S_DUKE_JETPACK_ON, TECHSWITCH }
 use ears { Ears, Listener, Silent, all_stop, last_stops, making, marked, owned, placed_sound, plain, stops }
-use small { U32, big, sh, signed, lg, I32, circle, Pos, far, grid }
+use small { slot, U32, big, sh, signed, lg, I32, circle, Pos, far, grid }
 use map { Map, Sector, Wall, Sprite, NONE, sector_ok, wall_ok }
 use fixed { Turn, Near, Deg, Sines, Arcs, Across, angle_of, clip, low, high, has, sine, cosine }
 use atlas { Atlas }
@@ -68,7 +68,7 @@ type Me = {
     kicked: i32, kneed: i32, stamping: u32, pressed: i32, button: u32,
     last_health: i32, relieved: i32, spat: i32, dead: i32, by: u32, camera: u32,
     lamp: i32,              // ticks a shot still lights the place for
-    flash: i32, red: i32, green: i32, blue: i32, said: i32, said_for: i32, leaving: i32,
+    flash: i32, red: i32, green: i32, blue: i32, said: i32, said_for: i32, told: u32, leaving: i32,
     parting: i32, tips: i32, over: i32,
     last: bool,             // the episode ends with this level
     spent: i32, found: i32, // how long it has taken, and the secrets found
@@ -77,7 +77,7 @@ type Me = {
     turning: i32, glance: i32, lean: i32, hang: i32,
     secret: i32,            // the level a button leads to, if it is not the next
     paced: i32, tone: u32,  // `avel`, `look_ang`, `rotscrnang`, `weapon_sway`, `bobcounter`, `palookup`
-    firing: bool, rider: u32,                   // the trigger, this tick; `somethingonplayer`
+    fists: i32, firing: bool, rider: u32,                   // the trigger, this tick; `somethingonplayer`
     floor: i32, ceil: i32, bridged: bool        // straight below and above, and whether on a thing
 }
 
@@ -95,6 +95,34 @@ fn stood_in(w: World) -> u32
 type Powers = { god: bool, clip: bool, cash: bool, monsters: u32 }
 
 type Arm = { got: bool, shots: i32 }
+
+// What a game for several goes by. `kind` is 0 against each other with what is
+// taken coming back, 1 all together, and 2 against each other and it does not.
+type Rules = { kind: u32, friendly: bool, markers: bool, items: bool, gear: bool }
+    where kind <= 2
+
+// A weapon somebody has had already, in a game where it stays for the rest.
+type Had = { pic: u32 }
+
+// A player while it is another's turn. The one in the seat is in the world
+// itself, and what is here of them is from before they sat down, but for how
+// many they have killed, how often it was themselves, who hit them last, and
+// what they have had.
+type Seat = { here: bool, c: Chair, tally: list<Score>, slips: i32, foe: u32, had: list<Had> }
+    where len(tally) == 8, foe <= 7, len(had) <= 255
+
+// How many times each of the others.
+type Score = { n: i32 }
+
+// Where one may start, or start again.
+type Start = { x: i32, y: i32, z: i32, angle: i32, sector: u32 }
+
+// Who it is after, where it is going, for what thing, and how long it has been
+// getting nowhere.
+type Bot = { foe: u32, x: i32, y: i32, hunt: i32, stuck: u32 }
+
+type Chair = { p: Player, you: u32, me: Me, arms: list<Arm>, under: i64, dead: u32 }
+    where len(arms) == 12, under >= -2147483648, under <= 2147483647, you <= 4095
 
 // The map is filled out to its greatest size with sectors that are nowhere, so
 // a number for a sector is good for as long as the level lasts.
@@ -116,12 +144,273 @@ type World = {
     drives: list<Drive>, driving: u32,
     sky: u32, under: i64,                       // the first open sector; the floor below the player
     showing: u32,                               // the screen a camera is on
-    luck: u32, quake: i32, ticks: u32           // one number for all this tick, and how many so far
+    luck: u32, quake: i32, ticks: u32,          // one number for all this tick, and how many so far
+    seats: list<Seat>, who: u32, view: u32,     // who is in the world itself, and whose eyes it is seen by
+    rules: Rules, starts: list<Start>,
+    bots: list<Bot>, dice: u32                  // what those nobody is playing have in mind, and their luck
 }
-where len(arms) == 12, under >= -2147483648, under <= 2147483647, len(drives) == 64, driving <= 63, len(m.sectors) == 1024, len(m.walls) == 8192, len(hs) == 4096,
+where len(bots) == 8, len(starts) <= 16, len(seats) >= 1, len(seats) <= 8, who < len(seats), view < len(seats), len(arms) == 12, under >= -2147483648, under <= 2147483647, len(drives) == 64, driving <= 63, len(m.sectors) == 1024, len(m.walls) == 8192, len(hs) == 4096,
       len(corners) == 2048, len(litter) == 1024, dropped <= 1023, you <= 4095,
       kills <= 65535,
       used <= 2048, len(cyclers) <= 256, len(movers) <= 512, len(noise) <= 512
+
+// ── whose turn it is ──────────────────────────────────────────────────
+
+// Puts a player in the seat, and says who was in it. All that asks about a
+// player asks about that one.
+fn sit(w: &mut World, n: u32) -> u32
+    ensures w.view == old(w.view), len(w.seats) == old(len(w.seats))
+    uses    { }
+{
+    let was = w.who;
+    if n != was && n < len(w.seats) { stands_up(w); sits_down(w, n) } else { false };
+    was
+}
+
+fn stands_up(w: &mut World) -> bool
+    ensures w.view == old(w.view), len(w.seats) == old(len(w.seats))
+    uses    { }
+{
+    let n = w.who;
+    w.seats[n].c = Chair { p: w.p, you: w.you, me: w.me, arms: w.arms, under: w.under, dead: w.dead };
+    true
+}
+
+fn sits_down(w: &mut World, n: u32) -> bool
+    requires n < len(w.seats)
+    ensures  w.view == old(w.view), len(w.seats) == old(len(w.seats))
+    uses     { }
+{
+    let c = w.seats[n].c;
+    w.p = c.p;
+    w.you = c.you;
+    w.me = c.me;
+    w.arms = c.arms;
+    w.under = c.under;
+    w.dead = c.dead;
+    w.who = n;
+    true
+}
+
+fn alone(w: World) -> bool
+    uses { }
+{
+    len(w.seats) < 2
+}
+
+// Whether there is anybody in it to play.
+fn playing(w: World, n: u32) -> bool
+    ensures result ==> n < len(w.seats)
+    uses    { }
+{
+    if n < len(w.seats) { w.seats[n].here } else { false }
+}
+
+// Where a player was a tick ago, and which thing is theirs.
+type Spot = { x: i32, y: i32, z: i32, you: u32 } where you <= 4095
+
+fn spot(w: World, n: u32) -> Spot
+    uses { }
+{
+    if n == w.who || n >= len(w.seats) { Spot { x: w.me.old_x, y: w.me.old_y, z: w.me.old_z, you: w.you } } else {
+        let s = w.seats[n].c;
+        Spot { x: s.me.old_x, y: s.me.old_y, z: s.me.old_z, you: s.you }
+    }
+}
+
+type Afar = { who: u32, far_: i64 } where far_ >= 0, far_ <= 21474836480
+
+// The one nearest somewhere of those alive, or the first if none is, and how
+// far; `not_` is not looked at.
+fn nearest_to(w: World, x: i32, y: i32, z: i64, not_: u32, first_: u32) -> Afar
+    requires z >= -4294967296, z <= 4294967296
+    uses     { clock.deadline }
+{
+    let r = Afar { who: first_, far_: 2147483647 };
+    let n: u32 = 0;
+    while n < 8
+        invariant n <= 8
+        decreases 8 - n
+    {
+        if n != not_ && playing(w, n) {
+            let s = spot(w, n);
+            let d = apart(s.x, x) + apart(s.y, y) + high_up(lg(s.z) - z);
+            if d < r.far_ && w.o.ss[s.you].extra > 0 { r = Afar { who: n, far_: d } }
+        };
+        n = n + 1
+    };
+    r
+}
+
+fn high_up(v: i64) -> i64
+    requires v >= -8589934592, v <= 8589934592
+    ensures  result >= 0, result <= 536870912
+    uses     { }
+{
+    (if v < 0 { 0 - v } else { v }) / 16
+}
+
+fn apart(a: i32, b: i32) -> i64
+    ensures result >= 0, result <= 4294967295
+    uses    { }
+{
+    let d = lg(a) - b;
+    if d < 0 { 0 - d } else { d }
+}
+
+// The original's `findplayer`: who a thing minds, put in the seat.
+fn minds(w: &mut World, i: u32) -> u32
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    if alone(w) { w.who } else {
+        let s = w.o.ss[i];
+        let n = nearest_to(w, s.x, s.y, lg(s.z) - 7168, 8, 0).who;
+        sit(w, n)
+    }
+}
+
+// The thing of whoever it is seen by.
+fn viewer(w: World) -> u32
+    ensures result <= 4095
+    uses    { }
+{
+    spot(w, w.view).you
+}
+
+// The first player whose thing is in a sector, or 8 if none is.
+fn one_in(w: World, n: u32) -> u32
+    ensures result <= 8
+    uses    { clock.deadline }
+{
+    let k: u32 = 0;
+    let got: u32 = 8;
+    while k < 8 && got == 8
+        invariant k <= 8, got <= 8
+        decreases 8 - k
+    {
+        if playing(w, k) && w.o.ss[spot(w, k).you].sector == n { got = k };
+        k = k + 1
+    };
+    got
+}
+
+// The nearest to whoever is in the seat of the rest, and how far.
+fn other(w: World) -> Afar
+    uses { clock.deadline }
+{
+    if alone(w) { Afar { who: w.who, far_: 0 } } else {
+        nearest_to(w, big(w.p.x), big(w.p.y), big(w.p.z), w.who, w.who)
+    }
+}
+
+// What is heard of a player's own noises: all together, everybody hears them.
+fn aloud(w: World) -> bool
+    uses { }
+{
+    w.who == w.view || w.rules.kind == 1
+}
+
+fn players(w: World) -> u32
+    ensures result <= 8
+    uses    { clock.deadline }
+{
+    let k: u32 = 0;
+    let n: u32 = 0;
+    while k < 8
+        invariant k <= 8, n <= k
+        decreases 8 - k
+    {
+        if playing(w, k) { n = n + 1 };
+        k = k + 1
+    };
+    n
+}
+
+// Said to everybody.
+fn say_all(w: &mut World, n: i32) -> bool
+    uses { clock.deadline }
+{
+    let was = w.who;
+    let k: u32 = 0;
+    while k < 8
+        invariant k <= 8
+        decreases 8 - k
+    {
+        if playing(w, k) {
+            sit(w, k);
+            say(w, n)
+        } else { true };
+        k = k + 1
+    };
+    sit(w, was);
+    true
+}
+
+// Whether the one in the seat has had one of these from where it lies.
+fn had(w: World, pic: u32) -> bool
+    uses { clock.deadline }
+{
+    let xs = w.seats[w.who].had;
+    let i: u32 = 0;
+    let yes = false;
+    while i < len(xs) && !yes
+        invariant i <= len(xs)
+        decreases len(xs) - i
+    {
+        yes = xs[i].pic == pic;
+        i = i + 1
+    };
+    yes
+}
+
+fn has_had(w: &mut World, pic: u32) -> bool
+    uses { }
+{
+    let n = w.who;
+    let xs = w.seats[n].had;
+    if len(xs) < 255 { w.seats[n].had = append(xs, Had { pic: pic }); true } else { false }
+}
+
+// The first of them. The original means whoever sits at the machine by some of
+// what it does, and the machines would come apart by it: here it is always the
+// first.
+type Lead = { you: u32, x: i64, y: i64, angle: i64, dead: u32 }
+    where you <= 4095, x >= -1048576, x <= 1048576, y >= -1048576, y <= 1048576, angle >= -1048576, angle <= 1048576
+
+fn lead(w: World) -> Lead
+    uses { }
+{
+    if w.who == 0 || len(w.seats) == 0 { Lead { you: w.you, x: w.p.x, y: w.p.y, angle: faces(w), dead: w.dead } } else {
+        let c = w.seats[0].c;
+        Lead { you: c.you, x: c.p.x, y: c.p.y, angle: clip(Pos(c.p.angle) + lg(c.me.laps), 1048576), dead: c.dead }
+    }
+}
+
+// One more monster is dead, and the first of them has it to their name.
+fn lead_kills(w: &mut World) -> bool
+    uses { }
+{
+    let n = lead(w).dead % 65535 + 1;
+    if w.who == 0 || len(w.seats) == 0 { w.dead = n; true } else { w.seats[0].c.dead = n; true }
+}
+
+// What colour a player is.
+fn tone_of(w: World, n: u32) -> u32
+    uses { }
+{
+    if n == w.who || n >= len(w.seats) { w.me.tone } else { w.seats[n].c.me.tone }
+}
+
+// Whose thing it is, if it is a player's.
+fn whose(w: World, i: u32) -> u32
+    uses { }
+{
+    if i > 4095 { w.who } else {
+        let v = w.o.ss[i].y_vel;
+        if w.o.ss[i].pic == APLAYER() && v >= 0 && v < 8 { U32(lg(v)) } else { w.who }
+    }
+}
 
 // ── saying and doing ──────────────────────────────────────────────────
 
@@ -158,8 +447,14 @@ fn chance(w: &mut World, odds: u32) -> bool
 fn listener(w: World) -> Listener
     uses { }
 {
-    Listener { x: w.me.old_x, y: w.me.old_y, z: w.me.old_z, sector: w.p.sector,
-               angle: Pos(w.p.angle) + w.me.glance, leaving: w.me.leaving }
+    if w.view == w.who || w.view >= len(w.seats) {
+        Listener { x: w.me.old_x, y: w.me.old_y, z: w.me.old_z, sector: w.p.sector,
+                   angle: Pos(w.p.angle) + w.me.glance, leaving: w.me.leaving }
+    } else {
+        let s = w.seats[w.view].c;
+        Listener { x: s.me.old_x, y: s.me.old_y, z: s.me.old_z, sector: s.p.sector,
+                   angle: Pos(s.p.angle) + s.me.glance, leaving: s.me.leaving }
+    }
 }
 
 // What hummed and has stopped may start again.
@@ -916,4 +1211,26 @@ fn called(w: &mut World, i: u32, by: u32) -> bool
         }
     };
     true
+}
+
+// How many of the others one has killed.
+fn kills_of(w: World, n: u32) -> i32
+    uses { clock.deadline }
+{
+    let k: u32 = 0;
+    let t: i32 = 0;
+    while k < 8
+        invariant k <= 8
+        decreases 8 - k
+    {
+        if n < len(w.seats) { t = slip(t, w.seats[n].tally[k].n) };
+        k = k + 1
+    };
+    t
+}
+
+fn slip(a: i32, b: i32) -> i32
+    uses { }
+{
+    big(clip(lg(a) + b, 1000000000))
 }

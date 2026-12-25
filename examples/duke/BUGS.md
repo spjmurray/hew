@@ -91,6 +91,10 @@ source alone.
 | 65 | `MENUES.C`, `menus`, 1368 | "Enter password" chosen for itself starts with whatever was last typed there, or for a saved game | read; here it starts with nothing |
 | 66 | `MENUES.C`, `loadplayer`, 422 | Loading a game with the lock off puts back what every such wall showed from where it was kept, though a force field uses the same place for something else and is then given picture 0 | read; here only what the lock hid comes back |
 | 67 | `MENUES.C`, `menus`, 2720, against `PREMAP.C`, 1378 | A map chosen from the list for several players is begun as level 7 of the first episode, and only level 8 is looked for by the name chosen, so it is not that map that is played | read; here it is |
+| 68 | `PREMAP.C`, `resetpspritevars`, 1093 | Between levels everybody is made a copy of the first player before what each had is given back, and health is not among what is, so all start the next level with the first player's | shown: `PLAYERS=4 COOP=1 worldcheck.py`; kept here |
+| 69 | `GAMEDEF.C`, `parse`, 2600 | Coming back to life among several sets where a body was a tick ago to its height and not its y: `bposy` is given `oposz`. It is drawn for one tick on its way from there | shown: the same; kept here |
+| 70 | `SECTOR.C`, `checksectors`, 2973 | Opening something at a mirror ends there only if it is the player being looked at, and only if the mirror is not already sounding. Two machines playing together look at different players, so they part company | read; here it is so for everybody, and in the copy compared with |
+| 71 | `SECTOR.C`, `animatecamsprite`'s owner, 394 | Whose camera a screen shows is asked of the player being looked at, on each machine for itself | read; that is only drawn, and is so here |
 
 JFDuke, which the comparisons run, has some of its own. `MV_16BitReverb` in
 `mix.c` was assembler, and its C takes the sign with the top byte, so an echo

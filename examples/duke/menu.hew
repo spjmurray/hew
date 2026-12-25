@@ -1,7 +1,7 @@
 // The menus: which is up, what a key does to it, and the pictures it is made
 // of. What they say is `menu.txt`, a page to a `#`: a line is how far down it
 // goes, how it is written (` ` small, `*` small and dim, `<` small and from
-// the left, `+` big, `-` big and not to be had, `1`
+// the left, `.` and `:` minute and from the left, `+` big, `-` big and not to be had, `1`
 // to `4` big, and an episode's name if the rules give one) and the words.
 //
 // Pages have the original's numbers: 0 is the first, 50 the same with a game
@@ -617,9 +617,9 @@ fn line(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, names: list<Quote>, i: u3
         let ys = filled_in(xs, q, about);
         words(ms, a, ys, Quote { at: 0, n: len(ys) }, y, 0, 26)
     } else { if how == 94 { big_from(ms, a, xs, q, 69, y, 0) } else { if how == 91 || how == 123 || how == 93 { big_from(ms, a, xs, q, if how == 93 { 60 } else { 40 }, y, if how == 123 { 1 } else { 0 }) } else { if how == 32 || how == 42 { words(ms, a, xs, q, y, if how == 42 { 16 } else { 0 }, 26) } else {
-        if how == 60 { written(ms, a, letters(xs, q, false), 10, y) } else {
+        if how == 60 { written(ms, a, letters(xs, q, false), 10, y) } else { if how == 46 || how == 58 { minor(ms, if how == 46 { 23 } else { 45 }, y, 8, letters(xs, q, false)) } else {
             big_words(ms, a, xs, q, y, if how == 45 { 1 } else { 0 })
-        }
+        } }
     } } } }
 }
 

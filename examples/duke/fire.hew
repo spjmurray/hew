@@ -1,6 +1,6 @@
 // Shooting.
 
-use pics { ACCESSSWITCH, ACCESSSWITCH2, APLAYER, BLOODSPLAT1, BLOODSPLAT2, BLOODSPLAT3,
+use pics { JIBS6, ACCESSSWITCH, ACCESSSWITCH2, APLAYER, BLOODSPLAT1, BLOODSPLAT2, BLOODSPLAT3,
             BLOODSPLAT4, BOSS1, BOSS2, BOSS3, BOUNCEMINE, BULLETHOLE, CHAINGUN, COOLEXPLOSION1, DIPSWITCH,
             DIPSWITCH2, DIPSWITCH3, FIRELASER, FREEZEBLAST, GREENSLIME, GROWSPARK, HANDHOLDINGLASER, HANDSWITCH, KNEE, MORTER, ORGANTIC,
             RECON, ROTATEGUN, RPG, SHARK, SHOTGUN, SHOTSPARK1, SHRINKER, SHRINKSPARK,
@@ -11,7 +11,7 @@ use fixed { Turn, Deg, clip, low, high, has, sine, cosine }
 use space { halve, sector_at }
 use things { Things, Status, first, after, to_sector }
 use small { I32, U32, Pos, sh, big, lg, mag, signed, slot, circle, far, grid, with, only }
-use world { faces, World, Book, Made, rand, heard, make, badguy, among, shift, sized, rule_cell,
+use world { sit, minds, lead, players, alone, faces, World, Book, Made, rand, heard, make, badguy, among, shift, sized, rule_cell,
             limit, sound_at }
 use seen { cansee }
 use stir { way, apart, apart3, from_player }
@@ -97,7 +97,8 @@ fn lined_up(w: World, b: Book, i: u32, j: u32) -> i64
     // nothing small for the shrinker, nor anything frozen for the freezer
     let alive = badguy(t.pic) || t.pic == APLAYER() || t.pic == SHARK();
     let small = w.me.weapon == 6 && t.x_repeat < 30 && !among(t.pic, GREENSLIME(), GREENSLIME() + 7);
-    if mine && alive && (small || w.me.weapon == 9 && t.pal == 1) { 0 } else {
+    let friend = w.rules.kind == 1 && !alone(w) && t.pic == APLAYER() && i != j;
+    if mine && alive && (friend || small || w.me.weapon == 9 && t.pal == 1) { 0 } else {
         if cross_of(sine(b.sines, l), x) <= cross_of(cosine(b.sines, l), y)
             && cross_of(sine(b.sines, r), x) >= cross_of(cosine(b.sines, r), y) {
             let a = circle(s.angle);
@@ -174,14 +175,14 @@ fn tracers(w: &mut World, b: Book, h: Shot, g: Gun) -> bool
     let gx = lg(big(g.x));
     let gy = lg(big(g.y));
     let gz = lg(big(g.z));
-    let dx = clip((gx - h.x) / 9, 1073741824);
-    let dy = clip((gy - h.y) / 9, 1073741824);
-    let dz = clip((gz - h.z) / 9, 1073741824);
+    let n: u32 = 8 - players(w) / 2;
+    let dx = clip((gx - h.x) / (Pos(n) + 1), 1073741824);
+    let dy = clip((gy - h.y) / (Pos(n) + 1), 1073741824);
+    let dz = clip((gz - h.z) / (Pos(n) + 1), 1073741824);
     if mag(gx - h.x) + mag(gy - h.y) < 3084 { false } else {
         let x = h.x;
         let y = h.y;
         let z = h.z;
-        let n: u32 = 8;
         let at = NONE();
         while n > 0
             invariant n <= 8, x >= -17179869184, x <= 17179869184, y >= -17179869184, y <= 17179869184,
@@ -203,7 +204,7 @@ fn trace(w: &mut World, b: Book, n: u32, x: i64, y: i64, z: i64) -> bool
     requires n < len(w.m.sectors)
     uses     { }
 {
-    let you = w.you;
+    let you = lead(w).you;
     if w.m.sectors[n].lotag == 2 {
         let a = Pos(rand(w) % 2048);
         let high_ = 4 + rand(w) % 4;
@@ -260,7 +261,7 @@ fn boot(w: &mut World, b: Book, i: u32) -> bool
 fn reach_to(w: World, i: u32) -> i64
     requires i <= 4095
     ensures  result >= 1
-    uses     { }
+    uses     { clock.deadline }
 {
     low(from_player(w, i), 4294967296) + 1
 }
@@ -443,7 +444,8 @@ fn my_hit(w: &mut World, b: Book, k: u32, h: Shot, vz: i64) -> bool
     harder(w, k, 6);
     if h.thing <= 4095 {
         hit_thing(w, b, h.thing, k);
-        spawn(w, b, k, SMALLSMOKE());
+        if w.o.ss[h.thing].pic == APLAYER() && (w.rules.kind != 1 || w.rules.friendly) { bleeds(w, b, k) }
+        else { spawn(w, b, k, SMALLSMOKE()) <= 4095 };
         if thrower(w.o.ss[h.thing].pic) { hit_switch(w, b, h.thing, true); true } else { false }
     } else {
         if h.wall < len(w.m.walls) { my_wall(w, b, k, h, h.wall) } else {
@@ -456,6 +458,23 @@ fn my_hit(w: &mut World, b: Book, k: u32, h: Shot, vz: i64) -> bool
                 }
             } else { spawn(w, b, k, SMALLSMOKE()); false }
         }
+    }
+}
+
+// A player has been hit.
+fn bleeds(w: &mut World, b: Book, k: u32) -> bool
+    requires k <= 4095
+    uses     { clock.deadline }
+{
+    let l = spawn(w, b, k, JIBS6());
+    sized(w, k, 0, 0);
+    if l > 4095 { false } else {
+        w.o.ss[l].z = big(lg(w.o.ss[l].z) + 1024);
+        w.o.ss[l].x_vel = 16;
+        sized(w, l, 24, 24);
+        let r = Pos(rand(w) % 128);
+        w.o.ss[l].angle = sh(lg(w.o.ss[l].angle) + 64 - r);
+        true
     }
 }
 
@@ -860,7 +879,20 @@ fn grown_at(w: &mut World, b: Book, k: u32, h: Shot, vz: i64) -> bool
 // ── all of them ───────────────────────────────────────────────────────
 
 // `i` shoots with one of these, by the picture it is known by.
+// A monster fires at the nearest alive, who may not be who it had in mind.
 fn shoot(w: &mut World, b: Book, i: u32, what: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    if w.o.ss[i].pic == APLAYER() { shoots(w, b, i, what) } else {
+        let was = minds(w, i);
+        let yes = shoots(w, b, i, what);
+        sit(w, was);
+        yes
+    }
+}
+
+fn shoots(w: &mut World, b: Book, i: u32, what: u32) -> bool
     requires i <= 4095
     uses     { clock.deadline }
 {

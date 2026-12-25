@@ -17,7 +17,7 @@ type Options = {
     detail: bool, shadows: bool, tilting: bool, size: Fit, bright: Dial, speed: Dial, flip: bool,
     sound: bool, music: bool, loud: Dial, tune: Dial, talk: bool, ambience: bool, crossed: bool,
     locked: bool, word: list<Code>, record: bool,
-    cross: bool, aiming: bool, running: bool, messages: bool
+    cross: bool, aiming: bool, running: bool, messages: bool, arms: bool
 } where len(word) <= 19
 
 fn options() -> Options
@@ -26,7 +26,7 @@ fn options() -> Options
     let none: list<Code> = [];
     Options { detail: true, shadows: true, tilting: true, size: Fit(8), bright: Dial(0), speed: Dial(32), flip: false,
               sound: true, music: true, loud: Dial(55), tune: Dial(50), talk: true, ambience: true, crossed: false,
-              locked: false, word: none, record: false, cross: true, aiming: true, running: false, messages: true }
+              locked: false, word: none, record: false, cross: true, aiming: true, running: false, messages: true, arms: false }
 }
 
 fn moved(v: Dial, by: i64) -> Dial

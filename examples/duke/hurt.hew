@@ -34,7 +34,7 @@ use space { Grid, High, Far, halve, sector_at }
 use things { Things, Status, first, after, remove, to_sector, to_status }
 use clip { Bulk, pushmove }
 use small { I32, U32, Pos, sh, big, lg, mag, signed, slot, circle, far, grid, with, only }
-use world { turns_to, World, Book, Made, rand, sound, heard, say, badguy, among, sized, tag_bits,
+use world { lead, sit, whose, turns_to, World, Book, Made, rand, sound, heard, say, badguy, among, sized, tag_bits,
             rule_cell, limit, tagged, sounding, sound_at, how_heard }
 use seen { cansee, Seen, seen }
 use stir { way, apart3, scrap, guts }
@@ -285,12 +285,13 @@ fn mown(w: &mut World, b: Book, i: u32, j: u32, p: u32) -> bool
     if left > 0 { true } else {
         bleeds(w, b, i);
         bleeds(w, b, i);
-        guts(w, b, i, JIBS1(), 1);
-        guts(w, b, i, JIBS2(), 2);
-        guts(w, b, i, JIBS3(), 3);
-        guts(w, b, i, JIBS4(), 4);
-        guts(w, b, i, JIBS5(), 1);
-        guts(w, b, i, JIBS3(), 6);
+        let o = lead(w).you;
+        guts(w, b, i, JIBS1(), 1, o);
+        guts(w, b, i, JIBS2(), 2, o);
+        guts(w, b, i, JIBS3(), 3, o);
+        guts(w, b, i, JIBS4(), 4, o);
+        guts(w, b, i, JIBS5(), 1, o);
+        guts(w, b, i, JIBS3(), 6, o);
         heard(w, S_SQUISHED(), i);
         remove(w.o, i)
     }
@@ -511,7 +512,7 @@ fn rocked(w: &mut World, b: Book, i: u32, j: u32) -> bool
         && t.pic != FREEZEBLAST() { gib(w, b, j) } else { true };
     let k = slot(t.owner);
     if k <= 4095 && p != ROTATEGUN() && p != DRONE() {
-        if w.o.ss[k].pic == APLAYER() && w.me.weapon == 2 {
+        if w.o.ss[k].pic == APLAYER() && in_hand(w, k) == 2 {
             splat(w, b, i, BLOODSPLAT3());
             splat(w, b, i, BLOODSPLAT1());
             splat(w, b, i, BLOODSPLAT2());
@@ -524,6 +525,27 @@ fn rocked(w: &mut World, b: Book, i: u32, j: u32) -> bool
         w.hs[i].h.sleep = 1536;
         true
     } else { true }
+}
+
+// What the player whose thing it is has in their hand.
+fn in_hand(w: World, k: u32) -> i32
+    requires k <= 4095
+    uses     { }
+{
+    let n = whose(w, k);
+    if n == w.who || n >= len(w.seats) { w.me.weapon } else { w.seats[n].c.me.weapon }
+}
+
+// The player whose thing it is is back from looking through a camera.
+fn looks_away(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let n = whose(w, i);
+    let was = sit(w, n);
+    look_away(w);
+    sit(w, was);
+    true
 }
 
 fn gib(w: &mut World, b: Book, j: u32) -> bool
@@ -583,7 +605,7 @@ fn counted(w: &mut World, b: Book, i: u32, j: u32) -> bool
             blamed(w, i, sh(Pos(t.pic)), t.angle, t.owner);
             w.hs[i].h.extra = sum;
             if s.status != 10 { true } else {
-                look_away(w);
+                looks_away(w, i);
                 if s.x_repeat < 24 && t.pic == SHRINKSPARK() { true } else {
                     // too late: what it took off has been counted already
                     if !by_a_player(w, t.owner) && w.skill >= 3 {
@@ -1126,7 +1148,7 @@ fn owed(w: &mut World, j: u32, by: i32) -> bool
     let k = slot(by);
     if w.o.ss[j].pic == RADIUSEXPLOSION() || k > 4095 { false } else {
         if w.o.ss[k].status >= 1024 { false } else {
-            if w.o.ss[j].pic == APLAYER() { look_away(w) } else { true };
+            if w.o.ss[j].pic == APLAYER() { looks_away(w, j) } else { true };
             w.hs[j].h.owner = by;
             true
         }

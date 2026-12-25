@@ -268,7 +268,10 @@ fn get_{k}(xs: list<Byte>, r: &mut Reader{extra}) -> {n}
 }}
 ''')
         if f"list<{n}>" in lists:
-            assert simple(ts, n), f"a list of {n}"
+            # One that not any numbers will do for falls back on one there was.
+            plain = simple(ts, n)
+            more, on, one = ("", "", "") if plain else (f", was: list<{n}>", " && len(was) > 0", ", was[0]")
+            none = "" if plain else "    if len(was) == 0 {{ r.ok = false }};\n".format()
             out.append(f'''
 fn put_{k}_list(o: &mut list<Byte>, vs: list<{n}>) -> bool
     uses {{ clock.deadline }}
@@ -285,18 +288,18 @@ fn put_{k}_list(o: &mut list<Byte>, vs: list<{n}>) -> bool
     true
 }}
 
-fn get_{k}_list(xs: list<Byte>, r: &mut Reader) -> list<{n}>
+fn get_{k}_list(xs: list<Byte>, r: &mut Reader{more}) -> list<{n}>
     ensures len(result) <= 65536
     uses    {{ clock.deadline }}
 {{
     let n = get_u32(xs, r);
     let out: list<{n}> = [];
     if n > 65536 {{ r.ok = false }};
-    while r.ok && len(out) < n && len(out) < 65536
+{none}    while r.ok && len(out) < n && len(out) < 65536{on}
         invariant len(out) <= 65536
         decreases 65536 - len(out)
     {{
-        let v = get_{k}(xs, r);
+        let v = get_{k}(xs, r{one});
         out = append(out, v)
     }};
     out

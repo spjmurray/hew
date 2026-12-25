@@ -1,0 +1,115 @@
+// Who is playing: what they are called, what they say, which of them is at this
+// machine, and what they take with them from one level to the next.
+
+use fixed { clip }
+use small { Pos }
+use hud { Digit, Named }
+use talk { Talk, silence, utter }
+use world { World, Book, Rules, alone, playing, sit }
+use map { Map }
+use load { Number }
+use level { begin, Kept, Party, Many, Which, by_oneself, afresh, kept, party }
+use player { Wish }
+use tick { ticks }
+use bots { crowd }
+
+// `me_` is the player at this machine, whoever is being looked through. If
+// `bots`, nobody is at the others.
+type Club = { names: list<Named>, talk: Talk, me_: u32, bots: bool }
+    where len(names) == 8, me_ <= 7
+
+// Until they say otherwise they are PLAYER 1 to PLAYER 8.
+fn club(bots: bool) -> Club
+    uses { clock.deadline }
+{
+    let ns: list<Named> = [];
+    while len(ns) < 8
+        invariant len(ns) <= 8
+        decreases 8 - len(ns)
+    {
+        let n = len(ns);
+        ns = append(ns, Named { cs: [Digit { d: 80 }, Digit { d: 76 }, Digit { d: 65 }, Digit { d: 89 }, Digit { d: 69 }, Digit { d: 82 }, Digit { d: 32 }, Digit { d: 49 + n }] })
+    };
+    Club { names: ns, talk: silence(), me_: 0, bots: bots }
+}
+
+// Everybody goes on, with what they have.
+fn everyone(w: &mut World) -> Party
+    uses { clock.deadline }
+{
+    if alone(w) { by_oneself(kept(w)) } else {
+        let was = w.who;
+        sit(w, 0);
+        let ks: list<Kept> = [kept(w)];
+        while len(ks) < len(w.seats)
+            invariant len(ks) >= 1, len(ks) <= len(w.seats)
+            decreases len(w.seats) - len(ks)
+        {
+            sit(w, len(ks));
+            ks = append(ks, kept(w))
+        };
+        sit(w, was);
+        Party { rules: w.rules, view: w.view, come: ks }
+    }
+}
+
+// The next level. Whoever nobody is playing has the same in mind as before.
+fn moves_on(w: &mut World, b: Book, m: Map, to: Number) -> bool
+    uses { clock.deadline }
+{
+    let was = w.bots;
+    let dice = w.dice;
+    let pt = everyone(w);
+    w = begin(b, m, to, w.skill, w.peace, w.full, pt);
+    w.bots = was;
+    w.dice = dice;
+    true
+}
+
+// Everybody starts again, with nothing.
+fn over_again(b: Book, w: World) -> Party
+    uses { clock.deadline }
+{
+    if alone(w) { by_oneself(afresh(b)) } else { party(b, w.rules, Many(len(w.seats)), Which(w.view)) }
+}
+
+// How many more there are, what they play, and if they may hurt their own, over
+// how hard it is.
+fn asked_for(b: Book, n: u32) -> Party
+    uses { clock.deadline }
+{
+    let more = n / 16 % 8;
+    let kind = n / 512 % 4 % 3;
+    if more == 0 { by_oneself(afresh(b)) } else {
+        party(b, Rules { kind: kind, friendly: n / 2048 % 2 == 1, markers: true, items: kind == 0, gear: true },
+              Many(more + 1), Which(0))
+    }
+}
+
+// A tick, in which the one at this machine does as told.
+fn together(w: &mut World, b: Book, c: Club, mine: Wish) -> bool
+    uses { clock.deadline }
+{
+    let ks = crowd(w, b, c.me_, mine);
+    ticks(w, b, ks)
+}
+
+// Whoever is next is looked through instead.
+fn next_eyes(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    let n = w.view;
+    let left: u32 = 8;
+    let found = false;
+    while left > 0 && !found
+        invariant n < len(w.seats)
+        decreases if found { 0 } else { left }
+    {
+        left = left - 1;
+        n = if n + 1 < len(w.seats) { n + 1 } else { 0 };
+        found = playing(w, n)
+    };
+    sit(w, n);
+    w.view = n;
+    found
+}

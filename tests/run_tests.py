@@ -4021,7 +4021,8 @@ with tempfile.TemporaryDirectory() as _t:
                           ("glass", 240), ("gear", 600), ("keys", 800), ("cheat", 600), ("hud", 1000), ("slime", 1700),
                           ("con", 1000), ("load", 200), ("keep", 700), ("save", 100),
                           ("options", 30), ("pane", 200), ("dash", 150), ("settled", 110), ("pcx", 90), ("lock", 50),
-                          ("dials", 50), ("coarse", 80), ("amp", 170), ("reel", 350), ("board", 65)):
+                          ("dials", 50), ("coarse", 80), ("amp", 170), ("reel", 350), ("board", 65),
+                          ("bots", 1000), ("club", 70), ("talk", 120), ("totals", 140)):
         _x = os.path.join(DUKE, _file + ".hew")
         _own = {d.name for d in hewast.parse(open(_x, encoding="utf-8").read(), _x)
                 if hasattr(d, "name")}
@@ -4066,8 +4067,13 @@ with tempfile.TemporaryDirectory() as _t:
             ("slime.hew", "if k > 4095 { true } else {", "if false { true } else {", "eats"),
             ("hud.hew", "let n = if q > 100 { 100 } else { q };", "let n = q;", "tripper"),
             ("chart.hew", "to >= len(m.sectors) || k >=", "k >=", "opening"),
+            ("bots.hew", "if seen_[j].on || len(ss) >= 1025", "if seen_[j].on", "added"),
+            ("bots.hew", "if j < 1024 { got = added", "if true { got = added", "walls_of"),
+            ("club.hew", "if n + 1 < len(w.seats) { n + 1 } else { 0 }", "n + 1", "next_eyes"),
+            ("totals.hew", "if n < len(names) { names[n].cs } else { none }", "names[n].cs", "standing"),
+            ("talk.hew", "while i < len(t.lines) && i < 3", "while i < len(t.lines)", "utter"),
             ("menu.hew", "if m.at == 0 { n - 1 } else { m.at - 1 }", "m.at - 1", "pointed")]:
-        _dir = os.path.join(_t, _fn)
+        _dir = os.path.join(_t, _file + _fn)
         shutil.copytree(DUKE, _dir)
         _src = open(os.path.join(_dir, _file), encoding="utf-8").read()
         with open(os.path.join(_dir, _file), "w", encoding="utf-8") as _f:
@@ -4254,6 +4260,32 @@ for _n, _want in ((0, "00:00"), (25, "00:00"), (26, "00:01"), (1559, "00:59"), (
     case(f"duke: {_n} ticks are {_want or 'something'}", _said == _want or _want is None and len(_said) == 5, _said)
 case("duke: and the sums come up a part at a time",
      [_it.call("rung", [t]) for t in (0, 180, 181, 240, 241, 361, 421, 541, 601, 99999)] == [0, 0, 1, 1, 2, 3, 4, 5, 6, 6])
+
+# Several players. Whether those nobody is playing do as the original's is
+# `BOTS=1 worldcheck.py`'s to say, and how the table looks `tallycheck.py`'s.
+_p = os.path.join(DUKE, "bots.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_got = [[_it.call("reaches", [_k, _e]) for _e in range(12)] for _k in (0, 1, 2, 4, 5, 7, 11)]
+case("duke: how far off somebody fights depends on what both of them hold",
+     _got == [[128] * 12, [1024] * 4 + [2560, 128, 2560, 2560, 1024] + [2560] * 3,
+              [512] * 4 + [2560, 128, 2560, 2560, 1024] + [2560] * 3, [2560] * 12,
+              [512] * 4 + [2048, 512, 2560, 2560, 512] + [2560] * 3, [1536] * 4 + [2560] + [1536] * 7,
+              [128] * 4 + [2560, 128, 2560, 2560] + [128] * 4], f"{_got}")
+_p = os.path.join(DUKE, "talk.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_line = lambda n, left: _rec("Line", {"cs": [_rec("Digit", {"d": n})], "left": left})
+_talk = lambda *ls: _rec("Talk", {"lines": list(ls), "bot": 155, "mode": 0, "typed": []})
+_t = _talk(*[_line(_k, 9 - _k) for _k in range(4)])
+_it.call("utter", [_t, [_rec("Digit", {"d": 77})]])
+case("duke: four things said are kept, and the oldest goes",
+     [_l.fields["cs"][0].fields["d"] for _l in _t.fields["lines"]] == [77, 0, 1, 2], f"{_t}")
+_p = os.path.join(DUKE, "totals.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_row = lambda ts, slips: _rec("Row", {"name": [], "pal": 9, "tally": [_rec("Score", {"n": _n}) for _n in ts + [0] * 5], "slips": slips})
+_rows = [_row([0, 5, 2], 1), _row([3, 0, 0], 0), _row([0, 0, 0], 4)]
+case("duke: killing oneself is taken from those one has killed",
+     [_it.call("earned", [_rows, _k]) for _k in range(3)] == [6, 3, -4], f"{[_it.call('earned', [_rows, _k]) for _k in range(3)]}")
+case("duke: and is a death like another", [_it.call("died", [_rows, _k]) for _k in range(3)] == [4, 5, 6])
 
 # A recording is unpacked as it was packed, and a damaged one is refused or
 # read, and does no more harm than that.
