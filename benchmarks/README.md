@@ -113,10 +113,12 @@ What to look at first, and why it is believed:
   its own, which is kept in `rigs/map/` and raced there.
 - **fannkuch**: the back-edge poll; build with `-DHEW_NO_SAFEPOINT` to see
   its share.
-- **satlib**: it searches better than MiniSat and runs slower. On five of uuf250
-  it needs a fifth to two fifths of the conflicts, and does about a third as many a
-  second. A clause is two reads away, through a list of lists, where MiniSat has
-  them in one block: the likeliest cause, and not tried. Propagation is about 80%, by `gprof` with `-fno-inline` on one
+- **satlib**: hew's engine is as quick as MiniSat's, and the two search
+  differently. On two of uuf250 it looks at 36 million watches a second to
+  MiniSat's 27, and visits 14 to 15 million clauses to its 15.5. It keeps more
+  learnt clauses, so a conflict costs it about three times as much, and it needs a
+  fifth to two fifths as many. Two things did not help: the literals of a clause
+  beside its header, and forgetting more. Propagation is about 80%, by `gprof` with `-fno-inline` on one
   `uuf250` (it shows `lit_val` as `L18_copy`); the linear scan for the next
   variable is about 7%, so it has no heap yet.
 - **pidigits**: not a comparison of bignum libraries. The steps are the
