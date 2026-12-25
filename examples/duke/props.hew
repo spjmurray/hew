@@ -260,6 +260,14 @@ fn degrees(v: i32) -> Deg
     Deg(if r < 0 { r + 2048 } else { r })
 }
 
+// A place with no height, as a door that is shut: from outside, what is in it
+// is behind it. A slope may leave some of it open.
+fn crushed(c: Sector) -> bool
+    uses { }
+{
+    c.ceil_z >= c.floor_z && !has(c.ceil_stat, 2) && !has(c.floor_stat, 2)
+}
+
 fn prop(xs: &mut list<Corner>, m: Map, e: Eye, a: Atlas, r: Remaps, t: Sines,
         clock: u32, s: Sprite, hi: i64) -> bool
     requires whole(xs), s.sector < len(m.sectors), hi >= 0, hi <= 8192
@@ -267,7 +275,7 @@ fn prop(xs: &mut list<Corner>, m: Map, e: Eye, a: Atlas, r: Remaps, t: Sines,
     uses     { clock.deadline }
 {
     if has(s.stat, 32768) || s.x_repeat == 0 || s.y_repeat == 0 || s.pic >= 6144
-        || !on_grid(s) { false } else {
+        || !on_grid(s) || s.sector != e.sector && crushed(m.sectors[s.sector]) { false } else {
         let k = a[moving(a, s.pic, clock)];
         if k.w == 0 || k.h == 0 { false } else {
             let c = m.sectors[s.sector];

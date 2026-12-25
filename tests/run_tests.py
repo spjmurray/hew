@@ -4290,6 +4290,16 @@ case("duke: a shield that is down is down from both sides, and nothing else is",
      == [(0, 4), (0, 174), (7, 85), (0, 4), (7, 85)], f"{[_w.fields for _w in _m.fields['walls']]}")
 case("duke: which way is which", [_it.call("sign", [_k]) for _k in (-9, 0, 9)] == [-1, 0, 1])
 
+# A body in a door that has shut on it is not seen through the door.
+_p = os.path.join(DUKE, "props.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_room = lambda ceil, floor, a, b: _rec("Sector", dict(dict.fromkeys(
+    "wall walls ceil_pic ceil_slope ceil_shade ceil_pal ceil_x ceil_y floor_pic floor_slope floor_shade floor_pal "
+    "floor_x floor_y visibility lotag hitag extra".split(), 0), ceil_z=ceil, floor_z=floor, ceil_stat=a, floor_stat=b))
+case("duke: nothing is seen in a place that is shut, but one that slopes may be open",
+     [_it.call("crushed", [_room(*_q)]) for _q in ((0, 0, 0, 0), (-1, 0, 0, 0), (0, 0, 2, 0), (0, 0, 0, 2), (9, 0, 1, 1))]
+     == [True, False, False, False, True])
+
 # Whose voice is one's own, and whose is not heard at all.
 _p = os.path.join(DUKE, "ears.hew")
 _it = Interp(hewc.program(_p)[0], _p)
