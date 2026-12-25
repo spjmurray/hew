@@ -1,0 +1,731 @@
+// Players that nobody is: they go for whoever is nearest, by way of the map if
+// they cannot see them, keep the distance their gun likes, and get out of the way
+// of what is coming. It is the original's, which had it but never said so.
+
+use pics { FIRSTGUNSPRITE, CHAINGUNSPRITE, RPGSPRITE, FREEZESPRITE, SHRINKERSPRITE, HEAVYHBOMB, TRIPBOMBSPRITE,
+           SHOTGUNSPRITE, DEVISTATORSPRITE, FREEZEAMMO, AMMO, BATTERYAMMO, DEVISTATORAMMO, RPGAMMO, CRYSTALAMMO,
+           HBOMBAMMO, SHOTGUNAMMO, COLA, SIXPAK, FIRSTAID, SHIELD, STEROIDS, AIRTANK, JETPACK, HEATSENSOR,
+           ACCESSCARD, BOOTS, ATOMICHEALTH, HOLODUKE, TONGUE, FREEZEBLAST, SHRINKSPARK, RPG }
+use fixed { Sines, Arcs, Turn, Across, has, clip, low, high, sine, cosine, angle_of, rough_root }
+use space { High, heights, halve }
+use map { NONE, Map, Wall, sector_ok }
+use things { first, after }
+use clip { Bulk, Hit, Vect, clipmove }
+use scan { Ray, hitscan }
+use seen { cansee }
+use player { Wish }
+use small { Pos, U32, sh, big, lg, mag, slot, signed, circle, far, grid, with }
+use gear { Kind, most }
+use world { World, Book, Bot, playing, spot, sit, limit, alone }
+
+// What it means to do, while it makes up its mind. The first two are east and
+// south.
+type Will = { east: i32, south: i32, turn: i64, look: i64, keys: u32 }
+    where turn >= -127, turn <= 127, look >= -127, look <= 127
+
+type At = { x: i64, y: i64, z: i64 }
+    where x >= -4294967296, x <= 4294967296, y >= -4294967296, y <= 4294967296, z >= -4294967296, z <= 4294967296
+
+fn wide(v: i64) -> i64
+    ensures result >= -1073741824, result <= 1073741824
+    uses    { }
+{
+    clip(v, 1073741824)
+}
+
+// As far as the original can tell: it has 32 bits for the square of it.
+fn span(dx: i64, dy: i64) -> i64
+    ensures result >= 1, result <= 65536
+    uses    { clock.deadline }
+{
+    let a = wide(dx);
+    let b = wide(dy);
+    high(rough_root((a * a + b * b) % 4294967296), 1)
+}
+
+fn rolled(w: &mut World) -> u32
+    ensures len(w.seats) == old(len(w.seats)), result <= 32767
+    uses    { }
+{
+    let n = Pos(w.dice) * 1103515245 + 12345;
+    w.dice = U32(n % 2147483648);
+    w.dice / 65536 % 32768
+}
+
+fn at(w: World, i: u32) -> At
+    requires i <= 4095
+    uses     { }
+{
+    let s = w.o.ss[i];
+    At { x: lg(s.x), y: lg(s.y), z: lg(s.z) }
+}
+
+fn sighted(w: World, a: At, from: u32, up: i64, b: At, to: u32, down: i64) -> bool
+    requires up >= 0, up <= 65536, down >= 0, down <= 65536
+    uses     { clock.deadline }
+{
+    cansee(w.m, big(a.x), big(a.y), a.z - up, from, big(b.x), big(b.y), b.z - down, to)
+}
+
+// ── what is coming ────────────────────────────────────────────────────
+
+fn dread(p: u32) -> i64
+    ensures result >= 0, result <= 16
+    uses    { }
+{
+    if p == TONGUE() || p == FREEZEBLAST() { 4 } else { if p == SHRINKSPARK() || p == RPG() { 16 } else { 0 } }
+}
+
+// A step aside, if it comes near.
+fn shied(r: Will, t: Sines, a: At, c: At, angle: i64, k: i64) -> Will
+    requires k >= 0, k <= 16
+    uses     { }
+{
+    let v = r;
+    let x = wide(c.x - a.x);
+    let y = wide(c.y - a.y);
+    let z = halve(wide(c.z - a.z), 16);
+    if lg(big(halve(x * x + y * y + z * z, 2048))) < 3072 {
+        let dx = cosine(t, circle(angle));
+        let dy = sine(t, circle(angle));
+        let i: i64 = if big(0 - x * dy) > big(0 - y * dx) { 0 - k * 512 } else { k * 512 };
+        v.east = sh(lg(v.east) - halve(dy * i, 131072));
+        v.south = sh(lg(v.south) + halve(dx * i, 131072))
+    };
+    v
+}
+
+fn dodged(w: World, b: Book, a: At, was: Will) -> Will
+    uses { clock.deadline }
+{
+    let r = was;
+    let j = first(w.o.stats, 4);
+    let left: u32 = 4096;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let k = dread(w.o.ss[j].pic);
+        if k > 0 { r = ducks(w, b, a, r, j, k) };
+        j = after(w.o.stats, j)
+    };
+    r
+}
+
+// Where it is, where it will be for seven steps, and where it will stop.
+fn ducks(w: World, b: Book, a: At, was: Will, j: u32, k: i64) -> Will
+    requires j <= 4095, k >= 0, k <= 16
+    uses     { clock.deadline }
+{
+    let r = was;
+    let s = w.o.ss[j];
+    let c = at(w, j);
+    let vx = halve(lg(s.x_vel) * cosine(b.sines, circle(lg(s.angle))), 16384);
+    let vy = halve(lg(s.x_vel) * sine(b.sines, circle(lg(s.angle))), 16384);
+    let n: u32 = 0;
+    while n < 8
+        invariant n <= 8
+        decreases 8 - n
+    {
+        r = shied(r, b.sines, a, c, lg(s.angle), k);
+        c = At { x: clip(c.x + 4 * wide(vx), 4294967296), y: clip(c.y + 4 * wide(vy), 4294967296), z: clip(c.z + 4 * lg(s.z_vel), 4294967296) };
+        n = n + 1
+    };
+    let h = hitscan(w.m, w.o, b.atlas, b.sines, Ray { x: grid(lg(s.x)), y: grid(lg(s.y)), z: lg(s.z), vx: Turn(clip(vx, 16384)), vy: Turn(clip(vy, 16384)), vz: lg(s.z_vel) },
+                    s.sector, 64, 256);
+    shied(r, b.sines, a, At { x: h.x, y: h.y, z: h.z }, lg(s.angle), k)
+}
+
+// ── whoever it can see ────────────────────────────────────────────────
+
+fn reaches(mine: i32, theirs: i32) -> i64
+    ensures result >= 128, result <= 2560
+    uses    { }
+{
+    let e = theirs;
+    if mine == 0 || mine == 8 { 128 } else {
+    if mine == 1 { if e <= 3 || e == 8 { 1024 } else { if e == 5 { 128 } else { 2560 } } } else {
+    if mine == 2 || mine == 3 { if e <= 3 { 512 } else { if e == 5 { 128 } else { if e == 8 { 1024 } else { 2560 } } } } else {
+    if mine == 5 { if e <= 3 || e == 5 || e == 8 { 512 } else { if e == 4 { 2048 } else { 2560 } } } else {
+    if mine == 7 { if e == 4 { 2560 } else { 1536 } } else {
+    if mine == 6 || mine == 9 || mine == 11 { if e == 4 || e == 6 || e == 7 { 2560 } else { 128 } } else { 2560 } } } } } }
+}
+
+// To and fro, by the clock, and no two of them alike.
+fn weaves(t: Sines, clock: i64, n: u32) -> i64
+    requires clock >= 0, clock <= 17179869184, n <= 7
+    ensures  result >= -65536, result <= 65536
+    uses     { }
+{
+    let j = clock + Pos(n) * 13468;
+    lg(big(sine(t, circle(j * 64)))) + sine(t, circle((j + 4245) * 32)) + sine(t, circle((j + 6745) * 16)) + sine(t, circle((j + 15685) * 8))
+}
+
+fn facing(want: i64, is_: i64, by: i64) -> i64
+    requires want >= -65536, want <= 65536, by >= 1, by <= 8
+    ensures  result >= -127, result <= 127
+    uses     { }
+{
+    clip(halve(Pos(circle(want + 1024 - clip(is_, 65536))) - 1024, by), 127)
+}
+
+fn drawn(r: Will, dx: i64, dy: i64, d: i64) -> Will
+    requires d >= 1
+    uses     { }
+{
+    let v = r;
+    v.east = sh(lg(v.east) + lg(big(wide(dx) * 2047)) / d);
+    v.south = sh(lg(v.south) + lg(big(wide(dy) * 2047)) / d);
+    v
+}
+
+fn strafed(r: Will, t: Sines, along: i64, i: i64) -> Will
+    requires i >= -131072, i <= 131072, along >= -65536, along <= 65536
+    uses     { }
+{
+    let v = r;
+    v.east = sh(lg(v.east) + halve(sine(t, circle(along + 1024)) * i, 131072));
+    v.south = sh(lg(v.south) + halve(sine(t, circle(along + 512)) * i, 131072));
+    v
+}
+
+fn fights(w: &mut World, b: Book, n: u32, foe: u32, a: At, c: At, was: Will, clock: i64) -> Will
+    requires n <= 7, foe < len(w.seats), clock >= 0, clock <= 17179869184
+    ensures  len(w.seats) == old(len(w.seats))
+    uses     { clock.deadline }
+{
+    let r = was;
+    let e = w.seats[foe].c;
+    let mine = w.me.weapon;
+    let t = w.o.ss[e.you];
+    let dx = c.x - a.x;
+    let dy = c.y - a.y;
+    let d = span(dx, dy);
+    let hold = false;
+    if mine == 5 { hold = rolled(w) % 8 == 0 };
+    if mine == 8 { r.keys = with(r.keys, rolled(w) % 12 * 256) };
+    if mine == 4 { hold = too_near(w, b, a) };
+    let far_ = high(reaches(mine, e.me.weapon), mag(c.z - a.z) / 16);
+    if t.y_repeat < 32 || t.pal == 1 { far_ = 0; hold = true };
+    if !hold { r.keys = with(r.keys, 4) };
+    if d < 256 { r.keys = with(r.keys, 4194304) };
+    let to = angle_of(b.arcs, Across(clip(dx + halve(e.p.vx, 16384), 4194304)), Across(clip(dy + halve(e.p.vy, 16384), 4194304)));
+    r = drawn(r, dx + big(wide(0 - dx) * far_) / d, dy + big(wide(0 - dy) * far_) / d, d);
+    if far_ != 0 {
+        let i = weaves(b.sines, clock, n);
+        let ex = cosine(b.sines, circle(lg(t.angle)));
+        let ey = sine(b.sines, circle(lg(t.angle)));
+        r = strafed(r, b.sines, Pos(to), if big(wide(0 - dx) * ey) > big(wide(0 - dy) * ex) { i + 8192 } else { i - 8192 })
+    };
+    r.turn = facing(Pos(to), lg(w.o.ss[w.you].angle), 2);
+    r.look = clip(halve(wide(100 - lg(big(wide(c.z - a.z) * 8)) / d - w.p.horizon), 2), 127);
+    r.keys = with(r.keys, 8388608);
+    r
+}
+
+// Whether a rocket would go off in its face.
+fn too_near(w: World, b: Book, a: At) -> bool
+    uses { clock.deadline }
+{
+    let s = w.o.ss[w.you];
+    let h = hitscan(w.m, w.o, b.atlas, b.sines, Ray { x: grid(a.x), y: grid(a.y), z: lg(big(a.z - 9728)), vx: cosine(b.sines, circle(lg(s.angle))), vy: sine(b.sines, circle(lg(s.angle))),
+                    vz: clip(100 - w.p.horizon - w.p.tilt, 65536) * 32 }, s.sector, 64, 256);
+    let x = wide(h.x - a.x);
+    let y = wide(h.y - a.y);
+    big(x * x + y * y) < 6553600
+}
+
+// ── the way there ─────────────────────────────────────────────────────
+
+type Step = { n: u32, from: u32 }
+type Flag = { on: bool }
+
+fn unmarked() -> list<Flag>
+    ensures len(result) == 1024
+    uses    { clock.deadline }
+{
+    let out: list<Flag> = [];
+    while len(out) < 1024
+        invariant len(out) <= 1024
+        decreases 1024 - len(out)
+    {
+        out = append(out, Flag { on: false })
+    };
+    out
+}
+
+// Whether one can get from `n` through that wall, and to where.
+fn way(m: Map, n: u32, k: u32) -> u32
+    requires n < len(m.sectors), k < len(m.walls)
+    ensures  result == NONE() || result < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let q = m.walls[k];
+    let to = q.next_sector;
+    if to == NONE() { NONE() } else {
+        let e = m.walls[q.point2];
+        let x = far(halve(lg(q.x) + e.x, 2));
+        let y = far(halve(lg(q.y) + e.y, 2));
+        let h = heights(m, to, x, y);
+        let tag = m.sectors[to].lotag;
+        if h.ceil > h.floor - 7168 && (tag < 15 || tag > 22) || h.floor < heights(m, n, x, y).floor - 18432 { NONE() } else { to }
+    }
+}
+
+type Route = { on: bool, by: u32, gate: bool }
+
+// The first sector on the way from one to another, and whether it is through a
+// teleporter that the end of it was found.
+fn route(w: World, from: u32, to: u32) -> Route
+    requires len(w.m.sectors) == 1024, from < 1024
+    ensures  result.on ==> result.by < 1024
+    uses     { clock.deadline }
+{
+    let seen_ = unmarked();
+    seen_[from].on = true;
+    let ss = [Step { n: from, from: NONE() }];
+    let i: u32 = 0;
+    let r = Route { on: false, by: 0, gate: false };
+    while i < len(ss) && i < 1024 && !r.on
+        invariant i <= 1024, len(ss) >= 1, len(ss) <= 1025, len(seen_) == 1024, len(w.m.sectors) == 1024, r.on ==> r.by < 1024
+        decreases if r.on { 0 } else { 1024 - i }
+    {
+        let n = ss[i].n;
+        if n < 1024 {
+            if walls_of(w.m, n, i, to, seen_, ss) { r = Route { on: true, by: first_of(ss), gate: false } } else {
+                if gates_of(w, n, i, to, seen_, ss) { r = Route { on: true, by: first_of(ss), gate: true } }
+            }
+        };
+        i = i + 1
+    };
+    r
+}
+
+// The step after the first, on the way to the last.
+fn first_of(ss: list<Step>) -> u32
+    requires len(ss) >= 1, len(ss) <= 1025
+    ensures  result < 1024
+    uses     { clock.deadline }
+{
+    let k: u32 = len(ss) - 1;
+    let left: u32 = 1025;
+    while left > 0 && ss[k].from != 0 && ss[k].from < len(ss)
+        invariant k < len(ss)
+        decreases left
+    {
+        left = left - 1;
+        k = ss[k].from
+    };
+    if ss[k].n < 1024 { ss[k].n } else { 0 }
+}
+
+fn walls_of(m: Map, n: u32, i: u32, to: u32, seen_: &mut list<Flag>, ss: &mut list<Step>) -> bool
+    requires n < len(m.sectors), len(m.sectors) == 1024, len(seen_) == 1024, len(ss) >= 1, len(ss) <= 1025
+    ensures  len(seen_) == 1024, len(ss) >= 1, len(ss) <= 1025
+    uses     { clock.deadline }
+{
+    let c = m.sectors[n];
+    let k: u32 = 0;
+    let got = false;
+    while k < c.walls && !got
+        invariant k <= c.walls, sector_ok(c, len(m.walls)), len(m.sectors) == 1024, n < len(m.sectors), len(seen_) == 1024, len(ss) >= 1, len(ss) <= 1025
+        decreases if got { 0 } else { c.walls - k }
+    {
+        let j = way(m, n, c.wall + k);
+        if j < 1024 { got = added(j, i, to, seen_, ss) };
+        k = k + 1
+    };
+    got
+}
+
+fn added(j: u32, i: u32, to: u32, seen_: &mut list<Flag>, ss: &mut list<Step>) -> bool
+    requires j < 1024, len(seen_) == 1024, len(ss) >= 1, len(ss) <= 1025
+    ensures  len(seen_) == 1024, len(ss) >= 1, len(ss) <= 1025
+    uses     { }
+{
+    if seen_[j].on || len(ss) >= 1025 { false } else {
+        seen_[j].on = true;
+        ss = append(ss, Step { n: j, from: i });
+        j == to
+    }
+}
+
+fn gates_of(w: World, n: u32, i: u32, to: u32, seen_: &mut list<Flag>, ss: &mut list<Step>) -> bool
+    requires n < 1024, len(seen_) == 1024, len(ss) >= 1, len(ss) <= 1025
+    ensures  len(seen_) == 1024, len(ss) >= 1, len(ss) <= 1025
+    uses     { clock.deadline }
+{
+    let j = first(w.o.sects, n);
+    let left: u32 = 4096;
+    let got = false;
+    while j != NONE() && left > 0 && !got
+        invariant j == NONE() || j <= 4095, len(seen_) == 1024, len(ss) >= 1, len(ss) <= 1025
+        decreases if got || j == NONE() { 0 } else { left }
+    {
+        left = left - 1;
+        if w.o.ss[j].lotag == 7 {
+            let o = slot(lg(w.o.ss[j].owner));
+            if o != NONE() {
+                let s = w.o.ss[o].sector;
+                if s < 1024 { got = added(s, i, to, seen_, ss) }
+            }
+        };
+        j = after(w.o.sects, j)
+    };
+    got
+}
+
+type Mid = { x: i64, y: i64 } where x >= -131072, x <= 131072, y >= -131072, y <= 131072
+
+fn middle(m: Map, n: u32) -> Mid
+    requires n < len(m.sectors)
+    uses     { clock.deadline }
+{
+    let c = m.sectors[n];
+    let x: i64 = 0;
+    let y: i64 = 0;
+    let k: u32 = 0;
+    while k < c.walls
+        invariant k <= c.walls, sector_ok(c, len(m.walls)), len(m.walls) <= 8192, x >= -1073741824, x <= 1073741824, y >= -1073741824, y <= 1073741824
+        decreases c.walls - k
+    {
+        let q = m.walls[c.wall + k];
+        x = wide(x + q.x);
+        y = wide(y + q.y);
+        k = k + 1
+    };
+    Mid { x: clip(x / Pos(c.walls), 131072), y: clip(y / Pos(c.walls), 131072) }
+}
+
+// The wall of `n` to make for: the one that is on the way to the middle of
+// where it leads, or else the longest. Through a teleporter it is the longest
+// that leads there, if any does.
+fn door(m: Map, n: u32, r: Route, a: At) -> u32
+    requires n < len(m.sectors), r.by < len(m.sectors)
+    ensures  result < len(m.walls)
+    uses     { clock.deadline }
+{
+    let c = m.sectors[n];
+    let t = middle(m, r.by);
+    let k: u32 = 0;
+    let best = c.wall;
+    let long_: i64 = 0;
+    let found = false;
+    while k < c.walls && !found
+        invariant k <= c.walls, sector_ok(c, len(m.walls)), best < len(m.walls)
+        decreases if found { 0 } else { c.walls - k }
+    {
+        let q = m.walls[c.wall + k];
+        if q.next_sector == r.by {
+            let e = m.walls[q.point2];
+            if !r.gate && big(wide(t.x - a.x) * wide(lg(q.y) - a.y)) <= big(wide(t.y - a.y) * wide(lg(q.x) - a.x))
+                && big(wide(t.x - a.x) * wide(lg(e.y) - a.y)) >= big(wide(t.y - a.y) * wide(lg(e.x) - a.x)) {
+                best = c.wall + k;
+                found = true;
+                true
+            } else {
+                let d = span(lg(e.x) - q.x, lg(e.y) - q.y);
+                if d > long_ { long_ = d; best = c.wall + k };
+                true
+            }
+        };
+        k = k + 1
+    };
+    best
+}
+
+// Which way is straight through a wall.
+fn through(m: Map, r: Arcs, k: u32) -> i64
+    requires k < len(m.walls)
+    ensures  result >= 0, result <= 2047
+    uses     { }
+{
+    let q = m.walls[k];
+    let e = m.walls[q.point2];
+    Pos(circle(Pos(angle_of(r, Across(lg(e.x) - q.x), Across(lg(e.y) - q.y))) + 1536))
+}
+
+// ── things worth having ───────────────────────────────────────────────
+
+fn short_of(w: World, b: Book, k: Kind) -> bool
+    uses { }
+{
+    w.arms[k].shots < most(b, k)
+}
+
+fn worth(w: World, b: Book, p: u32) -> bool
+    uses { }
+{
+    let m = w.me;
+    let h = w.o.ss[w.you].extra;
+    if p == FIRSTGUNSPRITE() || p == CHAINGUNSPRITE() || p == RPGSPRITE() || p == FREEZESPRITE() || p == SHRINKERSPRITE()
+        || p == HEAVYHBOMB() || p == TRIPBOMBSPRITE() || p == SHOTGUNSPRITE() || p == DEVISTATORSPRITE() || p == ACCESSCARD() { true } else {
+    if p == FREEZEAMMO() { short_of(w, b, Kind(9)) } else { if p == AMMO() || p == SHOTGUNAMMO() { short_of(w, b, Kind(2)) } else {
+    if p == BATTERYAMMO() { short_of(w, b, Kind(3)) } else { if p == DEVISTATORAMMO() { short_of(w, b, Kind(7)) } else {
+    if p == RPGAMMO() { short_of(w, b, Kind(4)) } else { if p == CRYSTALAMMO() { short_of(w, b, Kind(6)) } else {
+    if p == HBOMBAMMO() { short_of(w, b, Kind(5)) } else { comforts(w, b, p, h) } } } } } } } }
+}
+
+fn comforts(w: World, b: Book, p: u32, h: i32) -> bool
+    uses { }
+{
+    let m = w.me;
+    if p == COLA() || p == SIXPAK() { h < 100 } else { if p == FIRSTAID() { m.first_aid < 100 } else {
+    if p == SHIELD() { m.shield < 100 } else { if p == STEROIDS() { m.steroids < 400 } else {
+    if p == AIRTANK() { m.scuba_air < 6400 } else { if p == JETPACK() { m.jet_fuel < 1600 } else {
+    if p == HEATSENSOR() { m.heat < 1200 } else { if p == BOOTS() { m.boots < 200 } else {
+    if p == ATOMICHEALTH() { h < limit(b, 2) } else { if p == HOLODUKE() { m.holo < 2400 } else { false } } } } } } } } } }
+}
+
+// How many sectors there really are: the rest are nowhere, and have the last
+// three walls for theirs.
+fn real(m: Map) -> u32
+    ensures result >= 1, result <= 1024
+    uses    { clock.deadline }
+{
+    let n: u32 = 1;
+    let i: u32 = 0;
+    while i < len(m.sectors)
+        invariant i <= len(m.sectors), len(m.sectors) <= 1024, n >= 1, n <= 1024
+        decreases len(m.sectors) - i
+    {
+        if m.sectors[i].wall < 8189 { n = i + 1 };
+        i = i + 1
+    };
+    n
+}
+
+// A look round four sectors, for anything that can be seen from here.
+fn hunts(w: &mut World, b: Book, a: At, from: u32, was: Bot) -> Bot
+    ensures len(w.seats) == old(len(w.seats))
+    uses    { clock.deadline }
+{
+    let r = was;
+    let n = real(w.m);
+    let k: u32 = 0;
+    while k < 4
+        invariant k <= 4, n >= 1, len(w.seats) == old(len(w.seats))
+        decreases 4 - k
+    {
+        let to = rolled(w) % n;
+        r = spies(w, b, a, from, r, to);
+        k = k + 1
+    };
+    r
+}
+
+fn spies(w: World, b: Book, a: At, from: u32, was: Bot, n: u32) -> Bot
+    requires n <= 1023
+    uses     { clock.deadline }
+{
+    let r = was;
+    let j = first(w.o.sects, n);
+    let left: u32 = 4096;
+    let got = false;
+    while j != NONE() && left > 0 && !got
+        invariant j == NONE() || j <= 4095
+        decreases if got || j == NONE() { 0 } else { left }
+    {
+        left = left - 1;
+        let s = w.o.ss[j];
+        if s.x_repeat > 0 && s.y_repeat > 0 && worth(w, b, s.pic) && sighted(w, a, from, 8192, at(w, j), n, 1024) {
+            r.x = s.x;
+            r.y = s.y;
+            r.hunt = signed(j);
+            got = true
+        };
+        j = after(w.o.sects, j)
+    };
+    r
+}
+
+// ── all of it ─────────────────────────────────────────────────────────
+
+// Who it is after: whoever it was, as long as they live and are now and then
+// seen, or the nearest, and one out of sight is twice as far.
+fn after_whom(w: World, n: u32, a: At, from: u32, was: u32) -> u32
+    requires n < len(w.seats), len(w.seats) <= 8
+    ensures  result < len(w.seats)
+    uses     { clock.deadline }
+{
+    let foe = if was < len(w.seats) { was } else { n };
+    if w.ticks % 8 == 0 {
+        let j = spot(w, foe).you;
+        if !sighted(w, a, from, 12288, at(w, j), w.o.ss[j].sector, 12288) { foe = n }
+    };
+    if foe != n && w.seats[foe].c.me.dead == 0 && playing(w, foe) { foe } else {
+        let best: i64 = 2147483647;
+        let k: u32 = 0;
+        while k < len(w.seats)
+            invariant k <= len(w.seats), foe < len(w.seats)
+            decreases len(w.seats) - k
+        {
+            if k != n && playing(w, k) {
+                let j = spot(w, k).you;
+                let c = at(w, j);
+                let d = span(c.x - a.x, c.y - a.y);
+                if !sighted(w, a, from, 12288, c, w.o.ss[j].sector, 12288) { d = d * 2 };
+                if d < best { best = d; foe = k }
+            };
+            k = k + 1
+        };
+        foe
+    }
+}
+
+// What player `n`, who is in the seat, would do.
+fn thinks(w: &mut World, b: Book, n: u32) -> Wish
+    requires n < len(w.seats), n < len(w.bots), n <= 7
+    ensures  len(w.seats) == old(len(w.seats))
+    uses     { clock.deadline }
+{
+    let you = w.you;
+    let a = at(w, you);
+    let from = w.o.ss[you].sector;
+    let clock = Pos(w.ticks) * 4;
+    let foe = after_whom(w, n, a, from, w.bots[n].foe);
+    w.bots[n].foe = foe;
+    let j = spot(w, foe).you;
+    let c = at(w, j);
+    let to = w.o.ss[j].sector;
+    let r = Will { east: 0, south: 0, turn: 0, look: 0, keys: 0 };
+    if w.me.dead != 0 { r.keys = 536870912 };
+    if w.me.first_aid > 0 && w.me.last_health < 100 { r.keys = with(r.keys, 65536) };
+    r = dodged(w, b, a, r);
+    let up_ = if foe == n { w.me.dead == 0 } else { w.seats[foe].c.me.dead == 0 };
+    if foe != n && up_ && (sighted(w, a, from, 0, c, to, 0) || sighted(w, a, from, 6144, c, to, 6144) || sighted(w, a, from, 12288, c, to, 12288)) {
+        willed(fights(w, b, n, foe, a, c, r, clock))
+    } else { willed(goes(w, b, n, a, c, from, to, r, clock)) }
+}
+
+fn willed(r: Will) -> Wish
+    uses { }
+{
+    Wish { ahead: 0, aside: 0, turn: r.turn, look: r.look, keys: r.keys, aiming: has(r.keys, 8388608),
+           told: true, east: clip(lg(r.east), 32767), south: clip(lg(r.south), 32767) }
+}
+
+fn goes(w: &mut World, b: Book, n: u32, a: At, c: At, from: u32, to: u32, was: Will, clock: i64) -> Will
+    requires n < len(w.bots), n <= 7, clock >= 0, clock <= 17179869184
+    ensures  len(w.seats) == old(len(w.seats))
+    uses     { clock.deadline }
+{
+    let r = was;
+    let way_ = if from < 1024 { route(w, from, to) } else { Route { on: false, by: 0, gate: false } };
+    let q: u32 = if way_.on && from < 1024 { door(w.m, from, way_, a) } else { NONE() };
+    let x = c.x;
+    let y = c.y;
+    if q < len(w.m.walls) {
+        let v = w.m.walls[q];
+        let e = w.m.walls[v.point2];
+        let s = circle(through(w.m, b.arcs, q));
+        w.bots[n].x = big(halve(lg(v.x) + e.x, 2) + halve(cosine(b.sines, s), 256));
+        w.bots[n].y = big(halve(lg(v.y) + e.y, 2) + halve(sine(b.sines, s), 256));
+        w.bots[n].hunt = -1;
+        true
+    } else {
+        let o = w.bots[n];
+        if o.hunt < 0 { let h = hunts(w, b, a, from, o); w.bots[n].x = h.x; w.bots[n].y = h.y; w.bots[n].hunt = h.hunt };
+        x = lg(w.bots[n].x);
+        y = lg(w.bots[n].y);
+        r = made_for(r, b, a, x, y, lg(w.o.ss[w.you].angle), 2048);
+        true
+    };
+    if q == NONE() && x == a.x && y == a.y { r } else {
+        let g = unstuck(w, b, n, r, x - a.x, y - a.y, clock);
+        if q >= len(w.m.walls) || g.lost { g.r } else {
+            let gx = lg(w.bots[n].x);
+            let gy = lg(w.bots[n].y);
+            let near = span(gx - a.x, gy - a.y) < 4096;
+            made_for(g.r, b, a, gx, gy, lg(w.o.ss[w.you].angle), if near { through(w.m, b.arcs, q) } else { 2048 })
+        }
+    }
+}
+
+// Towards a place, and looking `face`, or that way if it is 2048.
+fn made_for(was: Will, b: Book, a: At, x: i64, y: i64, angle: i64, face: i64) -> Will
+    requires x >= -2147483648, x <= 2147483647, y >= -2147483648, y <= 2147483647, face >= 0, face <= 2048
+    uses     { clock.deadline }
+{
+    let dx = x - a.x;
+    let dy = y - a.y;
+    if dx == 0 && dy == 0 { was } else {
+        let r = drawn(was, dx, dy, span(dx, dy));
+        r.turn = facing(if face < 2048 { face } else { Pos(angle_of(b.arcs, Across(clip(dx, 4194304)), Across(clip(dy, 4194304)))) }, angle, 8);
+        r
+    }
+}
+
+type Freed = { r: Will, lost: bool }
+
+// Up against something: over it, under it, open it, kick it, along it, or give
+// up and start again.
+fn unstuck(w: &mut World, b: Book, n: u32, was: Will, dx: i64, dy: i64, clock: i64) -> Freed
+    requires n < len(w.bots), n <= 7, clock >= 0, clock <= 17179869184, dx >= -8589934592, dx <= 8589934592, dy >= -8589934592, dy <= 8589934592
+    ensures  len(w.seats) == old(len(w.seats))
+    uses     { clock.deadline }
+{
+    let r = was;
+    let h = bumped(w, b, 0);
+    let h2 = match h { Clear => bumped(w, b, 6144), Plane(k) => h, Side(k) => h, Thing(k) => h };
+    let hit = match h2 { Clear => false, Plane(k) => true, Side(k) => true, Thing(k) => true };
+    if !hit { w.bots[n].stuck = 0; Freed { r: r, lost: false } } else {
+        let c = w.bots[n].stuck % 64 + 1;
+        w.bots[n].stuck = if c > 32 { 0 } else { c };
+        let side = match h2 { Clear => NONE(), Plane(k) => NONE(), Side(k) => k, Thing(k) => NONE() };
+        let low_ = match h2 { Clear => false, Plane(k) => false, Side(k) => false, Thing(k) => true };
+        let high_ = false;
+        let along: i64 = Pos(angle_of(b.arcs, Across(clip(dx, 4194304)), Across(clip(dy, 4194304))));
+        if side < len(w.m.walls) {
+            let s = w.m.walls[side];
+            if s.next_sector != NONE() {
+                let g = heights(w.m, s.next_sector, far(w.p.x), far(w.p.y));
+                low_ = g.floor <= w.p.z + 6144;
+                high_ = g.ceil >= w.p.z - 6144
+            };
+            let e = w.m.walls[s.point2];
+            along = Pos(angle_of(b.arcs, Across(lg(e.x) - s.x), Across(lg(e.y) - s.y)))
+        };
+        if low_ && c == 4 { r.keys = with(r.keys, 1) };
+        if high_ { r.keys = with(r.keys, 2) };
+        r = strafed(r, b.sines, along, weaves(b.sines, clock, n));
+        if c % 32 == 2 { r.keys = with(r.keys, 536870912) };
+        if c % 32 == 17 { r.keys = with(r.keys, 4194304) };
+        w.bots[n].hunt = -1;
+        Freed { r: r, lost: c > 32 }
+    }
+}
+
+fn bumped(w: World, b: Book, down: i64) -> Hit
+    requires down >= 0, down <= 65536
+    uses     { clock.deadline }
+{
+    let p = w.p;
+    if p.sector >= len(w.m.sectors) { Clear } else {
+        clipmove(w.m, w.o, b.atlas, b.sines, p.x, p.y, High(p.z + down), p.sector, Vect(p.vx), Vect(p.vy),
+                 Bulk { wide: 164, head: 1024, foot: 1024, walls: 1, things: 1 }).hit
+    }
+}
+
+// What each of them does this tick: the one that is `me_` is told, and the rest
+// think for themselves.
+fn crowd(w: &mut World, b: Book, me_: u32, mine: Wish) -> list<Wish>
+    ensures len(result) == len(w.seats)
+    uses    { clock.deadline }
+{
+    let was = w.who;
+    let out: list<Wish> = [];
+    let n: u32 = 0;
+    while n < len(w.seats)
+        invariant n <= len(w.seats), len(out) == n
+        decreases len(w.seats) - n
+    {
+        let does_ = mine;
+        if n != me_ && playing(w, n) { sit(w, n); does_ = thinks(w, b, n) };
+        out = append(out, does_);
+        n = n + 1
+    };
+    sit(w, was);
+    out
+}

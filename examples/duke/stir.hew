@@ -9,7 +9,7 @@ use space { Grid, Far, High, Heights, halve, heights, sector_at }
 use player { Player, Tick, rise, tick }
 use small { I32, U32, Pos, sh, sc, uc, big, lg, mag, distance, distance3, signed, slot, circle, far,
             grid, with }
-use world { World, Book, Made, rand, sound, say, make, place, badguy, put_at }
+use world { minds, nearest_to, alone, lead, World, Book, Made, rand, sound, say, make, place, badguy, put_at }
 
 // The way one place is from another.
 fn way(b: Book, dx: i64, dy: i64) -> Deg
@@ -47,15 +47,29 @@ fn apart3(w: World, i: u32, j: u32) -> i64
               halve(lg(w.o.ss[i].z) - w.o.ss[j].z, 16))
 }
 
-// How far off the player was a tick ago: the original's `findplayer`.
+// How far off the nearest player was a tick ago. Nobody is anywhere near when
+// all of several are dead.
 fn from_player(w: World, i: u32) -> i64
     requires i <= 4095
     ensures  result >= 0, result <= 21474836480
-    uses     { }
+    uses     { clock.deadline }
 {
     let s = w.o.ss[i];
-    mag(lg(w.me.old_x) - s.x) + mag(lg(w.me.old_y) - s.y)
-        + halve(mag(lg(w.me.old_z) - s.z + 7168), 16)
+    if alone(w) {
+        mag(lg(w.me.old_x) - s.x) + mag(lg(w.me.old_y) - s.y)
+            + halve(mag(lg(w.me.old_z) - s.z + 7168), 16)
+    } else { nearest_to(w, s.x, s.y, lg(s.z) - 7168, 8, 0).far_ }
+}
+
+// The same, and that player is put in the seat: the original's `findplayer`,
+// asked again wherever it does, as either may have moved.
+fn heeds(w: &mut World, i: u32) -> i64
+    requires i <= 4095
+    ensures  result >= 0, result <= 21474836480
+    uses     { clock.deadline }
+{
+    minds(w, i);
+    from_player(w, i)
 }
 
 fn floor_under(m: Map, n: u32, x: i32, y: i32) -> i64
@@ -66,8 +80,8 @@ fn floor_under(m: Map, n: u32, x: i32, y: i32) -> i64
 }
 
 // Bits of somebody.
-fn guts(w: &mut World, b: Book, i: u32, pic: u32, n: u32) -> bool
-    requires i <= 4095, n <= 100
+fn guts(w: &mut World, b: Book, i: u32, pic: u32, n: u32, whose: u32) -> bool
+    requires i <= 4095, whose <= 4095, n <= 100
     uses     { clock.deadline }
 {
     let s = w.o.ss[i];
@@ -80,14 +94,14 @@ fn guts(w: &mut World, b: Book, i: u32, pic: u32, n: u32) -> bool
         invariant k <= n
         decreases n - k
     {
-        gut(w, b, i, pic, wide, z, bad && s.pal == 6);
+        gut(w, b, i, pic, wide, z, bad && s.pal == 6, whose);
         k = k + 1
     };
     true
 }
 
-fn gut(w: &mut World, b: Book, i: u32, pic: u32, wide: u32, z: i64, blue: bool) -> bool
-    requires i <= 4095, z >= -8589934592, z <= 8589934592
+fn gut(w: &mut World, b: Book, i: u32, pic: u32, wide: u32, z: i64, blue: bool, whose: u32) -> bool
+    requires i <= 4095, whose <= 4095, z >= -8589934592, z <= 8589934592
     uses     { }
 {
     let s = w.o.ss[i];
@@ -99,7 +113,7 @@ fn gut(w: &mut World, b: Book, i: u32, pic: u32, wide: u32, z: i64, blue: bool) 
     let dx = Pos(rand(w) % 256);
     let j = make(w, b, s.sector, lg(s.x) + dx - 128, lg(s.y) + dy - 128, z - dz,
                  Made { pic: pic, shade: -32, x_repeat: wide, y_repeat: wide, angle: Pos(a),
-                        x_vel: 48 + v, z_vel: -512 - vz, owner: w.you, status: Status(5) });
+                        x_vel: 48 + v, z_vel: -512 - vz, owner: whose, status: Status(5) });
     if j <= 4095 {
         if pic == JIBS2() {
             w.o.ss[j].x_repeat = wide / 4;
@@ -120,6 +134,7 @@ fn guts_flung(w: &mut World, b: Book, i: u32, pic: u32, n: u32) -> bool
     let z = low(lg(s.z) - 2048, floor_under(w.m, s.sector, s.x, s.y) - 2048)
             - (if s.pic == COMMANDER() { 6144 } else { 0 });
     let k: u32 = 0;
+    let whose = lead(w).you;
     while k < n
         invariant k <= n
         decreases n - k
@@ -129,7 +144,7 @@ fn guts_flung(w: &mut World, b: Book, i: u32, pic: u32, n: u32) -> bool
         let v = Pos(rand(w) % 128);
         make(w, b, s.sector, s.x, s.y, z,
              Made { pic: pic, shade: -32, x_repeat: wide, y_repeat: wide, angle: a, x_vel: 256 + v,
-                    z_vel: -512 - vz, owner: w.you, status: Status(5) });
+                    z_vel: -512 - vz, owner: whose, status: Status(5) });
         k = k + 1
     };
     true
@@ -187,7 +202,7 @@ fn quickkill(w: &mut World, b: Book) -> bool
     let i = w.you;
     w.o.ss[i].extra = 0;
     w.o.ss[i].stat = with(w.o.ss[i].stat, 32768);
-    if w.powers.god { true } else { guts(w, b, i, JIBS6(), 8) }
+    if w.powers.god { true } else { { let o = lead(w).you; guts(w, b, i, JIBS6(), 8, o) } }
 }
 
 // ── being carried ─────────────────────────────────────────────────────

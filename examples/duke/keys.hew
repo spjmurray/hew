@@ -288,7 +288,7 @@ fn doubles(w: &mut World, b: Book) -> bool
             if i <= 4095 {
                 w.hs[i].h.d = 0;
                 w.hs[i].h.e = 0;
-                w.o.ss[i].y_vel = 0;
+                w.o.ss[i].y_vel = signed(w.who);
                 w.o.ss[i].extra = 0;
                 heard(w, S_TELEPORTER(), i)
             } else { true };

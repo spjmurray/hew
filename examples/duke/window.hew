@@ -187,6 +187,7 @@ fn watched(w: &mut World, b: Book, m: Map, k: Kit, l: Lean, clock: u32, was: Pla
     ensures  result.e.sector < len(m.sectors)
     uses     { clock.deadline }
 {
+    if w.filmed.by <= 4095 { Sight { e: filmed_by(w, m, k, w.filmed.by, part, wide, tall), l: l } } else {
     if !l.on || w.me.camera != NONE() { Sight { e: eyes(w, m, k, was, part, wide, tall), l: l } } else {
         let s = own_eyes(w, was, part);
         // the bob is not the camera's
@@ -195,7 +196,21 @@ fn watched(w: &mut World, b: Book, m: Map, k: Kit, l: Lean, clock: u32, was: Pla
         let r = stands_back(w, b, m, Stood { x: s.x, y: s.y, z: z, sector: s.sector, out: l.out, lost: false }, s.angle, level);
         let at = Shot { x: r.x, y: r.y, z: r.z, sector: r.sector, angle: s.angle, level: s.level, part: s.part };
         Sight { e: settled(w, m, k, at, wide, tall), l: if r.lost { l } else { easing(l, r.out, clock) } }
-    }
+    } }
+}
+
+// From a recording's own camera: nothing shakes it, or keeps it off the floor.
+fn filmed_by(w: World, m: Map, k: Kit, i: u32, part: Part, wide: Size, tall: Size) -> Eye
+    requires i <= 4095, len(m.sectors) >= 1
+    ensures  result.sector < len(m.sectors)
+    uses     { }
+{
+    let s = w.o.ss[i];
+    let from = circle(w.hs[i].h.turn);
+    let turn = Pos(circle(lg(s.angle) + 1024 - from)) - 1024;
+    let level = if s.y_vel < 0 { -100 } else { if s.y_vel > 199 { 300 } else { lg(s.y_vel) } };
+    eye(k.sines, clip(lg(s.x), 131072), clip(lg(s.y), 131072), clip(lg(s.z) - 1024, 16777216),
+        if s.sector < len(m.sectors) { s.sector } else { 0 }, circle(Pos(from) + on_the_way(0, turn, part)), level, wide, tall)
 }
 
 fn settled(w: World, m: Map, k: Kit, from: Shot, wide: Size, tall: Size) -> Eye
@@ -263,7 +278,7 @@ fn cast_of(w: &mut World, b: Book, v: View, vs: list<Visit>) -> list<Sprite>
     let out: list<Sprite> = [];
     let i: u32 = 0;
     while i < 4096
-        invariant i <= 4096, len(on) == 1024, len(out) <= 2 * i
+        invariant i <= 4096, len(on) == 1024, len(out) <= 3 * i
         decreases 4096 - i
     {
         let s = w.o.ss[i];
@@ -271,6 +286,7 @@ fn cast_of(w: &mut World, b: Book, v: View, vs: list<Visit>) -> list<Sprite>
             if on[s.sector].yes {
                 let p = pose(w, b, v, i);
                 noted(w, i, p);
+                if p.armed { out = append(out, p.gun) };
                 if p.dark { out = append(out, p.shadow) };
                 out = append(out, p.t)
             }

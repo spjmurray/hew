@@ -10,7 +10,7 @@ use things { Status, first, after, remove }
 use small { flipped, U32, Pos, sh, uc, big, lg, signed, slot, circle }
 use world { put_at, World, Book, rand, heard, sized, tag_bits, limit, makeitfall, shift, sounding }
 use machine { activate, masters, fields }
-use stir { flash, many, from_player }
+use stir { heeds, flash, many, from_player }
 use spawn { spawn }
 use hurt { blast, Blast }
 use act { hit_by }
@@ -99,7 +99,7 @@ fn reacts(w: &mut World, b: Book, i: u32, n: u32) -> bool
         if w.hs[i].h.b >= 20 { w.hs[i].h.e = 1; true } else {
             let t = big(lg(w.hs[i].h.c) + 1);
             w.hs[i].h.c = if t == 4 { 0 } else { t };
-            if from_player(w, i) < 4096 {
+            if heeds(w, i) < 4096 {
                 if rand(w) % 256 < 16 { shocks(w, i) } else { true };
                 w.hs[i].h.a = big(lg(w.hs[i].h.a) + 128);
                 if w.hs[i].h.d == 0 { w.hs[i].h.d = 1 };
@@ -357,7 +357,7 @@ fn side_bolt(w: &mut World, i: u32, n: u32) -> bool
     requires i <= 4095, n < len(w.m.sectors)
     uses     { clock.deadline }
 {
-    if from_player(w, i) > 20480 { true } else {
+    if heeds(w, i) > 20480 { true } else {
         let t = w.hs[i].h.c;
         if t != 0 { w.hs[i].h.c = big(lg(t) - 1); true } else {
             let h = w.hs[i].h;

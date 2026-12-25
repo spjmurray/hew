@@ -1,0 +1,49 @@
+// What a game for several is to be, as the menu for one has it.
+
+// `kind` is 0 against each other with what is taken coming back, 1 all
+// together, and 2 against each other and it does not. The first episode, level
+// and skill are 0.
+type Contest = { kind: u32, episode: u32, level: u32, skill: u32, monsters: bool, markers: bool, friendly: bool }
+    where kind <= 2, episode <= 3, level <= 10, skill <= 3
+
+fn contest() -> Contest
+    uses { }
+{
+    Contest { kind: 0, episode: 0, level: 0, skill: 0, monsters: false, markers: true, friendly: true }
+}
+
+// Whether there are monsters: the original counts any but the easiest as saying so.
+fn peopled(c: Contest) -> bool
+    uses { }
+{
+    c.monsters || c.skill > 0
+}
+
+// A line of the menu taken: the next thing it could be, and round again.
+fn changed(c: Contest, line: u32, full: bool, atomic: bool) -> Contest
+    uses { }
+{
+    let r = c;
+    if line == 0 { r.kind = (c.kind + 1) % 3; true } else {
+    if line == 1 && full {
+        let last: u32 = if atomic { 3 } else { 2 };
+        let e = if c.episode >= last { 0 } else { c.episode + 1 };
+        r.episode = e;
+        if e == 0 && c.level > 6 { r.level = 0 };
+        true
+    } else {
+    if line == 2 {
+        let last: u32 = if c.episode > 0 { 10 } else { if full { 6 } else { 5 } };
+        r.level = if c.level >= last { 0 } else { c.level + 1 };
+        true
+    } else {
+    if line == 3 {
+        let none = !peopled(c);
+        r.monsters = none || c.skill < 3;
+        r.skill = if none || c.skill >= 3 { 0 } else { c.skill + 1 };
+        true
+    } else {
+    if line == 4 && c.kind == 0 { r.markers = !c.markers; true } else {
+    if line == 5 && c.kind == 1 { r.friendly = !c.friendly; true } else { false } } } } } };
+    r
+}

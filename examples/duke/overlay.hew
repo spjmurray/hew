@@ -1,22 +1,58 @@
 // Putting pictures straight on the screen: what `hud` asks for, as corners.
 
 use screen { Corner }
-use fixed { clip, has }
+use fixed { clip, has, int }
 use atlas { Atlas, Skin, Remaps, moving }
-use scene { Pass, Paint, whole, passes_ok, corner, triangle, remap, paint }
+use scene { Pass, Paint, whole, passes_ok, triangle, remap, paint }
 use sight { Visit }
 use fixed { Near, Tall }
 use hud { Mark }
 
-type Room = { w: i64, h: i64 } where w >= 16, w <= 4096, h >= 16, h <= 4096
+// Somewhere on the screen for a picture 320 by 200, its middle in the middle:
+// `w` by `h`, so far right and down. Nothing is drawn but from column `lo` to
+// column `hi`, and from row `top` to row `foot`.
+type Room = { w: i64, h: i64, right: i64, down: i64, lo: i64, hi: i64, top: i64, foot: i64 }
+    where w >= 16, w <= 4096, h >= 16, h <= 4096, right >= 0, right <= 4096, down >= 0, down <= 4096,
+          lo >= 0, lo <= 4095, hi >= 0, hi <= 4095, top >= 0, top <= 4095, foot >= 0, foot <= 4095
+
+type Span = i64 where this >= 16, this <= 4096
+type Far = i64 where this >= 0, this <= 4095
+
+// All of a screen.
+fn whole_of(w: Span, h: Span) -> Room
+    uses { }
+{
+    Room { w: w, h: h, right: 0, down: 0, lo: 0, hi: w - 1, top: 0, foot: h - 1 }
+}
+
+// What is not to be drawn outside of `v`.
+fn kept_to(r: Room, v: Room) -> Room
+    uses { }
+{
+    let n = r;
+    n.lo = v.lo;
+    n.hi = v.hi;
+    n.top = v.top;
+    n.foot = v.foot;
+    n
+}
+
+// The rows there are, as the shader has them.
+fn rows(r: Room) -> i64
+    ensures result >= 0, result <= 268435455
+    uses    { }
+{
+    r.top + r.foot * 65536
+}
 
 // Where 65536ths of a pixel of a screen 320 across land, in 16ths of one of
 // ours from the left or the top. The middle stays in the middle.
-fn lands(r: Room, v: i64, middle: i64, size: i64) -> Near
-    requires v >= -68719476736, v <= 68719476736, middle >= 0, middle <= 160, size >= 16, size <= 4096
+fn lands(r: Room, v: i64, middle: i64, size: i64, from: i64) -> Near
+    requires v >= -68719476736, v <= 68719476736, middle >= 0, middle <= 160, size >= 16, size <= 4096,
+             from >= 0, from <= 4096
     uses     { }
 {
-    Near(clip(size * 8 + widened(v - middle * 65536, r.w) / 1310720, 131072))
+    Near(clip(from * 16 + size * 8 + widened(v - middle * 65536, r.w) / 1310720, 131072))
 }
 
 fn widened(v: i64, w: i64) -> i64
@@ -48,7 +84,19 @@ fn pinned(r: Room, m: Mark, right: i64, down: i64, u: i64, v: i64, p: Paint) -> 
     let b = clip(down, 4294967296);
     let x = clip(m.x, 4294967296) + (if m.turn == 512 { 0 - b } else { if m.turn == 1024 { 0 - a } else { if m.turn == 1536 { b } else { a } } });
     let y = clip(m.y, 4294967296) + (if m.turn == 512 { a } else { if m.turn == 1024 { 0 - b } else { if m.turn == 1536 { 0 - a } else { b } } });
-    corner(lands(r, x, 160, r.w), lands(r, y, 100, r.h), Tall(0), u, v, p)
+    across_it(lands(r, x, 160, r.w, r.right), lands(r, y, 100, r.h, r.down), rows(r), u, v, p)
+}
+
+fn across_it(x: Near, y: Near, rows: i64, u: i64, v: i64, p: Paint) -> Corner
+    requires rows >= 0, rows <= 268435455
+    uses     { }
+{
+    Corner {
+        a0: int(x), a1: int(y), a2: int(rows), a3: int(u),
+        b0: int(v), b1: int(p.at), b2: int(p.wide), b3: int(p.stride),
+        c0: int(p.over), c1: int(p.shade), c2: int(p.remap), c3: int(p.fog),
+        d0: int(p.hi * 65536 + p.lo), d1: 0, d2: int(p.kind), d3: 0
+    }
 }
 
 // One picture. Half a turn about its middle, or upside down, or both, which
@@ -69,7 +117,7 @@ fn mark(xs: &mut list<Corner>, r: Room, a: Atlas, rs: Remaps, clock: u32, m: Mar
             let b = Box { left: sized(0 - xo, big), right: sized(k.w - xo, big),
                           top: if has(m.stat, 4) { sized(yo, big) } else { sized(0 - yo, big) },
                           foot: if has(m.stat, 4) { sized(yo - k.h, big) } else { sized(k.h - yo, big) } };
-            let p = flatly(paint(k, 0, remap(rs, m.pal), 0, Visit { sector: 0, lo: 0, hi: r.w - 1 }), m);
+            let p = flatly(paint(k, 0, remap(rs, m.pal), 0, Visit { sector: 0, lo: r.lo, hi: r.hi }), m);
             let u = k.w * 2048;
             let v = k.h * 2048;
             let c1 = pinned(r, m, b.left, b.top, 0, 0, p);
@@ -90,8 +138,9 @@ fn flatly(p: Paint, m: Mark) -> Paint
             nearer: 0, lo: p.lo, hi: p.hi }
 }
 
-// All of them, each its own pass: one may be seen through another.
-fn overlay(xs: &mut list<Corner>, ps: &mut list<Pass>, r: Room, a: Atlas, rs: Remaps, clock: u32,
+// All of them, each its own pass: one may be seen through another. Those with
+// 8 to them go in `r`, and the rest in `v`, where the world is seen.
+fn overlay(xs: &mut list<Corner>, ps: &mut list<Pass>, r: Room, v: Room, a: Atlas, rs: Remaps, clock: u32,
            ms: list<Mark>) -> bool
     requires whole(xs), passes_ok(ps, len(xs)), len(ps) <= 200000
     ensures  whole(xs), passes_ok(ps, len(xs))
@@ -103,7 +152,7 @@ fn overlay(xs: &mut list<Corner>, ps: &mut list<Pass>, r: Room, a: Atlas, rs: Re
         decreases len(ms) - i
     {
         let from = len(xs);
-        mark(xs, r, a, rs, clock, ms[i]);
+        mark(xs, if has(ms[i].stat, 8) { r } else { v }, a, rs, clock, ms[i]);
         ps = append(ps, Pass { from: from, to: len(xs), how: 4 });
         i = i + 1
     };

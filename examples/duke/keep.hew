@@ -6,7 +6,7 @@
 use io { Byte }
 use map { Sector, Wall, Sprite, Map, sector_ok, wall_ok }
 use things { Link, Links, Things }
-use world { Mind, Head, Cycler, Moving, Corner2, Slot, Me, Arm, Powers, Way, Drive, World }
+use world { Mind, Head, Cycler, Moving, Corner2, Slot, Me, Arm, Powers, Way, Drive, Reeling, Film, Chair, Score, Had, Seat, Rules, Start, Bot, World }
 use space { Grid }
 use player { Rise, Fast, Tick, Seed, Player }
 use fixed { Deg }
@@ -21,7 +21,7 @@ type U64 = u64 where this <= 18446744073709551615
 type I64 = i64 where this >= -9223372036854775808, this <= 9223372036854775807
 
 // Which types these are. It changes when they do.
-fact made_of() -> u32 { 820303886 }
+fact made_of() -> u32 { 1074459643 }
 
 fn put(o: &mut list<Byte>, v: i64) -> bool
     uses { clock.deadline }
@@ -626,7 +626,7 @@ fn get_fast(xs: list<Byte>, r: &mut Reader, was: Fast) -> Fast
     uses { clock.deadline }
 {
     let v = whole(xs, r);
-    if v >= -16777216 && v <= 16777216 { Fast(v) } else { r.ok = false; was }
+    if v >= -2147483648 && v <= 2147483647 { Fast(v) } else { r.ok = false; was }
 }
 
 fn put_tick(o: &mut list<Byte>, v: Tick) -> bool
@@ -994,6 +994,7 @@ fn put_me(o: &mut list<Byte>, v: Me) -> bool
     put(o, I64(v.blue));
     put(o, I64(v.said));
     put(o, I64(v.said_for));
+    put(o, I64(v.told));
     put(o, I64(v.leaving));
     put(o, I64(v.parting));
     put(o, I64(v.tips));
@@ -1018,6 +1019,7 @@ fn put_me(o: &mut list<Byte>, v: Me) -> bool
     put(o, I64(v.secret));
     put(o, I64(v.paced));
     put(o, I64(v.tone));
+    put(o, I64(v.fists));
     put(o, if v.firing { 1 } else { 0 });
     put(o, I64(v.rider));
     put(o, I64(v.floor));
@@ -1092,6 +1094,7 @@ fn get_me(xs: list<Byte>, r: &mut Reader) -> Me
     let f_blue = get_i32(xs, r);
     let f_said = get_i32(xs, r);
     let f_said_for = get_i32(xs, r);
+    let f_told = get_u32(xs, r);
     let f_leaving = get_i32(xs, r);
     let f_parting = get_i32(xs, r);
     let f_tips = get_i32(xs, r);
@@ -1116,12 +1119,13 @@ fn get_me(xs: list<Byte>, r: &mut Reader) -> Me
     let f_secret = get_i32(xs, r);
     let f_paced = get_i32(xs, r);
     let f_tone = get_u32(xs, r);
+    let f_fists = get_i32(xs, r);
     let f_firing = get_bool(xs, r);
     let f_rider = get_u32(xs, r);
     let f_floor = get_i32(xs, r);
     let f_ceil = get_i32(xs, r);
     let f_bridged = get_bool(xs, r);
-    Me { old_x: f_old_x, old_y: f_old_y, old_z: f_old_z, old_angle: f_old_angle, using: f_using, hold: f_hold, warped: f_warped, warm_x: f_warm_x, warm_y: f_warm_y, wade: f_wade, prints: f_prints, print_pal: f_print_pal, print_shade: f_print_shade, weapon: f_weapon, last_weapon: f_last_weapon, raised: f_raised, kick: f_kick, holstered: f_holstered, want: f_want, held: f_held, hold_bomb: f_hold_bomb, bombs_out: f_bombs_out, club: f_club, empty: f_empty, full: f_full, swollen: f_swollen, access: f_access, reaching: f_reaching, reach_wall: f_reach_wall, reach_thing: f_reach_thing, shield: f_shield, steroids: f_steroids, holo: f_holo, jet_fuel: f_jet_fuel, heat: f_heat, first_aid: f_first_aid, scuba_air: f_scuba_air, boots: f_boots, icon: f_icon, jet: f_jet, scuba: f_scuba, heat_on: f_heat_on, decoy: f_decoy, air: f_air, crack: f_crack, knuckles: f_knuckles, kicked: f_kicked, kneed: f_kneed, stamping: f_stamping, pressed: f_pressed, button: f_button, last_health: f_last_health, relieved: f_relieved, spat: f_spat, dead: f_dead, by: f_by, camera: f_camera, lamp: f_lamp, flash: f_flash, red: f_red, green: f_green, blue: f_blue, said: f_said, said_for: f_said_for, leaving: f_leaving, parting: f_parting, tips: f_tips, over: f_over, last: f_last, spent: f_spent, found: f_found, stung: f_stung, drown: f_drown, crane: f_crane, pushing: f_pushing, cued: f_cued, aiming: f_aiming, about: f_about, turned: f_turned, laps: f_laps, browsing: f_browsing, turning: f_turning, glance: f_glance, lean: f_lean, hang: f_hang, secret: f_secret, paced: f_paced, tone: f_tone, firing: f_firing, rider: f_rider, floor: f_floor, ceil: f_ceil, bridged: f_bridged }
+    Me { old_x: f_old_x, old_y: f_old_y, old_z: f_old_z, old_angle: f_old_angle, using: f_using, hold: f_hold, warped: f_warped, warm_x: f_warm_x, warm_y: f_warm_y, wade: f_wade, prints: f_prints, print_pal: f_print_pal, print_shade: f_print_shade, weapon: f_weapon, last_weapon: f_last_weapon, raised: f_raised, kick: f_kick, holstered: f_holstered, want: f_want, held: f_held, hold_bomb: f_hold_bomb, bombs_out: f_bombs_out, club: f_club, empty: f_empty, full: f_full, swollen: f_swollen, access: f_access, reaching: f_reaching, reach_wall: f_reach_wall, reach_thing: f_reach_thing, shield: f_shield, steroids: f_steroids, holo: f_holo, jet_fuel: f_jet_fuel, heat: f_heat, first_aid: f_first_aid, scuba_air: f_scuba_air, boots: f_boots, icon: f_icon, jet: f_jet, scuba: f_scuba, heat_on: f_heat_on, decoy: f_decoy, air: f_air, crack: f_crack, knuckles: f_knuckles, kicked: f_kicked, kneed: f_kneed, stamping: f_stamping, pressed: f_pressed, button: f_button, last_health: f_last_health, relieved: f_relieved, spat: f_spat, dead: f_dead, by: f_by, camera: f_camera, lamp: f_lamp, flash: f_flash, red: f_red, green: f_green, blue: f_blue, said: f_said, said_for: f_said_for, told: f_told, leaving: f_leaving, parting: f_parting, tips: f_tips, over: f_over, last: f_last, spent: f_spent, found: f_found, stung: f_stung, drown: f_drown, crane: f_crane, pushing: f_pushing, cued: f_cued, aiming: f_aiming, about: f_about, turned: f_turned, laps: f_laps, browsing: f_browsing, turning: f_turning, glance: f_glance, lean: f_lean, hang: f_hang, secret: f_secret, paced: f_paced, tone: f_tone, fists: f_fists, firing: f_firing, rider: f_rider, floor: f_floor, ceil: f_ceil, bridged: f_bridged }
 }
 
 fn put_arm(o: &mut list<Byte>, v: Arm) -> bool
@@ -1256,6 +1260,330 @@ fn get_drive_list(xs: list<Byte>, r: &mut Reader) -> list<Drive>
     out
 }
 
+fn put_reeling(o: &mut list<Byte>, v: Reeling) -> bool
+    uses { clock.deadline }
+{
+    put(o, I64(v))
+}
+
+fn get_reeling(xs: list<Byte>, r: &mut Reader, was: Reeling) -> Reeling
+    uses { clock.deadline }
+{
+    let v = get_u32(xs, r);
+    if v <= 2 { Reeling(v) } else { r.ok = false; was }
+}
+
+fn put_film(o: &mut list<Byte>, v: Film) -> bool
+    uses { clock.deadline }
+{
+    put_reeling(o, v.reel);
+    put(o, I64(v.by))
+}
+
+fn get_film(xs: list<Byte>, r: &mut Reader, was: Film) -> Film
+    uses { clock.deadline }
+{
+    let f_reel = get_reeling(xs, r, was.reel);
+    let f_by = get_u32(xs, r);
+    Film { reel: f_reel, by: f_by }
+}
+
+fn put_chair(o: &mut list<Byte>, v: Chair) -> bool
+    uses { clock.deadline }
+{
+    put_player(o, v.p);
+    put(o, I64(v.you));
+    put_me(o, v.me);
+    put_arm_list(o, v.arms);
+    put(o, v.under);
+    put(o, I64(v.dead))
+}
+
+fn get_chair(xs: list<Byte>, r: &mut Reader, was: Chair) -> Chair
+    uses { clock.deadline }
+{
+    let f_p = get_player(xs, r, was.p);
+    let f_you = get_u32(xs, r);
+    let f_me = get_me(xs, r);
+    let f_arms = get_arm_list(xs, r);
+    let f_under = whole(xs, r);
+    let f_dead = get_u32(xs, r);
+    if len(f_arms) == 12 && f_under >= -2147483648 && f_under <= 2147483647 && f_you <= 4095 { Chair { p: f_p, you: f_you, me: f_me, arms: f_arms, under: f_under, dead: f_dead } } else { r.ok = false; was }
+}
+
+fn put_score(o: &mut list<Byte>, v: Score) -> bool
+    uses { clock.deadline }
+{
+    put(o, I64(v.n))
+}
+
+fn get_score(xs: list<Byte>, r: &mut Reader) -> Score
+    uses { clock.deadline }
+{
+    let f_n = get_i32(xs, r);
+    Score { n: f_n }
+}
+
+fn put_score_list(o: &mut list<Byte>, vs: list<Score>) -> bool
+    uses { clock.deadline }
+{
+    put(o, I64(len(vs)));
+    let i: u32 = 0;
+    while i < len(vs)
+        invariant i <= len(vs)
+        decreases len(vs) - i
+    {
+        put_score(o, vs[i]);
+        i = i + 1
+    };
+    true
+}
+
+fn get_score_list(xs: list<Byte>, r: &mut Reader) -> list<Score>
+    ensures len(result) <= 65536
+    uses    { clock.deadline }
+{
+    let n = get_u32(xs, r);
+    let out: list<Score> = [];
+    if n > 65536 { r.ok = false };
+    while r.ok && len(out) < n && len(out) < 65536
+        invariant len(out) <= 65536
+        decreases 65536 - len(out)
+    {
+        let v = get_score(xs, r);
+        out = append(out, v)
+    };
+    out
+}
+
+fn put_had(o: &mut list<Byte>, v: Had) -> bool
+    uses { clock.deadline }
+{
+    put(o, I64(v.pic))
+}
+
+fn get_had(xs: list<Byte>, r: &mut Reader) -> Had
+    uses { clock.deadline }
+{
+    let f_pic = get_u32(xs, r);
+    Had { pic: f_pic }
+}
+
+fn put_had_list(o: &mut list<Byte>, vs: list<Had>) -> bool
+    uses { clock.deadline }
+{
+    put(o, I64(len(vs)));
+    let i: u32 = 0;
+    while i < len(vs)
+        invariant i <= len(vs)
+        decreases len(vs) - i
+    {
+        put_had(o, vs[i]);
+        i = i + 1
+    };
+    true
+}
+
+fn get_had_list(xs: list<Byte>, r: &mut Reader) -> list<Had>
+    ensures len(result) <= 65536
+    uses    { clock.deadline }
+{
+    let n = get_u32(xs, r);
+    let out: list<Had> = [];
+    if n > 65536 { r.ok = false };
+    while r.ok && len(out) < n && len(out) < 65536
+        invariant len(out) <= 65536
+        decreases 65536 - len(out)
+    {
+        let v = get_had(xs, r);
+        out = append(out, v)
+    };
+    out
+}
+
+fn put_seat(o: &mut list<Byte>, v: Seat) -> bool
+    uses { clock.deadline }
+{
+    put(o, if v.here { 1 } else { 0 });
+    put_chair(o, v.c);
+    put_score_list(o, v.tally);
+    put(o, I64(v.slips));
+    put(o, I64(v.foe));
+    put_had_list(o, v.had)
+}
+
+fn get_seat(xs: list<Byte>, r: &mut Reader, was: Seat) -> Seat
+    uses { clock.deadline }
+{
+    let f_here = get_bool(xs, r);
+    let f_c = get_chair(xs, r, was.c);
+    let f_tally = get_score_list(xs, r);
+    let f_slips = get_i32(xs, r);
+    let f_foe = get_u32(xs, r);
+    let f_had = get_had_list(xs, r);
+    if len(f_tally) == 8 && f_foe <= 7 && len(f_had) <= 255 { Seat { here: f_here, c: f_c, tally: f_tally, slips: f_slips, foe: f_foe, had: f_had } } else { r.ok = false; was }
+}
+
+fn put_seat_list(o: &mut list<Byte>, vs: list<Seat>) -> bool
+    uses { clock.deadline }
+{
+    put(o, I64(len(vs)));
+    let i: u32 = 0;
+    while i < len(vs)
+        invariant i <= len(vs)
+        decreases len(vs) - i
+    {
+        put_seat(o, vs[i]);
+        i = i + 1
+    };
+    true
+}
+
+fn get_seat_list(xs: list<Byte>, r: &mut Reader, was: list<Seat>) -> list<Seat>
+    ensures len(result) <= 65536
+    uses    { clock.deadline }
+{
+    let n = get_u32(xs, r);
+    let out: list<Seat> = [];
+    if n > 65536 { r.ok = false };
+    if len(was) == 0 { r.ok = false };
+    while r.ok && len(out) < n && len(out) < 65536 && len(was) > 0
+        invariant len(out) <= 65536
+        decreases 65536 - len(out)
+    {
+        let v = get_seat(xs, r, was[0]);
+        out = append(out, v)
+    };
+    out
+}
+
+fn put_rules(o: &mut list<Byte>, v: Rules) -> bool
+    uses { clock.deadline }
+{
+    put(o, I64(v.kind));
+    put(o, if v.friendly { 1 } else { 0 });
+    put(o, if v.markers { 1 } else { 0 });
+    put(o, if v.items { 1 } else { 0 });
+    put(o, if v.gear { 1 } else { 0 })
+}
+
+fn get_rules(xs: list<Byte>, r: &mut Reader, was: Rules) -> Rules
+    uses { clock.deadline }
+{
+    let f_kind = get_u32(xs, r);
+    let f_friendly = get_bool(xs, r);
+    let f_markers = get_bool(xs, r);
+    let f_items = get_bool(xs, r);
+    let f_gear = get_bool(xs, r);
+    if f_kind <= 2 { Rules { kind: f_kind, friendly: f_friendly, markers: f_markers, items: f_items, gear: f_gear } } else { r.ok = false; was }
+}
+
+fn put_start(o: &mut list<Byte>, v: Start) -> bool
+    uses { clock.deadline }
+{
+    put(o, I64(v.x));
+    put(o, I64(v.y));
+    put(o, I64(v.z));
+    put(o, I64(v.angle));
+    put(o, I64(v.sector))
+}
+
+fn get_start(xs: list<Byte>, r: &mut Reader) -> Start
+    uses { clock.deadline }
+{
+    let f_x = get_i32(xs, r);
+    let f_y = get_i32(xs, r);
+    let f_z = get_i32(xs, r);
+    let f_angle = get_i32(xs, r);
+    let f_sector = get_u32(xs, r);
+    Start { x: f_x, y: f_y, z: f_z, angle: f_angle, sector: f_sector }
+}
+
+fn put_start_list(o: &mut list<Byte>, vs: list<Start>) -> bool
+    uses { clock.deadline }
+{
+    put(o, I64(len(vs)));
+    let i: u32 = 0;
+    while i < len(vs)
+        invariant i <= len(vs)
+        decreases len(vs) - i
+    {
+        put_start(o, vs[i]);
+        i = i + 1
+    };
+    true
+}
+
+fn get_start_list(xs: list<Byte>, r: &mut Reader) -> list<Start>
+    ensures len(result) <= 65536
+    uses    { clock.deadline }
+{
+    let n = get_u32(xs, r);
+    let out: list<Start> = [];
+    if n > 65536 { r.ok = false };
+    while r.ok && len(out) < n && len(out) < 65536
+        invariant len(out) <= 65536
+        decreases 65536 - len(out)
+    {
+        let v = get_start(xs, r);
+        out = append(out, v)
+    };
+    out
+}
+
+fn put_bot(o: &mut list<Byte>, v: Bot) -> bool
+    uses { clock.deadline }
+{
+    put(o, I64(v.foe));
+    put(o, I64(v.x));
+    put(o, I64(v.y));
+    put(o, I64(v.hunt));
+    put(o, I64(v.stuck))
+}
+
+fn get_bot(xs: list<Byte>, r: &mut Reader) -> Bot
+    uses { clock.deadline }
+{
+    let f_foe = get_u32(xs, r);
+    let f_x = get_i32(xs, r);
+    let f_y = get_i32(xs, r);
+    let f_hunt = get_i32(xs, r);
+    let f_stuck = get_u32(xs, r);
+    Bot { foe: f_foe, x: f_x, y: f_y, hunt: f_hunt, stuck: f_stuck }
+}
+
+fn put_bot_list(o: &mut list<Byte>, vs: list<Bot>) -> bool
+    uses { clock.deadline }
+{
+    put(o, I64(len(vs)));
+    let i: u32 = 0;
+    while i < len(vs)
+        invariant i <= len(vs)
+        decreases len(vs) - i
+    {
+        put_bot(o, vs[i]);
+        i = i + 1
+    };
+    true
+}
+
+fn get_bot_list(xs: list<Byte>, r: &mut Reader) -> list<Bot>
+    ensures len(result) <= 65536
+    uses    { clock.deadline }
+{
+    let n = get_u32(xs, r);
+    let out: list<Bot> = [];
+    if n > 65536 { r.ok = false };
+    while r.ok && len(out) < n && len(out) < 65536
+        invariant len(out) <= 65536
+        decreases 65536 - len(out)
+    {
+        let v = get_bot(xs, r);
+        out = append(out, v)
+    };
+    out
+}
+
 fn put_world(o: &mut list<Byte>, v: World) -> bool
     uses { clock.deadline }
 {
@@ -1289,9 +1617,17 @@ fn put_world(o: &mut list<Byte>, v: World) -> bool
     put(o, I64(v.sky));
     put(o, v.under);
     put(o, I64(v.showing));
+    put_film(o, v.filmed);
     put(o, I64(v.luck));
     put(o, I64(v.quake));
-    put(o, I64(v.ticks))
+    put(o, I64(v.ticks));
+    put_seat_list(o, v.seats);
+    put(o, I64(v.who));
+    put(o, I64(v.view));
+    put_rules(o, v.rules);
+    put_start_list(o, v.starts);
+    put_bot_list(o, v.bots);
+    put(o, I64(v.dice))
 }
 
 fn get_world(xs: list<Byte>, r: &mut Reader, was: World) -> World
@@ -1327,10 +1663,18 @@ fn get_world(xs: list<Byte>, r: &mut Reader, was: World) -> World
     let f_sky = get_u32(xs, r);
     let f_under = whole(xs, r);
     let f_showing = get_u32(xs, r);
+    let f_filmed = get_film(xs, r, was.filmed);
     let f_luck = get_u32(xs, r);
     let f_quake = get_i32(xs, r);
     let f_ticks = get_u32(xs, r);
-    if len(f_arms) == 12 && f_under >= -2147483648 && f_under <= 2147483647 && len(f_drives) == 64 && f_driving <= 63 && len(f_m.sectors) == 1024 && len(f_m.walls) == 8192 && len(f_hs) == 4096 && len(f_corners) == 2048 && len(f_litter) == 1024 && f_dropped <= 1023 && f_you <= 4095 && f_kills <= 65535 && f_used <= 2048 && len(f_cyclers) <= 256 && len(f_movers) <= 512 && len(was.noise) <= 512 { World { full: f_full, atomic: f_atomic, beams: f_beams, m: f_m, o: f_o, hs: f_hs, p: f_p, you: f_you, seed: f_seed, skill: f_skill, peace: f_peace, cyclers: f_cyclers, movers: f_movers, corners: f_corners, used: f_used, litter: f_litter, dropped: f_dropped, kills: f_kills, dead: f_dead, secrets: f_secrets, noise: was.noise, ears: was.ears, exit_x: f_exit_x, exit_y: f_exit_y, me: f_me, arms: f_arms, powers: f_powers, drives: f_drives, driving: f_driving, sky: f_sky, under: f_under, showing: f_showing, luck: f_luck, quake: f_quake, ticks: f_ticks } } else { r.ok = false; was }
+    let f_seats = get_seat_list(xs, r, was.seats);
+    let f_who = get_u32(xs, r);
+    let f_view = get_u32(xs, r);
+    let f_rules = get_rules(xs, r, was.rules);
+    let f_starts = get_start_list(xs, r);
+    let f_bots = get_bot_list(xs, r);
+    let f_dice = get_u32(xs, r);
+    if len(f_bots) == 8 && len(f_starts) <= 16 && len(f_seats) >= 1 && len(f_seats) <= 8 && f_who < len(f_seats) && f_view < len(f_seats) && len(f_arms) == 12 && f_under >= -2147483648 && f_under <= 2147483647 && len(f_drives) == 64 && f_driving <= 63 && len(f_m.sectors) == 1024 && len(f_m.walls) == 8192 && len(f_hs) == 4096 && len(f_corners) == 2048 && len(f_litter) == 1024 && f_dropped <= 1023 && f_you <= 4095 && f_kills <= 65535 && f_used <= 2048 && len(f_cyclers) <= 256 && len(f_movers) <= 512 && len(was.noise) <= 512 { World { full: f_full, atomic: f_atomic, beams: f_beams, m: f_m, o: f_o, hs: f_hs, p: f_p, you: f_you, seed: f_seed, skill: f_skill, peace: f_peace, cyclers: f_cyclers, movers: f_movers, corners: f_corners, used: f_used, litter: f_litter, dropped: f_dropped, kills: f_kills, dead: f_dead, secrets: f_secrets, noise: was.noise, ears: was.ears, exit_x: f_exit_x, exit_y: f_exit_y, me: f_me, arms: f_arms, powers: f_powers, drives: f_drives, driving: f_driving, sky: f_sky, under: f_under, showing: f_showing, filmed: f_filmed, luck: f_luck, quake: f_quake, ticks: f_ticks, seats: f_seats, who: f_who, view: f_view, rules: f_rules, starts: f_starts, bots: f_bots, dice: f_dice } } else { r.ok = false; was }
 }
 
 fn put_zoom(o: &mut list<Byte>, v: Zoom) -> bool

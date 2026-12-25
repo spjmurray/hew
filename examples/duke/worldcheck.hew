@@ -10,25 +10,35 @@ use io { Byte, write }
 use bytes { inside, le32, read_all }
 use ints { long }
 use map { Map, Level, Sector, Wall, Sprite, NONE, map_open }
-use fixed { clip, has }
+use fixed { clip, has, low, high }
 use load { Number, Place, called, stage, last, Kit, Opened, Size, kit }
 use grp { filed }
 use atlas { Found, named, four }
 use con { Con, con_open }
-use small { sh, signed, slot }
-use world { faces, World, Book, Mind, rehum }
+use small { Pos, sh, signed, slot }
+use world { Reeling, alone, kills_of, Rules, sit, faces, World, Book, Mind, rehum }
 use keep { Reader, put_world, get_world }
 use pose { View, noted, pose }
 use player { Player }
 use window { Part, moved, watched }
 use shoulder { Lean, upright, leant }
 use chart { Chart, Stroke, Zoom, chart, looked, told_all, over, lines, pinned }
-use hud { Mark, How, hud, hands, titles }
-use level { afresh, kept, book, begin }
+use lock { locks }
+use talk { Talk, Line, silence }
+use hud { Mark, Digit, How, Named, bars_of, hands, titles }
+use dash { hud }
+use overlay { Span }
+use pane { Fit, Bars, picture_of, walled, edged, edge_room }
+use bots { crowd }
+use club { guests, house_of, sum_of, decided, moves_on }
+use level { Party, Many, Which, party, by_oneself, afresh, kept, book, begin }
 use player { Wish }
-use tick { tick }
+use tick { ticks }
+use tape { Hard, Tape as Reel, Tin, did, wound as unwind }
+use reel { did_these, developed }
 use cheat { works }
 use ears { ears, passed_on }
+use things { after, first }
 use mixer { voice_at, Mix, Tables, mix, mixed, tables, voices }
 
 type Eighth = u8 where this <= 255
@@ -174,6 +184,23 @@ fn thing(o: &mut Out, w: World, i: u32) -> bool
     int(o, h.a); int(o, h.b); int(o, h.c); int(o, h.d); int(o, h.e); int(o, h.f)
 }
 
+// Which would be used next: the original gives out the last to be let go.
+fn spare(o: &mut Out, w: World) -> bool
+    uses { clock.deadline }
+{
+    let i = first(w.o.stats, 1024);
+    let k: u32 = 0;
+    while k < 32
+        invariant k <= 32, i == NONE() || i <= 4095
+        decreases 32 - k
+    {
+        num(o, if i == NONE() { 4096 } else { i });
+        if i != NONE() { i = after(w.o.stats, i) };
+        k = k + 1
+    };
+    true
+}
+
 fn summed(o: &mut Out, w: World, ss: u32, ws: u32) -> bool
     uses { clock.deadline }
 {
@@ -183,7 +210,24 @@ fn summed(o: &mut Out, w: World, ss: u32, ws: u32) -> bool
     sectors(a, w, ss);
     walls(b, w, ws);
     things(c, w);
+    spare(c, w);
     num(o, a.sum % 2147483648); num(o, b.sum % 2147483648); num(o, c.sum % 2147483648)
+}
+
+// Whether anybody has just fired: the original has the one number for them all.
+fn flashed(w: World) -> bool
+    uses { clock.deadline }
+{
+    let k: u32 = 0;
+    let yes = w.me.lamp == 8;
+    while k < 8
+        invariant k <= 8
+        decreases 8 - k
+    {
+        if k != w.who && k < len(w.seats) && w.seats[k].c.me.lamp == 8 { yes = true };
+        k = k + 1
+    };
+    yes
 }
 
 fn line(o: &mut Out, w: World, ss: u32, ws: u32) -> bool
@@ -196,7 +240,39 @@ fn line(o: &mut Out, w: World, ss: u32, ws: u32) -> bool
     int(o, if p.grounded { 1 } else { 0 });
     int(o, w.me.weapon); int(o, w.me.kick); num(o, w.me.access); num(o, w.seed % 2147483648);
     summed(o, w, ss, ws);
-    int(o, w.arms[1].shots); int(o, w.me.shield); int(o, if w.me.lamp == 8 { 1 } else { 0 }); num(o, w.dead); int(o, w.me.spent); int(o, w.me.found); int(o, w.me.lean)
+    int(o, w.arms[1].shots); int(o, w.me.shield); int(o, if flashed(w) { 1 } else { 0 }); int(o, sh(Pos(w.dead))); int(o, w.me.spent); int(o, w.me.found); int(o, w.me.lean)
+}
+
+// One of the others: what the line has, but for the sums.
+fn mate(o: &mut Out, w: &mut World, n: u32) -> bool
+    uses { clock.deadline }
+{
+    let lead = kills_of(w, 0);
+    sit(w, n);
+    let p = w.p;
+    put(o, p.x); put(o, p.y); put(o, p.z); num(o, p.sector); put(o, faces(w)); put(o, p.horizon);
+    put(o, p.tilt); put(o, p.vx); put(o, p.vy); put(o, p.vz); put(o, p.sink);
+    int(o, w.o.ss[w.you].extra);
+    int(o, if p.grounded { 1 } else { 0 });
+    int(o, w.me.weapon); int(o, w.me.kick); num(o, w.me.access); num(o, w.you);
+    int(o, kills_of(w, n)); int(o, w.seats[w.who].slips); int(o, lead);
+    int(o, w.arms[1].shots); int(o, w.me.shield); int(o, if w.me.said == 40 { 0 } else { if w.me.said == 115 || w.me.said == 116 { -1 } else { w.me.said } }); int(o, sh(Pos(w.dead))); int(o, w.me.spent); int(o, w.me.found); int(o, w.me.lean)
+}
+
+// Everybody: the first of them last.
+fn rows(o: &mut Out, w: &mut World, ss: u32, ws: u32) -> bool
+    uses { clock.deadline }
+{
+    let n = len(w.seats);
+    while n > 1
+        invariant n <= 8
+        decreases n
+    {
+        n = n - 1;
+        mate(o, w, n)
+    };
+    sit(w, 0);
+    line(o, w, ss, ws)
 }
 
 fn whole(o: &mut Out, w: World, ss: u32, ws: u32) -> bool
@@ -205,7 +281,8 @@ fn whole(o: &mut Out, w: World, ss: u32, ws: u32) -> bool
     num(o, ss); num(o, ws);
     sectors(o, w, ss);
     walls(o, w, ws);
-    things(o, w)
+    things(o, w);
+    spare(o, w)
 }
 
 fn main() -> u8
@@ -223,18 +300,129 @@ fn main() -> u8
                     Loaded(m) => {
                         let c = con_open(xs, k.grp);
                         let w = begin(book(k, c), m, called(xs, tail).level, skill(le32(xs, tail + 12) % 256),
-                                      le32(xs, tail + 16) % 2 == 1, le32(xs, tail + 16) / 4 % 2 == 1, afresh(book(k, c)));
+                                      le32(xs, tail + 16) % 2 == 1, le32(xs, tail + 16) / 4 % 2 == 1, company(book(k, c), le32(xs, tail + 12)));
+                        if le32(xs, tail + 12) / 4096 % 2 == 1 { all_armed(w) } else { true };
                         let loud = le32(xs, tail + 20) == 4294967291;
                         w.ears = ears(k.arcs, c.noises, voices(xs, k.grp, c.noises), loud);
                         let none: list<Byte> = [];
                         let o = Out { xs: none, sum: 0, whole: true };
-                        play(o, w, book(k, c), k, xs, c, tail, len(m.sectors), len(m.walls));
+                        if le32(xs, tail + 20) == 4294967287 { played_back(o, w, book(k, c), m, xs, tail) } else {
+                            play(o, w, book(k, c), k, xs, c, tail, len(m.sectors), len(m.walls))
+                        };
                         write(o.xs, 0, len(o.xs));
                         0
                     },
                 }
             }
         },
+    }
+}
+
+// Recorded, packed, unpacked and played again: what the world came to at every
+// tick, the first time and then the second.
+fn played_back(o: &mut Out, w: &mut World, b: Book, m: Map, xs: list<Byte>, tail: u32) -> bool
+    requires tail <= 1000000000, len(xs) == tail + 28
+    uses     { clock.deadline }
+{
+    let lv = called(xs, tail);
+    let hard_ = skill(le32(xs, tail + 12) % 256);
+    let v = w;
+    let rows: list<Byte> = [];
+    let none: list<Digit> = [];
+    let nobody: list<Named> = [];
+    let n = le32(xs, tail + 24);
+    let np = len(w.seats);
+    let wide = np * 20;
+    let from = if n <= tail / wide { tail - n * wide } else { 0 };
+    let k: u32 = 0;
+    while k < n && k < 40000 && w.me.over == 0
+        invariant k <= 40000
+        decreases 40000 - k
+    {
+        let at = from + k * wide;
+        if at + wide <= len(xs) {
+            let hopes = all_wish(w, b, xs, Row { at: at, n: np, of: len(xs) }, false, le32(xs, tail + 12) / 8192 % 2 == 1);
+            let ks = decided(w, b, hopes);
+            did_these(rows, ks, np);
+            ticks(w, b, ks);
+            num(o, sum_of(w))
+        } else { false };
+        k = k + 1
+    };
+    let t = Reel { ok: true, episode: lv.episode, level: lv.level, skill: clip_skill(hard_), rows: rows, board: none, house: house_of(v), names: nobody };
+    let made = developed(t, b.atomic);
+    if len(made) > 1000000000 { false } else {
+        let r = unwind(made, Tin { at: 0, size: len(made) });
+        v = begin(b, m, Number(r.level), r.skill, r.house.peace, v.full, guests(b, r.house));
+        let i: u32 = 0;
+        while i < k && r.ok
+            invariant i <= k
+            decreases k - i
+        {
+            let ks: list<Wish> = [];
+            while len(ks) < np
+                invariant len(ks) <= np
+                decreases np - len(ks)
+            {
+                ks = append(ks, did(r, i, len(ks)))
+            };
+            ticks(v, b, ks);
+            num(o, sum_of(v));
+            i = i + 1
+        };
+        r.ok
+    }
+}
+
+fn clip_skill(n: i32) -> Hard
+    uses { }
+{
+    if n < 1 { Hard(1) } else { if n > 4 { Hard(4) } else { Hard(n) } }
+}
+
+// Everybody given everything, for more to happen.
+fn all_armed(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    let k: u32 = 0;
+    while k < 8
+        invariant k <= 8
+        decreases 8 - k
+    {
+        if k < len(w.seats) {
+            sit(w, k);
+            armed(w)
+        } else { true };
+        k = k + 1
+    };
+    sit(w, 0);
+    true
+}
+
+fn armed(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    let k: u32 = 0;
+    while k < 10
+        invariant k <= 10
+        decreases 10 - k
+    {
+        w.arms[k].got = true;
+        w.arms[k].shots = 40;
+        k = k + 1
+    };
+    true
+}
+
+// Over how hard: how many more there are, what by, and if they may be hurt.
+fn company(b: Book, n: u32) -> Party
+    uses { clock.deadline }
+{
+    let kind = n / 512 % 4 % 3;
+    let more = n / 16 % 8;
+    if more == 0 { by_oneself(afresh(b)) } else {
+        party(b, Rules { kind: kind, friendly: n / 2048 % 2 == 1, markers: true, items: kind == 0,
+                         gear: true }, Many(more + 1), Which(0))
     }
 }
 
@@ -255,7 +443,7 @@ fn wish(xs: list<Byte>, at: u32, told: bool) -> Wish
     Wish { ahead: clip(Small(long(xs, at)), 90), aside: clip(Small(long(xs, at + 4)), 90),
            turn: clip(Small(long(xs, at + 8)), 127), look: clip(sh(long(xs, at + 12)), 127),
            keys: k, aiming: k / 8388608 % 2 == 1,
-           told: told, east: clip(Small(long(xs, at)), 11520), south: clip(Small(long(xs, at + 4)), 11520) }
+           told: told, east: clip(Small(long(xs, at)), 32767), south: clip(Small(long(xs, at + 4)), 32767) }
 }
 
 // On to the next level, with what is being carried.
@@ -274,7 +462,7 @@ fn goes_on(w: &mut World, b: Book, k: Kit, xs: list<Byte>, tail: u32, was: Exten
             Refused(why, which) => was,
             Loaded(m) => {
                 let was = w.ears;
-                w = begin(b, m, to, w.skill, w.peace, w.full, kept(w));
+                moves_on(w, b, m, to);
                 w.ears = passed_on(was);
                 Extent { ss: len(m.sectors), ws: len(m.walls) }
             },
@@ -308,19 +496,49 @@ fn taped(o: &mut Out, r: &mut Tape, w: &mut World, xs: list<Byte>) -> bool
     rehum(w)
 }
 
+fn wishes(xs: list<Byte>, at: u32, n: u32, told: bool) -> list<Wish>
+    requires n <= 8, at <= 1000000028, at + n * 20 <= len(xs), len(xs) <= 1000000028
+    uses     { clock.deadline }
+{
+    let out: list<Wish> = [];
+    let k: u32 = 0;
+    while k < n
+        invariant k <= n, len(out) == k
+        decreases n - k
+    {
+        out = append(out, wish(xs, at + k * 20, told));
+        k = k + 1
+    };
+    out
+}
+
+// Where a tick's worth of it is: so many players, in so many bytes.
+type Row = { at: u32, n: u32, of: u32 } where n <= 8, of <= 1000000028, at <= of, at + n * 20 <= of
+
+// What each of them does, or only the first if the rest think for themselves.
+fn all_wish(w: &mut World, b: Book, xs: list<Byte>, r: Row, told: bool, bots: bool) -> list<Wish>
+    requires r.of == len(xs)
+    uses     { clock.deadline }
+{
+    if bots && r.n > 0 { crowd(w, b, 0, wish(xs, r.at, told)) } else { wishes(xs, r.at, r.n, told) }
+}
+
 fn play(o: &mut Out, w: &mut World, b: Book, kit: Kit, xs: list<Byte>, qc: Con, tail: u32, ss: u32, ws: u32) -> bool
-    requires tail <= 1000000000, inside(tail, 28, len(xs)), filed(kit.grp, len(xs))
+    requires tail <= 1000000000, len(xs) == tail + 28, filed(kit.grp, len(xs))
     uses     { clock.deadline }
 {
     let at_ = long(xs, tail + 20);
     let n = le32(xs, tail + 24);
     let told = le32(xs, tail + 16) / 2 % 2 == 1;
-    let from = if n <= tail / 20 { tail - n * 20 } else { 0 };
+    let np = len(w.seats);
+    let wide = np * 20;
+    let from = if n <= tail / wide { tail - n * wide } else { 0 };
     let k: u32 = 0;
     let t: i32 = 0;
     let over = false;
     let e = Extent { ss: ss, ws: ws };
     let r = Tape { b: mix(), t: tables(220), frames: 0 };
+    if at_ == -10 { w.filmed.reel = Reeling(2) };
     let l = if at_ == -7 { leant(upright(), 0) } else { upright() };
     let c = chart();
     let lv = called(xs, tail);
@@ -330,19 +548,22 @@ fn play(o: &mut Out, w: &mut World, b: Book, kit: Kit, xs: list<Byte>, qc: Con, 
         invariant k <= 1000000
         decreases 1000000 - k
     {
-        if from + k * 20 + 20 <= len(xs) {
+        let at = from + k * wide;
+        if at + wide <= len(xs) {
+            let row = Row { at: at, n: np, of: len(xs) };
             if le32(xs, tail + 16) >= 8 && k == le32(xs, tail + 16) / 8 { e = goes_on(w, b, kit, xs, tail, e) };
             // over the look, a word to type first, and one more
-            let typed = le32(xs, from + k * 20 + 12) / 65536;
+            let typed = le32(xs, at + 12) / 65536;
             if typed > 0 && typed <= 26 { works(w, b, typed - 1) } else { true };
             if typed == 18 { c = told_all(c) };
             if le32(xs, tail + 12) >= 256 && k % 7 == 3 { over = !again(w, first) };
             let was = w.p;
             let before = w.m;
-            tick(w, b, wish(xs, from + k * 20, told));
+            let ks = all_wish(w, b, xs, row, told, le32(xs, tail + 12) / 8192 % 2 == 1);
+            ticks(w, b, ks);
             t = if t < 1000000 { t + 1 } else { t };
             shows(o, w, b, xs, qc, lv, at_, t, e.ss, e.ws);
-            if at_ == -6 || at_ == -7 { l = seen_by(o, w, b, kit, before, was, l, t) };
+            if at_ == -6 || at_ == -7 || at_ == -10 { l = seen_by(o, w, b, kit, before, was, l, t) };
             if at_ == -8 { c = looked(c, w.m, w.p.sector); charted(o, w, b, c, t) } else { true };
             if at_ == -5 { taped(o, r, w, xs) } else { true };
             over = over || at_ == t || w.me.over != 0
@@ -422,16 +643,34 @@ fn said(o: &mut Out, w: World) -> bool
 }
 
 // What is put over the picture.
-fn huds(o: &mut Out, w: World, b: Book, xs: list<Byte>, c: Con, lv: Place, how: How) -> bool
+// The sizes there are to ask for.
+fn sized(n: u32) -> i64
+    ensures result >= 0, result <= 64
+    uses    { }
+{
+    if n == 0 { 4 } else { if n == 1 { 8 } else { if n == 2 { 0 } else { if n == 3 { 12 } else { if n == 4 { 32 } else { 64 } } } } }
+}
+
+fn huds(o: &mut Out, w: World, b: Book, xs: list<Byte>, c: Con, lv: Place, how: How, talk: Talk) -> bool
     uses { clock.deadline }
 {
     let ns = hands(w, b, 0, how);
     if how.up != 0 { pinned(ns, w, Zoom(768), 0) } else { true };
     if how.up == 2 {
-        titles(ns, xs, c.volumes[lv.episode], lv.episode, c.stages[stage(lv.episode, lv.level)].title)
+        titles(ns, xs, c.volumes[lv.episode], lv.episode, c.stages[stage(lv.episode, lv.level)].title, how.size)
     } else { true };
-    let ms = hud(w, b, xs, c.quotes, how);
-    num(o, len(ns) % 65536 + len(ms) % 65536);
+    let ms = hud(w, b, xs, c.quotes, how, talk);
+    let size = high(low(how.size, 64), 0);
+    let holes: list<Mark> = [];
+    let edge: list<Mark> = [];
+    if size > 8 {
+        holes = walled(Span(320), Span(200), Bars(how.bars));
+        edge = edged(edge_room(picture_of(Fit(size), Span(320), Span(200), Bars(how.bars)), Span(320), Span(200), Bars(how.bars)));
+        true
+    } else { true };
+    num(o, len(ns) % 65536 + len(ms) % 65536 + len(holes) % 65536 + len(edge) % 65536);
+    marked(o, holes);
+    marked(o, edge);
     marked(o, ns);
     marked(o, ms)
 }
@@ -452,6 +691,31 @@ fn marked(o: &mut Out, ms: list<Mark>) -> bool
     true
 }
 
+// A name to go by.
+fn dubbed(n: u32) -> list<Digit>
+    uses { }
+{
+    [Digit { d: 68 }, Digit { d: 85 }, Digit { d: 75 }, Digit { d: 69 }, Digit { d: 32 }, Digit { d: n }]
+}
+
+// Something said, for the sake of it: more and more, and each fading.
+fn chatter(t: u32) -> Talk
+    uses { clock.deadline }
+{
+    let k = silence();
+    let n = t / 16 % 5;
+    let i: u32 = 0;
+    while i < n
+        invariant i <= n, n <= 4, len(k.lines) == i
+        decreases n - i
+    {
+        k.lines = append(k.lines, Line { cs: dubbed(48 + i), left: 1 + t % 7 });
+        i = i + 1
+    };
+    k.bot = 147 + Pos(t % 8);
+    k
+}
+
 // How everything looks, every sixteenth tick.
 fn poses(o: &mut Out, w: &mut World, b: Book, t: i32, how: How, mirror: bool) -> bool
     uses { clock.deadline }
@@ -459,7 +723,7 @@ fn poses(o: &mut Out, w: &mut World, b: Book, t: i32, how: How, mirror: bool) ->
     let i: u32 = if t >= 0 && t % 16 == 0 { 0 } else { 4096 };
     let n = clip(Small(Wide(t)), 1000000);
     let v = View { x: clip(w.p.x, 262144), y: clip(w.p.y, 262144), angle: w.p.angle,
-                   clock: slot(clip(n, 1000000) * 4), part: thirds(n), back: how.back, mirror: mirror };
+                   clock: slot(clip(n, 1000000) * 4), part: thirds(n), arms: true, back: how.back, mirror: mirror, shadows: !w.ears.locked, locked: w.ears.locked };
     while i < 4096
         invariant i <= 4096
         decreases 4096 - i
@@ -471,8 +735,9 @@ fn poses(o: &mut Out, w: &mut World, b: Book, t: i32, how: How, mirror: bool) ->
             int(o, t);
             num(o, i);
             if p.t.x_repeat == 0 || p.t.y_repeat == 0 { int(o, 0) } else {
-                int(o, if p.dark { 2 } else { 1 });
+                num(o, 1 + (if p.dark { 1 } else { 0 }) + (if p.armed { 1 } else { 0 }));
                 posed(o, p.t);
+                if p.armed { posed(o, p.gun) } else { true };
                 if p.dark { posed(o, p.shadow) } else { true }
             }
         } else { true };
@@ -496,17 +761,28 @@ fn posed(o: &mut Out, s: Sprite) -> bool
     num(o, s.x_repeat); num(o, s.y_repeat); int(o, s.angle); int(o, s.x_off); int(o, s.y_off)
 }
 
-// Below -16 the same again, with the map or from over the shoulder, or in a
+// From -784 to -911 the same again with what is not for children locked away, and
+// no shadows. Below -16 the same again, with the map or from over the shoulder, or in a
 // mirror.
 fn shows(o: &mut Out, w: &mut World, b: Book, xs: list<Byte>, c: Con, lv: Place, at_: i32, t: i32, ss: u32, ws: u32) -> bool
     uses     { clock.deadline }
 {
     let n: u32 = if at_ < 0 && at_ > -1000 { slot((0 - Wide(at_)) / 16) } else { 0 };
     let what: i32 = if at_ < 0 && at_ > -1000 { at_ % 16 } else { at_ };
-    let how = How { back: n % 2 == 1, up: n / 2 % 3 };
-    if what == -4 { huds(o, w, b, xs, c, lv, how) } else {
+    let barred = n / 8 == 6;
+    if barred != w.ears.locked { locks(w, barred) } else { true };
+    let none: list<Digit> = [];
+    let names: list<Named> = [];
+    while len(names) < len(w.seats) && len(names) < 8
+        invariant len(names) <= 8
+        decreases 8 - len(names)
+    {
+        names = append(names, Named { cs: dubbed(65 + len(names)) })
+    };
+    let how = How { bars: bars_of(w), names: names, back: n % 2 == 1, up: n % 8 / 2 % 3, size: sized(n / 8), cross: true, tells: true, song: none };
+    if what == -4 { huds(o, w, b, xs, c, lv, how, if alone(w) { silence() } else { chatter(slot(Wide(t))) }) } else {
     if what == -3 { poses(o, w, b, t, how, n == 6) } else {
     if what == -2 { said(o, w) } else {
-    if what == -1 { line(o, w, ss, ws) } else {
+    if what == -1 || what == -5 { rows(o, w, ss, ws) } else {
     if what == t && t >= 0 { whole(o, w, ss, ws) } else { true } } } } }
 }

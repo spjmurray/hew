@@ -1,15 +1,14 @@
 // Doors, lifts, bridges and lights: what a level does when something in it is
-// pressed. The shareware has no warping lifts (15, 17), split doors (26),
-// toothed doors (29) or cascades (28), so neither does this.
+// pressed.
 
-use pics { ACTIVATOR, ACTIVATORLOCKED, BIGFORCE, MASTERSWITCH, RESPAWN, SECTOREFFECTOR,
+use pics { S_ELEVATOR_ON, S_ELEVATOR_OFF, APLAYER, ACTIVATOR, ACTIVATORLOCKED, BIGFORCE, MASTERSWITCH, RESPAWN, SECTOREFFECTOR,
             TRANSPORTERSTAR, W_FORCEFIELD }
 use map { Map, Wall, NONE, sector_ok, wall_ok }
 use fixed { clip, low, high }
 use things { Things, first, after }
 use space { halve }
 use small { I32, U32, Pos, sh, big, lg, signed, slot, mag, with, only }
-use world { World, Book, Way, among, badguy, say, next_height, call, kind_of, shut, flipped, locked,
+use world { whose, heard, sit, playing, World, Book, Way, among, badguy, say, next_height, call, kind_of, shut, flipped, locked,
             tagged, floor_at, ceil_at, tag_bits }
 use player { Tick, rise }
 use spawn { spawn }
@@ -123,15 +122,37 @@ fn driven(w: &mut World, d: Way) -> bool
 }
 
 // A floor takes what is on it with it.
+// The players on a floor that moves go with it.
+fn lifted_all(w: &mut World, n: u32, floor: i64, v: i64) -> bool
+    requires v >= -8589934592, v <= 8589934592, floor >= -2147483648, floor <= 2147483647
+    uses     { clock.deadline }
+{
+    let was = w.who;
+    let k: u32 = 0;
+    while k < 8
+        invariant k <= 8, v >= -8589934592, v <= 8589934592, floor >= -2147483648, floor <= 2147483647
+        decreases 8 - k
+    {
+        if playing(w, k) {
+            sit(w, k);
+            if w.p.sector == n && floor - w.p.z < 16384 && w.o.ss[w.you].owner >= 0 {
+                w.p.z = rise(w.p.z + v);
+                w.p.vz = Tick(0)
+            };
+            true
+        } else { true };
+        k = k + 1
+    };
+    sit(w, was);
+    true
+}
+
 fn lifted(w: &mut World, n: u32, v: i64) -> bool
     requires n < len(w.m.sectors), v >= -8589934592, v <= 8589934592
     uses     { clock.deadline }
 {
     let floor = lg(w.m.sectors[n].floor_z);
-    if w.p.sector == n && floor - w.p.z < 16384 && w.o.ss[w.you].owner >= 0 {
-        w.p.z = rise(w.p.z + v);
-        w.p.vz = Tick(0)
-    };
+    lifted_all(w, n, floor, v);
     let j = first(w.o.sects, n);
     let left: u32 = 4096;
     while j != NONE() && left > 0
@@ -144,6 +165,42 @@ fn lifted(w: &mut World, n: u32, v: i64) -> bool
             w.hs[j].h.was_z = z;
             w.hs[j].h.floor = big(floor + v);
             w.o.ss[j].z = big(lg(z) + v)
+        };
+        j = after(w.o.sects, j)
+    };
+    true
+}
+
+fn heaved_up(w: &mut World, j: u32, v: i64) -> bool
+    requires v >= -4294967296, v <= 4294967296
+    uses     { }
+{
+    let n = whose(w, j);
+    let was = sit(w, n);
+    if w.p.grounded { w.p.z = rise(w.p.z + v) };
+    sit(w, was);
+    true
+}
+
+fn heaved(w: &mut World, n: u32, v: i64) -> bool
+    requires n <= 1023, v >= -4294967296, v <= 4294967296
+    uses     { clock.deadline }
+{
+    let floor = w.m.sectors[n].floor_z;
+    let j = first(w.o.sects, n);
+    let left: u32 = 4096;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let s = w.o.ss[j];
+        if s.pic == APLAYER() && s.owner >= 0 { heaved_up(w, j, v) } else { true };
+        if s.z_vel == 0 && s.status != 3 && s.status != 4 {
+            let z = big(lg(s.z) + v);
+            w.o.ss[j].z = z;
+            w.hs[j].h.was_z = z;
+            w.hs[j].h.floor = floor
         };
         j = after(w.o.sects, j)
     };
@@ -180,8 +237,174 @@ fn operate(w: &mut World, n: u32, by: u32) -> bool
         if k == 30 || k == 31 { turned(w, n, by, k) } else {
         if k == 9 { parted(w, n, by) } else {
         if k >= 16 && k <= 19 { lift(w, n, by, k <= 17) } else {
-        if k == 21 { drop_door(w, n, by) } else { false } } } } } } } } }
+        if k == 21 { drop_door(w, n, by) } else { rarer(w, n, by, k) } } } } } } } } }
     }
+}
+
+// Those only the whole game's maps have.
+fn rarer(w: &mut World, n: u32, by: u32, k: u32) -> bool
+    requires n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    if k == 15 { warps(w, n, by) } else {
+    if k == 26 { four_ways(w, n, by) } else {
+    if k == 28 { one_by_one(w, n, by) } else {
+    if k == 29 { toothed(w, n, by) } else { false } } } }
+}
+
+// Lifts that are one place seen in two. Whoever is in one goes down if they
+// can; whoever is not has it come to them.
+fn warps(w: &mut World, n: u32, by: u32) -> bool
+    requires n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let i = effector_in(w, n, 17);
+    if by > 4095 || i > 4095 { false } else {
+        let s = w.o.ss[by];
+        if s.pic != APLAYER() { false } else {
+            if s.sector == n {
+                let up = summon(w, i, -1);
+                let down = summon(w, i, 1);
+                if up && !down { summon(w, i, -1) } else { down }
+            } else { summon(w, i, if w.m.sectors[n].floor_z > w.o.ss[i].z { -1 } else { 1 }) }
+        }
+    }
+}
+
+// Every part of a lift told which way to go, if there is one that way: the
+// original's `activatewarpelevators`, which is the other way about.
+fn summon(w: &mut World, i: u32, d: i32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let n = w.o.ss[i].sector;
+    let tag = w.o.ss[i].hitag;
+    if n >= len(w.m.sectors) { false } else {
+        let off = mag(lg(w.m.sectors[n].floor_z) - w.hs[i].h.c);
+        if !one_that_way(w, tag, off, lg(w.m.sectors[n].hitag) - d) { false } else {
+            heard(w, if d == 0 { S_ELEVATOR_OFF() } else { S_ELEVATOR_ON() }, i);
+            sent(w, tag, d)
+        }
+    }
+}
+
+fn one_that_way(w: World, tag: i32, off: i64, to: i64) -> bool
+    uses { clock.deadline }
+{
+    let j = first(w.o.stats, 3);
+    let left: u32 = 4096;
+    let got = false;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let s = w.o.ss[j];
+        if s.lotag == 17 && s.hitag == tag {
+            let there_ = if s.sector < len(w.m.sectors) { w.m.sectors[s.sector].hitag == to } else { false };
+            if off > s.y_vel || there_ { got = true }
+        };
+        j = after(w.o.stats, j)
+    };
+    got
+}
+
+fn sent(w: &mut World, tag: i32, d: i32) -> bool
+    uses { clock.deadline }
+{
+    let j = first(w.o.stats, 3);
+    let left: u32 = 4096;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        if w.o.ss[j].lotag == 17 && w.o.ss[j].hitag == tag { w.hs[j].h.a = d; w.hs[j].h.b = d };
+        j = after(w.o.stats, j)
+    };
+    true
+}
+
+// Up, down and to both sides at once. Its sound is only made the second time.
+fn four_ways(w: &mut World, n: u32, by: u32) -> bool
+    requires n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    if moving(w, CEILING(), n) != NONE() { false } else {
+        halved(w, n);
+        parted(w, n, by)
+    }
+}
+
+// All that rise or fall one after another, told to begin.
+fn one_by_one(w: &mut World, n: u32, by: u32) -> bool
+    requires n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let i = step_in(w, n);
+    if i <= 4095 {
+        let tag = w.o.ss[i].hitag;
+        let j = first(w.o.stats, 3);
+        let left: u32 = 4096;
+        while j != NONE() && left > 0
+            invariant j == NONE() || j <= 4095
+            decreases if j != NONE() { left } else { 0 }
+        {
+            left = left - 1;
+            if tag_bits(w.o.ss[j].lotag) % 256 == 21 && w.o.ss[j].hitag == tag && w.hs[j].h.a == 0 { w.hs[j].h.a = 1 };
+            j = after(w.o.stats, j)
+        };
+        true
+    } else { true };
+    call(w, n, by);
+    true
+}
+
+fn step_in(w: World, n: u32) -> u32
+    ensures result == NONE() || result <= 4095
+    uses    { clock.deadline }
+{
+    let j = first(w.o.sects, if n <= 1023 { n } else { 1024 });
+    let left: u32 = 4096;
+    let got = NONE();
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095, got == NONE() || got <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        if w.o.ss[j].status == 3 && tag_bits(w.o.ss[j].lotag) % 256 == 21 { got = j; j = NONE() } else { j = after(w.o.sects, j) }
+    };
+    got
+}
+
+// A door whose teeth, the sectors tagged as it is, go the other way.
+fn toothed(w: &mut World, n: u32, by: u32) -> bool
+    requires n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let c = w.m.sectors[n];
+    let to = if shut(c.lotag) { floor_of(w.m, next_height(w.m, n, c.ceil_z, true, true)) }
+             else { ceil_of(w.m, next_height(w.m, n, c.ceil_z, false, false)) };
+    let i = first(w.o.stats, 3);
+    let left: u32 = 4096;
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095, n < len(w.m.sectors)
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let s = w.o.ss[i];
+        if s.lotag == 22 && s.hitag == c.hitag && s.sector < len(w.m.sectors) {
+            w.m.sectors[s.sector].extra = sh(0 - lg(w.m.sectors[s.sector].extra));
+            w.hs[i].h.a = signed(n);
+            w.hs[i].h.b = 1
+        };
+        i = after(w.o.stats, i)
+    };
+    tagged(w.m, n, flipped(c.lotag));
+    let v = w.m.sectors[n].extra;
+    drive(w, n, CEILING(), n, to, v);
+    call(w, n, by);
+    true
 }
 
 fn turned(w: &mut World, n: u32, by: u32, k: u32) -> bool
@@ -287,6 +510,15 @@ fn split(w: &mut World, n: u32, by: u32) -> bool
     requires n < len(w.m.sectors)
     uses     { clock.deadline }
 {
+    halved(w, n);
+    call(w, n, by);
+    true
+}
+
+fn halved(w: &mut World, n: u32) -> bool
+    requires n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
     let c = w.m.sectors[n];
     if shut(c.lotag) {
         let q = halve(lg(c.ceil_z) + c.floor_z, 2);
@@ -298,9 +530,7 @@ fn split(w: &mut World, n: u32, by: u32) -> bool
         let t = ceil_of(w.m, next_height(w.m, n, c.ceil_z, false, false));
         drive(w, n, CEILING(), n, t, c.extra)
     };
-    tagged(w.m, n, flipped(c.lotag));
-    call(w, n, by);
-    true
+    tagged(w.m, n, flipped(c.lotag))
 }
 
 fn swing_ready(w: World, i: u32) -> bool

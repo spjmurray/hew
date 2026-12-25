@@ -8,6 +8,8 @@
 use io { Byte }
 use bytes { le32, put_le32 }
 use hud { Digit }
+use small { Pos }
+use tape { is_own }
 use menu { Entry, nothing_saved }
 use world { World }
 use chart { Chart }
@@ -20,9 +22,11 @@ fact MARK() -> u32 { 1398228296 }              // "HEWS"
 
 type Stored = { xs: list<Byte> }
 
-// What there is to a game besides what `play` can work out again.
-type Kept = { ok: bool, w: World, episode: Episode, level: Number, back: u32, chart: Chart, leant: bool, sky: Backdrop }
-    where back <= 11
+// What there is to a game besides what `play` can work out again. `board` is
+// which map of somebody's own it is on, if it is.
+type Kept = { ok: bool, w: World, episode: Episode, level: Number, back: u32, chart: Chart, leant: bool, sky: Backdrop,
+              board: list<Digit> }
+    where back <= 11, len(board) <= 12
 
 fn packed(v: Kept, name: list<Digit>, size: u32, shot: list<Byte>) -> list<Byte>
     requires len(shot) == SHOT(), len(name) <= 19
@@ -52,8 +56,46 @@ fn packed(v: Kept, name: list<Digit>, size: u32, shot: list<Byte>) -> list<Byte>
     put_chart(body, v.chart);
     put(body, if v.leant { 1 } else { 0 });
     put_backdrop(body, v.sky);
+    if is_own(v.episode, v.level) { put_name(body, v.board) } else { true };
     joined(o, body)
 }
+
+fn put_name(o: &mut list<Byte>, name: list<Digit>) -> bool
+    requires len(name) <= 12
+    uses     { clock.deadline }
+{
+    put(o, Pos(len(name)));
+    let i: u32 = 0;
+    while i < len(name)
+        invariant i <= len(name)
+        decreases len(name) - i
+    {
+        put(o, Pos(name[i].d));
+        i = i + 1
+    };
+    true
+}
+
+fn get_name(xs: list<Byte>, r: &mut Reader) -> list<Digit>
+    ensures len(result) <= 12
+    uses    { clock.deadline }
+{
+    let o: list<Digit> = [];
+    let n = whole(xs, r);
+    if n < 0 || n > 12 { r.ok = false };
+    let i: u32 = 0;
+    while i < 12 && Pos(i) < n
+        invariant i <= 12, len(o) == i
+        decreases 12 - i
+    {
+        let c = whole(xs, r);
+        o = append(o, Digit { d: if c > 0 && c < 256 { Letter(c) } else { 63 } });
+        i = i + 1
+    };
+    o
+}
+
+type Letter = u32 where this <= 255
 
 fn plain(n: i32) -> u32
     uses { }
@@ -153,8 +195,10 @@ fn unpacked(xs: list<Byte>, size: u32, was: Kept) -> Kept
             let c = get_chart(xs, r, was.chart);
             let l = whole(xs, r);
             let sky = get_backdrop(xs, r, was.sky);
+            let none: list<Digit> = [];
+            let board = if is_own(e, n) { get_name(xs, r) } else { none };
             if !r.ok || r.at != len(xs) || back < 0 || back > 11 { refused(was) } else {
-                Kept { ok: true, w: w, episode: Episode(e), level: Number(n), back: Eleven(back), chart: c, leant: l == 1, sky: sky }
+                Kept { ok: true, w: w, episode: Episode(e), level: Number(n), back: Eleven(back), chart: c, leant: l == 1, sky: sky, board: board }
             }
         }
     }
@@ -164,5 +208,5 @@ type Eleven = u32 where this <= 11
 
 fact refused(was: Kept) -> Kept
 {
-    Kept { ok: false, w: was.w, episode: was.episode, level: was.level, back: was.back, chart: was.chart, leant: was.leant, sky: was.sky }
+    Kept { ok: false, w: was.w, episode: was.episode, level: was.level, back: was.back, chart: was.chart, leant: was.leant, sky: was.sky, board: was.board }
 }

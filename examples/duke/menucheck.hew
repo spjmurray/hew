@@ -4,16 +4,20 @@
 //     (cat DUKE3D.GRP duke.glsl menu.txt; presses; tail) | ./menucheck
 //
 // A press is five numbers: which way, or 9 for straight to a page, yes, no, a
-// key or the page, and what it types. The tail is whether
-// a game is going on and how many presses there are.
+// key or the page, and what it types. The tail is 1 if
+// a game is going on and 2 more for several players, and how many presses there are.
 
 use io { Byte, write }
 use bytes { le32, read_all, put_le32 }
 use load { Kit, Opened, kit }
 use con { con_open }
-use hud { Mark, Digit }
+use hud { Mark, Digit, Named }
+use board { Board, Boards }
+use options { Dial }
 use small { Pos, lg, signed }
 use menu { Menu, Entry, Press, Did, Deed, menu, to, step, pages }
+use contest { Contest }
+use dash { line_up }
 use front { Scene, Clock, scenery, bangs }
 
 type Whole = u32 where this <= 4294967295
@@ -49,7 +53,32 @@ fn shown(out: &mut list<Byte>, ms: list<Mark>) -> bool
 fn numbered(d: Deed) -> i64
     uses { }
 {
-    match d { Nothing => 0, Begin(n) => Pos(n), Leave => 5, Title => 6, Shut => 0, Save(n) => 7, Load(n) => 8, Again => 0, Look => 0 }
+    match d { Nothing => 0, Begin(n) => Pos(n), Leave => 5, Title => 6, Shut => 0, Save(n) => 7, Load(n) => 8, Again => 0, Look => 0, Contend => 1000 }
+}
+
+// All of what a game for several is to be, in one number.
+fn told(d: Contest) -> i64
+    uses { }
+{
+    ((((Pos(d.kind) * 4 + Pos(d.episode)) * 11 + Pos(d.level)) * 5 + Pos(d.skill) + 1) * 8
+        + (if d.monsters { 0 } else { 4 }) + (if d.markers { 2 } else { 0 }) + (if d.friendly { 1 } else { 0 }))
+}
+
+// The maps it is told somebody has.
+fn mapped() -> Boards
+    uses { clock.deadline }
+{
+    let maps: list<Board> = [];
+    let i: u32 = 0;
+    while i < 20
+        invariant i <= 20, len(maps) == i
+        decreases 20 - i
+    {
+        let name: list<Digit> = [Digit { d: 77 }, Digit { d: 65 + i }, Digit { d: 46 }, Digit { d: 77 }, Digit { d: 65 }, Digit { d: 80 }];
+        maps = append(maps, Board { name: name, at: 0, size: 0 });
+        i = i + 1
+    };
+    Boards(maps)
 }
 
 // The games the original is told have been saved.
@@ -67,7 +96,7 @@ fn peopled(m: &mut Menu) -> bool
     true
 }
 
-fn worked(out: &mut list<Byte>, k: Kit, xs: list<Byte>, words: u32, at: u32, n: u32, going: bool) -> bool
+fn worked(out: &mut list<Byte>, k: Kit, xs: list<Byte>, words: u32, at: u32, n: u32, going: bool, many: bool) -> bool
     requires words <= at, len(xs) <= 67108864, at <= len(xs), n <= 100000, n * 20 <= len(xs) - at
     uses     { clock.deadline }
 {
@@ -75,6 +104,11 @@ fn worked(out: &mut list<Byte>, k: Kit, xs: list<Byte>, words: u32, at: u32, n: 
     let c = con_open(xs, k.grp);
     let m = to(menu(k.full, len(c.limits) == 30), home);
     peopled(m);
+    if many { m.players = 2; m.me_ = [Digit { d: 77 }, Digit { d: 69 }]; true } else { m.boards = mapped(); true };
+    // as loud as the original is to begin with
+    m.set.loud = Dial(48);
+    m.set.tune = Dial(32);
+    m.playing = going;
     let i: u32 = 0;
     while i < n
         invariant words <= at, len(xs) <= 67108864, at <= len(xs), n <= 100000, n * 20 <= len(xs) - at, i <= n
@@ -83,9 +117,9 @@ fn worked(out: &mut list<Byte>, k: Kit, xs: list<Byte>, words: u32, at: u32, n: 
         let q = at + i * 20;
         if le32(xs, q) == 9 { let to_ = le32(xs, q + 12); m = to(m, if to_ >= 15000 && m.last > 9 { 25000 } else { to_ }) };
         let d = step(m, Press { way: if le32(xs, q) > 4 { 0 } else { le32(xs, q) }, yes: le32(xs, q + 4) != 0, no: le32(xs, q + 8) != 0,
-                                key: le32(xs, q + 12), sign: le32(xs, q + 16) }, going);
+                                key: le32(xs, q + 12), sign: le32(xs, q + 16), shift: false, alt: false }, going);
         let over = numbered(d.deed) != 0 || !d.m.up;
-        put(out, numbered(d.deed));
+        put(out, numbered(d.deed) + (match d.deed { Contend => told(d.m.duel), Begin(n) => 0, Nothing => 0, Leave => 0, Title => 0, Shut => 0, Save(n) => 0, Load(n) => 0, Again => 0, Look => 0 }));
         put(out, if d.heard == 450 { 0 } else { if d.twice { 2 } else { 1 } });
         if d.heard != 450 { put(out, Pos(d.heard)) } else { true };
         if d.heard != 450 && d.twice { put(out, Pos(d.heard)) } else { true };
@@ -95,7 +129,8 @@ fn worked(out: &mut list<Byte>, k: Kit, xs: list<Byte>, words: u32, at: u32, n: 
         put(out, if d.m.page == 110 { Pos(d.m.episode) } else { 0 });
         m = if over { to(d.m, home) } else { d.m };
         let ms: list<Mark> = [];
-        pages(ms, m, k.atlas, k.sines, xs, c.volumes, words, at, i * 7);
+        pages(ms, m, k.atlas, k.sines, xs, c, words, at, i * 7);
+        if m.page == 600 { if going { true } else { line_up(ms, [Named { cs: m.me_ }], 1) } } else { true };
         shown(out, ms);
         i = i + 1
     };
@@ -131,7 +166,7 @@ fn main() -> u8
             let n = le32(xs, tail + 4);
             if n > 100000 || n * 20 > tail || tail - n * 20 < k.shaders.e { 3 } else {
                 let out: list<Byte> = [];
-                worked(out, k, xs, k.shaders.e, tail - n * 20, n, le32(xs, tail) != 0);
+                worked(out, k, xs, k.shaders.e, tail - n * 20, n, le32(xs, tail) % 2 != 0, le32(xs, tail) >= 2);
                 let c = con_open(xs, k.grp);
                 titled(out, len(c.limits) == 30);
                 write(out, 0, len(out));

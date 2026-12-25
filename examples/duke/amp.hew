@@ -10,20 +10,16 @@ use sound { Speaker, sound, ahead, queue }
 use song { Player as Song, Cursor, Seat, Voices, open_song, channels, inside_all }
 use band { Rig, rig, strike, trim, put }
 use con { Name }
-use small { lg }
+use small { lg, U32 }
 use world { World, rehum }
+use options { Options, Dial }
 use mixer { Mix, Tables, mix, mixed, tables, voice_at, capitals }
 
-// `on` is that there is a font, and a song to play on it. The script says 200
-// out of 255 for music and 220 for everything else.
-type Amp = { b: Mix, t: Tables, r: Rig, sf: Sf2, on: bool, first: Song, now: Song, up: Q24 }
-
-fn MUSIC() -> i64
-    ensures result == 200
-    uses    { }
-{
-    200
-}
+// `on` is that there is a font, and a song to play on it, and `still` that it
+// waits. `loud` is how loud sounds are, `soft` how loud the music, out of 255,
+// and `crossed` that left is right, but not for the music.
+type Amp = { b: Mix, loud: Dial, still: bool, crossed: bool, soft: i64, t: Tables, r: Rig, sf: Sf2, on: bool, first: Song, now: Song, up: Q24 }
+    where soft >= 0, soft <= 255
 
 fn amp(sf: Sf2) -> Amp
     ensures !result.on
@@ -31,7 +27,19 @@ fn amp(sf: Sf2) -> Amp
 {
     let none: list<Cursor> = [];
     let p = Song { cursors: none, now: 0, division: 1, uspq: 1 };
-    Amp { b: mix(), t: tables(220), r: rig(), sf: sf, on: false, first: p, now: p, up: Q24(0) }
+    Amp { b: mix(), loud: Dial(55), still: false, crossed: false, soft: 200, t: tables(220), r: rig(), sf: sf, on: false, first: p, now: p, up: Q24(0) }
+}
+
+// What has been set, of what matters here.
+fn heeded(a: &mut Amp, o: Options, still: bool) -> bool
+    ensures a.on == old(a.on), a.sf == old(a.sf), a.first == old(a.first), a.now == old(a.now)
+    uses    { clock.deadline }
+{
+    if o.loud != a.loud { a.loud = o.loud; a.t = tables(U32(o.loud * 4)) };
+    a.soft = o.tune * 4;
+    a.crossed = o.crossed;
+    a.still = still || !o.music;
+    true
 }
 
 // Strike up another song. With none of that name, or no font, nothing plays.
@@ -79,7 +87,7 @@ fn block(a: &mut Amp, w: &mut World, xs: list<Byte>, fs: list<Byte>) -> list<Byt
         decreases 512 - i
     {
         let m = signed16(ms[i * 2].b, ms[i * 2 + 1].b);
-        put(out, Q24((lg(a.b.now[i].n) + m * MUSIC() / 255) * 512));
+        put(out, Q24((lg(a.b.now[if !a.crossed { i } else { if i % 2 == 0 { i + 1 } else { i - 1 } }].n) + m * a.soft / 255) * 512));
         i = i + 1
     };
     out
@@ -110,7 +118,7 @@ fn behind(a: &mut Amp, fs: list<Byte>) -> list<Byte>
                   a.on ==> readable(fs, a.sf) && inside_all(a.first, len(fs)) && inside_all(a.now, len(fs))
         decreases 4 - i
     {
-        if a.on { strike(fs, a.sf, a.r, a.now, a.first, a.up, out) } else { rests(out) };
+        if a.on && !a.still { strike(fs, a.sf, a.r, a.now, a.first, a.up, out) } else { rests(out) };
         i = i + 1
     };
     out

@@ -4011,7 +4011,7 @@ with tempfile.TemporaryDirectory() as _t:
 # read what a file says or keep something within bounds. Whether it is the
 # same game is `worldcheck.py`'s to say, which needs the original.
 with tempfile.TemporaryDirectory() as _t:
-    for _main in ("duke", "worldcheck", "menucheck", "tallycheck", "filmcheck", "tapecheck", "wordcheck"):
+    for _main in ("duke", "worldcheck", "menucheck", "tallycheck", "filmcheck", "tapecheck", "wordcheck", "reelcheck"):
         _gd, _gc = hewc.program(os.path.join(DUKE, _main + ".hew"))
         case(f"duke: `{_main}` is well formed", not _gc.errors, f"{_gc.errors[:1]}")
     for _file, _least in (("small", 100), ("seen", 150), ("ears", 450), ("mixer", 550),
@@ -4019,7 +4019,10 @@ with tempfile.TemporaryDirectory() as _t:
                           ("film", 250), ("cinema", 120), ("fixtures", 1000), ("monitor", 190), ("mirror", 500), ("stack", 400), ("sight", 200),
                           ("tape", 250), ("words", 150), ("chart", 800), ("ink", 550), ("shoulder", 100),
                           ("glass", 240), ("gear", 600), ("keys", 800), ("cheat", 600), ("hud", 1000), ("slime", 1700),
-                          ("con", 1000), ("load", 200), ("keep", 700), ("save", 100)):
+                          ("con", 1000), ("load", 200), ("keep", 700), ("save", 100),
+                          ("options", 30), ("pane", 200), ("dash", 150), ("settled", 110), ("pcx", 90), ("lock", 50),
+                          ("dials", 50), ("coarse", 80), ("amp", 170), ("reel", 350), ("board", 65),
+                          ("bots", 1000), ("club", 380), ("talk", 230), ("totals", 140), ("contest", 35), ("shouts", 70), ("wire", 400)):
         _x = os.path.join(DUKE, _file + ".hew")
         _own = {d.name for d in hewast.parse(open(_x, encoding="utf-8").read(), _x)
                 if hasattr(d, "name")}
@@ -4028,15 +4031,26 @@ with tempfile.TemporaryDirectory() as _t:
         case(f"duke: `{_file}` is proved", not _bad and len(_obs) >= _least,
              f"{len(_obs)} {_bad[:3]}")
     for _file, _old, _new, _fn in [
+            ("settled.hew", "if size <= 64 { Fit(size) } else { Fit(8) }", "Fit(size)", "settling"),
+            ("settled.hew", "while i < 19 && Letter", "while i < 20 && Letter", "spelt"),
+            ("pcx.hew", "a < len(xs) && b < len(xs)", "a < len(xs)", "alike"),
+            ("dials.hew", "if n > 28 { Dial(0) } else {", "if false { Dial(0) } else {", "brighter"),
+            ("board.hew", "while on && i < 12", "while on && i < 13", "called"),
+            ("menu.hew", "p.way == 2 && a + 15 < n", "p.way == 2", "browsed"),
+            ("save.hew", "while i < 12 && Pos(i) < n", "while Pos(i) < n", "get_name"),
+            ("lock.hew", "if i < len(w.m.walls)", "if true", "walls_locked"),
+            ("reel.hew", "if len(d) <= 16384", "if true", "developed"),
+            ("reel.hew", "if i + 1 >= len(xs) { on = false; true } else {", "if false { true } else {", "longest"),
+            ("tape.hew", "while i < end && len(out) < 65536", "while len(out) < 65536", "as_it_was"),
             ("ears.hew", "len(e.voices) > 15 || ", "", "starts"),
             ("save.hew", " || n == 0 || n > 19 {", " || n == 0 {", "entry"),
             ("save.hew", "back < 0 || back > 11 {", "back < 0 {", "unpacked"),
             ("keep.hew", "if !r.ok || r.at >= len(xs) || most == 0", "if !r.ok || most == 0", "sevens"),
-            ("menu.hew", "p.sign < 127 && n < 19", "p.sign < 127", "named"),
+            ("menu.hew", "p.sign < 127 && n < 19", "p.sign < 127", "keyed"),
             ("mixer.hew", "let n = if left < 32768 { left } else { 32768 };", "let n = left;", "chunk"),
             ("mixer.hew", "sort == 1 && n >= 2", "sort == 1", "block"),
             ("menu.hew", "ours && e > i + 4", "ours", "about_one"),
-            ("menu.hew", "if a < own && (a == 0 || m.full)", "if a == 0 || m.full", "chosen"),
+            ("menu.hew", "if a < volumes(m) && (a == 0 || m.full)", "if a == 0 || m.full", "chosen"),
             ("world.hew", "if room == 0 { w.o.ss[i].x_repeat = 0; w.o.ss[i].y_repeat = 0; true } else {", "if false { true } else {", "drop_litter"),
             ("tally.hew", "n / 1560 % 60", "n / 1560", "timed"),
             ("film.hew", "while i < n && d + i < 64000", "while i < n", "painted"),
@@ -4053,8 +4067,25 @@ with tempfile.TemporaryDirectory() as _t:
             ("slime.hew", "if k > 4095 { true } else {", "if false { true } else {", "eats"),
             ("hud.hew", "let n = if q > 100 { 100 } else { q };", "let n = q;", "tripper"),
             ("chart.hew", "to >= len(m.sectors) || k >=", "k >=", "opening"),
+            ("bots.hew", "if seen_[j].on || len(ss) >= 1025", "if seen_[j].on", "added"),
+            ("bots.hew", "if j < 1024 { got = added", "if true { got = added", "walls_of"),
+            ("club.hew", "if n + 1 < len(w.seats) { n + 1 } else { 0 }", "n + 1", "next_eyes"),
+            ("totals.hew", "if n < len(names) { names[n].cs } else { none }", "names[n].cs", "standing"),
+            ("talk.hew", "while i < len(t.lines) && i < 3", "while i < len(t.lines)", "utter"),
+            ("talk.hew", "sign < 127 && len(t.typed) < 30", "sign < 127", "told_to"),
+            ("shouts.hew", "if end - from < 104 {", "if false {", "before_maps"),
+            ("shouts.hew", "if from <= size && n <= size - from {", "if from <= size {", "shout"),
+            ("wire.hew", "while len(cs) < n && len(cs) < 44", "while len(cs) < n", "opened"),
+            ("wire.hew", "clip(Pos(v) - 128, most)", "Pos(v) - 128", "signed_"),
+            ("wire.hew", "len(rows) < many && (len(rows) + 1) * 8 * PACKET() <= len(xs)", "len(rows) < many", "exchanged"),
+            ("wire.hew", "is_in(set_, n) || set_ + BIT(n) > 255", "is_in(set_, n)", "and_one"),
+            ("works.hew", "if m_ > 1023 { false } else {", "if false { false } else {", "all_across"),
+            ("works.hew", "if o > 4095 { false } else {\n        let q = w.o.ss[o].sector;", "if false { false } else {\n        let q = w.o.ss[o].sector;", "lit_as"),
+            ("works.hew", "if q < len(m.walls) { unforced(m, q) } else { true }", "unforced(m, q)", "no_force"),
+            ("machine.hew", "if by > 4095 || i > 4095 {", "if by > 4095 {", "warps"),
+            ("contest.hew", "if c.level >= last { 0 } else { c.level + 1 }", "c.level + 1", "changed"),
             ("menu.hew", "if m.at == 0 { n - 1 } else { m.at - 1 }", "m.at - 1", "pointed")]:
-        _dir = os.path.join(_t, _fn)
+        _dir = os.path.join(_t, _file + _fn)
         shutil.copytree(DUKE, _dir)
         _src = open(os.path.join(_dir, _file), encoding="utf-8").read()
         with open(os.path.join(_dir, _file), "w", encoding="utf-8") as _f:
@@ -4099,6 +4130,74 @@ case("duke: a saved game says what it is, and what is not one says nothing",
      [_e.fields["there"] for _e in _said] == [True, False, False, False, False]
      and [_c.fields["d"] for _c in _said[0].fields["name"]] == list(b"TOP")
      and [_said[0].fields[_k] for _k in ("episode", "level", "skill")] == [1, 3, 3], f"{_said[0]}")
+
+# What was set comes back as it was, whatever it was, and what is not that is
+# what it all is to begin with.
+_p = os.path.join(DUKE, "settled.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_r = random.Random(7)
+_plain = [_k.fields["b"] for _k in _it.call("settled", [_it.call("options", [])])]
+_good, _kept = [], []
+for _k in range(12):
+    _b = list(b"HEWC") + [_r.randrange(2) for _ in range(3)] + [_r.randrange(65), _r.randrange(64), _r.randrange(64)]
+    _b += [_r.randrange(2) for _ in range(3)] + [_r.randrange(64), _r.randrange(64)]
+    _b += [_r.randrange(2) for _ in range(8)] + [0]
+    _n = _r.randrange(20)
+    _good.append(_b + [_n] + [_r.randrange(32, 127) for _ in range(_n)] + [0] * (20 - _n))
+    _kept.append([_x.fields["b"] for _x in _it.call("settled", [_it.call("settling", [_bytes(_good[-1])])])])
+case("duke: what was set comes back", _kept == _good, f"{[i for i in range(12) if _kept[i] != _good[i]]}")
+_bad = [_good[0][:-1], _good[0] + [0], [0] + _good[0][1:], []]
+case("duke: and what is not that is as it is to begin with",
+     all([_x.fields["b"] for _x in _it.call("settled", [_it.call("settling", [_bytes(_b)])])] == _plain for _b in _bad))
+
+# A picture of the screen is a PCX: read here as any program would.
+_p = os.path.join(DUKE, "pcx.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+for _wide, _high in ((7, 5), (130, 3)):
+    _dots = [_r.choice((3, 3, 3, 3, 200, _r.randrange(256))) if _k > 100 else 9 for _k in range(_wide * _high)]
+    _hues = [_r.randrange(64) for _ in range(768)]
+    _b = [_k.fields["b"] for _k in _it.call("pictured", [_bytes(_dots), _wide, _high, _bytes([1] + _hues), 1])]
+    _lx, _ly, _hx, _hy = struct.unpack_from("<4H", bytes(_b), 4)
+    _row, _at, _got = struct.unpack_from("<H", bytes(_b), 66)[0], 128, []
+    while len(_got) < _row * _high:
+        _n = 1
+        if _b[_at] >= 192:
+            _n, _at = _b[_at] - 192, _at + 1
+        _got += [_b[_at]] * _n
+        _at += 1
+    case(f"duke: a picture of the screen {_wide} wide is one others can read",
+         _b[:4] == [10, 5, 1, 8] and (_lx, _ly, _hx, _hy) == (0, 0, _wide - 1, _high - 1) and _row == _wide + _wide % 2
+         and [_got[_y * _row + _x] for _y in range(_high) for _x in range(_wide)] == _dots
+         and _b[_at:] == [12] + [_k * 4 for _k in _hues], f"{len(_b)} {_at}")
+
+# Maps of somebody's own come in an archive of their own, and are known by name.
+_p = os.path.join(DUKE, "board.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_arc = b"KenSilverman" + struct.pack("<I", 2) + b"ONE.MAP".ljust(12, b"\0") + struct.pack("<I", 3) + b"LONGNAME.MAP" + struct.pack("<I", 5) + b"abcdefgh"
+_all = _bytes(b"??" + _arc + b"?")
+_name = lambda b: [hewrun.Record("Digit", {"d": _k}) for _k in b]
+_bs = _it.call("boards", [_all, 2, len(_arc)])
+_got = [(bytes(_d.fields["d"] for _d in _b.fields["name"]), _b.fields["at"], _b.fields["size"]) for _b in _bs]
+case("duke: maps of somebody's own are found, and where", _got == [(b"ONE.MAP", 50, 3), (b"LONGNAME.MAP", 53, 5)], f"{_got}")
+_got = [_it.call("board_called", [_bs, _name(_n)]) for _n in (b"LONGNAME.MAP", b"ONE.MAP", b"ONE.MA", b"")]
+case("duke: and by their names, or not at all", _got == [1, 0, 90, 90], f"{_got}")
+case("duke: and there are none in what is not an archive", _it.call("boards", [_all, 3, len(_arc) - 1]) == [])
+
+# The lock: what it hides, and that what it hid comes back.
+_p = os.path.join(DUKE, "lock.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_pic = lambda n: _it.call(n, [])
+_fem = [_pic("FEMPIC1"), _pic("FEMPIC2"), _pic("FEMPIC3")]
+_shut = [_it.call("in_place_of", [_k, 0, True]) for _k in _fem + [77]]
+case("duke: the lock covers a wall and nothing else",
+     _shut == [_pic("BLANKSCREEN"), _pic("SCREENBREAK6"), _pic("SCREENBREAK6"), 77], f"{_shut}")
+_open = [_it.call("in_place_of", [_k, _w, False]) for _k, _w in zip(_shut, _fem + [0])]
+case("duke: and gives it back", _open == _fem + [77], f"{_open}")
+
+_p = os.path.join(DUKE, "dials.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_got = [_it.call("brighter", [_k, _less]) for _k, _less in ((0, False), (28, False), (0, True), (28, True))]
+case("duke: it gets brighter by steps, and round again", _got == [4, 0, 28, 24], f"{_got}")
 
 # What covers a window however the picture in it is rolled, and a picture
 # turned into a tile. How it looks is `framecheck.py`'s to say.
@@ -4153,10 +4252,10 @@ for _label, _has, _want in (("the first edition's", _first, _first + [176, 0, 64
     case(f"duke: {_label} settings are each in their place", _got == _want, f"{_got}")
 _p = os.path.join(DUKE, "menu.hew")
 _it = Interp(hewc.program(_p)[0], _p)
-_got = [[_it.call("goes_to", [100, _k, _full, _new]) for _k in (30, 31, 32, 33, 34, 24)]
-        for _full, _new in ((True, False), (True, True))]
-case("duke: the later edition has a fourth episode to choose",
-     _got == [[0, 1, 2, 10, 10, 3], [0, 1, 2, 3, 10, 4]], f"{_got}")
+_got = [[_it.call("goes_to", [100, _k, _last, _own]) for _k in (30, 31, 32, 33, 34, 24)]
+        for _last, _own in ((3, False), (4, False), (4, True), (5, True))]
+case("duke: the later edition has a fourth episode to choose, and there may be maps after it",
+     _got == [[0, 1, 2, 10, 10, 10], [0, 1, 2, 3, 10, 10], [0, 1, 2, 10, 10, 3], [0, 1, 2, 3, 10, 4]], f"{_got}")
 _p = os.path.join(DUKE, "front.hew")
 _it = Interp(hewc.program(_p)[0], _p)
 _fade = _it.call("FADE", [])
@@ -4173,6 +4272,187 @@ for _n, _want in ((0, "00:00"), (25, "00:00"), (26, "00:01"), (1559, "00:59"), (
     case(f"duke: {_n} ticks are {_want or 'something'}", _said == _want or _want is None and len(_said) == 5, _said)
 case("duke: and the sums come up a part at a time",
      [_it.call("rung", [t]) for t in (0, 180, 181, 240, 241, 361, 421, 541, 601, 99999)] == [0, 0, 1, 1, 2, 3, 4, 5, 6, 6])
+
+# What only the whole game's maps have moving in them. Whether it moves as the
+# original's does is `MACHINES=17,26 worldcheck.py`'s to say.
+_p = os.path.join(DUKE, "works.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_side = lambda pic, stat, back: _rec("Wall", dict(dict.fromkeys(
+    "x y point2 next_sector pic shade pal x_repeat y_repeat x_pan y_pan lotag hitag extra".split(), 0),
+    next_wall=back, stat=stat, over_pic=pic))
+_m = _rec("Map", {"sectors": [_rec("Sector", dict(dict.fromkeys(
+    "ceil_z floor_z ceil_stat floor_stat ceil_pic ceil_slope ceil_shade ceil_pal ceil_x ceil_y floor_pic floor_slope "
+    "floor_shade floor_pal floor_x floor_y visibility lotag hitag extra".split(), 0), wall=0, walls=3))],
+    "walls": [_side(230, 85, 3), _side(230, 255, 4294967295), _side(7, 85, 4), _side(230, 85, 0), _side(7, 85, 2)]})
+_it.call("no_force", [_m, 0])
+case("duke: a shield that is down is down from both sides, and nothing else is",
+     [(_w.fields["over_pic"], _w.fields["stat"]) for _w in _m.fields["walls"]]
+     == [(0, 4), (0, 174), (7, 85), (0, 4), (7, 85)], f"{[_w.fields for _w in _m.fields['walls']]}")
+case("duke: which way is which", [_it.call("sign", [_k]) for _k in (-9, 0, 9)] == [-1, 0, 1])
+
+# A body in a door that has shut on it is not seen through the door.
+_p = os.path.join(DUKE, "props.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_room = lambda ceil, floor, a, b: _rec("Sector", dict(dict.fromkeys(
+    "wall walls ceil_pic ceil_slope ceil_shade ceil_pal ceil_x ceil_y floor_pic floor_slope floor_shade floor_pal "
+    "floor_x floor_y visibility lotag hitag extra".split(), 0), ceil_z=ceil, floor_z=floor, ceil_stat=a, floor_stat=b))
+case("duke: nothing is seen in a place that is shut, but one that slopes may be open",
+     [_it.call("crushed", [_room(*_q)]) for _q in ((0, 0, 0, 0), (-1, 0, 0, 0), (0, 0, 2, 0), (0, 0, 0, 2), (9, 0, 1, 1))]
+     == [True, False, False, False, True])
+
+# Whose voice is one's own, and whose is not heard at all.
+_p = os.path.join(DUKE, "ears.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_body = lambda pic, who: _rec("Sprite", dict(dict.fromkeys(
+    "x y z stat shade pal clip x_repeat y_repeat x_off y_off sector status angle owner x_vel z_vel lotag hitag extra".split(), 0),
+    pic=pic, y_vel=who))
+_o = _rec("Things", {"ss": [_body(1405, 0), _body(1405, 1), _body(1680, 1)] + [_body(0, 0)] * 4093, "sects": None, "stats": None})
+_ear = lambda who, rivals: _rec("Listener", dict(x=0, y=0, z=0, sector=0, angle=0, leaving=0, who=who, rivals=rivals))
+case("duke: whoever is looked through is who one is",
+     [[_it.call("the_player", [_o, _ear(_w, False), _k]) for _k in (0, 1, 2, 4294967295)] for _w in (0, 1)]
+     == [[True, False, False, False], [False, True, False, False]])
+case("duke: what the others say is only heard on the same side",
+     [[_it.call("a_rival", [_o, _ear(0, _r), _k]) for _k in (0, 1, 2, 4294967295)] for _r in (False, True)]
+     == [[False] * 4, [False, True, False, False]])
+
+# Several players. Whether those nobody is playing do as the original's is
+# `BOTS=1 worldcheck.py`'s to say, and how the table looks `tallycheck.py`'s.
+_p = os.path.join(DUKE, "bots.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_got = [[_it.call("reaches", [_k, _e]) for _e in range(12)] for _k in (0, 1, 2, 4, 5, 7, 11)]
+case("duke: how far off somebody fights depends on what both of them hold",
+     _got == [[128] * 12, [1024] * 4 + [2560, 128, 2560, 2560, 1024] + [2560] * 3,
+              [512] * 4 + [2560, 128, 2560, 2560, 1024] + [2560] * 3, [2560] * 12,
+              [512] * 4 + [2048, 512, 2560, 2560, 512] + [2560] * 3, [1536] * 4 + [2560] + [1536] * 7,
+              [128] * 4 + [2560, 128, 2560, 2560] + [128] * 4], f"{_got}")
+_p = os.path.join(DUKE, "talk.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_line = lambda n, left: _rec("Line", {"cs": [_rec("Digit", {"d": n})], "left": left})
+_talk = lambda *ls: _rec("Talk", {"lines": list(ls), "bot": 155, "mode": 0, "typed": [], "hoarse": 0})
+_t = _talk(*[_line(_k, 9 - _k) for _k in range(4)])
+_it.call("utter", [_t, [_rec("Digit", {"d": 77})]])
+case("duke: four things said are kept, and the oldest goes",
+     [_l.fields["cs"][0].fields["d"] for _l in _t.fields["lines"]] == [77, 0, 1, 2], f"{_t}")
+_t = _talk()
+_it.call("speaks", [_t])
+_says = lambda keys, n: [_it.call("told_to", [_t, _k, _c, n]) for _k, _c in keys]
+_got = _says([(11, 104), (12, 105), (30, 33), (42, 8), (40, 13)], 4)
+case("duke: what is typed is in capitals, and one can go back",
+     _got == [9] * 5 and [_d.fields["d"] for _d in _t.fields["typed"]] == [72, 73] and _t.fields["mode"] == 2, f"{_got} {_t}")
+_got = []
+for _k, _c in ((40, 13), (4, 97), (31, 50), (38, 57), (39, 48), (44, 32), (41, 27)):
+    _t.fields["mode"] = 2
+    _got.append((_it.call("told_to", [_t, _k, _c, 4]), _t.fields["mode"]))
+case("duke: and is for all, for one, or for nobody after all",
+     _got == [(8, 0), (8, 0), (1, 0), (8, 0), (9, 2), (9, 0), (9, 0)], f"{_got}")
+_t.fields["mode"] = 1
+case("duke: with two playing nobody is asked", _says([(40, 13)], 2) == [8] and _t.fields["mode"] == 0)
+_p = os.path.join(DUKE, "contest.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+
+
+def _round(line, full, atomic, c, *fields):
+    out = []
+    for _ in range(12):
+        c = _it.call("changed", [c, line, full, atomic])
+        out.append(tuple(c.fields[f] for f in fields))
+    return out
+
+
+_c = _it.call("contest", [])
+_got = [_round(0, False, False, _c, "kind")[:4], _round(1, False, False, _c, "episode")[:2], _round(1, True, True, _c, "episode")[:5],
+        _round(2, False, False, _c, "level")[4:7], _round(2, True, False, _c, "level")[5:8],
+        _round(3, False, False, _c, "monsters", "skill")[:6]]
+case("duke: a game for several is chosen a line at a time, and round again",
+     _got == [[(1,), (2,), (0,), (1,)], [(0,), (0,)], [(1,), (2,), (3,), (0,), (1,)], [(5,), (0,), (1,)], [(6,), (0,), (1,)],
+              [(True, 0), (True, 1), (True, 2), (True, 3), (False, 0), (True, 0)]], f"{_got}")
+case("duke: hurting friends is only for those who have some",
+     _round(5, False, False, _c, "friendly")[:2] == [(True,), (True,)])
+_p = os.path.join(DUKE, "shouts.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_wad = b"IWAD" + struct.pack("<2I", 4, 17) + b"abcde" + struct.pack("<2I8s", 0, 0, b"") + b"".join(
+    struct.pack("<2I8s", _a, _n, b"") for _a, _n in ((12, 3), (15, 2), (15, 900)))
+_file = lambda fs: [(_f.fields["at"], _f.fields["size"]) for _f in fs]
+_xs = [_rec("Byte", {"b": _k}) for _k in b"zz" + _wad]
+_got = _file(_it.call("shouts", [_xs, 2, len(_wad), []]))
+case("duke: what can be shouted is found, but for its first and what is not there",
+     _got == [(14, 3), (17, 2)] + [(0, 0)] * 8, f"{_got}")
+_xs[2] = _rec("Byte", {"b": 0})
+case("duke: and nothing is, in what is not such a file", _file(_it.call("shouts", [_xs, 2, len(_wad), []])) == [(0, 0)] * 10)
+# Several machines: what goes between them, and who carries it. That they stay
+# the same is `netcheck.py`'s to say.
+_p = os.path.join(DUKE, "wire.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_wish = lambda *a: _rec("Wish", dict(zip(("ahead", "aside", "turn", "look", "keys", "aiming", "told", "east", "south"), a + (False, 0, 0))))
+_sent = _rec("Packet", {"here": True, "wish": _wish(-80, 90, -127, 5, 4026531877, True), "locked": True, "done": 70000, "sum": 4000000000, "lag": 3,
+                        "tiding": _rec("Tiding", {"deed": 1, "to": 5, "n": 9, "cs": [_rec("Digit", {"d": _k}) for _k in b"HELLO"]})})
+_xs = _it.call("sealed", [[], _sent])
+_got = _it.call("opened", [_xs, 0])
+case("duke: what is sent is what comes", len(_xs) == 72 and str(_got).replace("hud$", "") == str(_sent), f"{_got}")
+_got = _it.call("opened", [[_rec("Byte", {"b": 255})] * 80, 8])
+case("duke: and what no machine would send is made into something that can be done",
+     [_got.fields["wish"].fields[_k] for _k in ("ahead", "aside", "turn", "look")] == [90, 90, 127, 127]
+     and [_d.fields["d"] for _d in _got.fields["tiding"].fields["cs"]] == [32] * 44, f"{_got}")
+_c = _it.call("as_contest", [2 + 1 * 4 + 10 * 16 + 3 * 256 + 1024 + 4096])
+case("duke: a game is told as a number", _it.call("in_one", [_c]) == 2 + 1 * 4 + 10 * 16 + 3 * 256 + 1024 + 4096 and _c.fields["level"] == 10, f"{_c}")
+_w = _it.call("unwired", [True])
+_w.fields["sent"] = 5
+_got = [_it.call("early", [_w]) for _ in range(33)]
+case("duke: whose ticks wait the longest lets one go by", _got == [False] * 32 + [True], f"{_got}")
+_w.fields["theirs"] = 5
+case("duke: but not if everybody's do", not any(_it.call("early", [_w]) for _ in range(33)))
+_row = lambda *ps: _rec("Turns", {"ps": [_it.call("opened", [_xs, 0]) for _k in range(8)]})
+_t = _row()
+for _k, _q in enumerate(_t.fields["ps"]):
+    _q.fields.update(here=_k < 2, done=7, sum=99)
+_w.fields["sums"][7].fields.update(at=7, sum=99)
+_it.call("compares", [_w, _t, 0])
+_same = _w.fields["apart"]
+_t.fields["ps"][1].fields["sum"] = 98
+_it.call("compares", [_w, _t, 0])
+case("duke: two that come to differ are found out", (_same, _w.fields["apart"]) == (False, True))
+case("duke: and all have to be ready", [_it.call("all_of_them", [_t, _k]) for _k in (0, 1, 2, 3)] == [False, False, False, True])
+sys.path.insert(0, DUKE)
+import relay, socket, time                                          # noqa: E402
+_a, _b = socket.socketpair()
+_c, _d = socket.socketpair()
+_ts = [relay.Table(_k, 3) for _k in range(3)]
+_ts[0].link(1, _a), _ts[1].link(0, _b), _ts[0].link(2, _c), _ts[2].link(0, _d)
+_p72 = lambda n, t: bytes([128] * 4) + struct.pack("<IBBBB", 0, 4, 0, 0, 0) + bytes([n, t]) + bytes(58)
+for _t in _ts:
+    _t.start()
+
+
+def _come(t, n):
+    out, end = b"", time.time() + 10
+    while len(out) < n * 576 and time.time() < end:
+        out += t.ticks()[4:]
+        time.sleep(.005)
+    return out
+
+
+for _t in _ts:
+    _t.mine(_p72(_t.me, 0) + _p72(_t.me, 1))
+_got = [_come(_t, 2) for _t in _ts]
+case("duke: everybody gets everybody's ticks, in order",
+     _got[0] == _got[1] == _got[2] and [_got[0][576 * _t + 72 * _n + 12:][:2] for _t in range(2) for _n in range(3)]
+     == [bytes([_n, _t]) for _t in range(2) for _n in range(3)])
+_ts[1].mine(_p72(1, 2))
+time.sleep(.1)
+_ts[1].close()
+for _t in (_ts[0], _ts[2]):
+    _t.mine(b"".join(_p72(_t.me, _k) for _k in (2, 3, 4)))
+_got = [_come(_t, 3) for _t in (_ts[0], _ts[2])]
+case("duke: and somebody who goes is gone at the same one for all",
+     _got[0] == _got[1] and [(_got[0][576 * _t + 72 + 8], _got[0][576 * _t + 72 + 9]) for _t in range(3)] == [(4, 0), (4, 255), (0, 0)])
+_ts[0].close()
+_p = os.path.join(DUKE, "totals.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_row = lambda ts, slips: _rec("Row", {"name": [], "pal": 9, "tally": [_rec("Score", {"n": _n}) for _n in ts + [0] * 5], "slips": slips})
+_rows = [_row([0, 5, 2], 1), _row([3, 0, 0], 0), _row([0, 0, 0], 4)]
+case("duke: killing oneself is taken from those one has killed",
+     [_it.call("earned", [_rows, _k]) for _k in range(3)] == [6, 3, -4], f"{[_it.call('earned', [_rows, _k]) for _k in range(3)]}")
+case("duke: and is a death like another", [_it.call("died", [_rows, _k]) for _k in range(3)] == [4, 5, 6])
 
 # A recording is unpacked as it was packed, and a damaged one is refused or
 # read, and does no more harm than that.
@@ -4192,7 +4472,9 @@ def _packed(b):
         bits += wide
         now += 1
         wide += now >= 1 << wide
-    b = struct.pack("<HH", len(b), now) + v.to_bytes(bits // 8 + 3, "little")
+    v |= codes[-1] << bits                       # the last is said again
+    size = (bits + wide) // 8                    # and cut short
+    b = struct.pack("<HH", len(b), now) + (v & (1 << 8 * size) - 1).to_bytes(size, "little")
     return struct.pack("<H", len(b)) + b
 
 
@@ -4211,20 +4493,61 @@ with tempfile.TemporaryDirectory() as _t:
             _last = _x
         for _k in range(0, len(_d), 16380):
             _said += _packed(_d[_k:_k + 16380])
-    _tape = struct.pack("<I4B16x", 3000, 1, 10, 3, 1) + _said
+    _tape = struct.pack("<I4BH14x", 3000, 1, 10, 3, 0, 1) + _said
     _out = subprocess.run([_exe], input=_tape, capture_output=True)
     case("duke: a recording is unpacked as it was packed",
          _out.returncode == 0 and _out.stdout == struct.pack("<3I", 1, 11, 3) + b"".join(
              struct.pack("<4iI", x, y, t, l, k) for t, l, x, y, k in _want), f"{_out.returncode} {len(_out.stdout)}")
+    # Ours are packed as the original's are, by either edition's way, and read
+    # back. That they are its own to the byte needs its own source to say.
+    _put = os.path.join(_t, "reelcheck")
+    hewc.build(os.path.join(DUKE, "reelcheck.hew"), "main", _put)
+    _wild = [(_r.randrange(-127, 128), _r.randrange(-127, 128), _r.randrange(-32767, 32768),
+              _r.randrange(-32767, 32768), _r.randrange(1 << 32)) for _ in range(1700)]
+    for _label, _rows in (("a game", _want), ("one tick", _want[:1]), ("what will not pack", _wild)):
+        for _new in (0, 1):
+            _made = subprocess.run([_put], input=bytes([_new, 1, 11, 3, 1, 0, 0]) + b"".join(struct.pack("<bbhhI", *_w) for _w in _rows),
+                                   capture_output=True).stdout
+            _got = subprocess.run([_exe], input=_made, capture_output=True)
+            case(f"duke: a recording of {_label} is one that can be read, {'later' if _new else 'first'} edition",
+                 _got.returncode == 0 and _got.stdout == struct.pack("<3I", 1, 11, 3) + b"".join(
+                     struct.pack("<4iI", x, y, t, l, k) for t, l, x, y, k in _rows), f"{_got.returncode} {len(_made)}")
+            if _new == 0 and _rows is _want:
+                case("duke: and is as the original packs it", _made[24:] == _said, f"{len(_made)}")
     # The later edition's, whose head has the players' names and a map's in it.
+    _new_said = subprocess.run([_put], input=bytes([1, 1, 11, 3, 1, 0, 0]) + b"".join(_raw), capture_output=True).stdout[675:]
     def _later(ver=116, players=1, calm=0, board=b""):
         _h = struct.pack("<I6BHH16x", 3000, ver, 1, 10, 3, 0, 0, players, calm)
-        return _h.ljust(546, b"\0") + board.ljust(128, b"\0") + b"\1" + _said
+        return _h.ljust(546, b"\0") + board.ljust(128, b"\0") + b"\1" + _new_said
     _new = subprocess.run([_exe], input=_later(), capture_output=True)
     case("duke: and so is one of the later edition's",
          _new.returncode == 0 and _new.stdout == _out.stdout, f"{_new.returncode} {len(_new.stdout)}")
-    for _label, _bad in (("two players", _later(players=2)), ("the monsters off", _later(calm=1)),
-                         ("somebody's own map", _later(board=b"MINE.MAP")), ("a later version yet", _later(ver=118))):
+    case("duke: and with the monsters off", subprocess.run([_exe], input=_later(calm=1), capture_output=True).returncode == 0)
+    # Several players: each one's is how it differs from the same one's before,
+    # and the head says how many, by what rules, and what they are called.
+    for _n in (2, 3, 4, 5, 7, 8):
+        _rows = [_r.choice(_wild[:9]) if _r.random() < .1 else _want[_k % 3000] for _k in range(_n * 5300 // _n)]
+        _rows = _rows[:len(_rows) // _n * _n]
+        _raw = [struct.pack("<bbhhI", *_w) for _w in _rows]
+        _said, _each = b"", 16384 // (10 * _n) * 10 * _n
+        for _from in range(0, len(_rows), 2520):
+            _part = b"".join(_raw[_from:_from + 2520])
+            _d = bytes(_a - _b & 255 for _a, _b in zip(_part, bytes(10 * _n) + _part))
+            _said += b"".join(_packed(_d[_k:_k + _each]) for _k in range(0, len(_d), _each))
+        for _new in (0, 1):
+            _made = subprocess.run([_put], input=bytes([_new, 1, 11, 3, _n, 2, 0]) + b"".join(_raw), capture_output=True).stdout
+            _got = subprocess.run([_exe], input=_made, capture_output=True)
+            case(f"duke: what {_n} did is read as it was written, {'later' if _new else 'first'} edition",
+                 _got.returncode == 0 and _got.stdout == struct.pack("<3I", 1, 11, 3) + b"".join(
+                     struct.pack("<4iI", x, y, t, l, k) for t, l, x, y, k in _rows), f"{_got.returncode} {len(_made)}")
+            if _new == 0:
+                case(f"duke: and what {_n} did is as the original packs it", _made[24:] == _said, f"{len(_made)} {len(_said)}")
+            else:
+                case(f"duke: with a head as the original's for {_n}", _made[:674 + _n] ==
+                     struct.pack("<I6BHHiiii", len(_rows), 116, 1, 10, 3, 2, 1, _n, 0, 0, 0, 1, 0)
+                     + b"".join(bytes([65 + _k]).ljust(32, b"\0") if _k < 8 else bytes(32) for _k in range(16)) + bytes(4 + 128) + b"\1" * _n)
+    for _label, _bad in (("nine players", _later(players=9)), ("none", _later(players=0)), ("ticks for some of them only", _later(players=7)),
+                         ("somebody's own map, where one of the game's should be", _later(board=b"MINE.MAP")), ("a later version yet", _later(ver=118))):
         _got = subprocess.run([_exe], input=_bad, capture_output=True)
         case(f"duke: but not with {_label}", _got.returncode == 2, f"{_got.returncode}")
     _codes = set()

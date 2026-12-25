@@ -1,0 +1,98 @@
+// A picture of the screen, as the original keeps one: PCX, a byte a dot, runs
+// of the same in a count and it, and the colours at the end.
+
+use io { Byte }
+use bytes { inside }
+
+type Octet = u8 where this <= 255
+type Side = u32 where this >= 1, this <= 4096
+type Colour = u32 where this <= 255
+
+fn one_of(o: &mut list<Byte>, n: u32) -> bool
+    requires n <= 255
+    uses     { }
+{
+    if len(o) >= 4000000000 { false } else { o = append(o, Byte { b: Octet(n) }); true }
+}
+
+fn two(o: &mut list<Byte>, n: u32) -> bool
+    requires n <= 65535
+    uses     { }
+{
+    one_of(o, n % 256) && one_of(o, n / 256)
+}
+
+fn alike(xs: list<Byte>, a: u32, b: u32) -> bool
+    uses { }
+{
+    if a < len(xs) && b < len(xs) { xs[a].b == xs[b].b } else { false }
+}
+
+// Each row is an even number of dots.
+fn row(o: &mut list<Byte>, dots: list<Byte>, from: u32, wide: Side) -> bool
+    requires inside(from, wide, len(dots))
+    uses     { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < wide
+        invariant i <= wide, inside(from, wide, len(dots))
+        decreases wide - i
+    {
+        let c = Colour(dots[from + i].b);
+        let n: u32 = 1;
+        while i + n < wide && n < 63 && alike(dots, from + i, from + i + n)
+            invariant n >= 1, n <= 63, i + n <= wide, i < wide, inside(from, wide, len(dots))
+            decreases 63 - n
+        {
+            n = n + 1
+        };
+        if n > 1 || c >= 192 { one_of(o, 192 + n) } else { true };
+        one_of(o, c);
+        i = i + n
+    };
+    if wide % 2 == 1 { one_of(o, 0) } else { true }
+}
+
+fn pictured(dots: list<Byte>, wide: Side, high: Side, hues: list<Byte>, from: u32) -> list<Byte>
+    requires len(dots) == wide * high, inside(from, 768, len(hues))
+    uses     { clock.deadline }
+{
+    let o: list<Byte> = [];
+    one_of(o, 10); one_of(o, 5); one_of(o, 1); one_of(o, 8);
+    two(o, 0); two(o, 0); two(o, wide - 1); two(o, high - 1); two(o, wide); two(o, high);
+    let i: u32 = 0;
+    while i < 49
+        decreases if i < 49 { 49 - i } else { 0 }
+    {
+        one_of(o, 0);
+        i = i + 1
+    };
+    one_of(o, 1);
+    two(o, wide + wide % 2);
+    two(o, 1);
+    i = 0;
+    while i < 58
+        decreases if i < 58 { 58 - i } else { 0 }
+    {
+        one_of(o, 0);
+        i = i + 1
+    };
+    i = 0;
+    while i < high
+        invariant i <= high, len(dots) == wide * high
+        decreases high - i
+    {
+        row(o, dots, i * wide, wide);
+        i = i + 1
+    };
+    one_of(o, 12);
+    i = 0;
+    while i < 768
+        invariant i <= 768, inside(from, 768, len(hues))
+        decreases 768 - i
+    {
+        one_of(o, Colour(hues[from + i].b) % 64 * 4);
+        i = i + 1
+    };
+    o
+}

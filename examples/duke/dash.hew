@@ -1,0 +1,228 @@
+// What is over the picture, all told: how the player is, everything they have,
+// and what the game has to say. How much of it depends on how big the picture
+// is, `size`: under 4 there is none, at 4 there are two boxes in a corner, and
+// from 8 a bar all the way across, which the picture stops at.
+
+use pics { CROSSHAIR, BOTTOMSTATUSBAR, FRAGBAR, KILLSICON, ACCESS_ICON, THREEBYFIVE, MINIFONT }
+use io { Byte }
+use map { NONE }
+use con { Quote }
+use atlas { Atlas }
+use fixed { clip }
+use small { big, Pos, lg, slot, only }
+use space { halve }
+use world { World, Book, spot, kills_of }
+use gear { Kind, most }
+use talk { Talk, spoken, above_all }
+use hud { Mark, How, Digit, Named, minor, add, digits, figures, little, extras, pack, bar, said }
+
+fn shaded(ms: &mut list<Mark>, x: i64, y: i64, digit: u32, shade: i64, pal: u32) -> bool
+    requires digit <= 11
+    uses     { }
+{
+    add(ms, x, y, THREEBYFIVE() + digit, shade, pal, 10)
+}
+
+// A number no higher than it can go, its last digit at `x`.
+fn counted(ms: &mut list<Mark>, x: i64, y: i64, n: i32, top: i64, shade: i64) -> bool
+    requires x >= 0, x <= 320, top >= 0, top <= 999
+    uses     { clock.deadline }
+{
+    let v = clip(lg(n), 1000000);
+    let ds = digits(if v < 0 { 0 } else { if v > top { top } else { v } });
+    let i: u32 = 0;
+    while i < len(ds)
+        invariant i <= len(ds), len(ds) <= 6, all j in 0 .. len(ds) :: ds[j].d <= 9
+        decreases len(ds) - i
+    {
+        shaded(ms, x - 4 * (Pos(len(ds)) - 1 - Pos(i)), y, ds[i].d, shade, 0);
+        i = i + 1
+    };
+    true
+}
+
+// How many shots there are for weapon `k`, in the line that begins with `key`:
+// and of how many. The shareware says to order the ones it has not got.
+fn line(ms: &mut list<Mark>, w: World, b: Book, key: u32, k: Kind, x: i64, y: i64, long: bool, lit: bool) -> bool
+    requires key <= 9, x >= 7, x <= 200, y >= 4, y <= 200
+    uses     { clock.deadline }
+{
+    let a = w.arms[k];
+    let without = !a.got && k != 1 || k == 5 && a.shots == 0;
+    let more: i64 = if !lit { 0 } else { if k == 1 { 20 } else { if k == 4 || k == 5 { 19 } else { 18 } } };
+    let shade: i64 = if without { 21 - more } else { 12 - more };
+    shaded(ms, x - 7, y, key, shade - 10, 7);
+    shaded(ms, x - (if long { 4 } else { 3 }), y, 10, shade, 0);
+    if !w.full && (k == 6 || k == 7 || k == 8 || k == 9) {
+        order(ms, x + 1, y - 4)
+    } else {
+        shaded(ms, x + (if long { 13 } else { 9 }), y, 11, shade, 0);
+        counted(ms, x + (if long { 8 } else { 4 }), y, a.shots, if long { 999 } else { 99 }, shade);
+        let top = most(b, k);
+        // a long one of two figures is not lined up with the rest
+        counted(ms, x + (if long && (top > 99 || top < 10) { 25 } else { if long { 21 } else { 17 } }), y, top, if long { 999 } else { 99 }, shade)
+    }
+}
+
+fn order(ms: &mut list<Mark>, x: i64, y: i64) -> bool
+    requires x >= 0, x <= 320
+    uses     { clock.deadline }
+{
+    let cs = [Digit { d: 79 }, Digit { d: 82 }, Digit { d: 68 }, Digit { d: 69 }, Digit { d: 82 }];
+    let i: u32 = 0;
+    while i < len(cs)
+        invariant i <= len(cs), len(cs) == 5, all j in 0 .. 5 :: cs[j].d >= 33 && cs[j].d <= 126
+        decreases len(cs) - i
+    {
+        add(ms, x + Pos(i) * 4, y, MINIFONT() - 33 + cs[i].d, 26, 6, 26);
+        i = i + 1
+    };
+    true
+}
+
+// A number as it is said: less than nothing has its sign.
+fn signed_digits(n: i64) -> list<Digit>
+    requires n >= -999999, n <= 999999
+    uses     { clock.deadline }
+{
+    let out: list<Digit> = [];
+    if n < 0 { out = append(out, Digit { d: 45 }) };
+    let ds = digits(if n < 0 { 0 - n } else { n });
+    let i: u32 = 0;
+    while i < len(ds)
+        invariant i <= len(ds), len(ds) <= 6, len(out) <= 1 + i, all j in 0 .. len(ds) :: ds[j].d <= 9
+        decreases len(ds) - i
+    {
+        out = append(out, Digit { d: 48 + ds[i].d });
+        i = i + 1
+    };
+    out
+}
+
+fn strips(ms: &mut list<Mark>, bars: i64) -> bool
+    requires bars >= 0, bars <= 2
+    uses     { clock.deadline }
+{
+    let k: i64 = 0;
+    while k < bars
+        invariant k >= 0, k <= bars, bars <= 2
+        decreases bars - k
+    {
+        if len(ms) < 4096 {
+            ms = append(ms, Mark { x: if k == 0 { 0 } else { 319 }, y: k * 524288, size: 65600, turn: 0, pic: FRAGBAR(),
+                                   shade: 0, pal: 0, stat: 90 })
+        };
+        k = k + 1
+    };
+    true
+}
+
+// The same before there is a game: who there is, and nobody killed.
+fn line_up(ms: &mut list<Mark>, names: list<Named>, n: u32) -> bool
+    requires n <= 8
+    uses     { clock.deadline }
+{
+    strips(ms, if n > 4 { 2 } else { 1 });
+    let i: u32 = 0;
+    while i < n && i < len(names)
+        invariant i <= n, n <= 8
+        decreases n - i
+    {
+        minor(ms, 21 + 73 * Pos(i % 4), 2 + 8 * Pos(i / 4), 0, names[i].cs);
+        minor(ms, 67 + 73 * Pos(i % 4), 2 + 8 * Pos(i / 4), 0, [Digit { d: 48 }]);
+        i = i + 1
+    };
+    true
+}
+
+// Along the top: everybody, and how many they have killed, less themselves.
+fn frags(ms: &mut list<Mark>, w: World, names: list<Named>, bars: i64) -> bool
+    requires bars >= 0, bars <= 2
+    uses     { clock.deadline }
+{
+    strips(ms, bars);
+    let n: u32 = 0;
+    while n < len(w.seats)
+        invariant n <= len(w.seats), len(w.seats) <= 8
+        decreases len(w.seats) - n
+    {
+        if w.seats[n].here {
+            let x = 73 * Pos(n % 4);
+            let y = 2 + 8 * Pos(n / 4);
+            let pal = w.o.ss[spot(w, n).you].pal;
+            if n < len(names) { minor(ms, 21 + x, y, pal, names[n].cs) } else { true };
+            minor(ms, 67 + x, y, pal, signed_digits(net(w, n)))
+        } else { true };
+        n = n + 1
+    };
+    true
+}
+
+fn net(w: World, n: u32) -> i64
+    ensures result >= -999999, result <= 999999
+    uses    { clock.deadline }
+{
+    if n < len(w.seats) { clip(lg(kills_of(w, n)) - w.seats[n].slips, 999999) } else { 0 }
+}
+
+fn cards(ms: &mut list<Mark>, access: u32) -> bool
+    uses { }
+{
+    if only(access, 4) != 0 { add(ms, 275, 182, ACCESS_ICON(), 0, 23, 26) } else { true };
+    if only(access, 2) != 0 { add(ms, 288, 182, ACCESS_ICON(), 0, 21, 26) } else { true };
+    if only(access, 1) != 0 { add(ms, 281, 189, ACCESS_ICON(), 0, 0, 26) } else { true }
+}
+
+fn dash(ms: &mut list<Mark>, w: World, b: Book, bars: i64) -> bool
+    uses { clock.deadline }
+{
+    let m = w.me;
+    let a = b.atlas;
+    let g = m.weapon;
+    add(ms, 0, 166, BOTTOMSTATUSBAR(), 4, 0, 90);
+    if bars == 0 { cards(ms, m.access) } else {
+        add(ms, 277, 173, KILLSICON(), 0, 0, 26);
+        figures(ms, a, 287, 183, whole(big(net(w, w.who))))
+    };
+    line(ms, w, b, 2, Kind(1), 96, 182, true, g == 1);
+    line(ms, w, b, 3, Kind(2), 96, 188, true, g == 2);
+    line(ms, w, b, 4, Kind(3), 96, 194, true, g == 3);
+    line(ms, w, b, 5, Kind(4), 135, 182, false, g == 4);
+    line(ms, w, b, 6, Kind(5), 135, 188, false, g == 5 || g == 10);
+    if m.swollen { line(ms, w, b, 7, Kind(11), 135, 194, false, g == 11) } else { line(ms, w, b, 7, Kind(6), 135, 194, false, g == 6) };
+    line(ms, w, b, 8, Kind(7), 166, 182, false, g == 7);
+    line(ms, w, b, 9, Kind(8), 166, 188, false, g == 8);
+    line(ms, w, b, 0, Kind(9), 166, 194, false, g == 9);
+    let frozen = w.o.ss[w.you].pal == 1 && m.last_health < 2;
+    figures(ms, a, 32, 183, if frozen { 1 } else { whole(m.last_health) });
+    figures(ms, a, 64, 183, whole(m.shield));
+    if g != 0 {
+        let k = if g == 10 { 5 } else { slot(lg(g)) };
+        figures(ms, a, 208, 183, if k < len(w.arms) { whole(w.arms[k].shots) } else { 0 })
+    } else { true };
+    if m.icon != 0 { extras(ms, w, m.icon, 158) } else { true }
+}
+
+fn whole(n: i32) -> i64
+    ensures result >= 0, result <= 999999
+    uses    { }
+{
+    let v = clip(lg(n), 999999);
+    if v < 0 { 0 } else { v }
+}
+
+fn hud(w: World, b: Book, xs: list<Byte>, quotes: list<Quote>, how: How, talk: Talk) -> list<Mark>
+    uses { clock.deadline }
+{
+    let ms: list<Mark> = [];
+    let a = b.atlas;
+    if w.me.browsing > 0 { pack(ms, w, how.size) } else { true };
+    if how.size >= 4 && how.bars > 0 { frags(ms, w, how.names, how.bars) } else { true };
+    if how.size >= 8 { dash(ms, w, b, how.bars) } else { if how.size >= 4 { bar(ms, w, a) } else { true } };
+    spoken(ms, a, talk, how.size);
+    said(ms, w, a, xs, quotes, how, above_all(talk, how.size));
+    if how.cross && w.me.camera == NONE() && how.up == 0 {
+        add(ms, 160 - halve(clip(lg(w.me.glance), 65536), 2), 100, CROSSHAIR(), 0, 0, 3)
+    } else { true };
+    ms
+}

@@ -31,7 +31,7 @@ type Con = {
     keys: list<Name>,
     actors: list<Cell>,                   // where each picture's rules start, or -1
     quotes: list<Quote>, noises: list<Noise>, stages: list<Stage>,    // eleven an episode
-    volumes: list<Quote>, songs: list<Name>, theme: Name,
+    volumes: list<Quote>, skills: list<Quote>, songs: list<Name>, theme: Name,
     limits: list<Cell>,                   // `gamestartup`'s numbers
     actor: i32,                           // where the one being read starts, or -1
     state: bool, ifs: u32, open: i32,
@@ -39,7 +39,7 @@ type Con = {
 }
 where ptr <= len(code), len(code) <= 131072, len(labels) <= 6000, len(keys) == 112,
       len(actors) == 6144, len(quotes) == 128, len(noises) == 450, len(stages) == 44,
-      len(limits) <= 30, len(volumes) == 4, len(songs) == 44, ifs <= 1000000, open >= -1000000, open <= 1000000
+      len(limits) <= 30, len(volumes) == 4, len(skills) == 5, len(songs) == 44, ifs <= 1000000, open >= -1000000, open <= 1000000
 
 fn KEYS() -> list<Name>
     ensures len(result) == 112
@@ -830,6 +830,7 @@ fn aside(xs: list<Byte>, c: &mut Con, k: i64) -> bool
         back(c, 1);
         let q = line(xs, c);
         if k == 107 && n >= 0 && n <= 3 { let v = Bits(n); c.volumes[v].at = q.at; c.volumes[v].n = q.n };
+        if k == 108 && n >= 0 && n <= 4 { let v = Bits(n); c.skills[v].at = q.at; c.skills[v].n = q.n };
         true
     } else {
     if k == 54 { back(c, 1); let v = number(xs, c, 1); back(c, 1); tunes(xs, c, v) } else {
@@ -1073,7 +1074,7 @@ fn blank_con(at: u32, end: u32) -> Con
         songs = append(songs, zero)
     };
     Con { at: at, end: end, ptr: 0, code: code, labels: labels, keys: KEYS(), actors: actors,
-          quotes: quotes, noises: noises, stages: stages, volumes: [none, none, none, none], songs: songs, theme: zero, limits: limits, actor: -1, state: false,
+          quotes: quotes, noises: noises, stages: stages, volumes: [none, none, none, none], skills: [none, none, none, none, none], songs: songs, theme: zero, limits: limits, actor: -1, state: false,
           ifs: 0, open: 0, fault: 0, whence: 0 }
 }
 

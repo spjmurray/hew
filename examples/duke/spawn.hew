@@ -50,7 +50,7 @@ use space { heights, halve, sector_at }
 use things { Things, Status, first, after, remove, to_sector, to_status }
 use small { with, only, Pos, I32, U32, signed, slot, sh, sc, uc, big, lg, far, circle, distance, mag
             }
-use world { heard, tag_bits, faces, World, Book, Head, Mind, Made, Corner2, make, sized, gone,
+use world { lead, whose, tone_of, alone, heard, tag_bits, faces, World, Book, Head, Mind, Made, Corner2, make, sized, gone,
             place, drop_litter, badguy, a_switch, among, rule_cell, ruled, limit, rand, chance,
             makeitfall, sense, shift, next_height, floor_at, ceil_at, tagged, call }
 
@@ -116,12 +116,13 @@ fn fixture(w: &mut World, b: Book, i: u32) -> bool
     let s = w.o.ss[i];
     if s.shade == 127 { true } else {
         if a_switch(s.pic) && has(s.stat, 16) {
-            if !keyed(s.pic) && s.pal != 0 {
+            if !keyed(s.pic) && s.pal != 0 && (alone(w) || w.rules.kind == 1) {
                 sized(w, i, 0, 0);
                 w.o.ss[i].stat = 0;
                 w.o.ss[i].lotag = 0;
                 w.o.ss[i].hitag = 0
             } else {
+                if !keyed(s.pic) { w.o.ss[i].pal = 0 };
                 w.o.ss[i].stat = with(s.stat, 257)
             };
             true
@@ -474,7 +475,8 @@ fn gift(w: &mut World, b: Book, i: u32, j: u32) -> bool
         }
     };
     let s = w.o.ss[i];
-    if p != ACCESSCARD() && (s.pal != 0 || s.lotag > w.skill) { gone(w, i) } else {
+    let key = p == ACCESSCARD();
+    if !key && (alone(w) && s.pal != 0 || s.lotag > w.skill) || key && !alone(w) && w.rules.kind != 1 { gone(w, i) } else {
         if p != ACCESSCARD() { w.o.ss[i].pal = 0 };
         if p == ATOMICHEALTH() { w.o.ss[i].stat = with(s.stat, 128) };
         let r = if p == AMMO() { 16 } else { 32 };
@@ -644,12 +646,14 @@ fn markers(w: &mut World, b: Book, i: u32, j: u32) -> bool
             let t = w.m.sectors[s.sector].lotag;
             if t != 1 && t != 2 { w.m.sectors[s.sector].floor_z = s.z }
         };
-        w.o.ss[i].stat = with(s.stat, 32768);
-        to(w, i, Status(6))
+        if s.pal != 0 && !alone(w) { gone(w, i) } else {
+            w.o.ss[i].stat = with(s.stat, 32768);
+            to(w, i, Status(6))
+        }
     } else {
     if p == RESPAWN() || p == MUSICANDSFX() {
         if p == RESPAWN() { w.o.ss[i].extra = 53 };
-        if s.pal == 1 { gone(w, i) } else {
+        if s.pal == 1 && alone(w) { gone(w, i) } else {
             w.o.ss[i].stat = 32768;
             to(w, i, Status(11))
         }
@@ -689,7 +693,8 @@ fn camera(w: &mut World, b: Book, i: u32) -> bool
         w.o.ss[i].extra = 1;
         w.o.ss[i].stat = if limit(b, 23) != 0 { 257 } else { 0 }
     };
-    if s.pal != 0 { gone(w, i) } else {
+    if alone(w) && s.pal != 0 { gone(w, i) } else {
+        w.o.ss[i].pal = 0;
         if s.pic == CAMERAPOLE() || s.pic == GENERICPOLE() { true } else {
             w.o.ss[i].pic = CAMERA1();
             to(w, i, Status(1))
@@ -715,7 +720,8 @@ fn cracked(w: &mut World, b: Book, i: u32) -> bool
         w.o.ss[i].stat = with(s.stat, if has(s.stat, 16) || has(s.stat, 32) { 1 } else { 17 });
         w.o.ss[i].extra = 1
     };
-    if s.pal != 0 { gone(w, i) } else {
+    if alone(w) && s.pal != 0 { gone(w, i) } else {
+        w.o.ss[i].pal = 0;
         w.o.ss[i].owner = signed(i);
         to(w, i, Status(6));
         w.o.ss[i].x_vel = 8;
@@ -778,7 +784,7 @@ fn props_a(w: &mut World, b: Book, i: u32, j: u32) -> bool
         to(w, i, Status(5))
     } else {
     if p == DUKETAG() || p == SIGN1() || p == SIGN2() {
-        if s.pal != 0 { gone(w, i) } else { true }
+        if alone(w) && s.pal != 0 { gone(w, i) } else { w.o.ss[i].pal = 0; true }
     } else {
         markers(w, b, i, j)
     } } } } } } } } } }
@@ -797,7 +803,8 @@ fn drip(w: &mut World, b: Book, i: u32, j: u32) -> bool
                 if f.pal != 1 { w.o.ss[i].pal = 2 };
                 lower(w, i, if f.pal != 1 { -4608 } else { -3328 });
                 let s = w.o.ss[i];
-                w.o.ss[i].angle = signed(angle_of(b.arcs, across(w.p.x - s.x), across(w.p.y - s.y)));
+                let to = lead(w);
+                w.o.ss[i].angle = signed(angle_of(b.arcs, across(to.x - s.x), across(to.y - s.y)));
                 w.o.ss[i].x_vel = 48 - I32(Pos(rand(w) % 32));
                 shift(w, b, i)
             } else { true }
@@ -949,13 +956,26 @@ fn pole(o: Things, tag: i32) -> u32
     got
 }
 
+// Where one of several may start; the map says for which sort of game.
+fn starting(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    if alone(w) || w.o.ss[i].lotag != (if w.rules.kind == 1 { 1 } else { 0 }) { gone(w, i) } else {
+        w.o.ss[i].x_repeat = 0;
+        w.o.ss[i].y_repeat = 0;
+        to_status(w.o, i, Status(10));
+        true
+    }
+}
+
 fn high_ones(w: &mut World, b: Book, i: u32, j: u32) -> bool
     requires i <= 4095, j == NONE() || j <= 4095
     uses     { clock.deadline }
 {
     let s = w.o.ss[i];
     let p = s.pic;
-    if p == APLAYER() { gone(w, i) } else {
+    if p == APLAYER() { starting(w, i) } else {
     if p == WATERSPLASH2() { splash(w, i, j) } else {
     if p == TRANSPORTERSTAR() || p == TRANSPORTERBEAM() { beam(w, b, i, j) } else {
     if p == FRAMEEFFECT1_13() && b.atomic { true } else {
@@ -1030,7 +1050,8 @@ fn heavy(w: &mut World, b: Book, i: u32, j: u32) -> bool
             if s.pic == RECON() { w.o.ss[i].extra = 130 };
             if s.pic == REACTOR() || s.pic == REACTOR2() { w.o.ss[i].extra = sh(limit(b, 1)) };
             w.o.ss[i].stat = with(s.stat, 257);
-            if s.pal != 0 { gone(w, i) } else {
+            if alone(w) && s.pal != 0 { gone(w, i) } else {
+                w.o.ss[i].pal = 0;
                 w.o.ss[i].shade = -17;
                 to(w, i, Status(2))
             }
@@ -1042,6 +1063,8 @@ fn splash(w: &mut World, i: u32, j: u32) -> bool
     requires i <= 4095, j == NONE() || j <= 4095
     uses     { clock.deadline }
 {
+    // the slime is that of where it was called from, before it is put in its place
+    let from = w.o.ss[i].sector;
     if j <= 4095 {
         let f = w.o.ss[j];
         place(w, i, f.x, f.y, f.z);
@@ -1066,8 +1089,8 @@ fn splash(w: &mut World, i: u32, j: u32) -> bool
             true
         }
     } else { true };
-    if s.sector < len(w.m.sectors) {
-        let c = w.m.sectors[s.sector];
+    if from < len(w.m.sectors) {
+        let c = w.m.sectors[from];
         if c.floor_pic == FLOORSLIME() || c.ceil_pic == FLOORSLIME() { tint(w.o, i, 7) } else { true }
     } else { true };
     to(w, i, Status(5))
@@ -1184,7 +1207,7 @@ fn vehicles(w: &mut World, b: Book, i: u32, j: u32) -> bool
             if f.pic == APLAYER() {
                 sized(w, i, f.x_repeat, f.y_repeat);
                 w.o.ss[i].shade = f.shade;
-                w.o.ss[i].pal = 9
+                w.o.ss[i].pal = tone_of(w, whose(w, j))
             }
         };
         if p != BLIMP() {

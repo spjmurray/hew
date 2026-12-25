@@ -23,12 +23,12 @@ use things { Status, first, after, remove, to_sector, to_status }
 use player { Fast, Tick, tick, rise }
 use small { I32, U32, Pos, sh, sc, uc, big, lg, mag, signed, slot, circle, far, grid, with, only,
             distance }
-use world { stood_in, faces, turns_to, World, Book, Mind, Made, rand, chance, sound, heard, badguy, sense,
+use world { one_in, playing, sit, whose, faces, turns_to, World, Book, Mind, Made, rand, chance, sound, heard, badguy, sense,
             tag_bits, limit, place, put_at, sized, starry, make, shift, dart, makeitfall, sounding,
             once, hush_all, how_heard, rehum, gravity }
 use machine { shaded }
 use seen { cansee }
-use stir { way, guts, flash, scrap, from_player, apart, apart3 }
+use stir { heeds, way, guts, flash, scrap, from_player, apart, apart3 }
 use spawn { spawn, cries }
 use harm { hit_wall, hit_ceiling, facing }
 use hurt { blast, Blast, hit_thing }
@@ -112,7 +112,7 @@ fn sleeps(w: &mut World, i: u32) -> bool
     requires i <= 4095
     uses     { clock.deadline }
 {
-    let x = from_player(w, i);
+    let x = heeds(w, i);
     if w.o.ss[w.you].extra <= 0 { false } else {
         let bad = badguy(w.o.ss[i].pic);
         if x >= 30000 { if bad { shade_here(w, i) } else { true } } else {
@@ -218,7 +218,7 @@ fn flies(w: &mut World, b: Book, i: u32) -> bool
         if p == RADIUSEXPLOSION() || p == KNEE() { remove(w.o, i) } else {
             if p == FREEZEBLAST() && spent(w.o.ss[i]) { frosts(w, b, i) } else {
             if a_shot(p) { streaks(w, b, i) } else {
-                if p == SHOTSPARK1() { let x = from_player(w, i); act(w, b, i, x) } else { true }
+                if p == SHOTSPARK1() { let x = heeds(w, i); act(w, b, i, x) } else { true }
             } }
         }
     }
@@ -465,7 +465,11 @@ fn bites(w: &mut World, b: Book, i: u32, k: u32) -> bool
     hit_thing(w, b, k, i);
     if w.o.ss[k].pic == APLAYER() {
         heard(w, S_PISTOL_BODYHIT(), k);
-        if w.o.ss[i].pic == SPIT() { spat_on(w) } else { true }
+        let n = whose(w, k);
+        let was = sit(w, n);
+        if w.o.ss[i].pic == SPIT() { spat_on(w) } else { true };
+        sit(w, was);
+        true
     } else { true }
 }
 
@@ -604,7 +608,7 @@ fn passes(w: &mut World, b: Book, g: Gate) -> bool
         left = left - 1;
         let next = after(w.o.sects, j);
         let k = w.o.ss[j].status;
-        if k == 10 { if w.o.ss[j].owner != -1 { warps(w, b, g, j) } else { true } } else {
+        if k == 10 { if w.o.ss[j].owner != -1 { let n = whose(w, j); sit(w, n); warps(w, b, g, j) } else { true } } else {
             if k == 1 && a_swimmer(w, j) { true } else {
                 if k == 1 || k == 4 || k == 5 || k == 12 || k == 13 { on = sent(w, b, g, j); true } else { true }
             }
@@ -659,6 +663,32 @@ fn thirteen(w: &mut World, g: Gate) -> bool
     far_
 }
 
+// Whoever is where a player comes out dies of it, and that one did it.
+fn crushed(w: &mut World, n: u32) -> bool
+    uses { clock.deadline }
+{
+    let by = w.who;
+    let was = w.who;
+    let k: u32 = 0;
+    while k < 8
+        invariant k <= 8, by <= 7
+        decreases 8 - k
+    {
+        if playing(w, k) {
+            sit(w, k);
+            if w.p.sector == n {
+                let you = w.you;
+                w.seats[k].foe = by;
+                w.o.ss[you].extra = 0
+            };
+            true
+        } else { true };
+        k = k + 1
+    };
+    sit(w, was);
+    true
+}
+
 fn teleports(w: &mut World, b: Book, g: Gate, j: u32) -> bool
     requires j <= 4095
     uses     { clock.deadline }
@@ -666,8 +696,7 @@ fn teleports(w: &mut World, b: Book, g: Gate, j: u32) -> bool
     let plain = w.o.ss[g.i].pal == 0;
     let i = g.i;
     if plain { spawn(w, b, i, TRANSPORTERBEAM()); heard(w, S_TELEPORTER(), i) } else { true };
-    let you = w.you;
-    if w.p.sector == g.to { w.o.ss[you].extra = 0 };
+    crushed(w, g.to);
     let t = w.o.ss[g.o];
     turns_to(w, lg(t.angle));
     if thirteen(w, g) { w.me.hold = 13 };
@@ -716,7 +745,7 @@ fn dives(w: &mut World, b: Book, g: Gate, j: u32) -> bool
     let c = w.m.sectors[g.n];
     let e = w.m.sectors[g.to];
     if g.floored && g.tag == 1 && p.grounded && p.z > lg(c.floor_z) - 4096 && (has(w.me.button, 2) || p.vz > 2048) {
-        hush_all(w);
+        if w.who == w.view { hush_all(w) } else { true };
         if w.o.ss[w.you].extra > 0 { heard(w, S_DUKE_UNDERWATER(), j) } else { true };
         let vx = eddy(w);
         let vy = eddy(w);
@@ -725,7 +754,7 @@ fn dives(w: &mut World, b: Book, g: Gate, j: u32) -> bool
         through(w, b, g, j, lg(e.ceil_z) + 1792)
     } else {
         if g.floored && g.tag == 2 && p.z < lg(c.ceil_z) + 1536 {
-            hush_all(w);
+            if w.who == w.view { hush_all(w) } else { true };
             heard(w, S_DUKE_GASP(), j);
             w.p.jumped = true;
             w.p.jump = 0;
@@ -813,7 +842,7 @@ fn sends(w: &mut World, b: Book, g: Gate, j: u32, v: i64) -> bool
     let e = w.m.sectors[g.to];
     if g.tag == 0 {
         if !g.floored { moved(w, g, j, lg(w.o.ss[g.o].z) + 4096) } else {
-            if s.status == 4 || stood_in(w) != g.n && stood_in(w) != g.to { beamed(w, b, g, j) } else { true }
+            if s.status == 4 || one_in(w, g.n) == 8 && one_in(w, g.to) == 8 { beamed(w, b, g, j) } else { true }
         }
     } else {
         if g.tag == 1 { moved(w, g, j, lg(e.ceil_z) + v) } else {
@@ -1023,7 +1052,8 @@ fn hum(w: &mut World, i: u32, s: Sprite) -> bool
     requires i <= 4095
     uses     { clock.deadline }
 {
-    if w.ears.on && w.hs[i].h.b != 1 { w.hs[i].h.b = 1; w.hs[i].h.a = 0 };
+    let now: i32 = if w.ears.on { 1 } else { 0 };
+    if w.hs[i].h.b != now { w.hs[i].h.b = now; w.hs[i].h.a = 0 };
     if s.lotag >= 1000 && s.lotag < 2000 {
         let x = apart(w, w.you, i);
         if x < lg(s.hitag) && w.hs[i].h.a == 0 {
@@ -1034,7 +1064,7 @@ fn hum(w: &mut World, i: u32, s: Sprite) -> bool
         };
         true
     } else {
-        if !w.ears.on || s.lotag < 0 || s.lotag >= 450 || s.sector >= len(w.m.sectors) { false } else {
+        if !w.ears.on || !w.ears.ambience || s.lotag < 0 || s.lotag >= 450 || s.sector >= len(w.m.sectors) { false } else {
             let c = w.m.sectors[s.sector];
             let how = lg(how_heard(w, s.lotag));
             if c.lotag < 0 || c.lotag >= 9 || c.floor_z == c.ceil_z { false } else {

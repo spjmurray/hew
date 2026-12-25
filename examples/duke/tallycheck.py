@@ -33,7 +33,8 @@ def pages(b):
 
 
 def plain(marks):
-    return [m[:7] + (m[7] & 127,) for m in marks]
+    """What is drawn, less what the original reads past the end of its table for."""
+    return [m[:7] + (m[7] & 127,) for m in marks if 0 <= m[4] < 9216]
 
 
 def main():
@@ -41,7 +42,8 @@ def main():
     front = b"".join(open(p, "rb").read() for p in
                      (path, os.path.join(HERE, "duke.glsl"), os.path.join(HERE, "menu.txt")))
     r, total, same, told, seen = random.Random(4), 0, 0, 0, set()
-    for go in range(40):
+    for go in range(54):
+        many = go - 38 if go >= 40 and go < 47 else go - 45 if go >= 47 else 0
         full = go % 2
         episode, last = (go // 2 % 3, r.randrange(1, 12)) if full else (0, r.randrange(1, 7))
         end = int(go % 4 < 2 and episode == 0)
@@ -52,15 +54,15 @@ def main():
         step = r.choice((1, 3, 7))
         got = pages(subprocess.run(
             [theirs, path, "tally", *map(str, (episode, last, *how, end, step, *keys))],
-            env=dict(os.environ, **({"FULL": "1"} if full else {})), capture_output=True, timeout=100).stdout)
+            env=dict(os.environ, **({"FULL": "1"} if full else {}), **({"TOTALS": str(many)} if many else {})), capture_output=True, timeout=100).stdout)
         # The clock is as a page leaves it, and a key moves it once the page is
         # drawn. The first page of each kind comes before its clock starts.
         rows, want, kind, now = [], [], None, 0
         for clock, heard, marks in got:
             pics = {m[4] for m in marks}
-            if not pics & {3240, 3245, 3260}:
+            if not pics & ({2456} if many else {3240, 3245, 3260}):
                 continue                                  # a picture that waits
-            k = 0 if 3260 in pics else 1
+            k = many if 2456 in pics else 0 if 3260 in pics else 1
             fresh = k != kind
             now = 0 if fresh else now
             rows.append((k, now % GONE, now >= GONE))

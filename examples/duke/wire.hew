@@ -1,0 +1,359 @@
+// Several machines playing together. Each works out the whole game for itself,
+// and all that goes between them is what each player does: so many ticks of
+// that, one for each, and a tick happens when everybody's is in. Whatever else
+// all must agree about goes the same way, and happens at the same tick.
+//
+// The launcher carries it. What comes back is from somebody else's machine, so
+// nothing is made of it but what is known to be in range.
+
+use io { Byte, read, write }
+use bytes { le32, put_le32, put_byte, inside }
+use player { Wish }
+use hud { Digit }
+use fixed { clip }
+use small { Pos, U32 }
+use contest { Contest }
+use load { sip }
+
+fact PACKET() -> u32 { 72 }
+
+// What somebody does besides playing: `deed` is one of those below, `to` a bit
+// for each player it is for, and `n` whatever it needs.
+type Tiding = { deed: u32, to: u32, n: u32, cs: list<Digit> } where len(cs) <= 44
+
+fact NOTHING() -> u32 { 0 }
+fact SAYS() -> u32 { 1 }
+fact SHOUTS() -> u32 { 2 }
+fact BEGINS() -> u32 { 3 }
+fact READY() -> u32 { 4 }
+fact SAVES() -> u32 { 5 }
+fact LOADS() -> u32 { 6 }
+fact CAN() -> u32 { 7 }
+fact CANNOT() -> u32 { 8 }
+fact HOLDS() -> u32 { 9 }
+fact LEAVES() -> u32 { 255 }          // the launcher says this, for one who is gone
+
+// One player's part of a tick. `done` is how many it had been through when it
+// was sent and `sum` what the world came to, `lag` how early its own have been
+// coming, and `locked` that some things are not for whoever is there.
+type Packet = { here: bool, wish: Wish, locked: bool, done: u32, sum: u32, lag: u32, tiding: Tiding }
+
+type Sum = { at: u32, sum: u32 }
+
+// `sent` and `done` are how many ticks, and `sums` what the last 64 came to.
+// `least` is the fewest there have been waiting in this `spell`, `lag` that
+// for the last lot, and `theirs` the least of the others'. `ready` and `can` are
+// a bit for each who is, `asked` that this one has said so. `spot` is which saved
+// game is wanted, or 10, and `promise` what that comes to. `mine` is what
+// this one has done that the others have not all been heard from about. `apart` is that two
+// machines have come to differ, which nothing can mend. `at` is when the last
+// tick was.
+type Wire = { on: bool, out: list<Tiding>, sent: u32, done: u32, sums: list<Sum>, least: u32, spell: u32, lag: u32, theirs: u32,
+              ready: u32, can: u32, asked: bool, spot: u32, locked: bool, apart: bool, lost: bool, at: u32, promise: u32, mine: list<Wish> }
+    where len(mine) <= 32, len(sums) == 64, len(out) <= 32, sent <= 4294967000, done <= 4294967000, ready <= 255, can <= 255, spell <= 64, spot <= 10
+
+fn unwired(on: bool) -> Wire
+    uses { clock.deadline }
+{
+    let ss: list<Sum> = [];
+    while len(ss) < 64
+        invariant len(ss) <= 64
+        decreases 64 - len(ss)
+    {
+        ss = append(ss, Sum { at: 0, sum: 0 })
+    };
+    let ws: list<Tiding> = [];
+    let none: list<Wish> = [];
+    Wire { on: on, out: ws, sent: 0, done: 0, sums: ss, least: 99, spell: 0, lag: 0, theirs: 0, ready: 0, can: 0, asked: false, spot: 10,
+           locked: false, apart: false, lost: false, at: 0, promise: 0, mine: none }
+}
+
+fn tiding(deed: u32, to: u32, n: u32) -> Tiding
+    uses { }
+{
+    let none: list<Digit> = [];
+    Tiding { deed: deed, to: to, n: n, cs: none }
+}
+
+// Something to go with the next tick there is.
+fn posts(o: &mut Wire, d: Tiding) -> bool
+    uses { }
+{
+    if !o.on || len(o.out) >= 32 { false } else { o.out = append(o.out, d); true }
+}
+
+fn first_tiding(o: &mut Wire) -> Tiding
+    uses { clock.deadline }
+{
+    if len(o.out) == 0 { tiding(0, 0, 0) } else {
+        let r = o.out[0];
+        let rest: list<Tiding> = [];
+        let i: u32 = 1;
+        while i < len(o.out)
+            invariant i <= 32, len(o.out) <= 32, len(rest) + 1 == i
+            decreases len(o.out) - i
+        {
+            rest = append(rest, o.out[i]);
+            i = i + 1
+        };
+        o.out = rest;
+        r
+    }
+}
+
+// ── what is in a packet ───────────────────────────────────────────────
+
+type Octet = u8 where this <= 255
+
+// Four numbers that may be below zero go together, each with 128 on it.
+fn four_of(k: Wish) -> u32
+    uses { }
+{
+    U32(k.ahead + 128 + (k.aside + 128) * 256 + (k.turn + 128) * 65536 + (k.look + 128) * 16777216)
+}
+
+fn sealed(so_far: list<Byte>, p: Packet) -> list<Byte>
+    requires len(so_far) <= 65536
+    ensures  len(result) == len(so_far) + PACKET()
+    uses     { clock.deadline }
+{
+    let out = so_far;
+    put_le32(out, four_of(p.wish));
+    put_le32(out, p.wish.keys);
+    put_le32(out, (if p.wish.aiming { 1 } else { 0 }) + (if p.locked { 2 } else { 0 }) + (if p.here { 4 } else { 0 })
+                  + p.tiding.deed % 256 * 256 + p.tiding.to % 256 * 65536 + len(p.tiding.cs) * 16777216);
+    put_le32(out, p.tiding.n);
+    put_le32(out, p.done);
+    put_le32(out, p.sum);
+    put_le32(out, p.lag);
+    let i: u32 = 0;
+    let from = len(out);
+    while i < 44
+        invariant i <= 44, len(out) == from + i, from <= 65600
+        decreases 44 - i
+    {
+        put_byte(out, Octet(if i < len(p.tiding.cs) { p.tiding.cs[i].d % 256 } else { 0 }));
+        i = i + 1
+    };
+    out
+}
+
+// What is not a letter is a space.
+fn opened(xs: list<Byte>, at: u32) -> Packet
+    requires inside(at, PACKET(), len(xs))
+    uses     { clock.deadline }
+{
+    let bits: u32 = xs[at + 8].b;
+    let n: u32 = xs[at + 11].b;
+    let cs: list<Digit> = [];
+    while len(cs) < n && len(cs) < 44
+        invariant len(cs) <= 44, inside(at, PACKET(), len(xs))
+        decreases 44 - len(cs)
+    {
+        let c: u32 = xs[at + 28 + len(cs)].b;
+        cs = append(cs, Digit { d: if c >= 32 && c < 127 { c } else { 32 } })
+    };
+    Packet { here: bits / 4 % 2 == 1,
+             wish: Wish { ahead: signed_(xs, at, 90), aside: signed_(xs, at + 1, 90), turn: signed_(xs, at + 2, 127), look: signed_(xs, at + 3, 127),
+                          keys: le32(xs, at + 4), aiming: bits % 2 == 1, told: false, east: 0, south: 0 },
+             locked: bits / 2 % 2 == 1, done: le32(xs, at + 16), sum: le32(xs, at + 20), lag: le32(xs, at + 24),
+             tiding: Tiding { deed: xs[at + 9].b, to: xs[at + 10].b, n: le32(xs, at + 12), cs: cs } }
+}
+
+fn signed_(xs: list<Byte>, at: u32, most: i64) -> i64
+    requires at < len(xs), most >= 0, most <= 127
+    ensures  result >= 0 - most, result <= most
+    uses     { }
+{
+    let v: u32 = xs[at].b;
+    clip(Pos(v) - 128, most)
+}
+
+// A game to begin, as a number and back again.
+fn in_one(c: Contest) -> u32
+    uses { }
+{
+    c.kind + c.episode * 4 + c.level * 16 + c.skill * 256 + (if c.monsters { 1024 } else { 0 }) + (if c.markers { 2048 } else { 0 })
+        + (if c.friendly { 4096 } else { 0 })
+}
+
+fn as_contest(n: u32) -> Contest
+    uses { }
+{
+    Contest { kind: n % 4 % 3, episode: n / 4 % 4, level: n / 16 % 16 % 11, skill: n / 256 % 4, monsters: n / 1024 % 2 == 1, markers: n / 2048 % 2 == 1,
+              friendly: n / 4096 % 2 == 1 }
+}
+
+// ── there and back ────────────────────────────────────────────────────
+
+type Turns = { ps: list<Packet> } where len(ps) == 8
+
+// What this one has done, for whatever ticks others have done theirs.
+fn exchanged(o: &mut Wire, out: list<Byte>) -> list<Turns>
+    ensures len(result) <= 8
+    uses    { io.read, io.write, clock.deadline }
+{
+    let head: list<Byte> = [];
+    put_le32(head, 13);
+    put_le32(head, len(out));
+    write(head, 0, len(head));
+    write(out, 0, len(out));
+    let n = sip(4);
+    let many = if len(n) == 4 { le32(n, 0) } else { 99 };
+    let rows: list<Turns> = [];
+    if many > 8 { o.lost = true; rows } else {
+        let xs = sip(many * 8 * PACKET());
+        while len(rows) < many && (len(rows) + 1) * 8 * PACKET() <= len(xs)
+            invariant len(rows) <= many, many <= 8, len(xs) <= 4608
+            decreases many - len(rows)
+        {
+            let r = turns(xs, len(rows) * 8 * PACKET());
+            rows = append(rows, r)
+        };
+        o.lost = o.lost || len(rows) < many;
+        rows
+    }
+}
+
+fn turns(xs: list<Byte>, at: u32) -> Turns
+    requires at <= 65536, at + 8 * PACKET() <= len(xs)
+    uses     { clock.deadline }
+{
+    let ps: list<Packet> = [];
+    while len(ps) < 8
+        invariant len(ps) <= 8, at <= 65536, at + 8 * PACKET() <= len(xs)
+        decreases 8 - len(ps)
+    {
+        ps = append(ps, opened(xs, at + len(ps) * PACKET()))
+    };
+    Turns { ps: ps }
+}
+
+// ── keeping together ──────────────────────────────────────────────────
+
+fact BIT(n: u32) -> u32
+{
+    if n == 0 { 1 } else { if n == 1 { 2 } else { if n == 2 { 4 } else { if n == 3 { 8 } else { if n == 4 { 16 } else {
+    if n == 5 { 32 } else { if n == 6 { 64 } else { 128 } } } } } } }
+}
+
+fn is_in(set_: u32, n: u32) -> bool
+    uses { }
+{
+    set_ / BIT(n) % 2 == 1
+}
+
+fn and_one(set_: u32, n: u32) -> u32
+    requires set_ <= 255
+    ensures  result <= 255
+    uses     { }
+{
+    if is_in(set_, n) || set_ + BIT(n) > 255 { set_ } else { set_ + BIT(n) }
+}
+
+// Whether to let a tick go by without doing anything in it: those whose own
+// have been waiting longer than somebody else's are early, and it is for them to
+// slow down. If all wait as long it is only how far apart they are.
+fn early(o: &mut Wire) -> bool
+    uses { }
+{
+    let left = if o.sent > o.done { o.sent - o.done } else { 0 };
+    if left < o.least { o.least = left };
+    if o.spell < 32 { o.spell = o.spell + 1; false } else {
+        o.lag = o.least;
+        o.least = 99;
+        o.spell = 0;
+        o.lag >= 2 && o.lag - 1 > o.theirs
+    }
+}
+
+// Too far ahead of the others to do any more.
+fn far_ahead(o: Wire) -> bool
+    uses { }
+{
+    o.sent > o.done && o.sent - o.done >= 16
+}
+
+// Everybody here has said so.
+fn all_of_them(r: Turns, set_: u32) -> bool
+    uses { clock.deadline }
+{
+    let n: u32 = 0;
+    let ok = true;
+    while n < 8 && ok
+        invariant n <= 8
+        decreases 8 - n
+    {
+        ok = !r.ps[n].here || is_in(set_, n);
+        n = n + 1
+    };
+    ok
+}
+
+// How early the others have been, whether any wants things locked, and whether
+// what they made of a tick is what was made of it here.
+fn compares(o: &mut Wire, r: Turns, me_: u32) -> bool
+    uses { clock.deadline }
+{
+    let n: u32 = 0;
+    let least: u32 = 99;
+    let locked = false;
+    while n < 8
+        invariant n <= 8
+        decreases 8 - n
+    {
+        let p = r.ps[n];
+        if p.here {
+            locked = locked || p.locked;
+            if n != me_ {
+                if p.lag < least { least = p.lag };
+                let k = o.sums[p.done % 64];
+                if k.at == p.done && k.sum != p.sum { o.apart = true }
+            }
+        };
+        n = n + 1
+    };
+    o.theirs = least;
+    o.locked = locked;
+    true
+}
+
+fn one_more(o: &mut Wire, k: Wish) -> bool
+    uses { }
+{
+    if o.sent >= 4294967000 { false } else {
+        o.sent = o.sent + 1;
+        if len(o.mine) < 32 { o.mine = append(o.mine, k) };
+        true
+    }
+}
+
+// The first of them has been answered.
+fn one_less(o: &mut Wire) -> bool
+    uses { clock.deadline }
+{
+    let rest: list<Wish> = [];
+    let i: u32 = 1;
+    while i < len(o.mine)
+        invariant i >= 1, i <= 32, len(o.mine) <= 32, len(rest) + 1 == i
+        decreases if i < len(o.mine) { len(o.mine) - i } else { 0 }
+    {
+        rest = append(rest, o.mine[i]);
+        i = i + 1
+    };
+    o.mine = rest;
+    true
+}
+
+// A tick done, and what it came to.
+fn finished_one(o: &mut Wire, sum: u32) -> bool
+    uses { }
+{
+    if o.done >= 4294967000 { o.lost = true; false } else {
+        o.done = o.done + 1;
+        let i = o.done % 64;
+        o.sums[i].at = o.done;
+        o.sums[i].sum = sum;
+        true
+    }
+}

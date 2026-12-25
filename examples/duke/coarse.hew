@@ -1,0 +1,64 @@
+// The world drawn half as big and then made twice the size, which is what it
+// is to have less detail. The small one is in the corner of where the big one
+// goes, so no part may be read once it has been written: the far half is done
+// first, and then the corner the same way, until one dot is left.
+
+use screen { Corner }
+use scene { Pass, Paint, whole, passes_ok, triangle }
+use fixed { Near }
+use overlay { Room, across_it, rows }
+
+type Edge = i64 where this >= 0, this <= 4096
+
+fn half(n: Edge) -> Edge
+    ensures n >= 2 ==> result < n
+    uses    { }
+{
+    Edge((n + 1) / 2)
+}
+
+// Every dot from `x` to `right` and `y` to `foot` is what there is half as far.
+fn spread(cs: &mut list<Corner>, ps: &mut list<Pass>, v: Room, x: Edge, right: Edge, y: Edge, foot: Edge) -> bool
+    requires whole(cs), passes_ok(ps, len(cs))
+    ensures  whole(cs), passes_ok(ps, len(cs))
+    uses     { clock.deadline }
+{
+    if x >= right || y >= foot || len(ps) > 1000000 { false } else {
+        let p = Paint { at: 0, wide: 1, stride: 0, over: 1, shade: 0, remap: 0, fog: 0, kind: 72, nearer: 0, lo: v.lo, hi: v.hi };
+        let r = rows(v);
+        let l = Near((v.right + x) * 16);
+        let e = Near((v.right + right) * 16);
+        let t = Near((v.down + y) * 16);
+        let b = Near((v.down + foot) * 16);
+        let from = len(cs);
+        let c1 = across_it(l, t, r, 0, 0, p);
+        let c3 = across_it(e, b, r, 0, 0, p);
+        triangle(cs, c1, across_it(e, t, r, 0, 0, p), c3);
+        triangle(cs, c1, c3, across_it(l, b, r, 0, 0, p));
+        ps = append(ps, Pass { from: from, to: len(cs), how: 4 });
+        true
+    }
+}
+
+fn doubled(cs: &mut list<Corner>, ps: &mut list<Pass>, v: Room) -> bool
+    requires whole(cs), passes_ok(ps, len(cs))
+    ensures  whole(cs), passes_ok(ps, len(cs))
+    uses     { clock.deadline }
+{
+    let w = Edge(v.w);
+    let h = Edge(v.h);
+    let left: u32 = 13;
+    while left > 0
+        invariant whole(cs), passes_ok(ps, len(cs))
+        decreases left
+    {
+        left = left - 1;
+        let p = half(w);
+        let q = half(h);
+        spread(cs, ps, v, p, w, Edge(0), h);
+        spread(cs, ps, v, Edge(0), p, q, h);
+        w = p;
+        h = q
+    };
+    true
+}

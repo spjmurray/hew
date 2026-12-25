@@ -32,16 +32,18 @@ type Silent = { by: u32 }
 // them all.
 type File = { at: u32, size: u32 }
 
-// `around` is how many of the places that hum are doing so; `silent`, those
+// `on` is that anything is heard, `talk` that Duke is, `ambience` that places
+// are, and `locked` that some things are not. `around` is how many of the places that hum are doing so; `silent`, those
 // that have stopped since anybody looked. `echo` is out of 63, and `delay` in
 // frames.
-type Ears = { on: bool, noises: list<Noise>, files: list<File>, arcs: Arcs, voices: Few, owners: list<Owner>,
+type Ears = { on: bool, talk: bool, ambience: bool, locked: bool, noises: list<Noise>, files: list<File>, arcs: Arcs, voices: Few, owners: list<Owner>,
               handles: u32, dice: u32, around: u32, silent: list<Silent>, echo: u32, delay: u32,
               scream: u32 }
     where len(owners) <= 64, len(silent) <= 4096, dice <= 2147483647,
           handles <= 4294967294, echo <= 63, delay >= 256, delay <= 1024
 
-type Listener = { x: i32, y: i32, z: i32, sector: u32, angle: i64, leaving: i32 }
+type Listener = { x: i32, y: i32, z: i32, sector: u32, angle: i64, leaving: i32,
+                  who: i32, rivals: bool }              // which player it is, and if the others are against them
 
 fn ears(arcs: Arcs, noises: list<Noise>, files: list<File>, on: bool) -> Ears
     uses { }
@@ -49,7 +51,7 @@ fn ears(arcs: Arcs, noises: list<Noise>, files: list<File>, on: bool) -> Ears
     let vs: list<Voice> = [];
     let os: list<Owner> = [];
     let ss: list<Silent> = [];
-    Ears { on: on, noises: noises, files: files, arcs: arcs, voices: Few(vs), owners: os, handles: 0, dice: 1, around: 0,
+    Ears { on: on, talk: true, ambience: true, locked: false, noises: noises, files: files, arcs: arcs, voices: Few(vs), owners: os, handles: 0, dice: 1, around: 0,
            silent: ss, echo: 0, delay: 768, scream: 0 }
 }
 
@@ -59,6 +61,9 @@ fn passed_on(e: Ears) -> Ears
     uses { }
 {
     let r = ears(e.arcs, e.noises, e.files, e.on);
+    r.talk = e.talk;
+    r.ambience = e.ambience;
+    r.locked = e.locked;
     r.delay = e.delay;
     r.handles = e.handles;
     r.dice = e.dice;
@@ -413,10 +418,10 @@ fn round_corners(m: Map, o: Things, l: Listener, i: u32, d: i64) -> i64
     }
 }
 
-fn the_player(o: Things, i: u32) -> bool
+fn the_player(o: Things, l: Listener, i: u32) -> bool
     uses { }
 {
-    if i > 4095 { false } else { o.ss[i].pic == APLAYER() && o.ss[i].y_vel == 0 }
+    if i > 4095 { false } else { o.ss[i].pic == APLAYER() && o.ss[i].y_vel == l.who }
 }
 
 fn humming(o: Things, i: u32) -> bool
@@ -452,18 +457,35 @@ fn fresh_voice(n: u32, k: Noise, pitch: i64, left: u32, right: u32) -> Voice
 
 type Low16 = i32 where this >= -32767, this <= 32767
 
+// Whether nobody is to hear it: 4 is that somebody says it, and 8 that it is not
+// for children.
+fn unwanted(e: Ears, how: i64) -> bool
+    uses { }
+{
+    !e.on || !e.talk && marked(how, 4) || e.locked && marked(how, 8)
+}
+
 // One that comes from nowhere: `sound`.
 fn plain(e: &mut Ears, m: Map, o: Things, n: u32) -> bool
     uses { clock.deadline }
 {
     let k = noise(e, n);
-    if n >= len(e.noises) || !room_for(e, k.priority) { false } else {
+    if n >= len(e.noises) || unwanted(e, lg(k.how)) || !room_for(e, k.priority) { false } else {
         let pitch = pitched(e, k);
         let p = panned(0, 105);
         let v = if marked(lg(k.how), 1) { fresh_voice(n, k, pitch, 37, 37) }
                 else { fresh_voice(n, k, pitch, p.left, p.right) };
         if there(e, n) { starts(e, m, o, v) != 0 } else { false }
     }
+}
+
+// As loud as can be, and as it was recorded.
+fn yelled(e: &mut Ears, m: Map, o: Things, n: u32) -> bool
+    uses { clock.deadline }
+{
+    let k = noise(e, n);
+    let p = panned(0, 0);
+    if unwanted(e, lg(k.how)) || !there(e, n) { false } else { starts(e, m, o, fresh_voice(n, k, 0, p.left, p.right)) != 0 }
 }
 
 fn a_voice(e: Ears) -> bool
@@ -542,6 +564,13 @@ fn making(e: Ears, i: u32, n: u32) -> bool
     yes
 }
 
+// What those one is against have to say is not heard.
+fn a_rival(o: Things, l: Listener, i: u32) -> bool
+    uses { }
+{
+    if i > 4095 { false } else { l.rivals && o.ss[i].pic == APLAYER() && o.ss[i].y_vel != l.who }
+}
+
 // From somewhere, made by something: `xyzsound`. `dying` is that it is a
 // monster with no life left. A handle, or 0.
 fn placed_sound(e: &mut Ears, m: Map, o: Things, l: Listener, n: u32, i: u32, x: i32, y: i32, z: i32,
@@ -550,11 +579,11 @@ fn placed_sound(e: &mut Ears, m: Map, o: Things, l: Listener, n: u32, i: u32, x:
 {
     let k = noise(e, n);
     let h = lg(k.how);
-    if n >= len(e.noises) || owned(e, n) > 3 || !room_for(e, k.priority) || l.leaving > 0 && l.leaving <= 78 {
+    if n >= len(e.noises) || unwanted(e, h) || owned(e, n) > 3 || !room_for(e, k.priority) || l.leaving > 0 && l.leaving <= 78 {
         0
     } else {
         if marked(h, 128) { plain(e, m, o, n); 0 } else {
-            if marked(h, 4) && a_voice(e) { 0 } else {
+            if marked(h, 4) && (a_voice(e) || a_rival(o, l, i)) { 0 } else {
                 let pitch = pitched(e, k);
                 let d = clip(high(stretched(m, o, i, h, off(l, x, y, z)) + lg(k.volume), 0), 4398046511104);
                 let far = round_corners(m, o, l, i, d);
@@ -583,7 +612,7 @@ fn begins(e: &mut Ears, m: Map, o: Things, l: Listener, n: u32, i: u32, x: i32, 
         let same = if at < len(e.owners) { e.owners[at].by == i } else { false };
         if same || c > 1 || dying { last_stops(e, m, o, n) } else { true }
     } else { true };
-    let own = the_player(o, i);
+    let own = the_player(o, l, i);
     let angle: u32 = if own { 0 } else { bearing(e, l, x, y) };
     if !there(e, n) { 0 } else { set_off(e, m, o, n, i, angle, pitch, high(if own || marked(lg(k.how), 16) { 0 } else { far }, 6720) / 64) }
 }
@@ -654,7 +683,7 @@ fn turn_one(e: &mut Ears, m: Map, o: Things, l: Listener, w: Owner) -> bool
     if i > 4095 { false } else {
         let s = o.ss[i];
         let h = how(e, w.n);
-        let own = the_player(o, i);
+        let own = the_player(o, l, i);
         let away = if own { 0 } else { stretched(m, o, i, h, off(l, s.x, s.y, s.z)) };
         let d = clip(high(away + lg(noise(e, w.n).volume), 0), 4398046511104);
         let far = round_corners(m, o, l, i, d);

@@ -88,6 +88,20 @@ source alone.
 | 62 | `GAME.C`, `displayrooms`, 2915 | Only one mirror is drawn, the nearest, in sight or not. Any other shows what was last on the screen there | read; every one in sight is drawn here |
 | 63 | `GAME.C`, `spawn`, 4808, against `se40code`, 2740 | Of the markers that show the room below, 42 is left off the list that is gone through, so it never does; it takes a 44 beside it | read; kept |
 | 64 | `MENUES.C`, `menus`, 2310 | Typing a name for a saved game and then thinking better of it leaves what was typed in the list, over the name of the game that is still there | read; the name comes back here |
+| 65 | `MENUES.C`, `menus`, 1368 | "Enter password" chosen for itself starts with whatever was last typed there, or for a saved game | read; here it starts with nothing |
+| 66 | `MENUES.C`, `loadplayer`, 422 | Loading a game with the lock off puts back what every such wall showed from where it was kept, though a force field uses the same place for something else and is then given picture 0 | read; here only what the lock hid comes back |
+| 67 | `MENUES.C`, `menus`, 2720, against `PREMAP.C`, 1378 | A map chosen from the list for several players is begun as level 7 of the first episode, and only level 8 is looked for by the name chosen, so it is not that map that is played | read; here it is |
+| 68 | `PREMAP.C`, `resetpspritevars`, 1093 | Between levels everybody is made a copy of the first player before what each had is given back, and health is not among what is, so all start the next level with the first player's | shown: `PLAYERS=4 COOP=1 worldcheck.py`; kept here |
+| 69 | `GAMEDEF.C`, `parse`, 2600 | Coming back to life among several sets where a body was a tick ago to its height and not its y: `bposy` is given `oposz`. It is drawn for one tick on its way from there | shown: the same; kept here |
+| 70 | `SECTOR.C`, `checksectors`, 2973 | Opening something at a mirror ends there only if it is the player being looked at, and only if the mirror is not already sounding. Two machines playing together look at different players, so they part company | read; here it is so for everybody, and in the copy compared with |
+| 71 | `SECTOR.C`, `animatecamsprite`'s owner, 394 | Whose camera a screen shows is asked of the player being looked at, on each machine for itself | read; that is only drawn, and is so here |
+| 72 | `MENUES.C`, `menus`, 2724 | Choosing a map for several, whether what is killed comes back is asked of how hard the last game was and not the next, and as 3 where that is 4 at its hardest | read; here it is asked of the next |
+| 73 | `GAME.C`, `typemode`, 2167 | "SEND MESSAGE TO..." asks if a key is past 1 *or* before the last, as every key is. Any other than those listed sends to all, and escape gives up only because it comes before 1 | read; kept here |
+| 74 | `MENUES.C`, `menus`, 2828 | In the shareware USER MAP has nothing of its own to do and goes on to what START GAME does | read; kept here |
+| 75 | `ACTORS.C`, `moveeffectors`, 5677 | The room that is a beast aims with the angle from the player to it, and not the other way about, so what it fires goes away from whoever it is after | shown: `MACHINES=5 worldcheck.py`; kept here |
+| 76 | `SECTOR.C`, `operatesectors`, 967 | Pressing what falls a piece at a time, once its own piece has gone, reads the tag of the thing before the first | shown: `MACHINES=21`; here nothing else is told, and it still sounds |
+| 77 | `SECTOR.C`, `operatesectors`, 632 | A split door whose corners are no longer square, as when a room that turns has a corner in common with it, has no middle to be found, and the wall before the first is read for one | shown: `MACHINES=5,126` with a turning room beside the door; here it does not part |
+| 78 | `ACTORS.C`, `moveeffectors`, 6679 | An escalator pushes only the player at this machine, though it lifts them all | read; here it does both to everybody |
 
 JFDuke, which the comparisons run, has some of its own. `MV_16BitReverb` in
 `mix.c` was assembler, and its C takes the sign with the top byte, so an echo

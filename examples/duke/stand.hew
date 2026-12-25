@@ -30,11 +30,11 @@ use clip { Bulk, Hit, Vect, clipmove }
 use player { tick, rise }
 use machine { operate, activate, masters, fields, busy }
 use small { flipped, I32, U32, Pos, sh, sc, uc, big, lg, mag, signed, slot, circle, far, grid, with, only }
-use world { stood_in, faces, turns_to, World, Book, Mind, Made, rand, chance, heard, badguy, among, sense,
+use world { lead_kills, had, has_had, one_in, minds, sit, whose, spot, viewer, faces, turns_to, World, Book, Mind, Made, rand, chance, heard, badguy, among, sense,
             sized, tag_bits, kind_of, limit, floor_at, place, starry, make, shift, go, drop_litter,
             makeitfall, numbered, sounding, once, gravity }
 use seen { cansee }
-use stir { way, turning, floor_under, guts, flash, scrap, many, from_player, apart, apart3 }
+use stir { heeds, way, turning, floor_under, guts, flash, scrap, many, from_player, apart, apart3 }
 use scan { hits, faced }
 use spawn { spawn }
 use harm { hit_wall, facing }
@@ -44,7 +44,7 @@ use gear { Kind, load, arm, most }
 use act { act, hit_by, stride, near_door }
 use slime { slimes }
 use fixtures { a_prop, does, swells, blows_about, side_bolt }
-use effects { locator }
+use works { locator }
 use fly { was_at, tag_at, blasts }
 
 type Bit = u32 where this <= 5
@@ -81,7 +81,7 @@ fn settles(w: &mut World, b: Book, i: u32) -> bool
     let p = s.pic;
     if s.sector >= len(w.m.sectors) || s.x_repeat == 0 { remove(w.o, i) } else {
         was_at(w, i);
-        if a_puff(p) { let x = from_player(w, i); act(w, b, i, x) } else {
+        if a_puff(p) { let x = heeds(w, i); act(w, b, i, x) } else {
         if a_jib(p) { gibs(w, b, i) } else {
         if p >= SCRAP6() && p <= SCRAP5() + 3 { scraps(w, b, i) } else {
         if p >= GLASSPIECES() && p <= GLASSPIECES() + 2 { shards(w, b, i) } else {
@@ -137,6 +137,9 @@ fn counts(w: &mut World, i: u32) -> bool
     uses     { }
 {
     if w.hs[i].h.a == 0 { true } else {
+        // whoever pressed it
+        let n = whose(w, slot(w.o.ss[i].owner));
+        sit(w, n);
         let t = big(lg(w.hs[i].h.a) + 1);
         w.hs[i].h.a = t;
         if t == 8 { w.o.ss[i].pic = NUKEBUTTON() + 1 };
@@ -381,7 +384,7 @@ fn pools(w: &mut World, b: Book, i: u32) -> bool
     if w.hs[i].h.a == 0 && sloped { remove(w.o, i) } else {
         if w.hs[i].h.a == 0 { w.hs[i].h.a = 1; drop_litter(w, b, i) } else { true };
         makeitfall(w, b, i);
-        let x = from_player(w, i);
+        let x = heeds(w, i);
         w.o.ss[i].z = big(lg(w.hs[i].h.floor) - 256);
         spreads(w, i);
         let s = w.o.ss[i];
@@ -550,7 +553,7 @@ fn acts_so(w: &mut World, b: Book, i: u32) -> bool
     uses     { clock.deadline }
 {
     if w.o.ss[i].status >= 1024 || badguy(w.o.ss[i].pic) && put_away(w, i) { true } else {
-        let x = from_player(w, i);
+        let x = heeds(w, i);
         act(w, b, i, x)
     }
 }
@@ -736,7 +739,7 @@ fn cued(w: &mut World, b: Book, i: u32) -> bool
     requires i <= 4095
     uses     { clock.deadline }
 {
-    let x = from_player(w, i);
+    let x = heeds(w, i);
     let d = faced_by(w, b, i);
     // `using` is one thing: the original marks a shot taken by making it 2
     if x < 1596 && d > -64 && d < 64 && has(w.me.button, 536870912) && w.me.using && !w.me.cued && nearest(w, b, x) {
@@ -818,7 +821,7 @@ fn comes_down(w: &mut World, b: Book, i: u32) -> bool
         many(w, b, i, 16);
         heard(w, S_LASERTRIP_EXPLODE(), i);
         spawn(w, b, i, PIGCOP());
-        w.dead = w.dead % 65535 + 1;
+        lead_kills(w);
         remove(w.o, i)
     } else { true }
 }
@@ -836,7 +839,7 @@ fn patrols(w: &mut World, b: Book, i: u32) -> bool
     requires i <= 4095
     uses     { clock.deadline }
 {
-    let x = from_player(w, i);
+    let x = heeds(w, i);
     let j = slot(w.o.ss[i].owner);
     let t = w.hs[i].h.a;
     if t >= 4 { strafes(w, b, i) } else { if t == 2 || t == 3 { bears(w, b, i, t) } else { true } };
@@ -973,7 +976,7 @@ fn bomb(w: &mut World, b: Book, i: u32, n: u32) -> bool
         if j <= 4095 { w.hs[j].h.a = 3 }
     };
     if has(s.stat, 32768) { hides(w, b, i) } else {
-        let x = from_player(w, i);
+        let x = heeds(w, i);
         w.o.ss[i].stat = if x < 1220 { only(s.stat, 65278) } else { with(s.stat, 257) };
         let struck = if w.hs[i].h.d == 0 { hit_by(w, b, i) } else { false };
         if struck { primed(w, i); goes_off(w, b, i, false, x) } else { bomb_flies(w, b, i, n, x) }
@@ -1064,16 +1067,40 @@ fn bomb_slows(w: &mut World, b: Book, i: u32, n: u32, h: i64) -> bool
     true
 }
 
+// Whether the one who laid it has yet to press.
+fn held_out(w: World, owner: i32) -> bool
+    uses { }
+{
+    let n = whose(w, slot(owner));
+    if n == w.who || n >= len(w.seats) { w.me.bombs_out } else { w.seats[n].c.me.bombs_out }
+}
+
+// Out of sight, to be back by and by.
+fn away(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    w.hs[i].h.c = limit(b, 5);
+    spawn(w, b, i, RESPAWNMARKERRED());
+    w.o.ss[i].stat = 32768;
+    true
+}
+
 fn goes_off(w: &mut World, b: Book, i: u32, mine: bool, x: i64) -> bool
     requires i <= 4095
     uses     { clock.deadline }
 {
-    if mine && !w.me.bombs_out || w.hs[i].h.d == 1 {
+    if mine && !held_out(w, w.o.ss[i].owner) || w.hs[i].h.d == 1 {
         let t = big(lg(w.hs[i].h.e) + 1);
         w.hs[i].h.e = t;
         if t == 2 { explodes(w, b, i) } else { true };
         if w.o.ss[i].y_repeat != 0 { w.o.ss[i].y_repeat = 0; true } else {
-            if t > 20 { remove(w.o, i) } else { ages(w, i) }
+            if t <= 20 { ages(w, i) } else {
+                if w.o.ss[i].owner != signed(i) || !w.rules.items { remove(w.o, i) } else {
+                    w.o.ss[i].y_repeat = 9;
+                    away(w, b, i)
+                }
+            }
         }
     } else {
         let s = w.o.ss[i];
@@ -1115,13 +1142,18 @@ fn picked_up(w: &mut World, b: Book, i: u32) -> bool
     let bombs = Kind(5);
     if !cansee(w.m, s.x, s.y, lg(s.z) - 2048, s.sector, big(p.x), big(p.y), p.z, p.sector)
         || w.arms[bombs].shots >= most(b, bombs) { false } else {
+        let stays = w.rules.kind >= 1 && s.owner == signed(i);
+        if stays && had(w, s.pic) { true } else {
+        if stays { has_had(w, s.pic) } else { true };
         load(w, b, bombs, 1);
         heard(w, S_DUKE_GET(), you);
         if !w.arms[bombs].got || s.owner == signed(you) { arm(w, bombs) } else { true };
         let k = slot(s.owner);
         let mine = if k <= 4095 { w.o.ss[k].pic == APLAYER() } else { false };
         if !mine { flash(w, 0, 32, 0, 32) } else { true };
-        remove(w.o, i)
+        if s.owner == signed(i) && w.rules.items { away(w, b, i); ages(w, i) } else {
+            if stays { true } else { remove(w.o, i) }
+        } }
     }
 }
 
@@ -1182,7 +1214,7 @@ fn stands2(w: &mut World, b: Book, i: u32, n: u32) -> bool
 {
     let s = w.o.ss[i];
     let p = s.pic;
-    if a_doer(p) { let x = from_player(w, i); act(w, b, i, x) } else {
+    if a_doer(p) { let x = heeds(w, i); act(w, b, i, x) } else {
     if p == VIEWSCREEN() || p == VIEWSCREEN2() { if s.x_repeat == 0 { remove(w.o, i) } else { screen(w, i) } } else {
     if p >= BOLT1() && p <= BOLT1() + 3 { bolts(w, i, n) } else {
     if p >= SIDEBOLT1() && p <= SIDEBOLT1() + 3 { side_bolt(w, i, n) } else {
@@ -1196,9 +1228,9 @@ fn stands2(w: &mut World, b: Book, i: u32, n: u32) -> bool
 
 fn screen(w: &mut World, i: u32) -> bool
     requires i <= 4095
-    uses     { }
+    uses     { clock.deadline }
 {
-    let x = from_player(w, i);
+    let x = heeds(w, i);
     if x < 2048 { if w.o.ss[i].y_vel == 1 { w.showing = i } } else {
         if w.showing != NONE() && w.hs[i].h.a == 1 { w.showing = NONE(); w.hs[i].h.a = 0 }
     };
@@ -1324,6 +1356,7 @@ fn crane_lowers(w: &mut World, i: u32, n: u32, t: i32) -> bool
     let z = big(lg(w.o.ss[i].z) + 1536);
     w.o.ss[i].z = z;
     let gap = lg(w.m.sectors[n].floor_z) - z;
+    minds(w, i);
     let shut_ = w.o.ss[i].pic <= CRANE();
     if gap < 16384 {
         if !shut_ { pic_by(w, i, false) } else {
@@ -1347,8 +1380,10 @@ fn crane_grabs(w: &mut World, i: u32) -> bool
 {
     pic_by(w, i, true);
     if w.o.ss[i].pic != CRANE() + 2 { false } else {
+        let at = one_in(w, sector_no(w.hs[i].h.b));
+        if at < 8 { sit(w, at); true } else { true };
         let you = w.you;
-        if signed(stood_in(w)) == w.hs[i].h.b && w.p.grounded {
+        if at < 8 && w.p.grounded {
             w.o.ss[i].owner = -2;
             w.me.crane = i;
             heard(w, S_DUKE_GRUNT(), you);
@@ -1428,6 +1463,7 @@ fn crane_holds(w: &mut World, b: Book, i: u32) -> bool
     let pole = slot(corner_y(w, lg(w.hs[i].h.e) + 2));
     if pole <= 4095 { place(w, pole, s.x, s.y, big(lg(s.z) - 8704)) } else { true };
     if w.o.ss[i].owner == -1 { true } else {
+        minds(w, i);
         if hit_by(w, b, i) {
             if w.o.ss[i].owner == -2 && w.me.crane == i { w.me.crane = NONE() };
             w.o.ss[i].owner = -1;
@@ -1748,7 +1784,7 @@ fn told(w: &mut World, j: u32) -> bool
 
 fn sinks(w: &mut World, i: u32, n: u32) -> bool
     requires i <= 4095, n < len(w.m.sectors)
-    uses     { }
+    uses     { clock.deadline }
 {
     let h = w.hs[i].h;
     let c = w.m.sectors[n];
@@ -1761,7 +1797,8 @@ fn sinks(w: &mut World, i: u32, n: u32) -> bool
     } else {
         let by = if down { lg(sh(c.extra)) } else { 0 - lg(sh(c.extra)) };
         floor_at(w.m, n, big(lg(c.floor_z) + by));
-        if stood_in(w) == n { w.p.z = rise(w.p.z + by) };
+        let k = one_in(w, n);
+        if k < 8 { sit(w, k); w.p.z = rise(w.p.z + by) };
         true
     }
 }
@@ -1774,7 +1811,9 @@ fn plate(w: &mut World, b: Book, i: u32, n: u32) -> bool
     let h = w.hs[i].h;
     if h.b == 1 && s.hitag >= 0 { sinks(w, i, n) } else {
         if h.f == 1 { true } else {
-            if stood_in(w) == n && (w.p.grounded || s.angle == 512) {
+            let k = one_in(w, n);
+            if k < 8 { sit(w, k); true } else { true };
+            if k < 8 && (w.p.grounded || s.angle == 512) {
                 if h.a == 0 && !busy(w, s.lotag) { trodden(w, b, i) } else { true }
             } else { w.hs[i].h.a = 0; true };
             if w.hs[i].h.b == 1 { plates_too(w, i) } else { true }
@@ -1884,7 +1923,7 @@ fn bolts(w: &mut World, i: u32, n: u32) -> bool
     requires i <= 4095, n < len(w.m.sectors)
     uses     { clock.deadline }
 {
-    if from_player(w, i) > 20480 { true } else {
+    if heeds(w, i) > 20480 { true } else {
         if w.hs[i].h.d == 0 { w.hs[i].h.d = w.m.sectors[n].floor_shade };
         if w.hs[i].h.c != 0 { waits(w, i, n) } else {
             let s = w.o.ss[i];
@@ -1953,7 +1992,7 @@ fn trips(w: &mut World, b: Book, i: u32) -> bool
         w.o.ss[i].angle = s.angle;
         let a = w.hs[i].h.a;
         if a < 32 {
-            let x = from_player(w, i);
+            let x = heeds(w, i);
             if x > 768 || a > 16 { w.hs[i].h.a = a + 1 }
         };
         if w.hs[i].h.a == 32 { arms_itself(w, b, i) } else { true };

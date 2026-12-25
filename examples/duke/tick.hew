@@ -5,7 +5,8 @@ use map { NONE }
 use things { first, after }
 use fixed { has }
 use player { Wish }
-use world { World, Book, Heard, rand, listener, rehum }
+use small { slot }
+use world { alone, playing, sit, minds, whose, World, Book, Heard, rand, overhearing, rehum }
 use machine { drives }
 use effects { effectors }
 use keys { keys }
@@ -15,15 +16,30 @@ use stand { settles, acts, stands }
 
 type List = u32 where this <= 15
 
-// Which of the lists, and what the things on it do.
+// Which of the lists, and what the things on it do. Most mind whichever player
+// is nearest, who is in the seat for it; a player's own thing has its player,
+// and what trails after one has whoever it trails.
 fn moves(w: &mut World, b: Book, k: List, i: u32) -> bool
     requires i <= 4095
     uses     { clock.deadline }
 {
+    seated(w, k, i);
     if k == 13 { wades(w, i) } else { if k == 2 { sleeps(w, i) } else { if k == 4 { flies(w, b, i) } else {
     if k == 9 { carries(w, b, i) } else { if k == 10 { lives(w, b, i) } else { if k == 12 { drops(w, b, i) } else {
     if k == 5 { settles(w, b, i) } else { if k == 1 { acts(w, b, i) } else { if k == 6 { stands(w, b, i) } else {
     if k == 11 { hums(w, b, i) } else { true } } } } } } } } } }
+}
+
+fn seated(w: &mut World, k: List, i: u32) -> u32
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    if alone(w) { w.who } else {
+        if k == 10 { let n = whose(w, i); sit(w, n) } else {
+        if k == 13 { let n = whose(w, slot(w.o.ss[i].owner)); sit(w, n) } else {
+        if k == 11 { let n = w.view; sit(w, n) } else {
+        if k == 9 { w.who } else { minds(w, i) } } } }
+    }
 }
 
 fn all_of(w: &mut World, b: Book, k: List) -> bool
@@ -48,7 +64,7 @@ fn turned_about(w: &mut World) -> bool
     uses { clock.deadline }
 {
     if !w.ears.on { false } else {
-        let l = listener(w);
+        let l = overhearing(w);
         swivel(w.ears, w.m, w.o, l);
         rehum(w)
     }
@@ -57,17 +73,23 @@ fn turned_about(w: &mut World) -> bool
 fn tick(w: &mut World, b: Book, k: Wish) -> bool
     uses { clock.deadline }
 {
+    let ks: list<Wish> = [k];
+    ticks(w, b, ks)
+}
+
+fn ticks(w: &mut World, b: Book, ks: list<Wish>) -> bool
+    uses { clock.deadline }
+{
     let quiet: list<Heard> = [];
     w.noise = quiet;
+    w.filmed.by = NONE();
     if w.quake > 0 { w.quake = w.quake - 1 };
     w.ticks = w.ticks % 1073741824 + 1;
     let r = rand(w);
     w.luck = r;
-    w.me.firing = has(k.keys, 4);
+    pulls(w, ks);
     all_of(w, b, List(13));
-    keys(w, b, k);
-    think(w, b, k);
-    senses(w, b, k);
+    wills(w, b, ks);
     all_of(w, b, List(2));
     all_of(w, b, List(4));
     all_of(w, b, List(9));
@@ -79,5 +101,76 @@ fn tick(w: &mut World, b: Book, k: Wish) -> bool
     all_of(w, b, List(6));
     drives(w);
     all_of(w, b, List(11));
-    if w.ticks % 2 == 0 { screens(w); breathes(w, b); turned_about(w) } else { true }
+    if w.ticks % 2 == 0 { screens(w); breathes(w, b); turned_about(w) } else { true };
+    leaves_all(w);
+    let v = w.view;
+    sit(w, v);
+    true
+}
+
+// What each of them wants; one who has not said wants nothing.
+fn wish_of(ks: list<Wish>, n: u32) -> Wish
+    uses { }
+{
+    if n < len(ks) { ks[n] } else { Wish { ahead: 0, aside: 0, turn: 0, look: 0, keys: 0, aiming: true, told: false, east: 0, south: 0 } }
+}
+
+// Who has the trigger down, this tick.
+fn pulls(w: &mut World, ks: list<Wish>) -> bool
+    uses { clock.deadline }
+{
+    let n: u32 = 0;
+    while n < 8
+        invariant n <= 8
+        decreases 8 - n
+    {
+        if playing(w, n) { sit(w, n); w.me.firing = has(wish_of(ks, n).keys, 4) };
+        n = n + 1
+    };
+    true
+}
+
+// Each in turn, all of what they do.
+fn wills(w: &mut World, b: Book, ks: list<Wish>) -> bool
+    uses { clock.deadline }
+{
+    let n: u32 = 0;
+    while n < 8
+        invariant n <= 8
+        decreases 8 - n
+    {
+        if playing(w, n) {
+            sit(w, n);
+            let k = wish_of(ks, n);
+            keys(w, b, k);
+            think(w, b, k);
+            senses(w, b, k)
+        } else { true };
+        n = n + 1
+    };
+    true
+}
+
+// When it is over for one it is over for all, and they all go where that one
+// is going.
+fn leaves_all(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    if alone(w) { true } else {
+        let n: u32 = 0;
+        let over: i32 = 0;
+        let last = false;
+        let secret: i32 = 0;
+        while n < 8
+            invariant n <= 8
+            decreases 8 - n
+        {
+            if playing(w, n) { sit(w, n); if w.me.over != 0 { over = w.me.over; last = w.me.last; secret = w.me.secret } };
+            n = n + 1
+        };
+        let v = w.view;
+        sit(w, v);
+        if over != 0 { w.me.over = over; w.me.last = last; w.me.secret = secret };
+        true
+    }
 }

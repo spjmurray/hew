@@ -1,0 +1,336 @@
+// Who is playing: what they are called, what they say, which of them is at this
+// machine, and what they take with them from one level to the next.
+
+use fixed { clip }
+use small { lg, U32, Pos }
+use hud { Digit, Named, letter, letters, capital }
+use io { Byte }
+use menu { Menu, first_line }
+use talk { Talk, silence, utter }
+use world { U64, World, Book, Rules, alone, playing, sit }
+use map { Sprite, Map }
+use load { Number }
+use level { begin, Kept, Party, Many, Which, by_oneself, afresh, kept, party }
+use player { pushing, Wish }
+use tick { ticks }
+use stir { quickkill }
+use things { remove }
+use tape { by_itself, House }
+use bots { crowd }
+
+// `me_` is the player at this machine, whoever is being looked through. If
+// `bots`, nobody is at the others.
+type Club = { names: list<Named>, talk: Talk, taunts: list<Named>, me_: u32, bots: bool }
+    where len(names) == 8, me_ <= 7, len(taunts) == 10
+
+// Until they say otherwise they are PLAYER 1 to PLAYER 8.
+fn club(called: list<Named>, me_: u32, bots: bool, taunts: list<Named>) -> Club
+    requires len(taunts) == 10
+    uses { clock.deadline }
+{
+    let ns: list<Named> = [];
+    while len(ns) < 8
+        invariant len(ns) <= 8
+        decreases 8 - len(ns)
+    {
+        let n = len(ns);
+        let plain = Named { cs: [Digit { d: 80 }, Digit { d: 76 }, Digit { d: 65 }, Digit { d: 89 }, Digit { d: 69 }, Digit { d: 82 }, Digit { d: 32 }, Digit { d: 49 + n }] };
+        ns = append(ns, if n < len(called) && len(called[n].cs) > 0 { called[n] } else { plain })
+    };
+    Club { names: ns, talk: silence(), taunts: taunts, me_: me_ % 8, bots: bots }
+}
+
+// What they have said they are called: eight of twelve letters, less what is not
+// one and the rest after a 0.
+fn called_by(xs: list<Byte>, at: u32) -> list<Named>
+    requires at <= 67108864
+    uses     { clock.deadline }
+{
+    let ns: list<Named> = [];
+    while len(ns) < 8
+        invariant len(ns) <= 8
+        decreases 8 - len(ns)
+    {
+        let n = len(ns);
+        let cs: list<Digit> = [];
+        let i: u32 = 0;
+        while i < 12 && letter(xs, at + n * 12 + i) != 0
+            invariant i <= 12, len(cs) <= i, n <= 7, at <= 67108864
+            decreases 12 - i
+        {
+            let c = capital(xs, at + n * 12 + i);
+            cs = append(cs, Digit { d: if c > 32 && c < 127 { c } else { 32 } });
+            i = i + 1
+        };
+        ns = append(ns, Named { cs: cs })
+    };
+    ns
+}
+
+// Everybody, for a game such as the menu has it.
+fn matched(b: Book, m: Menu, c: Club) -> Party
+    uses { clock.deadline }
+{
+    let d = m.duel;
+    party(b, Rules { kind: d.kind, friendly: d.friendly, markers: d.markers, items: d.kind == 0, gear: true }, Many(m.players), Which(c.me_))
+}
+
+// What shift and F1 to F10 have to say, from `menu.txt`.
+fn ready_words(xs: list<Byte>, from: u32, end: u32) -> list<Named>
+    requires from <= end, end <= 67108864
+    ensures  len(result) == 10
+    uses     { clock.deadline }
+{
+    let out: list<Named> = [];
+    while len(out) < 10
+        invariant len(out) <= 10, from <= end, end <= 67108864
+        decreases 10 - len(out)
+    {
+        out = append(out, Named { cs: letters(xs, first_line(xs, from, end, 901 + len(out)), true) })
+    };
+    out
+}
+
+// What has been typed, after who it was.
+fn in_full(c: Club) -> list<Digit>
+    uses { clock.deadline }
+{
+    let out = c.names[c.me_].cs;
+    if len(out) > 32 { c.talk.typed } else {
+        out = append(out, Digit { d: 58 });
+        out = append(out, Digit { d: 32 });
+        let i: u32 = 0;
+        while i < len(c.talk.typed)
+            invariant i <= len(c.talk.typed), len(c.talk.typed) <= 30, len(out) <= 34 + i
+            decreases len(c.talk.typed) - i
+        {
+            out = append(out, c.talk.typed[i]);
+            i = i + 1
+        };
+        out
+    }
+}
+
+// The menu knows who they are, and how many.
+fn for_them(m: Menu, c: Club, n: u32) -> Menu
+    uses { }
+{
+    let r = m;
+    let me_ = c.names[c.me_].cs;
+    r.players = n / 16 % 8 + 1;
+    if len(me_) <= 19 { r.me_ = me_ };
+    r.duel.kind = n / 512 % 4 % 3;
+    if n / 16 % 8 > 0 && n / 2048 % 2 == 0 { r.duel.friendly = false };
+    r
+}
+
+// Everybody goes on, with what they have.
+fn everyone(w: &mut World) -> Party
+    uses { clock.deadline }
+{
+    if alone(w) { by_oneself(kept(w)) } else {
+        let was = w.who;
+        sit(w, 0);
+        let ks: list<Kept> = [kept(w)];
+        while len(ks) < len(w.seats)
+            invariant len(ks) >= 1, len(ks) <= len(w.seats)
+            decreases len(w.seats) - len(ks)
+        {
+            sit(w, len(ks));
+            ks = append(ks, kept(w))
+        };
+        sit(w, was);
+        Party { rules: w.rules, view: w.view, come: ks }
+    }
+}
+
+// The next level. Whoever nobody is playing has the same in mind as before.
+fn moves_on(w: &mut World, b: Book, m: Map, to: Number) -> bool
+    uses { clock.deadline }
+{
+    let was = w.bots;
+    let dice = w.dice;
+    let pt = everyone(w);
+    w = begin(b, m, to, w.skill, w.peace, w.full, pt);
+    w.bots = was;
+    w.dice = dice;
+    true
+}
+
+// Everybody starts again, with nothing.
+fn over_again(b: Book, w: World) -> Party
+    uses { clock.deadline }
+{
+    if alone(w) { by_oneself(afresh(b)) } else { party(b, w.rules, Many(len(w.seats)), Which(w.view)) }
+}
+
+// How many more there are, what they play, and if they may hurt their own, over
+// how hard it is.
+fn asked_for(b: Book, n: u32, me_: u32) -> Party
+    uses { clock.deadline }
+{
+    let more = n / 16 % 8;
+    let kind = n / 512 % 4 % 3;
+    if more == 0 { by_oneself(afresh(b)) } else {
+        party(b, Rules { kind: kind, friendly: n / 2048 % 2 == 1, markers: true, items: kind == 0, gear: true },
+              Many(more + 1), Which(me_ % 8))
+    }
+}
+
+// What everybody does comes to a push, before anybody has: what is recorded is
+// that, so it is what is played.
+fn decided(w: World, b: Book, ks: list<Wish>) -> list<Wish>
+    uses { clock.deadline }
+{
+    let out: list<Wish> = [];
+    let n: u32 = 0;
+    while n < len(ks)
+        invariant n <= len(ks), len(out) == n
+        decreases len(ks) - n
+    {
+        let k = ks[n];
+        out = append(out, if k.told || n >= len(w.seats) { k } else {
+            if n == w.who { pushing(b.sines, w.p, k, lg(w.me.warm_x), lg(w.me.warm_y)) } else {
+                let c = w.seats[n].c;
+                pushing(b.sines, c.p, k, lg(c.me.warm_x), lg(c.me.warm_y))
+            }
+        });
+        n = n + 1
+    };
+    out
+}
+
+// The rules a recording is made under, and those of one that was.
+fn house_of(w: World) -> House
+    uses { }
+{
+    if alone(w) || len(w.seats) < 1 || len(w.seats) > 8 { by_itself(w.peace) } else {
+        let r = w.rules;
+        House { players: len(w.seats), kind: r.kind, friendly: r.friendly, markers: r.markers, items: r.items, gear: r.gear, peace: w.peace }
+    }
+}
+
+fn guests(b: Book, h: House) -> Party
+    uses { clock.deadline }
+{
+    if h.players == 1 { by_oneself(afresh(b)) } else {
+        party(b, Rules { kind: h.kind, friendly: h.friendly, markers: h.markers, items: h.items, gear: h.gear }, Many(h.players), Which(0))
+    }
+}
+
+// Somebody has gone, and what they were with them.
+fn departs(w: &mut World, b: Book, n: u32) -> bool
+    uses { clock.deadline }
+{
+    if !playing(w, n) || n == w.view && !another(w, n) { false } else {
+        sit(w, n);
+        quickkill(w, b);
+        let i = w.you;
+        remove(w.o, i);
+        if n < len(w.seats) { w.seats[n].here = false };
+        if w.view == n { next_eyes(w) } else { let v = w.view; sit(w, v); true }
+    }
+}
+
+// How many there are.
+fn head_count(w: World) -> u32
+    ensures result <= 8
+    uses    { clock.deadline }
+{
+    let n: u32 = 0;
+    let r: u32 = 0;
+    while n < len(w.seats)
+        invariant n <= len(w.seats), r <= n
+        decreases len(w.seats) - n
+    {
+        if w.seats[n].here { r = r + 1 };
+        n = n + 1
+    };
+    r
+}
+
+fn looks_from(w: &mut World, n: u32) -> bool
+    uses { clock.deadline }
+{
+    if playing(w, n) { sit(w, n); w.view = n; true } else { false }
+}
+
+// NAME is history!
+fn history(name: list<Digit>) -> list<Digit>
+    uses { clock.deadline }
+{
+    let out = name;
+    let more: list<Digit> = [Digit { d: 32 }, Digit { d: 73 }, Digit { d: 83 }, Digit { d: 32 }, Digit { d: 72 }, Digit { d: 73 }, Digit { d: 83 }, Digit { d: 84 }, Digit { d: 79 }, Digit { d: 82 }, Digit { d: 89 }, Digit { d: 33 }];
+    let i: u32 = 0;
+    if len(name) > 32 { out } else {
+        while i < len(more)
+            invariant i <= len(more), len(out) <= 32 + i, len(more) == 12
+            decreases len(more) - i
+        {
+            out = append(out, more[i]);
+            i = i + 1
+        };
+        out
+    }
+}
+
+// Whether there is anybody but that one.
+fn another(w: World, but: u32) -> bool
+    uses { clock.deadline }
+{
+    let n: u32 = 0;
+    let r = false;
+    while n < len(w.seats) && !r
+        invariant n <= len(w.seats)
+        decreases len(w.seats) - n
+    {
+        r = n != but && w.seats[n].here;
+        n = n + 1
+    };
+    r
+}
+
+fn mark_of(s: Sprite) -> u32
+    uses { }
+{
+    let n = lg(s.x) + lg(s.y) * 7 + lg(s.z) * 13 + lg(s.extra) * 131 + Pos(s.pic) + 858993459200;
+    U32(n % 4294967296)
+}
+
+// What a world comes to: the same number on every machine that has the same one,
+// whoever is being looked through. Where everything is, and what the dice will be.
+fn sum_of(w: World) -> u32
+    uses { clock.deadline }
+{
+    let t = U64(0);
+    let i: u32 = 0;
+    while i < 4096
+        invariant i <= 4096
+        decreases 4096 - i
+    {
+        let s = w.o.ss[i];
+        if s.status < 1024 { t = U64((t * 31 + mark_of(s)) % 4294967296) };
+        i = i + 1
+    };
+    U32((t * 31 + w.seed) % 4294967296)
+}
+
+// Whoever is next is looked through instead.
+fn next_eyes(w: &mut World) -> bool
+    uses { clock.deadline }
+{
+    let n = w.view;
+    let left: u32 = 8;
+    let found = false;
+    while left > 0 && !found
+        invariant n < len(w.seats)
+        decreases if found { 0 } else { left }
+    {
+        left = left - 1;
+        n = if n + 1 < len(w.seats) { n + 1 } else { 0 };
+        found = playing(w, n)
+    };
+    sit(w, n);
+    w.view = n;
+    found
+}

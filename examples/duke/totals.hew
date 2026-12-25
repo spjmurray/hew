@@ -1,0 +1,141 @@
+// Who killed whom, between one level and the next, when they are not on the
+// same side.
+
+use pics { MENUSCREEN, INGAMEDUKETHREEDEE, PLUTOPAKSPRITE }
+use small { Pos, lg }
+use fixed { clip }
+use hud { Mark, Digit, Named, add, words, minor }
+use dash { signed_digits }
+use menu { text }
+use con { Quote }
+use atlas { Atlas }
+use io { Byte }
+use world { World, Score }
+
+// One of them: whom they killed, and how often themselves.
+type Row = { name: list<Digit>, pal: u32, tally: list<Score>, slips: i64 }
+    where len(tally) == 8, slips >= -2147483648, slips <= 2147483647
+
+fn standing(w: World, names: list<Named>) -> list<Row>
+    ensures len(result) == len(w.seats)
+    uses    { clock.deadline }
+{
+    let out: list<Row> = [];
+    let none: list<Digit> = [];
+    while len(out) < len(w.seats)
+        invariant len(out) <= len(w.seats)
+        decreases len(w.seats) - len(out)
+    {
+        let n = len(out);
+        let s = w.seats[n];
+        out = append(out, Row { name: if n < len(names) { names[n].cs } else { none }, pal: if n == w.who { w.me.tone } else { s.c.me.tone },
+                                tally: s.tally, slips: lg(s.slips) })
+    };
+    out
+}
+
+fn felled(rs: list<Row>, i: u32, y: u32) -> i64
+    requires i < len(rs), y <= 7
+    ensures  result >= -2147483648, result <= 2147483647
+    uses     { }
+{
+    if i == y { rs[i].slips } else { lg(rs[i].tally[y].n) }
+}
+
+type Sum = i64 where this >= -999999, this <= 999999
+
+// What somebody has: those they killed, less themselves.
+fn earned(rs: list<Row>, i: u32) -> Sum
+    requires i < len(rs), len(rs) <= 8
+    uses     { clock.deadline }
+{
+    let n: i64 = 0;
+    let y: u32 = 0;
+    while y < len(rs)
+        invariant y <= len(rs), len(rs) <= 8, n >= -999999, n <= 999999
+        decreases len(rs) - y
+    {
+        let k = felled(rs, i, y);
+        n = clip(if i == y { n - k } else { n + k }, 999999);
+        y = y + 1
+    };
+    Sum(n)
+}
+
+// And how often they died. By their own hand counts twice, as it does in the
+// original if it is in the table of who killed whom as well.
+fn died(rs: list<Row>, y: u32) -> Sum
+    requires y < len(rs), len(rs) <= 8
+    uses     { clock.deadline }
+{
+    let n: i64 = 0;
+    let i: u32 = 0;
+    while i < len(rs)
+        invariant i <= len(rs), y <= 7, len(rs) <= 8, n >= -999999, n <= 999999
+        decreases len(rs) - i
+    {
+        n = clip(n + lg(rs[i].tally[y].n) + (if i == y { rs[i].slips } else { 0 }), 999999);
+        i = i + 1
+    };
+    Sum(n)
+}
+
+// `menu.txt`, which is between `from` and `end`, has the words.
+type Page = { from: u32, end: u32, title: Quote, atomic: bool }
+    where from <= end, end <= 67108864
+
+fn totals(ms: &mut list<Mark>, a: Atlas, xs: list<Byte>, names: list<Quote>, p: Page, rs: list<Row>) -> bool
+    requires len(names) == 4, len(rs) <= 8
+    uses     { clock.deadline }
+{
+    add(ms, 0, 0, MENUSCREEN(), 16, 0, 90);
+    add(ms, 160, 34, INGAMEDUKETHREEDEE(), 0, 0, 10);
+    if p.atomic { add(ms, 260, 36, PLUTOPAKSPRITE() + 2, 0, 0, 10) } else { true };
+    text(ms, a, xs, names, p.from, p.end, 2010);
+    if p.title.at <= 67108864 { words(ms, a, xs, p.title, 68, 0, 26) } else { true };
+    text(ms, a, xs, names, p.from, p.end, 2011);
+    let i: u32 = 0;
+    while i < len(rs)
+        invariant i <= len(rs), len(rs) <= 8
+        decreases len(rs) - i
+    {
+        minor(ms, 92 + Pos(i) * 23, 80, 3, [Digit { d: 49 + i }]);
+        i = i + 1
+    };
+    i = 0;
+    while i < len(rs)
+        invariant i <= len(rs), len(rs) <= 8
+        decreases len(rs) - i
+    {
+        let y = 90 + Pos(i) * 7;
+        minor(ms, 30, y, 0, [Digit { d: 49 + i }]);
+        minor(ms, 38, y, rs[i].pal, rs[i].name);
+        rowed(ms, rs, i, y);
+        minor(ms, 285, y, 2, signed_digits(earned(rs, i)));
+        i = i + 1
+    };
+    i = 0;
+    while i < len(rs)
+        invariant i <= len(rs), len(rs) <= 8
+        decreases len(rs) - i
+    {
+        minor(ms, 92 + Pos(i) * 23, 152, 2, signed_digits(died(rs, i)));
+        i = i + 1
+    };
+    text(ms, a, xs, names, p.from, p.end, 2012)
+}
+
+fn rowed(ms: &mut list<Mark>, rs: list<Row>, i: u32, down: i64) -> bool
+    requires i < len(rs), len(rs) <= 8
+    uses     { clock.deadline }
+{
+    let y: u32 = 0;
+    while y < len(rs)
+        invariant y <= len(rs), i < len(rs), len(rs) <= 8
+        decreases len(rs) - y
+    {
+        minor(ms, 92 + Pos(y) * 23, down, if y == i { 2 } else { 0 }, signed_digits(clip(felled(rs, i, y), 999999)));
+        y = y + 1
+    };
+    true
+}

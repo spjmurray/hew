@@ -2,7 +2,7 @@
 // `player.hew` walks; this does all that comes between, in the order the
 // original does it, since every random number drawn is drawn from one list.
 
-use pics { FREEZEBLAST, GROWSPARK, S_EXPANDER_SHOOT, HANDHOLDINGLASER, SHRINKER, S_CAT_FIRE, S_SHRINKER_FIRE, TRIPBOMB,
+use pics { APLAYER, FREEZEBLAST, GROWSPARK, S_EXPANDER_SHOOT, HANDHOLDINGLASER, SHRINKER, S_CAT_FIRE, S_SHRINKER_FIRE, TRIPBOMB,
             ACTIVATOR, BIGFORCE, BLOODPOOL, CACTUS, CAMERA1, CHAINGUN, FEM1, FEM10, FEM2, FEM3,
             FEM4, FEM5, FEM6, FEM7, FEM8, FEM9, FLOORPLASMA, FLOORSLIME, FOOTPRINTS,
             FOOTPRINTS2, FOOTPRINTS3, FOOTPRINTS4, HEAVYHBOMB, HURTRAIL, JIBS6, KNEE, MONEY,
@@ -22,7 +22,7 @@ use things { Status, first, after, remove, to_sector }
 use clip { Bulk, Hit, Moved, Vect, clipmove, pushmove }
 use player { Player, Wish, Cue, Ground, Fall, Feet, Fast, Seed, Tick, tick, rise, ground, tilted, swim, upright, walk, look, pull }
 use small { I32, U32, Pos, sh, sc, big, lg, mag, signed, slot, circle, far, grid, with, only }
-use world { faces, turns_to, grip, World, Book, Made, rand, chance, sound, heard, say, badguy,
+use world { lead, Afar, alone, aloud, other, spot, sit, whose, faces, turns_to, grip, World, Book, Made, rand, chance, sound, heard, say, badguy,
             sized, tag_bits, kind_of, shut, locked, limit, place, starry, make, shift, gone,
             makeitfall, tagged, once, hush, no_scream, no_jet, hush_all, gravity }
 use stir { way, turning, guts, flash, quickkill, apart3 }
@@ -30,7 +30,7 @@ use scan { Shot, shot, ray, hits, faced, walled, neartag, how_far, Tag }
 use spawn { spawn }
 use machine { operate, activate_sector, respawns }
 use harm { flutter, hit_wall, step }
-use hurt { hit_switch, look_away, a_door }
+use hurt { cameras_off, hit_switch, look_away, a_door }
 use fire { shoot }
 use gear { Kind, kind, arm, rearm, pocket, key_bit }
 use act { act, near_door, has_activator, quick }
@@ -219,7 +219,29 @@ fn dying(w: &mut World) -> bool
     hush(w, Pos(S_DUKE_JETPACK_IDLE()));
     no_scream(w);
     w.me.decoy = NONE();
-    true
+    let s = w.o.ss[i];
+    if !alone(w) && (s.pal != 1 || has(s.stat, 32768)) { fell_to(w) } else { true }
+}
+
+// Whose doing it was is counted, and both are told.
+fn fell_to(w: &mut World) -> bool
+    uses { }
+{
+    let me = w.who;
+    let by = w.seats[me].foe;
+    if me > 7 { false } else {
+        w.seats[me].foe = me;
+        if by == me || by >= len(w.seats) { w.seats[me].slips = big(lg(w.seats[me].slips) + 1); true } else {
+            w.seats[by].tally[me].n = big(lg(w.seats[by].tally[me].n) + 1);
+            w.me.told = by;
+            say(w, 115);
+            sit(w, by);
+            w.me.told = me;
+            say(w, 116);
+            sit(w, me);
+            true
+        }
+    }
 }
 
 fn lies(w: &mut World, b: Book, g: Ground) -> bool
@@ -274,7 +296,7 @@ fn splashes(w: &mut World, b: Book, g: Ground) -> bool
 {
     let you = w.you;
     let n = w.p.sector;
-    if mag(w.p.z - g.under) <= 9728 && w.p.grounded && n < len(w.m.sectors) {
+    if !shrunk(w) && mag(w.p.z - g.under) <= 9728 && w.p.grounded && n < len(w.m.sectors) {
         if w.me.wade == NONE() { let k = spawn(w, b, you, PLAYERONWATER()); w.me.wade = k };
         w.me.prints = 6;
         w.me.print_pal = if w.m.sectors[n].floor_pic == FLOORSLIME() { 8 } else { 0 };
@@ -358,6 +380,13 @@ fn bubble(w: &mut World, b: Book, k: u32, a: Deg) -> bool
     true
 }
 
+// Whether a player has been made small.
+fn shrunk(w: World) -> bool
+    uses { }
+{
+    w.o.ss[w.you].y_repeat < 32
+}
+
 // ── up and down ───────────────────────────────────────────────────────
 
 fn heard_all(w: &mut World, cs: list<Cue>) -> bool
@@ -418,15 +447,16 @@ fn falls(w: &mut World, b: Book, g: Ground, k: Wish) -> bool
             w.me.air = 390;
             w.me.scuba = false;
             if g.kind == 1 && !g.bridged { splashes(w, b, g) } else { prints(w, b) };
+            let little = shrunk(w);
             let p = w.p;
             p.sector = n;
             p.seed = Seed(w.seed);
             p.health = clip(health(w), 65536);
-            let f = upright(w.m, b.sines, p, g, k, gravity(b), cs);
+            let f = upright(w.m, b.sines, p, g, k, gravity(b), little, cs);
             fallen(w, f);
             heard_all(w, cs);
             if f.falling == 0 { no_scream(w) } else { true };
-            if f.grounded { w.me.warped = 0 };
+            if f.rests { w.me.warped = 0 };
             if f.dead { quickkill(w, b) } else {
                 if f.hurt > 0 { hurt_by(w, f.hurt); flash(w, 16, 0, 0, 32) } else { true }
             }
@@ -444,10 +474,11 @@ fn flies(w: &mut World, b: Book, g: Ground, k: Wish) -> bool
     if j < 11 { w.me.jet = j + 1; true } else {
         if j == 11 { once(w, Pos(S_DUKE_JETPACK_IDLE()), you) } else { true }
     };
-    let up: i64 = if has(k.keys, 1) { 2048 } else { 0 };
-    let down: i64 = if has(k.keys, 2) { 2048 } else { 0 };
+    let by: i64 = if shrunk(w) { 512 } else { 2048 };
+    let up: i64 = if has(k.keys, 1) { by } else { 0 };
+    let down: i64 = if has(k.keys, 2) { by } else { 0 };
     let z = w.p.z - lift - up + down;
-    let deep = g.floor - (if g.kind == 0 { 8192 } else { 4096 });
+    let deep = g.floor - (if g.kind == 0 && !shrunk(w) { 8192 } else { 4096 });
     let y = if z > deep { z + halve(deep - z, 2) } else { z };
     let top = lg(w.hs[w.you].h.ceil) + 4608;
     w.me.scuba = false;
@@ -543,7 +574,8 @@ fn walks(w: &mut World, b: Book, n: Low, g: Ground, k: Wish, f: Fall, z: i64) ->
                       quick: m.jet == 0 && m.steroids > 0 && m.steroids < 400,
                       kicking: m.weapon == 0 && m.kick > 10,
                       warm_x: conveyed(m.warm_x), warm_y: conveyed(m.warm_y),
-                      grip: grip(b), turned: if m.turned { 128 } else { 0 }, pull: gravity(b) };
+                      grip: grip(b), turned: if m.turned { 128 } else { 0 }, pull: gravity(b),
+                      small: shrunk(w) };
     let v = walk(w.m, b.sines, p, g, k, f, feet, Seed(w.seed), Deg(p.bob), cs);
     w.p.vx = v.vx;
     w.p.vy = v.vy;
@@ -561,6 +593,7 @@ fn goes(w: &mut World, b: Book, g: Ground, was: i64) -> bool
     let on = w.p.sector < len(w.m.sectors);
     if !on && !w.powers.clip { false } else {
         if w.powers.clip { drifts(w) } else { bumps(w, b, g) };
+        if w.me.jet == 0 && g.kind != 1 && g.kind != 2 && shrunk(w) { w.p.z = rise(w.p.z + 8192) };
         bobs(w, b, g);
         let you = w.you;
         place(w, you, big(w.p.x), big(w.p.y), big(w.p.z + 9728));
@@ -606,7 +639,7 @@ fn wades(w: &mut World, g: Ground, was: i64) -> bool
     let d = w.p.sector;
     let you = w.you;
     if d < len(w.m.sectors) {
-        if was < 9728 && w.p.grounded && g.kind != 1 && w.m.sectors[d].lotag == 1 {
+        if was < 9728 && w.p.grounded && g.kind != 1 && !shrunk(w) && w.m.sectors[d].lotag == 1 {
             once(w, Pos(S_DUKE_ONWATER()), you)
         } else { true };
         if w.o.ss[you].sector != d { to_sector(w.o, you, d) } else { true }
@@ -731,7 +764,7 @@ fn flushes(w: &mut World) -> bool
     let you = w.you;
     if w.me.relieved > 0 {
         w.me.relieved = w.me.relieved - 1;
-        if w.me.relieved == 5694 { heard(w, S_FLUSH_TOILET(), you); heard(w, S_DUKE_PISSRELIEF(), you) } else { true };
+        if w.me.relieved == 5694 { heard(w, S_FLUSH_TOILET(), you); if aloud(w) { heard(w, S_DUKE_PISSRELIEF(), you) } else { true } } else { true };
         if w.me.relieved == 5668 { w.me.holstered = false; w.me.raised = 10 }
     };
     true
@@ -745,7 +778,7 @@ fn drugs(w: &mut World) -> bool
     if n > 0 && n < 400 {
         w.me.steroids = n - 1;
         if n == 1 { pocket(w) } else { true };
-        if (n - 1) % 8 == 0 { heard(w, S_DUKE_HARTBEAT(), you) } else { true }
+        if (n - 1) % 8 == 0 && aloud(w) { heard(w, S_DUKE_HARTBEAT(), you) } else { true }
     } else { true };
     if w.me.heat_on && w.me.heat > 0 {
         w.me.heat = w.me.heat - 1;
@@ -884,19 +917,36 @@ fn a_woman(p: u32) -> bool
         || p == FEM8() || p == FEM9() || p == FEM10() || p == PODFEM1() || p == NAKED1() || p == STATUE()
 }
 
+// Another player, underfoot.
+fn finished_off(w: &mut World, b: Book, t: u32) -> bool
+    requires t <= 4095
+    uses     { clock.deadline }
+{
+    let by = w.who;
+    let n = whose(w, t);
+    let was = sit(w, n);
+    quickkill(w, b);
+    if by <= 7 { w.seats[w.who].foe = by };
+    sit(w, was);
+    true
+}
+
 fn stamped(w: &mut World, b: Book, t: u32) -> bool
     requires t <= 4095
     uses     { clock.deadline }
 {
     let you = w.you;
     if apart3(w, you, t) >= 1400 { false } else {
-        guts(w, b, t, JIBS6(), 7);
+        let o = lead(w).you;
+        guts(w, b, t, JIBS6(), 7, o);
         spawn(w, b, t, BLOODPOOL());
         heard(w, S_SQUISHED(), t);
         let s = w.o.ss[t];
         if a_woman(s.pic) && s.y_vel != 0 { respawns(w, b, s.y_vel) } else { true };
-        if badguy(s.pic) { w.dead = w.dead % 65535 + 1 };
-        gone(w, t)
+        if s.pic == APLAYER() { finished_off(w, b, t) } else {
+            if badguy(s.pic) { w.dead = w.dead % 65535 + 1 };
+            remove(w.o, t)
+        }
     }
 }
 
@@ -1303,7 +1353,7 @@ fn weapons(w: &mut World, b: Book, keys: u32) -> bool
     if w.me.held && has(keys, 4) { true } else {
         w.me.held = false;
         if w.me.weapon == 6 || w.me.weapon == 11 { w.me.club = sh(lg(w.me.club) + 64) };
-        if w.me.tips > 0 || w.me.reaching != 0 { true } else {
+        if shrunk(w) || w.me.tips > 0 || w.me.reaching != 0 { true } else {
             if has(keys, 4) && w.me.kick == 0 && w.me.pressed == 0 && w.me.last_weapon == -1
                 && (w.me.raised == 0 || w.me.holstered) { starts(w, b) } else {
                 if w.me.kick == 0 { true } else {
@@ -1412,6 +1462,7 @@ fn paces(w: &mut World) -> bool
     let v = low(rough_length(Near(clip(p.x - p.was_x, 1048576)), Near(clip(p.y - p.was_y, 1048576))), 65536);
     w.o.ss[w.you].x_vel = sh(v);
     w.p.speed = clip(v, 65536);
+    if w.o.ss[w.you].x_repeat < 40 && w.me.jet == 0 { w.me.fists = signed(circle(lg(w.me.fists) + halve(v, 2))) };
     if p.grounded {
         w.me.paced = big(lg(w.me.paced) + halve(sh(v), 2));
         w.p.bob = circle(lg(w.me.paced))
@@ -1488,7 +1539,7 @@ fn settled(w: World) -> Fall
 {
     let p = w.p;
     Fall { z: p.z, vz: p.vz, grounded: p.grounded, jump: p.jump, jumped: p.jumped, falling: p.falling,
-           landed: p.landed, halted: false, hurt: 0, sway: p.sway, sink: p.sink, dead: false, seed: Seed(w.seed) }
+           landed: p.landed, halted: false, hurt: 0, sway: p.sway, sink: p.sink, dead: false, seed: Seed(w.seed), rests: false }
 }
 
 fn think(w: &mut World, b: Book, k: Wish) -> bool
@@ -1543,7 +1594,7 @@ fn ended(w: &mut World, n: Low) -> bool
                 true
             } else {
                 if c.lotag >= 10000 && c.lotag < 16383 {
-                    sound(w, lg(c.lotag) - 10000, you);
+                    if aloud(w) { sound(w, lg(c.lotag) - 10000, you) } else { true };
                     tagged(w.m, n, 0)
                 } else { true };
                 false
@@ -1569,11 +1620,15 @@ fn reach(w: World, b: Book, dz: i64, both: bool) -> Tag
 type Found = { t: Tag, stop: bool }
 
 // What is in reach: straight ahead, then lower, then lower still.
+// Looking through a camera it is from where they stand, and once.
 fn finds(w: World, b: Book) -> Found
     uses { clock.deadline }
 {
-    let t = reach(w, b, 0, false);
-    if !nobody(t) { Found { t: t, stop: false } } else {
+    let m = w.me;
+    let t = if m.camera == NONE() { reach(w, b, 0, false) } else {
+        neartag(w.m, w.o, b.atlas, b.sines, grid(m.old_x), grid(m.old_y), rise(m.old_z), w.o.ss[w.you].sector, m.old_angle, 1280, false)
+    };
+    if !nobody(t) || m.camera != NONE() { Found { t: t, stop: false } } else {
         let u = reach(w, b, 2048, false);
         if !nobody(u) { Found { t: u, stop: false } } else {
             let v = reach(w, b, 4096, false);
@@ -1598,7 +1653,8 @@ fn comes_back(w: &mut World) -> bool
     w.p.z = rise(m.old_z);
     turns_to(w, lg(m.old_angle));
     w.p.sector = sector_at(w.m, w.p.sector, far(m.old_x), far(m.old_y));
-    look_away(w)
+    look_away(w);
+    cameras_off(w.o)
 }
 
 fn relieves(w: &mut World, b: Book, t: u32) -> bool
@@ -1607,7 +1663,7 @@ fn relieves(w: &mut World, b: Book, t: u32) -> bool
 {
     let you = w.you;
     if w.me.relieved != 0 { once(w, Pos(S_FLUSH_TOILET()), t) } else {
-        heard(w, S_DUKE_URINATE(), you);
+        if !w.ears.locked { heard(w, S_DUKE_URINATE(), you) } else { true };
         w.me.relieved = 5720;
         w.me.hold = 58;
         if !w.me.holstered { w.me.holstered = true; w.me.raised = -1 };
@@ -1638,7 +1694,8 @@ fn looks_through(w: &mut World, t: u32) -> bool
         if s.pic == CAMERA1() && s.y_vel == 0 && s.lotag == tag { got = i };
         i = after(w.o.stats, i)
     };
-    if got > 4095 { true } else {
+    // with none free, they all are
+    if got > 4095 { comes_back(w) } else {
         w.o.ss[got].y_vel = 1;
         w.o.ss[t].owner = signed(got);
         w.o.ss[t].y_vel = 1;
@@ -1788,7 +1845,7 @@ fn uses_what(w: &mut World, b: Book, f: Tag, q: u32) -> bool
     let you = w.you;
     let here = w.o.ss[you].sector;
     let t = f;
-    if nobody(t) && here < len(w.m.sectors) {
+    if nobody(t) && here < len(w.m.sectors) && w.me.camera == NONE() {
         if under_door(w.m.sectors[here].lotag) { t = Tag { sector: here, wall: NONE(), thing: NONE() } }
     };
     let bolted = if t.sector < len(w.m.sectors) { locked(w.m.sectors[t.sector].lotag) } else { false };
@@ -1800,12 +1857,12 @@ fn uses_what(w: &mut World, b: Book, f: Tag, q: u32) -> bool
             if a.far_ <= 1280 { t = Tag { sector: t.sector, wall: t.wall, thing: a.thing } }
         };
         let done = if t.thing <= 4095 { uses_thing(w, b, t.thing) } else { false };
-        if done { true } else {
+        if done { true } else { if w.me.camera != NONE() { comes_back(w) } else {
             if nobody(t) && hits(w, b, you) < 512 {
                 let r = rand(w) % 256;
                 heard(w, if r < 16 { S_DUKE_SEARCH2() } else { S_DUKE_SEARCH() }, you)
             } else { uses_place(w, b, t, q) }
-        }
+        } }
     }
 }
 
@@ -1824,7 +1881,7 @@ fn senses(w: &mut World, b: Book, k: Wish) -> bool
             if !has(k.keys, 536870912) { w.me.using = false; w.me.cued = false; true } else {
                 if w.me.using { true } else {
                     w.me.using = true;
-                    if w.me.camera != NONE() { comes_back(w) } else { uses_it(w, b) }
+                    uses_it(w, b)
                 }
             }
         }
@@ -1834,6 +1891,20 @@ fn senses(w: &mut World, b: Book, k: Wish) -> bool
 // ── the player's own thing ────────────────────────────────────────────
 
 // `moveplayers`.
+// Another player who is small, and near, is stamped on.
+fn lifts_a_foot(w: &mut World, i: u32, o: Afar) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let t = spot(w, o.who).you;
+    if w.o.ss[t].extra > 0 && w.o.ss[i].y_repeat > 32 && w.o.ss[t].y_repeat < 32 && o.far_ < 1400 && w.me.kneed == 0 {
+        w.me.kneed = 1;
+        w.me.raised = -1;
+        w.me.stamping = t
+    };
+    true
+}
+
 fn lives(w: &mut World, b: Book, i: u32) -> bool
     requires i <= 4095
     uses     { clock.deadline }
@@ -1845,7 +1916,9 @@ fn lives(w: &mut World, b: Book, i: u32) -> bool
             w.o.ss[i].angle = m.old_angle;
             place(w, i, m.old_x, m.old_y, big(lg(m.old_z) + 9728))
         } else {
-            act(w, b, i, 0);
+            let o = other(w);
+            act(w, b, i, if alone(w) { 0 } else { o.far_ });
+            if alone(w) { true } else { lifts_a_foot(w, i, o) };
             if w.powers.god {
                 w.o.ss[i].extra = sh(limit(b, 2));
                 w.o.ss[i].stat = 257;

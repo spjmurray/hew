@@ -1,9 +1,12 @@
 // A recording the game came with: a level, how hard, and what the player did
-// each tick, ten bytes of it. They are written as how each differs from the
+// each tick, ten bytes of it, and the same for each other player there was. They are written as how each differs from the
 // one before, and that is packed, a block at a time, in codes of nine bits
-// and up.
+// and up. The later edition's codes start at eight, and one that can only be
+// what it is has a bit less; a block that would come out no smaller is as it was.
 
 use io { Byte }
+use hud { Digit, Named }
+use board { called }
 use bytes { inside, le16, le32 }
 use ints { byte, char, short }
 use fixed { clip }
@@ -13,9 +16,17 @@ use player { Wish }
 // Where one is.
 type Tin = { at: u32, size: u32 }
 
-// `episode` counts from 0, and `level` from 1.
-type Tape = { ok: bool, episode: u32, level: u32, skill: i32, rows: list<Byte> }
-    where episode <= 3, level >= 1, level <= 11, skill >= 1, skill <= 4
+// `episode` counts from 0, and `level` from 1. Level 8 of the first is a map of
+// somebody's own, and `board` its name if that was said.
+// `names` is empty if it does not say.
+type Tape = { ok: bool, episode: u32, level: u32, skill: i32, rows: list<Byte>, board: list<Digit>, house: House, names: list<Named> }
+    where len(names) == 0 || len(names) == 8, len(board) <= 12, episode <= 3, level >= 1, level <= 11, skill >= 1, skill <= 4
+
+// How many play, and by what rules: `kind` as a contest has it, if they may hurt
+// their own, if what is to come back is marked, if things and what is carried
+// do come back, and if there are no monsters.
+type House = { players: u32, kind: u32, friendly: bool, markers: bool, items: bool, gear: bool, peace: bool }
+    where players >= 1, players <= 8, kind <= 2
 
 type Code = { n: u32 }
 type Book = list<Code> where len(this) == 65536
@@ -31,7 +42,9 @@ fn blank() -> Tape
     uses    { }
 {
     let none: list<Byte> = [];
-    Tape { ok: false, episode: 0, level: 1, skill: 1, rows: none }
+    let name: list<Digit> = [];
+    let nobody: list<Named> = [];
+    Tape { ok: false, episode: 0, level: 1, skill: 1, rows: none, board: name, house: by_itself(false), names: nobody }
 }
 
 fn pages() -> Book
@@ -64,7 +77,7 @@ fn eighth(n: u32) -> i64
 
 // The code `bit` bits past `at`.
 fn code(xs: list<Byte>, at: u32, end: u32, bit: u32, top: i64) -> u32
-    requires at <= 1000000000, bit <= 2000000, top >= 512, top <= 131072
+    requires at <= 1000000000, bit <= 2000000, top >= 256, top <= 131072
     ensures  result <= 65535
     uses     { }
 {
@@ -99,7 +112,7 @@ fn spelt(p: Pack, code: u32, out: &mut list<Byte>) -> u32
         d = p.back[d].n % 65536
     };
     let first = d % 256;
-    if len(out) < 1000000 { out = append(out, Byte { b: Octet(first) }) };
+    if len(out) < 4000000 { out = append(out, Byte { b: Octet(first) }) };
     let i = len(text);
     let n = len(out);
     while i > 0 && len(out) < 1000000
@@ -138,35 +151,151 @@ fn unpacked(xs: list<Byte>, at: u32, end: u32) -> list<Byte>
     out
 }
 
-// Each byte is how it differs from the one ten before, but for the first ten
-// of every 2520 ticks.
-fn added(rows: &mut list<Byte>, from: u32, new: list<Byte>, most: u32) -> bool
-    requires from <= len(rows), most <= 1000000
+// The same of the later edition's. No code can be more than there have been, so
+// the top bit of one that would be is left out.
+fn unpacked_later(xs: list<Byte>, at: u32, end: u32) -> list<Byte>
+    requires at <= 1000000000, end <= len(xs), at <= end, end - at >= 4
+    uses     { clock.deadline }
+{
+    let last = le16(xs, at + 2);
+    let out: list<Byte> = [];
+    if last == 0 { as_it_was(xs, at + 4, end) } else {
+        let p = Pack { back: pages(), last: pages(), bit: 32, top: 512, was: 0 };
+        let top = Top(256);
+        let now: u32 = 256;
+        while now < last
+            invariant now >= 256, now <= 65536, at <= 1000000000, p.bit <= 32 + (now - 256) * 17
+            decreases 65536 - now
+        {
+            let d = code(xs, at, end, p.bit, top);
+            let short_ = Pos(d) % (top / 2) > Pos(now - 1) % (top / 2);
+            if short_ { d = U32(Pos(d) % (top / 2)) };
+            p.bit = p.bit + eight_up(top) - (if short_ { 1 } else { 0 });
+            p.back[now].n = d;
+            let first = spelt(p, d, out);
+            p.last[now - 1].n = first;
+            p.last[now].n = first;
+            now = now + 1;
+            if Pos(now) > top { top = Top(top * 2) }
+        };
+        out
+    }
+}
+
+type Top = i64 where this >= 256, this <= 131072
+
+fn eight_up(top: Top) -> u32
+    ensures result >= 8, result <= 17
+    uses    { }
+{
+    if top < 512 { 8 } else { wide(top) }
+}
+
+fn as_it_was(xs: list<Byte>, from: u32, end: u32) -> list<Byte>
+    requires from <= end, end <= len(xs)
+    uses     { clock.deadline }
+{
+    let out: list<Byte> = [];
+    let i = from;
+    while i < end && len(out) < 65536
+        invariant i <= end, end <= len(xs)
+        decreases end - i
+    {
+        out = append(out, xs[i]);
+        i = i + 1
+    };
+    out
+}
+
+// Each byte is how it differs from what the same player did the tick before,
+// but for the first tick of every 2520 that players have done.
+fn added(rows: &mut list<Byte>, from: u32, new: list<Byte>, most: u32, players: Many) -> bool
+    requires from <= len(rows), most <= 4000000
     ensures  len(rows) >= old(len(rows))
     uses     { clock.deadline }
 {
     let i: u32 = 0;
     let n = len(rows);
     while i < len(new) && len(rows) < most
-        invariant from <= len(rows), len(rows) >= n, most <= 1000000
+        invariant from <= len(rows), len(rows) >= n, most <= 4000000
         decreases len(new) - i
     {
         let k = len(rows);
-        let past = if k - from >= 10 { Pos(rows[k - 10].b) } else { 0 };
+        let past = if k - from >= players * 10 { Pos(rows[k - players * 10].b) } else { 0 };
         rows = append(rows, Byte { b: Octet(U32((Pos(new[i].b) + past) % 256)) });
         i = i + 1
     };
     i > 0
 }
 
-// One player, with the monsters in, on one of the game's own maps.
-fn alone(xs: list<Byte>, t: Tin) -> bool
-    requires inside(t.at, t.size, len(xs)), len(xs) <= 1000000000
+// Whether that is where a map of somebody's own goes. The first level is 1.
+fact is_own(episode: u32, level: u32) -> bool
+{
+    episode == 0 && level == 8
+}
+
+// Who is in it and by what rules, from the count of players on. The first
+// edition does not say if they may hurt their own, nor either of them if things
+// to come back are marked, so ours are said where only whether it is nothing
+// has ever been looked at.
+fn house_at(xs: list<Byte>, at: u32, kind: u32, friendly: bool) -> House
+    requires inside(at, 20, len(xs))
     uses     { }
 {
-    if t.size < 679 { false } else {
-        le16(xs, t.at + 10) == 1 && le16(xs, t.at + 12) == 0 && byte(xs, t.at + 546) == 0
+    let n = le16(xs, at);
+    let gear = le32(xs, at + 12);
+    if n < 1 || n > 8 || kind > 2 { by_itself(false) } else {
+        House { players: n, kind: kind, friendly: friendly && gear / 256 % 2 == 0, markers: gear / 512 % 2 == 0,
+                items: le32(xs, at + 8) != 0, gear: gear != 0, peace: le16(xs, at + 2) != 0 }
     }
+}
+
+fn by_itself(peace: bool) -> House
+    ensures result.players == 1
+    uses    { }
+{
+    House { players: 1, kind: 0, friendly: true, markers: true, items: false, gear: false, peace: peace }
+}
+
+// Up to eight of them, and a map's name only if it is on that.
+fn fit(xs: list<Byte>, t: Tin, later: bool) -> bool
+    requires t.size >= 28, inside(t.at, t.size, len(xs)), len(xs) <= 1000000000
+    ensures  !result || !later || t.size >= 682
+    uses     { }
+{
+    if later {
+        if t.size < 682 { false } else {
+            let n = le16(xs, t.at + 10);
+            byte(xs, t.at + 8) <= 2 && n >= 1 && n <= 8 && (byte(xs, t.at + 546) == 0 || is_own(byte(xs, t.at + 5), byte(xs, t.at + 6) + 1))
+        }
+    } else {
+        let n = le16(xs, t.at + 8);
+        byte(xs, t.at + 7) <= 2 && n >= 1 && n <= 8
+    }
+}
+
+fn names_at(xs: list<Byte>, at: u32) -> list<Named>
+    requires inside(at, 256, len(xs)), len(xs) <= 1000000000
+    ensures  len(result) == 8
+    uses     { clock.deadline }
+{
+    let out: list<Named> = [];
+    while len(out) < 8
+        invariant len(out) <= 8
+        decreases 8 - len(out)
+    {
+        let cs: list<Digit> = [];
+        let i: u32 = 0;
+        while i < 10
+            invariant i <= 10, len(cs) <= i
+            decreases 10 - i
+        {
+            let c = byte(xs, at + len(out) * 32 + i);
+            if c == 0 { i = 10 } else { cs = append(cs, Digit { d: c }); i = i + 1 }
+        };
+        out = append(out, Named { cs: cs })
+    };
+    out
 }
 
 fn wound(xs: list<Byte>, t: Tin) -> Tape
@@ -178,37 +307,44 @@ fn wound(xs: list<Byte>, t: Tin) -> Tape
         // The later edition's say which made them, and have the players' names
         // and a map's.
         let later = byte(xs, t.at + 4) == 116 || byte(xs, t.at + 4) == 117;
-        if later && (t.size < 679 || !alone(xs, t)) { blank() } else {
-        let ticks = le32(xs, t.at);
+        if !fit(xs, t, later) { blank() } else {
+        let h = if later { house_at(xs, t.at + 10, byte(xs, t.at + 8), byte(xs, t.at + 9) != 0) } else { house_at(xs, t.at + 8, byte(xs, t.at + 7), true) };
+        let n = le32(xs, t.at);
         let q: u32 = if later { t.at + 5 } else { t.at + 4 };
-        let from: u32 = if later { t.at + 675 } else { t.at + 24 };
+        let from: u32 = if later { t.at + 674 + h.players } else { t.at + 24 };
         let episode = byte(xs, q);
         let level = byte(xs, q + 1);
         let skill = byte(xs, q + 2);
-        if ticks < 1 || ticks > 50000 || episode > 3 || level > 10 || skill < 1 || skill > 4 { blank() } else {
+        if n < 1 || n > 400000 || n % h.players != 0 || episode > 3 || level > 10 || skill < 1 || skill > 4 { blank() } else {
             let rows: list<Byte> = [];
-            rolled(rows, xs, from, end, ticks * 10);
-            Tape { ok: len(rows) == ticks * 10, episode: episode, level: level + 1, skill: Hard(Pos(skill)), rows: rows }
+            let none: list<Digit> = [];
+            let nobody: list<Named> = [];
+            rolled(rows, xs, from, end, n * 10, later, Many(h.players));
+            Tape { ok: len(rows) == n * 10, episode: episode, level: level + 1, skill: Hard(Pos(skill)), rows: rows,
+                   board: if later { called(xs, t.at + 546) } else { none }, house: h,
+                   names: if later && h.players > 1 { names_at(xs, t.at + 30) } else { nobody } }
         } }
     }
 }
 
+type Many = u32 where this >= 1, this <= 8
+
 type Hard = i32 where this >= 1, this <= 4
 
-fn rolled(rows: &mut list<Byte>, xs: list<Byte>, start: u32, end: u32, most: u32) -> bool
-    requires start <= end, end <= len(xs), end <= 1000000000, most <= 1000000
+fn rolled(rows: &mut list<Byte>, xs: list<Byte>, start: u32, end: u32, most: u32, later: bool, players: Many) -> bool
+    requires start <= end, end <= len(xs), end <= 1000000000, most <= 4000000
     uses     { clock.deadline }
 {
     let at = start;
     let from = len(rows);
     let go = true;
     while go && end - at >= 4 && len(rows) < most
-        invariant at <= end, end <= len(xs), end <= 1000000000, most <= 1000000, from <= len(rows)
+        invariant at <= end, end <= len(xs), end <= 1000000000, most <= 4000000, from <= len(rows)
         decreases if go { end - at + 1 } else { 0 }
     {
         let size = le16(xs, at);
         if size < 4 || size > end - at - 2 || at > end - 6 { go = false; false } else {
-            added(rows, from, unpacked(xs, at + 2, at + 2 + size), most);
+            added(rows, from, if later { unpacked_later(xs, at + 2, at + 2 + size) } else { unpacked(xs, at + 2, at + 2 + size) }, most, players);
             at = at + 2 + size;
             if len(rows) - from >= 25200 { from = len(rows) };
             true
@@ -220,20 +356,21 @@ fn rolled(rows: &mut list<Byte>, xs: list<Byte>, start: u32, end: u32, most: u32
 fn ticks(t: Tape) -> u32
     uses { }
 {
-    len(t.rows) / 10
+    len(t.rows) / 10 / t.house.players
 }
 
-// What the player did on a tick, or nothing.
-fn did(t: Tape, n: u32) -> Wish
+// What one of them did on a tick, or nothing.
+fn did(t: Tape, tick: u32, who: u32) -> Wish
     uses { }
 {
-    if n > 100000 || n * 10 + 10 > len(t.rows) {
+    let n = if tick > 400000 || who >= t.house.players { 4000000 } else { tick * t.house.players + who };
+    if n * 10 + 10 > len(t.rows) {
         Wish { ahead: 0, aside: 0, turn: 0, look: 0, keys: 0, aiming: true, told: true, east: 0, south: 0 }
     } else {
         let at = n * 10;
         let keys = le32(t.rows, at + 6);
         Wish { ahead: 0, aside: 0, turn: clip(char(t.rows, at), 127), look: clip(char(t.rows, at + 1), 127),
                keys: keys, aiming: keys / 8388608 % 2 == 1, told: true,
-               east: clip(short(t.rows, at + 2), 11520), south: clip(short(t.rows, at + 4), 11520) }
+               east: clip(short(t.rows, at + 2), 32767), south: clip(short(t.rows, at + 4), 32767) }
     }
 }

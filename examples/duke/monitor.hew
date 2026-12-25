@@ -30,7 +30,7 @@ fn tube() -> Tube
 
 // The original counts the pictures it draws, and shows the camera's on every
 // twelfth, so how smooth that is depends on the machine. Here it is ticks.
-fn tuned(s: &mut Screen, w: &mut World, b: Book, xs: list<Byte>, k: Kit, sky: Backdrop, t: Tube) -> Tube
+fn tuned(s: &mut Screen, w: &mut World, b: Book, xs: list<Byte>, k: Kit, sky: Backdrop, t: Tube, shadows: bool) -> Tube
     requires s.programs == 2
     ensures  s.programs == 2, s.width == old(s.width), s.height == old(s.height)
     uses     { screen.screen, clock.deadline }
@@ -50,7 +50,7 @@ fn tuned(s: &mut Screen, w: &mut World, b: Book, xs: list<Byte>, k: Kit, sky: Ba
                 let you = w.you;
                 let pic = w.o.ss[i].pic;
                 if r.n == 0 && c <= 4095 && pic <= 6143 && apart3(w, you, i) < 2048 {
-                    if pictured(s, w, b, k, sky, c, k.atlas[pic]) { r.pic = pic }
+                    if pictured(s, w, b, k, sky, c, k.atlas[pic], shadows) { r.pic = pic }
                 };
                 r
             }
@@ -87,7 +87,7 @@ fn area(t: Skin) -> u32
 }
 
 // What camera `c` sees, on tile `t`.
-fn pictured(s: &mut Screen, w: &mut World, b: Book, k: Kit, sky: Backdrop, c: u32, t: Skin) -> bool
+fn pictured(s: &mut Screen, w: &mut World, b: Book, k: Kit, sky: Backdrop, c: u32, t: Skin, shadows: bool) -> bool
     requires s.programs == 2, c <= 4095
     ensures  s.programs == 2, s.width == old(s.width), s.height == old(s.height)
     uses     { screen.screen, clock.deadline }
@@ -95,7 +95,7 @@ fn pictured(s: &mut Screen, w: &mut World, b: Book, k: Kit, sky: Backdrop, c: u3
     let o = w.o.ss[c];
     if o.sector >= len(w.m.sectors) || t.w < 16 || t.h < 16 || t.w > 256 || t.h > 256 || t.w > s.width || t.h > s.height { false } else {
         let e = eye(k.sines, o.x, o.y, o.z, o.sector, circle(o.angle), 100 + lg(o.shade), Size(t.w), Size(t.h));
-        seen_by(s, w, b, k, sky, e);
+        seen_by(s, w, b, k, sky, e, shadows);
         let out: list<Byte> = [];
         pixels(s, U32(t.w), U32(t.h), out);
         let at = U32(t.at);
@@ -104,7 +104,7 @@ fn pictured(s: &mut Screen, w: &mut World, b: Book, k: Kit, sky: Backdrop, c: u3
     }
 }
 
-fn seen_by(s: &mut Screen, w: &mut World, b: Book, k: Kit, sky: Backdrop, e: Eye) -> bool
+fn seen_by(s: &mut Screen, w: &mut World, b: Book, k: Kit, sky: Backdrop, e: Eye, shadows: bool) -> bool
     requires s.programs == 2, e.sector < len(w.m.sectors)
     ensures  s.programs == 2, s.width == old(s.width), s.height == old(s.height)
     uses     { screen.screen, clock.deadline }
@@ -112,7 +112,7 @@ fn seen_by(s: &mut Screen, w: &mut World, b: Book, k: Kit, sky: Backdrop, e: Eye
     let m = w.m;
     let clock = w.ticks % 1000000 * 4;
     let vs = look(m, e);
-    let ss = cast_of(w, b, View { x: e.x, y: e.y, angle: e.angle, clock: clock, part: 65536, back: false, mirror: true }, vs);
+    let ss = cast_of(w, b, View { x: e.x, y: e.y, angle: e.angle, clock: clock, part: 65536, back: false, mirror: true, shadows: shadows, locked: w.ears.locked, arms: false }, vs);
     let cs: list<Corner> = [];
     let ps: list<Pass> = [];
     world(cs, ps, m, e, k.atlas, k.remaps, clock, vs, sky.h);

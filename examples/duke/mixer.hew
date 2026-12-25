@@ -385,6 +385,7 @@ fn capitals(v: u64) -> u64
 // Where each sound the game can make is, among the files that came.
 fn voices(xs: list<Byte>, g: Grp, ns: list<Noise>) -> list<File>
     requires filed(g, len(xs))
+    ensures  len(result) <= 450
     uses     { clock.deadline }
 {
     let out: list<File> = [];
