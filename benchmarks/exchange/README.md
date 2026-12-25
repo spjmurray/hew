@@ -56,19 +56,19 @@ The 82 have the first task's hidden tests among them, so none broke what worked.
 ## How they perform
 
 Seconds and peak MB, best of five, i7-1270P, on its fast cores held at 2.2 GHz,
-with hew's compiled at d3f9dd3. The first four rows are the engines from nothing, both
+with hew's compiled at 5a82de4. The first four rows are the engines from nothing, both
 attempts, and the last four are the changed ones.
 
 | | 5,000,000 messages | MB | a million prices | MB |
 |---|---|---|---|---|
 | C | 0.73, 0.59 | 14, 13 | 0.36, 0.48 | 70, 77 |
 | Rust | 0.66, 0.71 | 14, 14 | 0.57, 0.46 | 72, 76 |
-| hew | 0.95, 0.81 | 14, 17 | 0.97, 0.50 | 82, 97 |
-| Go | 0.92, 0.83 | 14, 17 | 0.59, 0.44 | 86, 54 |
+| hew | 0.95, 0.76 | 14, 20 | 0.97, 0.49 | 82, 107 |
+| Go | 0.92, 0.82 | 14, 17 | 0.59, 0.44 | 86, 54 |
 | C, changed | 0.64 | 12 | 0.50 | 84 |
-| Rust, changed | 0.77 | 13 | 0.47 | 76 |
-| hew, changed | 0.81 | 19 | 0.49 | 114 |
-| Go, changed | 0.99 | 20 | 0.52 | 68 |
+| Rust, changed | 0.78 | 13 | 0.47 | 76 |
+| hew, changed | 0.73 | 22 | 0.48 | 121 |
+| Go, changed | 0.99 | 19 | 0.52 | 66 |
 
 hew's first keeps its prices in an `ordered`, and its second in a heap with a
 `map`, since an exchange mostly wants the best price alone. `ordered` was made

@@ -34,9 +34,9 @@ program here is proved free of overflow and of reads out of bounds, and to end.
 | checking 100 SAT proofs | **34.6** | 80.5 `lrat-check`, in C; 201 `cake_lpr`, verified |
 | least-recently-used cache | **0.166** | 0.172 Rust, unsafe; 0.254 Rust, safe; 0.522 Go |
 | fannkuch | 3.73 | **3.61** the same in C |
-| matching engine for an exchange | 0.79 | **0.57** C; 0.64 Rust; 0.81 Go |
-| k-nucleotide | 5.71 | **4.57** Rust; 5.30 C |
-| binary-trees | 15.1 | **12.5** the same in C; 12.8 Rust; 22.7 Go, whose collector has threads |
+| k-nucleotide | 4.94 | **4.57** Rust; 5.29 C |
+| binary-trees | 13.8 | **12.5** the same in C; 12.7 Rust; 22.8 Go, whose collector has threads |
+| matching engine for an exchange | 0.75 | **0.57** C; 0.64 Rust; 0.81 Go |
 
 - `cake_lpr` proves more than hew does, down to its machine code, and its authors
   have a faster checker that reads only binary proofs.

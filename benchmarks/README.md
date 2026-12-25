@@ -18,6 +18,19 @@ design's constraints buy when applied to Go code. See DESIGN §13.
   `main`, holding `trail.go` and `sudoku_test.go` only, then
   `go test -bench Sudoku`. It checks every answer, so it fails on a go-sat
   whose `clause.reset` does not clear `numDefined`.
+  By hand at 5a82de4, i7-1270P at 2.2 GHz, best of three, ms a grid, with the
+  same conflicts in both on all eight:
+
+  | | conflicts | hew | Go, `trail.go` |
+  |---|---|---|---|
+  | inkala, false first | 999 | 15.51 | 15.31 |
+  | nugget, true first | 624 | 9.71 | 9.56 |
+  | nugget, false first | 154 | 1.66 | 1.60 |
+  | inkala, true first | 93 | 1.03 | 0.95 |
+  | escargot, true first | 60 | 0.91 | 0.83 |
+  | escargot, false first | 39 | 0.65 | 0.59 |
+  | gosat, true first | 3 | 0.144 | 0.113 |
+  | gosat, false first | 2 | 0.153 | 0.120 |
 - `fannkuch/` — hew itself, timed. Compiled:
   `python3 interpreter/hewc.py benchmarks/fannkuch/fannkuch.hew fannkuch /tmp/hk && time /tmp/hk 10 3628800`,
   against `/tmp/fk 10` below. The same algorithm, line for line, in hew,
@@ -100,7 +113,10 @@ What to look at first, and why it is believed:
   its own, which is kept in `rigs/map/` and raced there.
 - **fannkuch**: the back-edge poll; build with `-DHEW_NO_SAFEPOINT` to see
   its share.
-- **satlib**: propagation is about 80%, by `gprof` with `-fno-inline` on one
+- **satlib**: it searches better than MiniSat and runs slower. On five of uuf250
+  it needs a fifth to two fifths of the conflicts, and does about a third as many a
+  second. A clause is two reads away, through a list of lists, where MiniSat has
+  them in one block: the likeliest cause, and not tried. Propagation is about 80%, by `gprof` with `-fno-inline` on one
   `uuf250` (it shows `lit_val` as `L18_copy`); the linear scan for the next
   variable is about 7%, so it has no heap yet.
 - **pidigits**: not a comparison of bignum libraries. The steps are the
@@ -111,10 +127,11 @@ What to look at first, and why it is believed:
 - **binary-trees**: `malloc` and `free` are about 64% of the instructions at
   depth 14, by `valgrind --tool=callgrind`. The rest is the walk (12%),
   freeing's own list (9%) and building (8%).
-  hew led our C by 8% on a Xeon and trails it by 20% on an i7-1270P, with a
-  newer gcc and glibc: do not read either as the language alone. It frees a
-  node before its children, where C frees children first, which suited the
-  older glibc better.
+  hew led our C by 8% on a Xeon and trails it by 11% on an i7-1270P, with a
+  newer gcc and glibc: do not read either as the language alone. It freed a
+  node before its children then, where C frees children first, which suited the
+  older glibc better. It frees them first now.
+  With `-DHEW_POOL` it takes 7.6 s in 130 MB: the row `hew, pool`.
 - **heapsort**: was the back-edge poll, by the look of it: 2.70 s with, 1.05 s
   without. It was not the poll, which is predicted and free. With it there,
   gcc made `if cells[k].v < x { k } else { 0 }` a conditional move, so each
