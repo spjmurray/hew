@@ -228,6 +228,8 @@ class Gen:
             lambda: f"min({a()}, {a()})", lambda: f"max({a()}, {a()})",
             lambda: f"(shl({a()}, {self.r.choice([0, 1, 31, 32])}) % 61)",
             lambda: f"shr({a()}, {self.lit()})", lambda: f"popcount({a()})",
+            lambda: f"(scatter({self.r.choice([0, 1, 11400714819323198485])}, "
+                    f"{a()}, {a()}) % 61)",
             lambda: f"(({a()} ^ {a()}) % 61)",
             lambda: f"({self.inplace()}.v + put({self.inplace()}, {a()}))",
             lambda: f"(relay({self.inplace()}, {a()}) % 61)",

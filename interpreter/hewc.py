@@ -1090,6 +1090,8 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
                        f"{b.c}))", U32)
         if name == "popcount" and not signed(self.norm(vs[0].ty)):
             return Val(f"((uint32_t)__builtin_popcountll({vs[0].c}))", U32)
+        if name == "scatter":
+            return Val(f"hew_scatter({vs[0].c}, {vs[1].c}, {vs[2].c})", U32)
         self.refuse(f"a call to `{name}`")
 
     def call_fn(self, fn, n):
@@ -1424,6 +1426,15 @@ __attribute__((noreturn, cold)) static void hew_interrupted(void) {
 #define HEW_SAFEPOINT() do { if (__builtin_expect(atomic_load_explicit( \
     &hew_stop, memory_order_relaxed), 0)) hew_interrupted(); } while (0)
 #endif
+// `scatter`, as in hewrun.py.
+static inline uint64_t hew_fold(uint64_t x) { return (uint32_t)(x ^ x >> 32); }
+static inline uint32_t hew_scatter(uint64_t seed, uint64_t key, uint32_t mask) {
+    // A branch, or both are worked out and one thrown away.
+    if (!seed) { HEW_BRANCH(); return (uint32_t)(key ^ key >> 7) & mask; }
+    uint64_t k = key ^ seed;
+    return (uint32_t)hew_fold((hew_fold((uint32_t)k * 2654435769ull)
+        ^ hew_fold((k >> 32) * 2246822519ull)) * 3266489917ull) & mask;
+}
 static void hew_alarm(int s) { (void)s; atomic_store(&hew_stop, 1); }
 static void hew_deadline(void) {
     const char *e = getenv("HEW_DEADLINE_MS");

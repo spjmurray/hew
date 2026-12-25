@@ -11,10 +11,9 @@ benchmark as it stands.
 
 - `ordered.hew` is `ordered`, **proved**. `replay.hew` drives it, is proved too,
   and the suite compares it with a model.
-- `hashed.hew.in` is `map`, **not proved here**. Its core has been proved apart,
-  by a prover altered to treat the hash as unknown.
+- `hashed.hew` is `map`, **proved**, and `replay_hashed.hew` drives it, likewise.
 
-**Discount these.** The races compile without asking for proof, since `map` has
-none and the programs that use the types carry no contracts. Problems for the solver and the checker are random and not SATLIB's.
+**Discount these.** The races compile without asking for proof, since the
+programs that use the types carry no contracts. Problems for the solver and the checker are random and not SATLIB's.
 Not here: fannkuch, pidigits, binary-trees, reverse-complement and sudoku,
 which look nothing up by key.

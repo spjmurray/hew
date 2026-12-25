@@ -1,0 +1,7 @@
+// Which row `scatter` gives is not something a proof may lean on, only that
+// there is one. This is false of the hash as it is, and must be refuted without
+// the prover looking to see.
+fn lies(key: u64) -> u32
+    ensures result == 0
+    uses    { }
+{ scatter(0, key, 7) }

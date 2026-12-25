@@ -315,6 +315,7 @@ BUILTIN_SIGS = {
     "empty":    ([Var("c")], BOOL),
     "abs":      ([N], N),
     "popcount": ([N], U32),
+    "scatter":  ([Prim("u64"), Prim("u64"), U32], U32),
     "min":      ([N, N], N),
     "max":      ([N, N], N),
     "shl":      ([U32, N], U32),

@@ -1,12 +1,21 @@
-// A `map`, before there is one: the core of docs/MAP.md with its real hash, and
-// values beside it. `@V@` is the value type, which the compiler will supply.
+// A `map`, before there is one, proved: `keep`, `forget` and `keys`, over any
+// `u64` keys and whatever the hash. See docs/MAP.md.
 //
-// NOT PROVED HERE. The core proves with the hash unknown to the prover, which
-// takes a change to the prover. run.py compiles this without asking.
-@V@
+// Entries are numbered from 1. Each is in a row, by its hash, and links to the
+// next in that row. A new one goes on the front, so that links always run from a
+// higher number to a lower one, and that every entry can be reached is a plain
+// statement about numbers: nothing of the same row lies between two that link.
+//
+// The hash is `scatter`, of which a proof knows only that it is a function and in
+// range. It starts as the cheap one, seed 0, and changes when a row passes 16.
+//
+// `q` and `w` are any key and value at all, as in ordered.hew, and so is the
+// `while` that goes round once.
+
 type Entry = { key: u64, row: u32, next: u32 }
 type Head  = { s: u32 }
 
+// In these, slot x is in no row. With x = 0 every one is.
 fact linked(es: list<Entry>, rows: u32, n: u32, x: u32) -> bool
 {
     n < len(es) &&
@@ -197,19 +206,9 @@ fn remove(es: &mut list<Entry>, hs: &mut list<Head>, n: u32, i: u32) -> u32
 }
 
 // ── rows from keys, and growth
-type Row32 = u32 where this <= 4294967295
-type Half  = u64 where this <= 4294967295
-
 // The hash in use. 0 is the cheap one.
 type Mode = { seed: u64 }
-fact fold(x: u64) -> u64 { (x ^ (x / 4294967296)) & 4294967295 }
-// The bits of a key, stirred. Every product is of two halves, so none wraps.
-fact stir(key: u64) -> u64
-{
-    fold((fold((key & 4294967295) * 2654435769)
-          ^ fold((key / 4294967296) * 2246822519)) * 3266489917)
-}
-fact home(seed: u64, mask: u32, key: u64) -> u32 { if seed == 0 { Row32((key ^ (key / 128)) & mask) } else { Row32(stir(key ^ seed) & mask) } }
+fact home(seed: u64, mask: u32, key: u64) -> u32 { scatter(seed, key, mask) }
 
 fact filed(es: list<Entry>, n: u32, mask: u32, seed: u64) -> bool
 {
@@ -220,7 +219,7 @@ fact distinct(es: list<Entry>, n: u32) -> bool
     n < len(es) && (all i in 1 .. n + 1 :: all j in 1 .. i :: es[i].key != es[j].key)
 }
 fn row_of(seed: u64, mask: u32, key: u64) -> u32
-    ensures result <= mask
+    ensures result == home(seed, mask, key), result <= mask
     uses    { }
 {
     home(seed, mask, key)
@@ -327,16 +326,40 @@ fn insert(es: &mut list<Entry>, hs: &mut list<Head>, mode: &mut Mode, n: u32, ke
              headed(es, hs, result, 0)
     uses     { clock.deadline }
 {
-    if n >= len(hs) && len(hs) <= 1073741824 {
+    while n >= len(hs) && len(hs) <= 1073741824
+        invariant len(hs) >= 1, len(hs) <= max(old(len(hs)), 2147483648),
+                  n < len(es), n < 4294967294,
+                  mode.seed == old(mode.seed),
+                  all j in 1 .. n + 1 :: es[j].key == old(es[j].key),
+                  all j in 1 .. n + 1 :: es[j].key != key,
+                  filed(es, n, len(hs) - 1, mode.seed),
+                  distinct(es, n),
+                  linked(es, len(hs), n, 0),
+                  nearest(es, n, 0),
+                  headed(es, hs, n, 0)
+        decreases 4294967295 - len(hs)
+    {
         rehash(es, hs, n, len(hs) * 2, mode.seed)
-    } else { true };
+    };
     let b = row_of(mode.seed, len(hs) - 1, key);
-    push(es, hs, n, b, key);
-    if mode.seed == 0 && crowded(es, hs, n + 1, b) {
+    let i = push(es, hs, n, b, key);
+    let change = mode.seed == 0 && crowded(es, hs, i, b);
+    while change
+        invariant i == n + 1, i < len(es), n < 4294967294, len(hs) >= 1,
+                  es[i].key == key,
+                  all j in 1 .. n + 1 :: es[j].key == old(es[j].key),
+                  filed(es, i, len(hs) - 1, mode.seed),
+                  distinct(es, i),
+                  linked(es, len(hs), i, 0),
+                  nearest(es, i, 0),
+                  headed(es, hs, i, 0)
+        decreases if change { 1 } else { 0 }
+    {
         mode.seed = fresh;
-        rehash(es, hs, n + 1, len(hs), fresh)
-    } else { true };
-    n + 1
+        rehash(es, hs, i, len(hs), fresh);
+        change = false
+    };
+    i
 }
 
 fn erase(es: &mut list<Entry>, hs: &mut list<Head>, mode: Mode, n: u32, i: u32) -> u32
@@ -363,32 +386,233 @@ fn erase(es: &mut list<Entry>, hs: &mut list<Head>, mode: Mode, n: u32, i: u32) 
     remove(es, hs, n, i)
 }
 
-// What a program holds. A slot is a place in `vs`, from 1.
+// ── what a `map` stands on
+type Val  = { v: u32 }
 type Cell = { v: Val }
+
+// q is held, with w; or with something.
+fact holds(es: list<Entry>, vs: list<Cell>, n: u32, q: u64, w: Val) -> bool
+{
+    n < len(es) && n < len(vs) &&
+    (any i in 1 .. n + 1 :: es[i].key == q && vs[i].v == w)
+}
+fact has(es: list<Entry>, n: u32, q: u64) -> bool
+{
+    n < len(es) && (any i in 1 .. n + 1 :: es[i].key == q)
+}
+
+// Place i of `vs` has this. It may be the next there is.
+fn store(vs: &mut list<Cell>, i: u32, val: Val) -> bool
+    requires i <= len(vs), i < 4294967295
+    ensures  i < len(vs),
+             len(vs) >= old(len(vs)),
+             vs[i].v == val,
+             all j in 0 .. i :: vs[j] == old(vs)[j]
+    uses     { clock.deadline }
+{
+    if i == len(vs) { vs = append(vs, Cell { v: val }); true } else { vs[i].v = val; true }
+}
+
+// A key that is not held.
+fn put_new(es: &mut list<Entry>, hs: &mut list<Head>, vs: &mut list<Cell>,
+           mode: &mut Mode, n: u32, key: u64, val: Val, fresh: u64,
+           q: u64, w: Val) -> u32
+    requires n < 4294967294,
+             len(hs) >= 1,
+             n < len(vs),
+             filed(es, n, len(hs) - 1, mode.seed),
+             distinct(es, n),
+             linked(es, len(hs), n, 0),
+             nearest(es, n, 0),
+             headed(es, hs, n, 0),
+             all j in 1 .. n + 1 :: es[j].key != key
+    ensures  result == n + 1,
+             len(hs) >= 1,
+             result < len(vs),
+             filed(es, result, len(hs) - 1, mode.seed),
+             distinct(es, result),
+             linked(es, len(hs), result, 0),
+             nearest(es, result, 0),
+             headed(es, hs, result, 0),
+             es[result].key == key,
+             holds(es, vs, result, q, w) ==
+                 (old(holds(es, vs, n, q, w)) || q == key && w == val)
+    uses     { clock.deadline }
+{
+    let i = insert(es, hs, mode, n, key, fresh);
+    store(vs, i, val);
+    i
+}
+
+// The key in slot i goes. The last takes its slot.
+fn take(es: &mut list<Entry>, hs: &mut list<Head>, vs: &mut list<Cell>, mode: Mode,
+        n: u32, i: u32, q: u64, w: Val) -> u32
+    requires i >= 1, i <= n,
+             len(hs) >= 1,
+             n < len(vs),
+             filed(es, n, len(hs) - 1, mode.seed),
+             distinct(es, n),
+             linked(es, len(hs), n, 0),
+             nearest(es, n, 0),
+             headed(es, hs, n, 0)
+    ensures  result == n - 1,
+             len(hs) >= 1,
+             result < len(vs),
+             filed(es, result, len(hs) - 1, mode.seed),
+             distinct(es, result),
+             linked(es, len(hs), result, 0),
+             nearest(es, result, 0),
+             headed(es, hs, result, 0),
+             holds(es, vs, result, q, w) ==
+                 (old(holds(es, vs, n, q, w)) && q != old(es[i].key))
+    uses     { clock.deadline }
+{
+    vs[i].v = vs[n].v;
+    erase(es, hs, mode, n, i)
+}
+
+// `key` reads `val`, and every other key as before. `fresh` is the seed to use
+// if the cheap hash turns out to be a poor one.
+fn keep(es: &mut list<Entry>, hs: &mut list<Head>, vs: &mut list<Cell>,
+        mode: &mut Mode, n: u32, key: u64, val: Val, fresh: u64,
+        q: u64, w: Val) -> u32
+    requires n < 4294967294,
+             len(hs) >= 1,
+             n < len(vs),
+             filed(es, n, len(hs) - 1, mode.seed),
+             distinct(es, n),
+             linked(es, len(hs), n, 0),
+             nearest(es, n, 0),
+             headed(es, hs, n, 0)
+    ensures  old(has(es, n, key)) ==> result == n,
+             !old(has(es, n, key)) ==> result == n + 1,
+             len(hs) >= 1,
+             result < len(vs),
+             filed(es, result, len(hs) - 1, mode.seed),
+             distinct(es, result),
+             linked(es, len(hs), result, 0),
+             nearest(es, result, 0),
+             headed(es, hs, result, 0),
+             holds(es, vs, result, q, w) ==
+                 (if q == key { w == val } else { old(holds(es, vs, n, q, w)) })
+    uses     { clock.deadline }
+{
+    let i = find(es, hs, mode, n, key);
+    let m = n;
+    let out = i == 0;
+    while out
+        invariant out ==> m == n && n < 4294967294
+                      && (all j in 1 .. m + 1 :: es[j].key != key),
+                  !out ==> i >= 1 && i <= m && i < len(es) && es[i].key == key,
+                  old(has(es, n, key)) ==> m == n && !out,
+                  !old(has(es, n, key)) && !out ==> m == n + 1,
+                  len(hs) >= 1,
+                  m < len(vs),
+                  filed(es, m, len(hs) - 1, mode.seed),
+                  distinct(es, m),
+                  linked(es, len(hs), m, 0),
+                  nearest(es, m, 0),
+                  headed(es, hs, m, 0),
+                  q != key ==>
+                      holds(es, vs, m, q, w) == old(holds(es, vs, n, q, w))
+        decreases if out { 1 } else { 0 }
+    {
+        m = put_new(es, hs, vs, mode, m, key, val, fresh, q, w);
+        i = m;
+        out = false
+    };
+    vs[i].v = val;
+    m
+}
+
+// `key` is not held, and every other key is as before.
+fn forget(es: &mut list<Entry>, hs: &mut list<Head>, vs: &mut list<Cell>, mode: Mode,
+          n: u32, key: u64, q: u64, w: Val) -> u32
+    requires len(hs) >= 1,
+             n < len(vs),
+             filed(es, n, len(hs) - 1, mode.seed),
+             distinct(es, n),
+             linked(es, len(hs), n, 0),
+             nearest(es, n, 0),
+             headed(es, hs, n, 0)
+    ensures  old(has(es, n, key)) ==> result == n - 1,
+             !old(has(es, n, key)) ==> result == n,
+             len(hs) >= 1,
+             result < len(vs),
+             filed(es, result, len(hs) - 1, mode.seed),
+             distinct(es, result),
+             linked(es, len(hs), result, 0),
+             nearest(es, result, 0),
+             headed(es, hs, result, 0),
+             holds(es, vs, result, q, w) ==
+                 (old(holds(es, vs, n, q, w)) && q != key)
+    uses     { clock.deadline }
+{
+    let i = find(es, hs, mode, n, key);
+    let m = n;
+    let there = i != 0;
+    while there
+        invariant there ==> m == n && i >= 1 && i <= m && i < len(es)
+                      && es[i].key == key,
+                  !there && q == key ==> !holds(es, vs, m, q, w),
+                  !old(has(es, n, key)) ==> m == n && !there,
+                  old(has(es, n, key)) && !there ==> m == n - 1,
+                  len(hs) >= 1,
+                  m < len(vs),
+                  filed(es, m, len(hs) - 1, mode.seed),
+                  distinct(es, m),
+                  linked(es, len(hs), m, 0),
+                  nearest(es, m, 0),
+                  headed(es, hs, m, 0),
+                  q != key ==>
+                      holds(es, vs, m, q, w) == old(holds(es, vs, n, q, w))
+        decreases if there { 1 } else { 0 }
+    {
+        m = take(es, hs, vs, mode, m, i, q, w);
+        there = false
+    };
+    m
+}
+
+type Key = { k: u64 }
+
+// Every key once, in the order of their slots, which no hash has a say in.
+fn keys(es: list<Entry>, n: u32, q: u64) -> list<Key>
+    requires distinct(es, n)
+    ensures  len(result) == n,
+             all j in 0 .. n :: all i in 0 .. j :: result[i].k != result[j].k,
+             all i in 0 .. n :: has(es, n, result[i].k),
+             has(es, n, q) ==> (any i in 0 .. n :: result[i].k == q)
+    uses     { clock.deadline }
+{
+    let out: list<Key> = [];
+    while len(out) < n
+        invariant len(out) <= n, n < len(es),
+                  distinct(es, n),
+                  all i in 0 .. len(out) :: out[i].k == es[i + 1].key,
+                  all i in 1 .. len(out) + 1 :: es[i].key == out[i - 1].k
+        decreases n - len(out)
+    {
+        out = append(out, Key { k: es[len(out) + 1].key })
+    };
+    out
+}
+
 type Map = { es: list<Entry>, hs: list<Head>, vs: list<Cell>, mode: Mode, n: u32 }
 
-fn no_map(v: Val) -> Map uses { clock.deadline }
+// Nothing held. `v` is what place 0, which is not used, has in it.
+fn nothing(v: Val, q: u64, w: Val) -> Map
+    ensures len(result.hs) >= 1,
+             result.n < len(result.vs),
+             filed(result.es, result.n, len(result.hs) - 1, result.mode.seed),
+             distinct(result.es, result.n),
+             linked(result.es, len(result.hs), result.n, 0),
+             nearest(result.es, result.n, 0),
+             headed(result.es, result.hs, result.n, 0),
+             result.n == 0,
+             !holds(result.es, result.vs, result.n, q, w)
+    uses     { clock.deadline }
 {
-    Map { es: [Entry { key: 0, row: 0, next: 0 }], hs: no_heads(8), vs: [Cell { v: v }],
-          mode: Mode { seed: 0 }, n: 0 }
-}
-// The slot of `key`, or 0.
-fn slot(m: Map, key: u64) -> u32 uses { clock.deadline }
-{
-    find(m.es, m.hs, m.mode, m.n, key)
-}
-// A key that is not held.
-fn admit_key(m: &mut Map, key: u64, v: Val) -> u32 uses { clock.deadline }
-{
-    m.n = insert(m.es, m.hs, m.mode, m.n, key, 11400714819323198485);
-    if m.n == len(m.vs) { m.vs = append(m.vs, Cell { v: v }); true } else { m.vs[m.n].v = v; true };
-    m.n
-}
-// The key in slot i.
-fn forget_slot(m: &mut Map, i: u32) -> bool uses { clock.deadline }
-{
-    let v = m.vs[m.n].v;
-    m.vs[i].v = v;
-    m.n = erase(m.es, m.hs, m.mode, m.n, i);
-    true
+    Map { es: [Entry { key: 0, row: 0, next: 0 }], hs: no_heads(8),
+          vs: [Cell { v: v }], mode: Mode { seed: 0 }, n: 0 }
 }

@@ -16,16 +16,39 @@ def source(name):
         return f.read()
 
 
+# What the versions below call a `map` by. Nothing here is proved, only what it
+# calls.
+CALLS = """
+fn no_map(v: Val) -> Map uses { clock.deadline } { nothing(v, 0, v) }
+// The slot of `key`, or 0.
+fn slot(m: Map, key: u64) -> u32 uses { clock.deadline }
+{
+    find(m.es, m.hs, m.mode, m.n, key)
+}
+// A key that is not held.
+fn admit_key(m: &mut Map, key: u64, v: Val) -> u32 uses { clock.deadline }
+{
+    m.n = put_new(m.es, m.hs, m.vs, m.mode, m.n, key, v, 11400714819323198485, 0, v);
+    m.n
+}
+fn forget_slot(m: &mut Map, i: u32) -> bool uses { clock.deadline }
+{
+    let v = m.vs[i].v;
+    m.n = take(m.es, m.hs, m.vs, m.mode, m.n, i, 0, v);
+    true
+}
+"""
+
+
 def typed(which, val):
-    """`map` or `ordered` for one type of value. ordered.hew is proved for a
-       u32 and never looks inside one."""
-    a, b = ("hashed.hew.in", "\n@V@\n") if which == "hashed" else (
-        "ordered.hew", "\ntype Val   = { v: u32 }\n")
-    with open(os.path.join(HERE, a)) as f:
-        s = f.read()
-    if s.count(b) != 1:
-        raise SystemExit(f"{a} has no one place for a type of value")
-    return s.replace(b, "\ntype Val = { %s }\n" % val)
+    """`map` or `ordered` for one type of value. Each is proved for a u32 and
+       never looks inside one."""
+    with open(os.path.join(HERE, which + ".hew")) as f:
+        s, n = re.subn(r"(?m)^type Val +=.*$", "type Val = { %s }" % val,
+                       f.read())
+    if n != 1:
+        raise SystemExit(f"{which}.hew has {n} types of value")
+    return s + (CALLS if which == "hashed" else "")
 
 
 class Text:

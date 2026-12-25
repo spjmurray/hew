@@ -920,7 +920,7 @@ SPEC_ALLOWED = (Lit, Name, Bin, Un, Call, FieldGet, Index, RecordLit, Quant,
 SPEC_BUILTINS = {
     "len": 1, "abs": 1, "popcount": 1, "empty": 1,
     "min": 2, "max": 2, "shl": 2, "shr": 2, "append": 2, "pair": 2,
-    "triple": 3,
+    "triple": 3, "scatter": 3,
     # `old(e)` is e's value on entry. Total, because entry has already
     # happened. Legal only in an `ensures` — see the check below; there
     # is no entry state for a precondition, an invariant or a type's
@@ -2042,7 +2042,24 @@ def show(n):
     return type(n).__name__
 
 
+def scatter(seed, key, mask):
+    """A row for `key`, from 0 to `mask`: all that is promised, and that the
+       same three give the same row. hew_scatter in hewc.py is this. Seed 0
+       keeps neighbours together, and is poor on some patterns. Any other
+       stirs every bit."""
+    if seed == 0:
+        x = key ^ key >> 7
+    else:
+        def fold(v):
+            return (v ^ v >> 32) & 0xffffffff
+        k = key ^ seed
+        x = fold((fold((k & 0xffffffff) * 2654435769)
+                  ^ fold((k >> 32) * 2246822519)) * 3266489917)
+    return x & mask
+
+
 BUILTINS = {
+    "scatter": scatter,
     "len": lambda x: len(x),
     "abs": abs,
     "min": min,

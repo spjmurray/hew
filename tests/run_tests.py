@@ -1874,6 +1874,7 @@ fn other(n: u32) -> u32
         "missing_when_payload": lambda: [200],
         "merged_type": lambda: [False, [Record("Cell", {"v": 0})] * 2, []],
         "element_bounds": lambda: [[Record("Cell", {"v": 0})], 4294967295],
+        "hash_known": lambda: [5],
     }
     _dir = os.path.join(ROOT, "tests", "unsound")
     # These are not the prover's to refuse: the checker does, before it.
@@ -1899,6 +1900,21 @@ fn other(n: u32) -> u32
                   for o in hewvc.verify(_c, {"lies"}, _how)]
             case(f"{_n}: is refuted, in {_how[0].__name__.lower()}",
                  any(k == "REFUTED" for _, k in _o), f"{_o}")
+
+    # A hash is a function and in range, and that is all a proof may have.
+    for _says, _src, _want in (
+            ("is in range", "ensures result <= m", "PROVED"),
+            ("is a function", "ensures a == b ==> result == scatter(s, b, m)",
+             "PROVED"),
+            ("is any function", "ensures result == (a ^ a / 128) & m",
+             "REFUTED")):
+        _d = parse(f"fn f(s: u64, a: u64, b: u64, m: u32) -> u32 {_src} "
+                   "uses { } { scatter(s, a, m) }", "<hash>")
+        _c = Checker(_d, "<hash>")
+        assert _c.check() == [], _c.errors
+        _ks = {o.result.kind for o in hewvc.verify(_c, {"f"})}
+        case(f"scatter {_says}: {_want}",
+             _ks == {"PROVED"} if _want == "PROVED" else _want in _ks, f"{_ks}")
 
     # However many processes share the work, the verdicts are the same.
     _c = Checker(parse(open(os.path.join(ROOT, "examples", "cidr.hew"),
@@ -3113,6 +3129,79 @@ fn slim(n: u32) -> u32 decreases n uses { clock.deadline }
         _v = hewvc.verify(_c, only={_fn}, written=False)
         case(f"an ordered map that {_why} does not prove",
              bool(_v) and any(o.result.kind != "PROVED" for o in _v))
+
+    # And the unordered one, against a dict and the slots its keys are in.
+    _b = os.path.join(_t, "replay_hashed")
+    hewc.build(os.path.join(_map, "replay_hashed.hew"), "main", _b)
+
+    def _rehashed(steps, span, stride):
+        ks, vs, r, h = [], {}, 1, 0
+        at = {}
+        for k in range(steps):
+            r = (r * 1103515245 + 12345) % 2**31
+            kind = r // 65536 % 8
+            r = (r * 1103515245 + 12345) % 2**31
+            key = stride * (k % span if k // 1024 % 4 == 0 else r // 256 % span)
+            if kind < (4 if k // 4096 % 2 == 0 else 1):
+                if key not in at:
+                    at[key] = len(ks)
+                    ks.append(key)
+                vs[key] = k
+            elif kind < 5:
+                if key in at:
+                    i, last = at.pop(key), ks.pop()
+                    if last != key:
+                        ks[i], at[last] = last, i
+            else:
+                for x in (vs[key] if key in at else 7, len(ks)):
+                    h = (h * 31 + x) % 1000000007
+        return [h, *ks]
+
+    for _steps, _span, _stride, _changes in (
+            (0, 1, 1, 0), (500, 3, 1, 0), (30000, 5000, 1, 0),
+            (30000, 5000, 1048576, 1), (200000, 1000000, 1, 0),
+            (200000, 1000000, 65536, 1)):
+        _g = subprocess.run([_b], input=f"{_steps} {_span} {_stride}\n",
+                            text=True, capture_output=True)
+        _got = [int(x) for x in _g.stdout.split()]
+        case(f"a map, {_steps} steps over {_span} keys {_stride} apart: as a "
+             "Python model", _g.returncode == 0
+             and _got[:1] + _got[2:] == _rehashed(_steps, _span, _stride),
+             _g.stdout[:60] + _g.stderr)
+        case(f"and its hash {'changes' if _changes else 'does not change'}",
+             _got[1:2] == [_changes], f"{_got[:2]}")
+    for _why, _a, _z, _fn in (
+            ("changes its hash and leaves its entries",
+             "        rehash(es, hs, i, len(hs), fresh);\n", "", "insert"),
+            ("deletes a key and keeps its value", "    vs[i].v = vs[n].v;\n",
+             "", "take"),
+            ("stops a lookup early", "while i != 0 && es[i].key != key",
+             "while i > 1 && es[i].key != key", "seek")):
+        _s = open(os.path.join(_map, "hashed.hew")).read()
+        assert _s.count(_a) == 1, _why
+        _p = os.path.join(_t, "broken_hashed.hew")
+        with open(_p, "w") as _o:
+            _o.write(_s.replace(_a, _z))
+        _, _c = hewmod.program(_p)
+        _v = hewvc.verify(_c, only={_fn}, written=False)
+        case(f"a map that {_why} does not prove",
+             bool(_v) and any(o.result.kind != "PROVED" for o in _v))
+
+    # The hash is written twice, once for each way to run.
+    _p = os.path.join(_t, "scatter.hew")
+    with open(_p, "w") as _o:
+        _o.write("fn f(s: u64, k: u64, m: u32) -> u32 uses { } "
+                 "{ scatter(s, k, m) }")
+    hewc.build(_p, "f", _b := os.path.join(_t, "scatter"))
+    _diff = []
+    for _a in ((s, k, m) for s in (0, 1, 2**64 - 1, 11400714819323198485)
+               for k in (0, 1, 128, 2**32 - 1, 2**32, 2**63 + 12345, 2**64 - 1)
+               for m in (0, 6, 1023, 2**32 - 1)):
+        _g = subprocess.run([_b, *map(str, _a)], text=True, capture_output=True)
+        if _g.stdout.split(" = ")[-1].strip() != str(hewrun.scatter(*_a)):
+            _diff.append((_a, _g.stdout))
+    case("scatter, compiled and interpreted, is one hash", not _diff,
+         f"{_diff[:2]}")
 
     for _label, _frag, _src in [
         ("an unproved program", "not proved",

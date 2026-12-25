@@ -1,0 +1,110 @@
+// Drives hashed.hew, to be compared with a model. As replay.hew, but there is
+// nothing to ask of order, and every key is multiplied by a stride: a large one
+// is what the cheap hash cannot manage, so that the map changes to the other.
+
+use io { Byte, read, write }
+use bytes { next_number, put_byte, put_number }
+use hashed { Val, Cell, Entry, Head, Mode, Map, filed, distinct, linked,
+             nearest, headed, find, keep, forget, keys, nothing }
+
+type Word = u32 where this <= 4294967295
+
+fn after(r: u64) -> u64
+    requires r < 2147483648
+    ensures  result < 2147483648
+    uses     { }
+{
+    (r * 1103515245 + 12345) % 2147483648
+}
+
+fn mix(h: u64, x: u64) -> u64
+    requires h < 1000000007
+    ensures  result < 1000000007
+    uses     { }
+{
+    (h * 31 + x % 1000000007) % 1000000007
+}
+
+fn play(steps: u32, span: u64, stride: u64) -> bool
+    requires span >= 1, span <= 4294967295, stride <= 4294967295
+    uses     { io.write, clock.deadline }
+{
+    let none = Val { v: 0 };
+    let m = nothing(none, 0, none);
+    let es = m.es;
+    let hs = m.hs;
+    let vs = m.vs;
+    let mode = m.mode;
+    let n = m.n;
+    let r: u64 = 1;
+    let h: u64 = 0;
+    let k = 0;
+    while k < steps
+        invariant k <= steps, span >= 1, span <= 4294967295,
+                  stride <= 4294967295, r < 2147483648, h < 1000000007,
+                  len(hs) >= 1,
+                  n < len(vs),
+                  filed(es, n, len(hs) - 1, mode.seed),
+                  distinct(es, n),
+                  linked(es, len(hs), n, 0),
+                  nearest(es, n, 0),
+                  headed(es, hs, n, 0)
+        decreases steps - k
+    {
+        r = after(r);
+        let kind = r / 65536 % 8;
+        r = after(r);
+        let place: u64 = if k / 1024 % 4 == 0 { k % span } else { r / 256 % span };
+        let key = place * stride;
+        let more: u64 = if k / 4096 % 2 == 0 { 4 } else { 1 };
+        if kind < more {
+            if n < 4294967294 {
+                n = keep(es, hs, vs, mode, n, key, Val { v: k },
+                         11400714819323198485, 0, none)
+            }
+        } else {
+            if kind < 5 {
+                n = forget(es, hs, vs, mode, n, key, 0, none)
+            } else {
+                let i = find(es, hs, mode, n, key);
+                h = mix(mix(h, if i != 0 { vs[i].v.v } else { 7 }), n)
+            }
+        };
+        k = k + 1
+    };
+    let out: list<Byte> = [];
+    put_number(out, h, 1);
+    put_byte(out, 10);
+    put_number(out, if mode.seed == 0 { 0 } else { 1 }, 1);
+    put_byte(out, 10);
+    write(out, 0, len(out));
+    let ks = keys(es, n, 0);
+    let i = 0;
+    while i < len(ks)
+        invariant i <= len(ks)
+        decreases len(ks) - i
+    {
+        let line: list<Byte> = [];
+        put_number(line, ks[i].k, 1);
+        put_byte(line, 10);
+        write(line, 0, len(line));
+        i = i + 1
+    };
+    true
+}
+
+fn main() -> u8
+    uses { io.read, io.write, clock.deadline }
+{
+    let line: list<Byte> = [];
+    read(line, 64);
+    let steps = next_number(line, 0);
+    let span = next_number(line, steps.end);
+    let stride = next_number(line, span.end);
+    if steps.ok && span.ok && stride.ok && steps.value <= 4294967295
+        && span.value >= 1 && span.value <= 4294967295
+        && stride.value <= 4294967295 {
+        play(Word(steps.value), span.value, stride.value);
+        0
+    } else { 1 }
+}

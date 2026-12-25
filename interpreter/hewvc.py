@@ -1168,6 +1168,16 @@ class Engine:
         minus = self.arith("-", self.literal(0), v, st.know(neg), n.line)
         return Val(self.z3.If(neg, minus.term, v.term), v.ty)
 
+    def b_scatter(self, n, a, st):
+        """Some function of the three, and no more than the mask. Which one is
+           nobody's to know, so that a proof holds whatever the hash."""
+        U64 = T.Prim("u64")
+        s, k, m = (self.coerce(v, ty, st, n.line)
+                   for v, ty in zip(a, (U64, U64, T.U32)))
+        f = self.e.uf("scatter!", [v.term.sort() for v in (s, k, m)], self.u32)
+        row = Val(self.length(f(s.term, k.term, m.term)), T.U32)
+        return self.choose(self.compare(operator.le, row, m), row, m, st, st)
+
     def b_popcount(self, n, a, st):
         v = self.coerce(a[0], concrete(a[0].ty), st, n.line)
         return Val(self.e.num.store(self.e.num.popcount(v.term), 32, False),

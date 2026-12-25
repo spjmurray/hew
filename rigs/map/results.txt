@@ -1,32 +1,32 @@
 # python3 rigs/map/run.py --runs 5   2026-12-25, Intel Xeon 2.10GHz, 2 cores
-# Best of five. Ratios are to the first line of each. `ordered` is ordered.hew,
-# which is proved; `map` is compiled without proof: see README.md.
+# Best of five. Ratios are to the first line of each. `map` and `ordered` are
+# hashed.hew and ordered.hew, which are proved: see README.md.
 k-nucleotide, 25000000
-    its own table               4.979 s   1.00     273 MB
-    map                         4.513 s   0.91     273 MB
+    its own table               4.805 s   1.00     273 MB
+    map                         4.577 s   0.95     273 MB
 lru, 1000 3000000
-    its own table and list      0.128 s   1.00       1 MB
-    map, own list               0.159 s   1.24       1 MB
-    map and ordered             0.650 s   5.08       1 MB
+    its own table and list      0.131 s   1.00       1 MB
+    map, own list               0.175 s   1.34       1 MB
+    map and ordered             0.665 s   5.10       1 MB
 lru-large, 1000000 3000000
-    its own table and list      0.758 s   1.00      86 MB
-    map, own list               0.381 s   0.50      55 MB
-    map and ordered             1.850 s   2.44      63 MB
+    its own table and list      0.703 s   1.00      86 MB
+    map, own list               0.384 s   0.55      55 MB
+    map and ordered             1.778 s   2.53      63 MB
 heapsort, 4000000
-    its own heap                1.094 s   1.00      92 MB
-    ordered                     1.070 s   0.98      38 MB
+    its own heap                1.084 s   1.00      92 MB
+    ordered                     1.082 s   1.00      38 MB
 lrat, 20 proofs, 250 variables
-    its own list                2.931 s   1.00      68 MB
-    map                         3.284 s   1.12      68 MB
+    its own list                2.969 s   1.00      68 MB
+    map                         3.343 s   1.13      68 MB
 sat, 4 problems, 250 variables
-    a scan                     11.749 s   1.00      10 MB
-    ordered                    14.290 s   1.22      10 MB
+    a scan                     11.916 s   1.00      10 MB
+    ordered                    14.236 s   1.19      10 MB
 sat-wide, 10 problems, 16000 variables
-    a scan                      2.538 s   1.00       9 MB
-    ordered                     0.527 s   0.21      10 MB
+    a scan                      2.614 s   1.00       9 MB
+    ordered                     0.539 s   0.21      10 MB
 sparse, 1000000 slots, 10000000 uses
-    its own arrays              0.231 s   1.00      24 MB
-    map                         0.311 s   1.35      32 MB
+    its own arrays              0.233 s   1.00      24 MB
+    map                         0.322 s   1.38      32 MB
 sparse-empty, 50000000 slots, 1000000 uses
-    its own arrays              0.807 s   1.00    1177 MB
-    map                         0.046 s   0.06      17 MB
+    its own arrays              0.829 s   1.00    1177 MB
+    map                         0.048 s   0.06      17 MB

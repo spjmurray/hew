@@ -409,6 +409,12 @@ therefore a fixed backing store plus a live count, not a list you
 shorten. The integer builtins are `min`, `max`, `abs`, `popcount`, and
 `shl` and `shr`, which are `u32` only; `&`, `|` and `^` are operators.
 
+`scatter(seed, key, mask)` is a hash: a `u32` no more than `mask`, which is one
+less than the number of rows, a power of two. A proof knows that, and that the
+same three give the same row, and nothing else. Seed 0 is quick and keeps
+neighbouring keys together, and is poor on some patterns. Any other stirs every
+bit.
+
 **`append` owes room for one more**, because a length is a `u32`. A loop
 that grows a list therefore says how long it is, and usually already does:
 

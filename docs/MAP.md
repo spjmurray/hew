@@ -1,7 +1,7 @@
 # Maps for hew: the plan
 
-**Designed. Neither type is in the language.** What `ordered` will run is written
-and proved, in `rigs/map/ordered.hew`. Figures were taken on 24 December 2026
+**Designed. Neither type is in the language.** What both will run is written and
+proved, in `rigs/map/hashed.hew` and `ordered.hew`. Figures were taken on 24 December 2026
 with throwaway programs that are not in this repository, but for those of
 `rigs/map/`, a day later: Xeon 2.1 GHz, 2 cores, gcc 13.3, rustc 1.100, z3 5.5.0. They are for choosing
 between designs, not for `results.csv`.
@@ -41,15 +41,15 @@ better. `rigs/map/run.py` does it, and `rigs/map/results.txt` has the seconds.
 
 | | what it needs | `map` | `ordered` |
 |---|---|---|---|
-| k-nucleotide | counts by key | **0.91** | |
-| lru, 1,000 entries | a key's slot | 1.24 | |
-| lru, 1,000,000 entries | a key's slot | **0.50** | |
-| lru, both sizes | and the oldest entry | | 5.1 and 2.4, with `map` |
-| heapsort, 4,000,000 | everything in order | | 0.98, in 38 MB and not 92 |
-| LRAT checker | a clause by number | 1.12 | |
-| SAT solver, 250 variables | the most active | | 1.22 |
+| k-nucleotide | counts by key | **0.95** | |
+| lru, 1,000 entries | a key's slot | 1.34 | |
+| lru, 1,000,000 entries | a key's slot | **0.55** | |
+| lru, both sizes | and the oldest entry | | 5.1 and 2.5, with `map` |
+| heapsort, 4,000,000 | everything in order | | 1.00, in 38 MB and not 92 |
+| LRAT checker | a clause by number | 1.13 | |
+| SAT solver, 250 variables | the most active | | 1.19 |
 | SAT solver, 16,000 variables | the most active | | **0.21** |
-| sparse array, well filled | a value by index | 1.35 | |
+| sparse array, well filled | a value by index | 1.38 | |
 | sparse array, 1 in 100 used | a value by index | **0.06**, in 17 MB and not 1,177 | |
 
 - **Neither does the other's job.** An `ordered` finds the most active variable
@@ -65,7 +65,7 @@ better. `rigs/map/run.py` does it, and `rigs/map/results.txt` has the seconds.
   up by key, and are left out.
 
 Every version prints what the benchmark prints; the solver makes the same
-search. `ordered` is the proved one. SATLIB could not be reached, so the
+search. Both types are the proved ones. SATLIB could not be reached, so the
 problems are random ones, most of its shape.
 
 ## What an author sees
@@ -129,10 +129,18 @@ Entries are numbered, and a new one goes on the front of its row, so links
 always run from a higher number to a lower one. "Every entry can be reached" is
 then a plain statement about numbers, with no recursion.
 
-Find, insert, delete, growth and the change of hash are proved over any number
-of `u64` keys: **443 obligations, none unproved, 7.5 s**. That is with a prover
-altered only to treat the hash as an unknown function. Two versions that
-mishandle the change of hash fail to prove, as did five broken in other ways.
+**All of it is proved**, in `rigs/map/hashed.hew`: `keep`, `forget` and `keys`, and
+under them growing and changing the hash. `python3 interpreter/hewprove.py
+rigs/map/hashed.hew` counts 808 obligations in 11 s, the dearest at two fifths of
+the solver's limit. For any key at all: after `keep` it reads as before, unless
+it is the one kept; after `forget` it is held as before, unless it is the one
+forgotten; `keys` has it once if it is held and not otherwise. Each says what
+becomes of the number held.
+
+It needed one builtin, `scatter`, a hash of which a proof knows only that it is a
+function and in range. Twelve broken versions were tried and none proves; the
+suite keeps three, and runs 200,000 steps against a Python model, with keys that
+make the hash change and keys that do not.
 
 No single hash will do. A cheap one keeps neighbouring keys together, which
 suits real data and fails on some patterns. A strong one is never bad and
@@ -151,9 +159,9 @@ the last column were chosen for the cheap one. The seed, picked at start-up, is
 what stops anyone choosing keys for the strong one. No program can see it. It
 is not a cryptographic defence and is not claimed as one.
 
-- **k-nucleotide moves to `map`.** Its own table takes 4.89 s in the same race.
-- **lru stays as it is.** At the published size, 1,000 entries, a `map` is 24%
-  slower. At 1,000,000 it is twice as fast.
+- **k-nucleotide moves to `map`**, which is 5% faster than its own table.
+- **lru stays as it is.** At the published size, 1,000 entries, a `map` is 34%
+  slower. At 1,000,000 it is nearly twice as fast.
 - Compiled from hew, a chained table was 10% slower than the same in C at
   100,000 keys, and 30% to 70% on lookups at 4,000,000. Why is not
   established. It is the C backend's to fix.
@@ -193,7 +201,7 @@ Two things it does not say:
 
 ## Still trusted
 
-- The hash: that it is a function, and in range.
+- `scatter`: that it is a function, and in range.
 - That the proof for one V holds for another. The code moves values and never
   looks inside.
 - That the solver's contract says what the hew one does.
@@ -206,9 +214,8 @@ Each is pushed when the suite passes.
 
 1. **Benchmark.** Done: `rigs/map/`. It cannot go in `results.csv` until the
    types exist, since only what is proved is compiled there.
-2. **The two cores**, proved, with values. `ordered` is done but for the two
-   things above. `map`'s has no values yet, and waits on a hash the prover does
-   not look into. Broken versions go in the suite.
+2. **The two cores**. Done: proved, with values, and broken versions in the suite.
+   `ordered` still wants the two things above.
 3. **The language**: types, ownership, interpreter, prover. One program
    accepted and one refused for each operation, false programs in
    `tests/unsound/`, `fuzz.py` taught both. This one re-proves everything.

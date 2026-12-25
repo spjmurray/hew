@@ -153,6 +153,8 @@ trusted kernel. Unaddressed.
 | `refutes`, `lemma`, `assume` | **designed**, Z3-modelled only |
 | codegen: integers, `bool`, records, sums, `match`, types that contain themselves, lists, loops, recursion, `fn` and `fact` | **implemented** — `hewc.py`, through C; see §12o |
 | codegen: a record inside itself with no sum between, comparing sums or records, strings, sets, tuples, `linear`, effects, `fails`, `within`, quantifiers in code, a program's own host functions | **missing** — refused by name |
+| `scatter`: a hash a proof knows only to be a function and in range | **implemented** — §12q |
+| `map` and `ordered` | **designed**; the code they will run is proved, in `rigs/map/` — `docs/MAP.md` |
 | `std/io.hew`: bytes in and out; `fn main() -> u8` | **implemented** — two trusted functions, in the interpreter and the backend |
 
 Fourteen example programs run, including a DPLL SAT solver written in hew.
@@ -1879,6 +1881,23 @@ The solver chooses its own triggers for it. A hand-picked one was cheaper
 but is refused when the list is an `if`, and those obligations came back
 UNMODELLED.
 
+### §12q. A hash nobody may look into
+
+`scatter(seed, key, mask)` is a builtin because a hash table's proof needs one
+thing no program could say: that this is some function, and which one does not
+matter. A `fact` is unfolded wherever it is used, so with its arithmetic in view,
+two rounds of 64-bit multiplying under a quantifier, the table did not prove in
+eight minutes. A `fn` is opaque, but a specification may not call one, and "each
+entry is in the row its key hashes to" is a specification.
+
+To the solver it is an uninterpreted function of the three, and the lesser of
+that and the mask. Nothing is assumed: the bound is in the term and not an axiom.
+What is trusted is that the two places that work it out, `hewrun.py` and the C,
+are functions, stay within the mask, and agree. The suite compares them and so
+does `fuzzc.py`. `tests/unsound/hash_known.hew` leans on which row it gives.
+
+Its first user is `rigs/map/hashed.hew`, the core of the `map` of `docs/MAP.md`.
+
 ## 13. Evidence
 
 **Z3 rigs** (`rigs/`). Run under a deterministic harness. Discount them: the
@@ -2241,6 +2260,7 @@ Kept so the same ground is not retaken.
 | Abstraction over functions — arrow types, lambdas, row polymorphism | **The decision the keystone test forced.** Rust's colouring pain is that `map`, `retry` and `with_timeout` must exist twice, and it is a *human* cost: a machine author writes each one out and does not mind, which is principle 5. But the real reason is sharper. The row is more informative than a body-only analysis only because every callee is known statically (§11, H4) — the one property this design has tested positive on. Row polymorphism turns a call site's row from a set you look up into a constraint you solve, and every hole three adversarial reviews found was a check that approximated. A monomorphic call graph is why the checks are exact | Nothing. Each combinator is written out, per row and per error row it accepts. **Reopen only on evidence**: a corpus where the same combinator exists in enough copies that they demonstrably drift, which content addressing and the variance law are supposed to prevent |
 | Tracking linearity only at run time | A double move was caught when it happened, so a path no test took was a path nobody checked — against an adversarial author that is the whole exposure | A flow pass over places (§7a), with the runtime checks kept as the backstop |
 | Two states for ownership, moved and live | At a branch join the move rule and the consume rule want opposite answers, so either collapse loses a real error | Three states: `maybe` is its own, and both rules reject it |
+| A hash written in hew, as a `fact` | It is unfolded wherever it is used, and a table's proof drowned in multiplications it had no use for | `scatter`, of which a proof knows only that it is a function and in range (§12q) |
 | Bitvectors as the *meaning* of an integer | Chosen because unbounded integers would prove what the hardware does not do. True while overflow was unchecked; every operation now owes that it fits, so integers are sound and the solver can do sums (reverses an earlier entry) | An integer is an integer; bits are a rendering, for masks (§12m) |
 | A proof snapshot, `proofs.lock` | `check` believed it, so whoever could edit it could prove anything: a trusted file nobody had listed. It was there because proving was slow, and once a query was no longer pretty-printed to be hashed it saved a fraction of a second a file | Prove it again |
 | A digest of the pretty-printed query | The printer abbreviates, so different queries shared a digest and a proof | The solver's own text, all of it |
