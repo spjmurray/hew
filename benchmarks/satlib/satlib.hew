@@ -95,13 +95,14 @@ fact plus64(a: u64, b: u64) -> u64
     if a > 18446744073709551615 - b { 18446744073709551615 } else { a + b }
 }
 
-fn lit_val(s: S, l: u32) -> u8
+// 0 false, 1 true, and 2 or 3 when it is unassigned. No branch: which way one
+// would go is anyone's guess, and this is asked more than anything else.
+fn lit_val(s: S, l: u32) -> u32
     requires l < 32768
-    ensures  result <= 2
+    ensures  result <= 3
     uses     { }
 {
-    let v = s.val[l / 2].v;
-    if v == 2 { 2 } else { if l % 2 == 1 { 1 - v } else { v } }
+    s.val[l / 2].v ^ l % 2
 }
 
 fn assign(s: &mut S, l: u32, why: u32) -> bool
@@ -1229,7 +1230,7 @@ fn give(s: &mut S, p: &mut Proof, ls: list<Lit>, id: u32) -> bool
             let now = lit_val(s, u);
             let fixed = p.unit[u / 2].v;
             if now == 0 && p.on { put_empty(p, fixed, id) };
-            if now == 2 {
+            if now >= 2 {
                 p.unit[u / 2].v = id;
                 assign(s, u, none())
             };
