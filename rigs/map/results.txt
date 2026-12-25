@@ -1,0 +1,31 @@
+# python3 rigs/map/run.py --runs 5   2026-12-25, 6d60579, Intel Xeon 2.10GHz, 2 cores
+# Best of five. Ratios are to the first line of each. Not proved: see run.py.
+k-nucleotide, 25000000
+    its own table               4.869 s   1.00     273 MB
+    map                         4.464 s   0.92     273 MB
+lru, 1000 3000000
+    its own table and list      0.128 s   1.00       1 MB
+    map, own list               0.158 s   1.24       1 MB
+    map and ordered             0.687 s   5.38       1 MB
+lru-large, 1000000 3000000
+    its own table and list      0.790 s   1.00      86 MB
+    map, own list               0.395 s   0.50      55 MB
+    map and ordered             1.739 s   2.20      73 MB
+heapsort, 4000000
+    its own heap                1.116 s   1.00      92 MB
+    ordered                     1.013 s   0.91      40 MB
+lrat, 20 proofs, 250 variables
+    its own list                2.959 s   1.00      68 MB
+    map                         3.356 s   1.13      68 MB
+sat, 4 problems, 250 variables
+    a scan                     11.732 s   1.00      10 MB
+    ordered                    14.025 s   1.20      10 MB
+sat-wide, 10 problems, 16000 variables
+    a scan                      2.525 s   1.00       9 MB
+    ordered                     0.521 s   0.21       9 MB
+sparse, 1000000 slots, 10000000 uses
+    its own arrays              0.223 s   1.00      24 MB
+    map                         0.313 s   1.40      32 MB
+sparse-empty, 50000000 slots, 1000000 uses
+    its own arrays              0.819 s   1.00    1177 MB
+    map                         0.049 s   0.06      17 MB

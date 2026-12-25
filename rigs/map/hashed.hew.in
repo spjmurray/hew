@@ -1,0 +1,394 @@
+// A `map`, before there is one: the core of docs/MAP.md with its real hash, and
+// values beside it. `@V@` is the value type, which the compiler will supply.
+//
+// NOT PROVED HERE. The core proves with the hash unknown to the prover, which
+// takes a change to the prover. run.py compiles this without asking.
+@V@
+type Entry = { key: u64, row: u32, next: u32 }
+type Head  = { s: u32 }
+
+fact linked(es: list<Entry>, rows: u32, n: u32, x: u32) -> bool
+{
+    n < len(es) &&
+    (all i in 1 .. n + 1 :: i != x ==> es[i].row < rows && es[i].next < i
+        && (es[i].next != 0 ==> es[i].next != x && es[es[i].next].row == es[i].row))
+}
+fact nearest(es: list<Entry>, n: u32, x: u32) -> bool
+{
+    n < len(es) &&
+    (all i in 1 .. n + 1 :: all j in 1 .. i ::
+        i != x && j != x && es[j].row == es[i].row ==> j <= es[i].next)
+}
+fact headed(es: list<Entry>, hs: list<Head>, n: u32, x: u32) -> bool
+{
+    n < len(es) &&
+    (all b in 0 .. len(hs) :: hs[b].s <= n
+        && (hs[b].s != 0 ==> hs[b].s != x && es[hs[b].s].row == b)) &&
+    (all i in 1 .. n + 1 :: all b in 0 .. len(hs) ::
+        i != x && es[i].row == b ==> i <= hs[b].s)
+}
+
+fn seek(es: list<Entry>, hs: list<Head>, n: u32, b: u32, key: u64) -> u32
+    requires b < len(hs),
+             linked(es, len(hs), n, 0),
+             nearest(es, n, 0),
+             headed(es, hs, n, 0)
+    ensures  result <= n,
+             result != 0 ==> es[result].key == key,
+             result == 0 ==> (all j in 1 .. n + 1 :: es[j].row == b ==> es[j].key != key)
+    uses     { clock.deadline }
+{
+    let i = hs[b].s;
+    while i != 0 && es[i].key != key
+        invariant i <= n,
+                  linked(es, len(hs), n, 0),
+                  nearest(es, n, 0),
+                  i != 0 ==> es[i].row == b,
+                  all j in 1 .. n + 1 :: j > i && es[j].row == b ==> es[j].key != key
+        decreases i
+    {
+        i = es[i].next
+    };
+    i
+}
+
+// Slot n + 1, at the front of row b.
+fn push(es: &mut list<Entry>, hs: &mut list<Head>, n: u32, b: u32, key: u64) -> u32
+    requires b < len(hs),
+             n < 4294967294,
+             linked(es, len(hs), n, 0),
+             nearest(es, n, 0),
+             headed(es, hs, n, 0)
+    ensures  result == n + 1,
+             len(hs) == old(len(hs)),
+             result < len(es),
+             es[result].key == key,
+             es[result].row == b,
+             all j in 1 .. n + 1 :: es[j].key == old(es[j].key) && es[j].row == old(es[j].row),
+             linked(es, len(hs), result, 0),
+             nearest(es, result, 0),
+             headed(es, hs, result, 0)
+    uses     { clock.deadline }
+{
+    let e = Entry { key: key, row: b, next: hs[b].s };
+    let i = n + 1;
+    if i == len(es) { es = append(es, e); true } else {
+        es[i].key = e.key;
+        es[i].row = e.row;
+        es[i].next = e.next;
+        true
+    };
+    hs[b].s = i;
+    i
+}
+
+// Take slot i out of its chain.
+fn cut(es: &mut list<Entry>, hs: &mut list<Head>, n: u32, i: u32) -> bool
+    requires i >= 1, i <= n,
+             linked(es, len(hs), n, 0),
+             nearest(es, n, 0),
+             headed(es, hs, n, 0)
+    ensures  len(hs) == old(len(hs)),
+             len(es) == old(len(es)),
+             all j in 1 .. n + 1 :: es[j].key == old(es[j].key) && es[j].row == old(es[j].row),
+             linked(es, len(hs), n, i),
+             nearest(es, n, i),
+             headed(es, hs, n, i)
+    uses     { clock.deadline }
+{
+    let b = es[i].row;
+    let c = hs[b].s;
+    if c == i { hs[b].s = es[i].next; true } else {
+        while es[c].next != i
+            invariant i >= 1, i < c, c <= n,
+                      es[i].row == b,
+                      es[c].row == b,
+                      linked(es, len(hs), n, 0),
+                      nearest(es, n, 0)
+            decreases c
+        {
+            c = es[c].next
+        };
+        es[c].next = es[i].next;
+        true
+    }
+}
+
+// The last slot is always at the front of its chain, so it comes off at once.
+fn lop(es: list<Entry>, hs: &mut list<Head>, n: u32, i: u32) -> bool
+    requires i >= 1, i < n,
+             linked(es, len(hs), n, i),
+             nearest(es, n, i),
+             headed(es, hs, n, i)
+    ensures  len(hs) == old(len(hs)),
+             linked(es, len(hs), n - 1, i),
+             nearest(es, n - 1, i),
+             headed(es, hs, n - 1, i)
+    uses     { clock.deadline }
+{
+    hs[es[n].row].s = es[n].next;
+    true
+}
+
+// Put slot i in row b's chain, where its number belongs.
+fn splice(es: &mut list<Entry>, hs: &mut list<Head>, n: u32, i: u32, b: u32, key: u64) -> bool
+    requires i >= 1, i <= n, b < len(hs),
+             linked(es, len(hs), n, i),
+             nearest(es, n, i),
+             headed(es, hs, n, i)
+    ensures  len(hs) == old(len(hs)),
+             len(es) == old(len(es)),
+             es[i].key == key, es[i].row == b,
+             all j in 1 .. n + 1 :: j != i ==> es[j].key == old(es[j].key) && es[j].row == old(es[j].row),
+             linked(es, len(hs), n, 0),
+             nearest(es, n, 0),
+             headed(es, hs, n, 0)
+    uses     { clock.deadline }
+{
+    let c = hs[b].s;
+    es[i].key = key;
+    es[i].row = b;
+    if c < i {
+        es[i].next = c;
+        hs[b].s = i;
+        true
+    } else {
+        while es[c].next > i
+            invariant i >= 1, i < c, c <= n, b < len(hs),
+                      es[c].row == b,
+                      es[i].row == b,
+                      es[i].key == key,
+                      linked(es, len(hs), n, i),
+                      nearest(es, n, i)
+            decreases c
+        {
+            c = es[c].next
+        };
+        es[i].next = es[c].next;
+        es[c].next = i;
+        true
+    }
+}
+
+// Drop slot i. The last entry takes its number.
+fn remove(es: &mut list<Entry>, hs: &mut list<Head>, n: u32, i: u32) -> u32
+    requires i >= 1, i <= n,
+             linked(es, len(hs), n, 0),
+             nearest(es, n, 0),
+             headed(es, hs, n, 0)
+    ensures  result == n - 1,
+             len(hs) == old(len(hs)),
+             len(es) == old(len(es)),
+             all j in 1 .. n :: j != i ==> es[j].key == old(es[j].key) && es[j].row == old(es[j].row),
+             i < n ==> es[i].key == old(es[n].key) && es[i].row == old(es[n].row),
+             linked(es, len(hs), result, 0),
+             nearest(es, result, 0),
+             headed(es, hs, result, 0)
+    uses     { clock.deadline }
+{
+    cut(es, hs, n, i);
+    if i < n {
+        let b = es[n].row;
+        let key = es[n].key;
+        lop(es, hs, n, i);
+        splice(es, hs, n - 1, i, b, key)
+    } else { true };
+    n - 1
+}
+
+// ── rows from keys, and growth
+type Row32 = u32 where this <= 4294967295
+type Half  = u64 where this <= 4294967295
+
+// The hash in use. 0 is the cheap one.
+type Mode = { seed: u64 }
+fact fold(x: u64) -> u64 { (x ^ (x / 4294967296)) & 4294967295 }
+// The bits of a key, stirred. Every product is of two halves, so none wraps.
+fact stir(key: u64) -> u64
+{
+    fold((fold((key & 4294967295) * 2654435769)
+          ^ fold((key / 4294967296) * 2246822519)) * 3266489917)
+}
+fact home(seed: u64, mask: u32, key: u64) -> u32 { if seed == 0 { Row32((key ^ (key / 128)) & mask) } else { Row32(stir(key ^ seed) & mask) } }
+
+fact filed(es: list<Entry>, n: u32, mask: u32, seed: u64) -> bool
+{
+    n < len(es) && (all i in 1 .. n + 1 :: es[i].row == home(seed, mask, es[i].key))
+}
+fact distinct(es: list<Entry>, n: u32) -> bool
+{
+    n < len(es) && (all i in 1 .. n + 1 :: all j in 1 .. i :: es[i].key != es[j].key)
+}
+fn row_of(seed: u64, mask: u32, key: u64) -> u32
+    ensures result <= mask
+    uses    { }
+{
+    home(seed, mask, key)
+}
+
+fn no_heads(rows: u32) -> list<Head>
+    ensures len(result) == rows, all b in 0 .. rows :: result[b].s == 0
+    uses    { clock.deadline }
+{
+    let hs: list<Head> = [];
+    while len(hs) < rows
+        invariant len(hs) <= rows, all b in 0 .. len(hs) :: hs[b].s == 0
+        decreases rows - len(hs)
+    { hs = append(hs, Head { s: 0 }) };
+    hs
+}
+
+// Every entry again, in more rows. No key moves.
+fn rehash(es: &mut list<Entry>, hs: &mut list<Head>, n: u32, rows: u32, seed: u64) -> bool
+    requires n < len(es), rows >= 1
+    ensures  len(hs) == rows,
+             len(es) == old(len(es)),
+             all j in 1 .. n + 1 :: es[j].key == old(es[j].key),
+             filed(es, n, len(hs) - 1, seed),
+             linked(es, len(hs), n, 0),
+             nearest(es, n, 0),
+             headed(es, hs, n, 0)
+    uses     { clock.deadline }
+{
+    hs = no_heads(rows);
+    let k = 0;
+    while k < n
+        invariant k <= n, n < len(es), rows >= 1, len(hs) == rows,
+                  len(es) == old(len(es)),
+                  all j in 1 .. n + 1 :: es[j].key == old(es[j].key),
+                  filed(es, k, rows - 1, seed),
+                  linked(es, len(hs), k, 0),
+                  nearest(es, k, 0),
+                  headed(es, hs, k, 0)
+        decreases n - k
+    {
+        let i = k + 1;
+        let b = row_of(seed, rows - 1, es[i].key);
+        let was = hs[b].s;
+        es[i].row = b;
+        es[i].next = was;
+        hs[b].s = i;
+        k = i
+    };
+    true
+}
+
+// More than sixteen in row b. The caller learns nothing from it, and needs nothing.
+fn crowded(es: list<Entry>, hs: list<Head>, n: u32, b: u32) -> bool
+    requires b < len(hs), linked(es, len(hs), n, 0), headed(es, hs, n, 0)
+    uses     { clock.deadline }
+{
+    let i = hs[b].s;
+    let c = 0;
+    while i != 0 && c <= 16
+        invariant i <= n, c <= 17, linked(es, len(hs), n, 0)
+        decreases i
+    {
+        i = es[i].next;
+        c = c + 1
+    };
+    c > 16
+}
+
+// ── what a map stands on
+fn find(es: list<Entry>, hs: list<Head>, mode: Mode, n: u32, key: u64) -> u32
+    requires len(hs) >= 1,
+             filed(es, n, len(hs) - 1, mode.seed),
+             distinct(es, n),
+             linked(es, len(hs), n, 0),
+             nearest(es, n, 0),
+             headed(es, hs, n, 0)
+    ensures  result <= n,
+             result != 0 ==> es[result].key == key,
+             result == 0 ==> (all j in 1 .. n + 1 :: es[j].key != key)
+    uses     { clock.deadline }
+{
+    seek(es, hs, n, row_of(mode.seed, len(hs) - 1, key), key)
+}
+
+fn insert(es: &mut list<Entry>, hs: &mut list<Head>, mode: &mut Mode, n: u32, key: u64, fresh: u64) -> u32
+    requires n < 4294967294,
+             len(hs) >= 1,
+             filed(es, n, len(hs) - 1, mode.seed),
+             distinct(es, n),
+             linked(es, len(hs), n, 0),
+             nearest(es, n, 0),
+             headed(es, hs, n, 0),
+             all j in 1 .. n + 1 :: es[j].key != key
+    ensures  result == n + 1,
+             result < len(es),
+             es[result].key == key,
+             all j in 1 .. n + 1 :: es[j].key == old(es[j].key),
+             len(hs) >= 1,
+             filed(es, result, len(hs) - 1, mode.seed),
+             distinct(es, result),
+             linked(es, len(hs), result, 0),
+             nearest(es, result, 0),
+             headed(es, hs, result, 0)
+    uses     { clock.deadline }
+{
+    if n >= len(hs) && len(hs) <= 1073741824 {
+        rehash(es, hs, n, len(hs) * 2, mode.seed)
+    } else { true };
+    let b = row_of(mode.seed, len(hs) - 1, key);
+    push(es, hs, n, b, key);
+    if mode.seed == 0 && crowded(es, hs, n + 1, b) {
+        mode.seed = fresh;
+        rehash(es, hs, n + 1, len(hs), fresh)
+    } else { true };
+    n + 1
+}
+
+fn erase(es: &mut list<Entry>, hs: &mut list<Head>, mode: Mode, n: u32, i: u32) -> u32
+    requires i >= 1, i <= n,
+             len(hs) >= 1,
+             filed(es, n, len(hs) - 1, mode.seed),
+             distinct(es, n),
+             linked(es, len(hs), n, 0),
+             nearest(es, n, 0),
+             headed(es, hs, n, 0)
+    ensures  result == n - 1,
+             len(es) == old(len(es)),
+             all j in 1 .. n :: es[j].key != old(es[i].key),
+             all j in 1 .. n :: j != i ==> es[j].key == old(es[j].key),
+             i < n ==> es[i].key == old(es[n].key),
+             len(hs) >= 1,
+             filed(es, result, len(hs) - 1, mode.seed),
+             distinct(es, result),
+             linked(es, len(hs), result, 0),
+             nearest(es, result, 0),
+             headed(es, hs, result, 0)
+    uses     { clock.deadline }
+{
+    remove(es, hs, n, i)
+}
+
+// What a program holds. A slot is a place in `vs`, from 1.
+type Cell = { v: Val }
+type Map = { es: list<Entry>, hs: list<Head>, vs: list<Cell>, mode: Mode, n: u32 }
+
+fn no_map(v: Val) -> Map uses { clock.deadline }
+{
+    Map { es: [Entry { key: 0, row: 0, next: 0 }], hs: no_heads(8), vs: [Cell { v: v }],
+          mode: Mode { seed: 0 }, n: 0 }
+}
+// The slot of `key`, or 0.
+fn slot(m: Map, key: u64) -> u32 uses { clock.deadline }
+{
+    find(m.es, m.hs, m.mode, m.n, key)
+}
+// A key that is not held.
+fn admit_key(m: &mut Map, key: u64, v: Val) -> u32 uses { clock.deadline }
+{
+    m.n = insert(m.es, m.hs, m.mode, m.n, key, 11400714819323198485);
+    if m.n == len(m.vs) { m.vs = append(m.vs, Cell { v: v }); true } else { m.vs[m.n].v = v; true };
+    m.n
+}
+// The key in slot i.
+fn forget_slot(m: &mut Map, i: u32) -> bool uses { clock.deadline }
+{
+    let v = m.vs[m.n].v;
+    m.vs[i].v = v;
+    m.n = erase(m.es, m.hs, m.mode, m.n, i);
+    true
+}

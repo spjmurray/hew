@@ -1,9 +1,10 @@
 # Maps for hew: the plan
 
 **Designed, not approved. Nothing here is implemented.** Figures were taken on
-24 December 2026 with throwaway programs that are not in this repository: Xeon
+24 December 2026 with throwaway programs that are not in this repository, but
+for those of `rigs/map/`, a day later: Xeon
 2.1 GHz, 2 cores, gcc 13.3, rustc 1.100, z3 5.5.0. They are for choosing
-between designs, not for `results.csv`. Step 1 makes them repeatable.
+between designs, not for `results.csv`.
 
 ## Decisions
 
@@ -32,6 +33,40 @@ between designs, not for `results.csv`. Step 1 makes them repeatable.
 | worst case | rests on the seed | does not depend on the keys |
 
 Random `u64` keys, `u32` values, structures written in C.
+
+## On our own benchmarks
+
+Each against what it does now: time taken, as a share of today's. Less is
+better. `rigs/map/run.py` does it, and `rigs/map/results.txt` has the seconds.
+
+| | what it needs | `map` | `ordered` |
+|---|---|---|---|
+| k-nucleotide | counts by key | **0.92** | |
+| lru, 1,000 entries | a key's slot | 1.24 | |
+| lru, 1,000,000 entries | a key's slot | **0.50** | |
+| lru, both sizes | and the oldest entry | | 5.4 and 2.2, with `map` |
+| heapsort, 4,000,000 | everything in order | | **0.91**, in 40 MB and not 92 |
+| LRAT checker | a clause by number | 1.13 | |
+| SAT solver, 250 variables | the most active | | 1.20 |
+| SAT solver, 16,000 variables | the most active | | **0.21** |
+| sparse array, well filled | a value by index | 1.40 | |
+| sparse array, 1 in 100 used | a value by index | **0.06**, in 17 MB and not 1,177 | |
+
+- **Neither does the other's job.** An `ordered` finds the most active variable
+  among 16,000 five times faster than looking at them all. A `map` cannot
+  answer that without listing every key.
+- **A list indexed by number still wins where the numbers are dense**: the LRAT
+  checker, the well-filled array. So does a scan of a few hundred.
+- **Order that is only the order of arrival is a linked list's job.** An
+  `ordered` of time stamps makes lru several times slower.
+- heapsort has a million distinct numbers among its four, and `ordered` counts
+  repeats. With none it would have four times as many keys to hold.
+- fannkuch, pidigits, binary-trees, reverse-complement and sudoku look nothing
+  up by key, and are left out.
+
+Every version prints what the benchmark prints; the solver makes the same
+search. `ordered` is not proved here, and SATLIB could not be reached, so the
+problems are random ones, most of its shape.
 
 ## What an author sees
 
@@ -117,8 +152,8 @@ what stops anyone choosing keys for the strong one. No program can see it. It
 is not a cryptographic defence and is not claimed as one.
 
 - **k-nucleotide moves to `map`.** Its own table takes 4.89 s in the same race.
-- **lru stays as it is.** On a `map` it takes 0.145 s against 0.116 s. Its table
-  numbers its slots for it, which no map does.
+- **lru stays as it is.** At the published size, 1,000 entries, a `map` is 24%
+  slower. At 1,000,000 it is twice as fast.
 - Compiled from hew, a chained table was 10% slower than the same in C at
   100,000 keys, and 30% to 70% on lookups at 4,000,000. Why is not
   established. It is the C backend's to fix.
@@ -152,7 +187,8 @@ The fuzzers test the last two. They are not proofs.
 
 Each is pushed when the suite passes.
 
-1. **Benchmark.** The rig in `benchmarks/map/`, recorded by `record.py`.
+1. **Benchmark.** Done: `rigs/map/`. It cannot go in `results.csv` until the
+   types exist, since only what is proved is compiled there.
 2. **The two cores** in `std/`, proved, with values. `ordered` first, since it
    has the most left to prove. Broken versions go in the suite.
 3. **The language**: types, ownership, interpreter, prover. One program
