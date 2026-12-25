@@ -1,0 +1,341 @@
+// A room's outline cut into triangles, so that its floor and ceiling can be
+// drawn once, along with everything else.
+//
+// Cutting a corner off an outline leaves an outline, so the triangles' edges
+// always add up to the edges there were. If every triangle also turns the way
+// the room does, then what they cover is the room, each place once, whichever
+// corners went and in whatever order. That is all that is checked. Choosing
+// well only makes it likelier to work, and where it does not there are no
+// triangles, and the floor is drawn as `scene` says.
+
+use map { Map, Wall, sector_ok }
+use fixed { Near, area, clip }
+
+// By place in the room's own list of walls.
+type Cut = { a: u32, b: u32, c: u32 }
+
+fact cuts_ok(cs: list<Cut>, n: u32) -> bool
+{
+    all i in 0 .. len(cs) :: cs[i].a < n && cs[i].b < n && cs[i].c < n
+}
+
+// A corner of what is left: which wall begins there, and the corner after it.
+type Knot = { w: u32, x: Grid, y: Grid, next: u32, in_: bool }
+
+type Grid = i64 where this >= -131072, this <= 131072
+
+fact MOST() -> u32 { 400 }
+
+fact tied(ks: list<Knot>, n: u32) -> bool
+{
+    all i in 0 .. len(ks) :: ks[i].next < len(ks) && ks[i].w < n
+}
+
+// Twice the area of a triangle, greater than nothing if it turns to the right.
+fn turning(a: Knot, b: Knot, c: Knot) -> i64
+    ensures result >= -137438953472, result <= 137438953472
+    uses    { }
+{
+    area(Near(b.x - a.x), Near(c.y - a.y)) - area(Near(b.y - a.y), Near(c.x - a.x))
+}
+
+fn same(a: Knot, b: Knot) -> bool
+    uses { }
+{
+    a.x == b.x && a.y == b.y
+}
+
+fn sign(v: i64) -> i64
+    ensures result >= -1, result <= 1
+    uses    { }
+{
+    if v > 0 { 1 } else { if v < 0 { -1 } else { 0 } }
+}
+
+fn knots(m: Map, s: u32) -> list<Knot>
+    requires s < len(m.sectors)
+    ensures  tied(result, m.sectors[s].walls), len(result) <= m.sectors[s].walls
+    uses     { clock.deadline }
+{
+    let r = m.sectors[s];
+    let ks: list<Knot> = [];
+    let none: list<Knot> = [];
+    let ok = true;
+    let i: u32 = 0;
+    while i < r.walls
+        invariant i <= r.walls, sector_ok(r, len(m.walls)), len(ks) == i,
+                  all j in 0 .. len(ks) :: ks[j].w < r.walls && ks[j].next < r.walls
+        decreases r.walls - i
+    {
+        let a = m.walls[r.wall + i];
+        let x: i64 = a.x;
+        let y: i64 = a.y;
+        let good = a.point2 >= r.wall && a.point2 - r.wall < r.walls;
+        ok = ok && good;
+        ks = append(ks, Knot { w: i, x: Grid(x), y: Grid(y), next: if good { a.point2 - r.wall } else { 0 }, in_: false });
+        i = i + 1
+    };
+    if ok { ks } else { none }
+}
+
+// Those round from `at` are all of one piece.
+fn joined(ks: &mut list<Knot>, at: u32, n: u32) -> bool
+    requires tied(ks, n), at < len(ks)
+    ensures  tied(ks, n), len(ks) == old(len(ks))
+    uses     { clock.deadline }
+{
+    let k = at;
+    let left = len(ks);
+    while left > 0 && !ks[k].in_
+        invariant tied(ks, n), k < len(ks), len(ks) == old(len(ks))
+        decreases left
+    {
+        ks[k].in_ = true;
+        k = ks[k].next;
+        left = left - 1
+    };
+    true
+}
+
+// Do two lines meet? Not if they only share an end.
+fn crosses(a: Knot, b: Knot, c: Knot, d: Knot) -> bool
+    uses { }
+{
+    if same(a, c) || same(a, d) || same(b, c) || same(b, d) { false } else {
+        sign(turning(a, b, c)) * sign(turning(a, b, d)) <= 0
+            && sign(turning(c, d, a)) * sign(turning(c, d, b)) <= 0
+    }
+}
+
+// Is there nothing between two corners, not even a cut already made?
+fn clear(ks: list<Knot>, a: Knot, b: Knot, n: u32) -> bool
+    requires tied(ks, n)
+    uses     { clock.deadline }
+{
+    let yes = true;
+    let i: u32 = 0;
+    while yes && i < len(ks)
+        invariant i <= len(ks), tied(ks, n)
+        decreases len(ks) - i
+    {
+        if crosses(a, b, ks[i], ks[ks[i].next]) { yes = false };
+        i = i + 1
+    };
+    yes
+}
+
+// What comes round to `at`.
+fn before(ks: list<Knot>, at: u32, n: u32) -> u32
+    requires tied(ks, n), at < len(ks)
+    ensures  result < len(ks)
+    uses     { clock.deadline }
+{
+    let k = at;
+    let left = len(ks);
+    while left > 0 && ks[k].next != at
+        invariant tied(ks, n), k < len(ks)
+        decreases left
+    {
+        k = ks[k].next;
+        left = left - 1
+    };
+    k
+}
+
+// A pillar becomes part of the outline by a cut in to it and back out.
+fn bridged(ks: &mut list<Knot>, hole: u32, from: u32, n: u32) -> bool
+    requires tied(ks, n), hole < len(ks), from < len(ks), len(ks) <= 4 * MOST()
+    ensures  tied(ks, n), len(ks) == old(len(ks)) + 2
+    uses     { clock.deadline }
+{
+    let last = before(ks, hole, n);
+    let h = ks[hole];
+    let f = ks[from];
+    let k = len(ks);
+    ks = append(ks, Knot { w: h.w, x: h.x, y: h.y, next: h.next, in_: true });
+    ks = append(ks, Knot { w: f.w, x: f.x, y: f.y, next: f.next, in_: true });
+    ks[k].next = k + 1;
+    ks[last].next = k;
+    ks[from].next = hole;
+    joined(ks, hole, n)
+}
+
+// Is `to` inside the room as seen from corner `at`? Two cuts may leave from one
+// place, and this is which of the corners there the next should leave from.
+fn faces(ks: list<Knot>, at: u32, to: Knot, n: u32, way_: i64) -> bool
+    requires tied(ks, n), at < len(ks), way_ >= -1, way_ <= 1
+    uses     { clock.deadline }
+{
+    let p = ks[before(ks, at, n)];
+    let f = ks[at];
+    let q = ks[f.next];
+    let one_ = sign(turning(p, f, to)) * way_ > 0;
+    let two = sign(turning(f, q, to)) * way_ > 0;
+    if sign(turning(p, f, q)) * way_ >= 0 { one_ && two } else { one_ || two }
+}
+
+// A way in to a pillar from what is joined already.
+type Way = { ok: bool, hole: u32, from: u32 }
+
+fn way(ks: list<Knot>, n: u32, way_: i64) -> Way
+    requires tied(ks, n), way_ >= -1, way_ <= 1
+    ensures  result.ok ==> result.hole < len(ks) && result.from < len(ks)
+    uses     { clock.deadline }
+{
+    let r = Way { ok: false, hole: 0, from: 0 };
+    let i: u32 = 0;
+    while i < len(ks) && !r.ok
+        invariant i <= len(ks), tied(ks, n), way_ >= -1, way_ <= 1,
+                  r.ok ==> r.hole < len(ks) && r.from < len(ks)
+        decreases len(ks) - i
+    {
+        if !ks[i].in_ {
+            let j: u32 = 0;
+            while j < len(ks) && !r.ok
+                invariant i < len(ks), j <= len(ks), tied(ks, n), way_ >= -1, way_ <= 1,
+                          r.ok ==> r.hole < len(ks) && r.from < len(ks)
+                decreases len(ks) - j
+            {
+                if ks[j].in_ && clear(ks, ks[i], ks[j], n) && faces(ks, j, ks[i], n, way_) { r = Way { ok: true, hole: i, from: j } };
+                j = j + 1
+            }
+        };
+        i = i + 1
+    };
+    r
+}
+
+// One outline, whatever pillars there are. No if one of them is out of reach.
+fn whole_ring(ks: &mut list<Knot>, m: Map, s: u32) -> bool
+    requires s < len(m.sectors), len(ks) == m.sectors[s].walls, len(ks) <= MOST(), len(ks) >= 3,
+             tied(ks, m.sectors[s].walls)
+    ensures  tied(ks, m.sectors[s].walls), len(ks) >= 3, len(ks) <= 3 * MOST() + 2
+    uses     { clock.deadline }
+{
+    let n = m.sectors[s].walls;
+    let way_ = sign(turns(ks, n));
+    joined(ks, 0, n);
+    let r = way(ks, n, way_);
+    let left = MOST();
+    while r.ok && left > 0
+        invariant left <= MOST(), way_ >= -1, way_ <= 1, s < len(m.sectors), n == m.sectors[s].walls, n >= 3,
+                  len(ks) >= n, len(ks) + 2 * left <= 3 * MOST(), tied(ks, n),
+                  r.ok ==> r.hole < len(ks) && r.from < len(ks)
+        decreases left
+    {
+        bridged(ks, r.hole, r.from, n);
+        left = left - 1;
+        r = way(ks, n, way_)
+    };
+    let all_in = true;
+    let i: u32 = 0;
+    while i < len(ks)
+        invariant i <= len(ks)
+        decreases len(ks) - i
+    {
+        all_in = all_in && ks[i].in_;
+        i = i + 1
+    };
+    all_in
+}
+
+// Twice the area of it all.
+fn turns(ks: list<Knot>, n: u32) -> i64
+    requires tied(ks, n), len(ks) >= 3, len(ks) <= 3 * MOST() + 2
+    uses     { clock.deadline }
+{
+    let sum: i64 = 0;
+    let i: u32 = 0;
+    while i < len(ks)
+        invariant i <= len(ks), len(ks) <= 3 * MOST() + 2, tied(ks, n), len(ks) >= 3,
+                  sum >= -1125899906842624, sum <= 1125899906842624
+        decreases len(ks) - i
+    {
+        sum = clip(sum + turning(ks[0], ks[i], ks[ks[i].next]), 1125899906842624);
+        i = i + 1
+    };
+    sum
+}
+
+// May the corner `b` go? It must turn the right way, and it is better if no
+// one of the `others` after it is inside. With none to look at it may be one with
+// nothing to it, as where a shut door doubles back.
+fn goes(ks: list<Knot>, a: Knot, b: Knot, c: Knot, way_: i64, n: u32, others: u32) -> bool
+    requires way_ >= -1, way_ <= 1, tied(ks, n), c.next < len(ks)
+    uses     { clock.deadline }
+{
+    let turn = sign(turning(a, b, c));
+    if turn != way_ && !(others == 0 && turn == 0) { false } else {
+        let k = c.next;
+        let yes = true;
+        let left = others;
+        while yes && left > 0
+            invariant tied(ks, n), k < len(ks), way_ >= -1, way_ <= 1
+            decreases left
+        {
+            let p = ks[k];
+            if !same(p, a) && !same(p, b) && !same(p, c)
+                && sign(turning(a, b, p)) * way_ >= 0 && sign(turning(b, c, p)) * way_ >= 0
+                && sign(turning(c, a, p)) * way_ >= 0 { yes = false };
+            k = p.next;
+            left = left - 1
+        };
+        yes
+    }
+}
+
+// All of it, or nothing.
+fn cut(m: Map, s: u32) -> list<Cut>
+    requires s < len(m.sectors)
+    ensures  cuts_ok(result, m.sectors[s].walls)
+    uses     { clock.deadline }
+{
+    let none: list<Cut> = [];
+    let n = m.sectors[s].walls;
+    if n > MOST() { none } else {
+        let ks = knots(m, s);
+        if len(ks) != n || n < 3 { none } else {
+            if whole_ring(ks, m, s) { clipped(ks, n, sign(turns(ks, n))) } else { none }
+        }
+    }
+}
+
+fn clipped(ks: &mut list<Knot>, n: u32, way_: i64) -> list<Cut>
+    requires tied(ks, n), len(ks) >= 3, way_ >= -1, way_ <= 1
+    ensures  tied(ks, n), cuts_ok(result, n)
+    uses     { clock.deadline }
+{
+    let out: list<Cut> = [];
+    let none: list<Cut> = [];
+    let left = len(ks);
+    let missed: u32 = 0;
+    // no corner was good enough last time round, so any will do that is allowed
+    let any_ = false;
+    let k: u32 = 0;
+    let fuel: u32 = 1000000;
+    while left > 2 && missed <= left && way_ != 0 && fuel > 0
+        invariant tied(ks, n), k < len(ks), way_ >= -1, way_ <= 1, left <= len(ks),
+                  missed + fuel <= 1000000, len(out) + fuel <= 1000000,
+                  cuts_ok(out, n)
+        decreases fuel
+    {
+        let i = ks[k].next;
+        let a = ks[k];
+        let b = ks[i];
+        let c = ks[b.next];
+        if goes(ks, a, b, c, way_, n, if any_ { 0 } else { left - 3 }) {
+            out = append(out, Cut { a: a.w, b: b.w, c: c.w });
+            ks[k].next = b.next;
+            left = left - 1;
+            any_ = false;
+            missed = 0
+        } else {
+            missed = missed + 1;
+            if missed > left && !any_ { any_ = true; missed = 0 };
+            0
+        };
+        k = ks[k].next;
+        fuel = fuel - 1
+    };
+    if left == 2 { out } else { none }
+}

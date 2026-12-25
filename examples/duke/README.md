@@ -108,6 +108,7 @@ the clear, and asks nobody who they are.
 | `ints` `grp` `map` `art` `palette` `atlas` | what is in the archive; `report` prints all of it |
 | `con` | the game's rules, compiled from its own scripts |
 | `sight` `scene` `props` `pose` `window` | what can be seen, as triangles |
+| `cut` | a room's outline in triangles, so that its floor is drawn once |
 | `mirror` | what is in a mirror |
 | `stack` | rooms one over the other |
 | `hud` `dash` `pane` `overlay` `glass` | what is over the picture, and how big that is |

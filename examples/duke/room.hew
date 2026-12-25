@@ -104,14 +104,18 @@ fn put(xs: &mut Spectrum, i: u32, p: Point) -> bool
     true
 }
 
-// One butterfly. `cut` is 2 going out, which divides the whole transform
-// by its length a stage at a time and so cannot overflow, and 1 coming
-// back, which does not and is held instead.
-fn butterfly(xs: &mut Spectrum, i: u32, j: u32, c: Wide, s: Wide, cut: i64) -> bool
+fn cut(v: i64, back: bool) -> i64
+    uses { }
+{
+    if back { v } else { v / 2 }
+}
+
+// One butterfly. Going out it halves, which divides the whole transform
+// by its length a stage at a time and so cannot overflow. Coming `back` it
+// does not, and is held instead.
+fn butterfly(xs: &mut Spectrum, i: u32, j: u32, c: Wide, s: Wide, back: bool) -> bool
     requires i < 1024,
-             j < 1024,
-             cut >= 1,
-             cut <= 2
+             j < 1024
     uses     { }
 {
     let a = xs[i];
@@ -120,8 +124,8 @@ fn butterfly(xs: &mut Spectrum, i: u32, j: u32, c: Wide, s: Wide, cut: i64) -> b
     let im = (half_cross(b.re, s) + half_cross(b.im, c)) / 536870912;
     let ar: i64 = a.re;
     let ai: i64 = a.im;
-    put(xs, i, Point { re: hold((ar + re) / cut), im: hold((ai + im) / cut) });
-    put(xs, j, Point { re: hold((ar - re) / cut), im: hold((ai - im) / cut) })
+    put(xs, i, Point { re: hold(cut(ar + re, back)), im: hold(cut(ai + im, back)) });
+    put(xs, j, Point { re: hold(cut(ar - re, back)), im: hold(cut(ai - im, back)) })
 }
 
 // One stage: pairs `h` apart, for every pair. The pair's number gives both
@@ -146,7 +150,7 @@ fn stage(t: Tables, xs: &mut Spectrum, h: u32, turn: u32, back: bool) -> bool
         let c: i64 = t.sines[(angle + 256) % 1024].v;
         if i < 1024 && i + h < 1024 {
             butterfly(xs, i, i + h, hold(c), hold(if back { s } else { 0 - s }),
-                      if back { 1 } else { 2 })
+                      back)
         } else { true };
         k = k + 1
     };
@@ -496,7 +500,10 @@ fn remember(r: &mut Room, s: Spectrum) -> bool
     true
 }
 
-type Sum = i64 where this >= -1125899906842624, this <= 1125899906842624
+type Sum = { re: i64, im: i64 }
+
+// All 165 at their loudest.
+fact MOST() -> i64 { 45354854645760 }
 
 // What every block still ringing contributes, newest first.
 fn heard_now(r: Room) -> Spectrum
@@ -508,25 +515,11 @@ fn heard_now(r: Room) -> Spectrum
         invariant k <= 513
         decreases 513 - k
     {
-        let re: Sum = Sum(0);
-        let im: Sum = Sum(0);
-        let p: u32 = 0;
-        let q = r.at;
-        while p < 165
-            invariant p <= 165,
-                      q < 165,
-                      k <= 512
-            decreases 165 - p
-        {
-            let a = r.kept[k * 165 + q];
-            let b = r.heard[k * 165 + p];
-            q = if q > 0 { q - 1 } else { 164 };
-            re = more(re, half_cross(a.re, b.re) - half_cross(a.im, b.im));
-            im = more(im, half_cross(a.re, b.im) + half_cross(a.im, b.re));
-            p = p + 1
-        };
-        let u = re / 8;
-        let v = im / 8;
+        // back from the newest to the first kept, then from the last
+        let s = ringing(r, k, 0, r.at + 1, r.at, Sum { re: 0, im: 0 });
+        s = ringing(r, k, r.at + 1, 165, r.at + 165, s);
+        let u = s.re / 8;
+        let v = s.im / 8;
         put(y, k, Point { re: hold(u), im: hold(v) });
         if k > 0 { put(y, 1024 - k, Point { re: hold(u), im: hold(0 - v) }) }
         else { true };
@@ -535,14 +528,33 @@ fn heard_now(r: Room) -> Spectrum
     y
 }
 
-fn more(s: Sum, v: i64) -> Sum
-    requires v >= -4611686018427387904, v <= 4611686018427387904
-    uses     { }
+// Pieces `from .. to` of the impulse, each on the block `last` less its number.
+fn ringing(r: Room, k: u32, from: u32, to: u32, last: u32, was: Sum) -> Sum
+    requires k <= 512, from <= to, to <= 165, last < 165 + from, to <= last + 1,
+             was.re >= -MOST(), was.re <= MOST(), was.im >= -MOST(), was.im <= MOST()
+    ensures  result.re >= was.re - MOST(), result.re <= was.re + MOST(),
+             result.im >= was.im - MOST(), result.im <= was.im + MOST()
+    uses     { clock.deadline }
 {
-    let was: i64 = s;
-    let n = was + v / 16777216;
-    Sum(if n > 1125899906842624 { 1125899906842624 } else {
-        if n < -1125899906842624 { -1125899906842624 } else { n } })
+    let re = was.re;
+    let im = was.im;
+    let p = from;
+    let n: i64 = 0;                               // how many, wide enough to bound a sum
+    while p < to
+        invariant p >= from, p <= to, to <= 165, k <= 512, last < 165 + from, to <= last + 1,
+                  n >= 0, n <= p, was.re >= -MOST(), was.re <= MOST(), was.im >= -MOST(), was.im <= MOST(),
+                  re >= was.re - 274877906944 * n, re <= was.re + 274877906944 * n,
+                  im >= was.im - 274877906944 * n, im <= was.im + 274877906944 * n
+        decreases to - p
+    {
+        let a = r.kept[k * 165 + (last - p)];
+        let b = r.heard[k * 165 + p];
+        re = re + (half_cross(a.re, b.re) - half_cross(a.im, b.im)) / 16777216;
+        im = im + (half_cross(a.re, b.im) + half_cross(a.im, b.re)) / 16777216;
+        n = n + 1;
+        p = p + 1
+    };
+    Sum { re: re, im: im }
 }
 
 fn overlap(r: &mut Room, xs: &mut Dry, y: Spectrum, right: bool) -> bool

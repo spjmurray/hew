@@ -297,8 +297,25 @@ class Gen:
             return (f"let {i} = 0; while {i} < {self.r.randint(1, 4)} "
                     f"invariant true decreases 9 - {i} "
                     f"{{ {turn}{self.body(3)} {i} = {i} + 1 }};")
+
+        def rename():
+            # One record under a second name. The second is changed, now and
+            # then the first is, and either is read.
+            a, b = self.name(), self.name()
+            it = lambda: self.r.choice((a, b))
+            to = b if self.r.random() < .8 else a
+            steps = [
+                lambda: f"{to}.tag = {self.num()};",
+                lambda: f"{to}.cs = o.r.cs;",
+                lambda: f"if {self.cond()} {{ {to}.tag = 3; }};",
+                lambda: f"o.w = o.w + ({it()}.tag + sum({it()}));",
+                lambda: f"o.rows = append(o.rows, {it()});",
+                lambda: f"o.r = {it()};"]
+            return f"let {a} = {self.row()}; let {b} = {a}; " + " ".join(
+                f() for f in [self.r.choice(steps), self.r.choice(steps),
+                              steps[0], self.r.choice(steps), steps[3]])
         opts = [
-            lambda: let(self.nums, self.num), lambda: let(self.ins, self.inplace),
+            rename, rename, lambda: let(self.nums, self.num), lambda: let(self.ins, self.inplace),
             lambda: let(self.rows, self.row),
             lambda: f"{self.inplace()}.v = {self.small()};",
             lambda: f"{self.r.choice('op')}.c = {self.num()};",
@@ -495,6 +512,13 @@ def breakages():
             live = self.go(n, live)
         return live
 
+    def grabbed(self, fn, given=frozenset()):
+        return whole(self, fn, self.takes(fn))
+    whole = E.function
+
+    def unchanged(self, n):
+        return frozenset()
+
     def shared(self, c, t):
         return ("" if self.owning(t) else "    static") + keep(self, c, t)
     keep = E.storage
@@ -515,7 +539,11 @@ def breakages():
             ("an operand is dead before the next has run", hewc.Deaths,
              "seq", unheeded),
             ("a recursive call shares its caller's variables", E, "storage",
-             shared)]
+             shared),
+            ("an argument is taken while its caller wants it", E, "function",
+             grabbed),
+            ("a renamed record is read as it was before a write", hewc.Renamed,
+             "changed", unchanged)]
 
 
 def main(argv):

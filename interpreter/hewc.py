@@ -22,9 +22,14 @@ Values are values (law 11). A type holding a list owns heap storage, and
 local or a temporary, all of which live at function scope, so a loop
 that rebinds a list reuses its buffer. A copy is skipped where nothing
 can observe it: a temporary is moved, so is a local at its last use, and
-`xs = append(xs, e)` writes in place. A sum that can contain itself is a
+`xs = append(xs, e)` writes in place. So is an argument its caller has done
+with: a function that would copy a parameter is compiled a second time, for
+such calls, as one that may take it. And after `let r = g`, what is read of
+`g` is read from `r` while they are still the same, so `g` dies there if it
+can. A sum that can contain itself is a
 pointer to a node of its own.
 """
+import copy
 import os
 import re
 import subprocess
@@ -230,6 +235,119 @@ class Deaths:
         return live | self.names([n])
 
 
+class Renamed:
+    """`fn`, where `let r = g` is the end of `g` if it can be. Until a field
+       of `r` is written it is what that field of `g` is, so it is read from
+       there. If anything of `g` is wanted that `r` no longer has, or `g` is
+       written, all is left as it was: this only ever saves a copy."""
+    def __init__(self, fns, interp):
+        self.fns, self.interp = fns, interp
+
+    def __call__(self, fn):
+        if fn.body is None or not self.pairs(fn):
+            return fn
+        fn = copy.deepcopy(fn)
+        for rest, new, old in self.pairs(fn):
+            self.new, self.old, self.found = new, old, []
+            if old not in self.interp.writes(rest) \
+                    and self.go(rest, frozenset()) is not None:
+                for n in self.found:
+                    n.id = new
+        return fn
+
+    @staticmethod
+    def pairs(fn):
+        """[(what follows it, r, g)] for each `let r = g`, where neither is
+           the name of anything else."""
+        bound = [p.name for p in fn.params]
+        lent = {p.name for p in fn.params if p.ty.name.startswith("&mut")}
+        for n in walk(fn.body):
+            if isinstance(n, Let):
+                bound.append(n.name)
+            elif isinstance(n, Match):
+                bound += Deaths.binders(n)
+        return [(Block(n.stmts[i + 1:]), x.name, x.value.id)
+                for n in walk(fn.body) if isinstance(n, Block)
+                for i, x in enumerate(n.stmts)
+                if isinstance(x, Let) and x.handler is None and x.ty is None
+                and isinstance(x.value, Name) and x.value.id not in lent
+                and bound.count(x.name) == bound.count(x.value.id) == 1]
+
+    def changed(self, n):
+        """The fields of the new name that `n` may write. "" is all."""
+        out = set()
+        for x in walk(n):
+            places = [x.target] if isinstance(x, Assign) else []
+            if isinstance(x, Call) and isinstance(x.fn, Name) \
+                    and x.fn.id in self.fns:
+                places = [a for p, a in zip(self.fns[x.fn.id].params, x.args)
+                          if p.ty.name.startswith("&mut")]
+            for t in places:
+                part = ""
+                while isinstance(t, (FieldGet, Index)):
+                    part, t = getattr(t, "name", ""), t.obj
+                if isinstance(t, Name) and t.id == self.new:
+                    out.add(part)
+        return frozenset(out)
+
+    def go(self, n, gone):
+        """Which fields differ after `n`, given those that did before it. None
+           if it wants one of them as it was."""
+        if isinstance(n, Block):
+            return self.each(n.stmts, gone)
+        if isinstance(n, Let) and n.handler is None:
+            return self.go(n.value, gone)
+        if isinstance(n, Assign):
+            gone = self.go(n.value, gone)
+            if gone is None:
+                return None
+            gone |= self.changed(n)
+            return gone if self.reads(n.target, gone) else None
+        if isinstance(n, (If, Match)):
+            gone = self.go(n.cond if isinstance(n, If) else n.scrut, gone)
+            arms = [n.then, n.els] if isinstance(n, If) \
+                else [b for _, _, b in n.arms]
+            if gone is None:
+                return None
+            after = [self.go(b, gone) for b in arms if b is not None]
+            return None if None in after else gone.union(*after)
+        if isinstance(n, While):
+            gone |= self.changed(n)
+            return self.each([n.cond, n.body], gone)
+        # Its operands may be read as late as the last of them is written.
+        gone |= self.changed(n)
+        return gone if self.reads(n, gone) else None
+
+    def each(self, ns, gone):
+        for n in ns:
+            gone = self.go(n, gone)
+            if gone is None:
+                return None
+        return gone
+
+    def reads(self, n, gone):
+        """Can all that `n` reads of the old name be read from the new?"""
+        todo = [n]
+        while todo:
+            n = todo.pop()
+            if isinstance(n, (list, tuple)):
+                todo += n
+            elif isinstance(n, FieldGet) and isinstance(n.obj, Name) \
+                    and n.obj.id == self.old:
+                if n.name in gone or "" in gone:
+                    return False
+                self.found.append(n.obj)
+            elif isinstance(n, Name) and n.id == self.old:
+                if gone:
+                    return False
+                self.found.append(n)
+            elif isinstance(n, Call):
+                todo += n.args
+            elif hasattr(n, "__dataclass_fields__"):
+                todo += [getattr(n, f) for f in n.__dataclass_fields__]
+        return True
+
+
 class Val:
     """A C expression and its hew type. `temp` marks an owned temporary,
        whose storage may be taken. `place` marks one that can be lent.
@@ -247,12 +365,17 @@ class Emitter:
         self.checker = checker
         self.fns = {d.name: d for d in decls if isinstance(d, FnDecl)}
         interp = Interp(decls, path)
+        again = Renamed(self.fns, interp)
+        decls = [again(d) if isinstance(d, FnDecl) else d for d in decls]
+        self.fns = {d.name: d for d in decls if isinstance(d, FnDecl)}
+        interp = Interp(decls, path)
         self.written, self.writes = interp.written, interp.writes
         self.tc = TypeChecker(checker)
         self.structs, self.struct_c = {}, []
         self.held, self.late, self.nest, self.deep = {}, [], 0, False
         self.libs = []
         self.fn_c, self.done, self.protos = [], {}, []
+        self.wants = {}
         self.steers = set()
         self.find_steers()
         self.line = 0
@@ -706,8 +829,11 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
             f"{v}LL" if abs(v) < 1 << 63 else f"{v}ULL"
         return Val(f"({c})" if v < 0 else c, v)
 
-    def wide(self, v):
-        return f"(__int128){v.c}"
+    def wide(self, *vs):
+        """A type that holds each of these exactly."""
+        return "int64_t" if all(
+            fits(t, Prim("i64")) if type(t) is int else t != Prim("u64")
+            for t in (self.norm(v.ty) for v in vs)) else "__int128"
 
     def binop(self, n):
         op = n.op
@@ -741,7 +867,8 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
         if op in ("==", "!=", "<", ">", "<=", ">="):
             if same and typed:
                 return Val(f"({a.c} {op} {b.c})", BOOL)
-            return Val(f"({self.wide(a)} {op} {self.wide(b)})", BOOL)
+            w = self.wide(a, b)
+            return Val(f"(({w}){a.c} {op} ({w}){b.c})", BOOL)
         ty = join(ta, tb)
         c = self.ctype(ty)
         if op in ("&", "|", "^"):
@@ -749,13 +876,18 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
                 self.refuse(f"`{op}` on signed operands")
             return Val(f"(({c})({a.c} {op} {b.c}))", ty)
         if op in ("/", "%") and signed(ty):
-            # The lowest value over -1 has no answer in its own width.
-            w = "int64_t" if INTS[ty.name] < 64 and same and typed \
-                else "__int128"
+            # The lowest value over -1 has no answer, which `/` owes. Its
+            # remainder is nothing, but C will not say so.
+            w = self.wide(a, b)
+            if op == "%" and w == "int64_t" and (
+                    tb == -1 if type(tb) is int else signed(tb)):
+                return Val(f"(({c})hew_rem({a.c}, {b.c}))", ty)
             return Val(f"(({c})(({w}){a.c} {op} ({w}){b.c}))", ty)
         if same and typed:
             return Val(f"(({c})(({c}){a.c} {op} ({c}){b.c}))", ty)
-        return Val(f"(({c})({self.wide(a)} {op} {self.wide(b)}))", ty)
+        # The answer is known to fit `ty`, and so whatever holds that too.
+        w = self.wide(a, b) if ty != Prim("u64") else "__int128"
+        return Val(f"(({c})(({w}){a.c} {op} ({w}){b.c}))", ty)
 
     def scoped(self, f):
         env = self.env
@@ -1096,11 +1228,12 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
 
     def call_fn(self, fn, n):
         params, ret = self.tc.fn_sig[fn.name]
-        cname = self.function(fn)
-        if fn.body is not None and not self.checker.recursive(fn.name):
-            self.callees.add(cname)
         vs = self.exprs(n.args, {i for i, p in enumerate(params)
                                  if isinstance(p, Ref) and p.mut})
+        cname = self.function(fn, frozenset(
+            i for i in self.takes(fn) if vs[i].temp))
+        if fn.body is not None and not self.checker.recursive(fn.name):
+            self.callees.add(cname)
         args = []
         for v, p in zip(vs, params):
             self.holds(p, v)
@@ -1178,9 +1311,58 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
             again = size != (len(feeds),
                              sum(len(k) for k, _ in sees.values()))
 
-    def function(self, fn):
-        if fn.name in self.done:
-            return self.done[fn.name]
+    def takes(self, fn):
+        """The parameters that `fn` would copy, so would sooner be given.
+           Missing one costs a copy, and naming one too many costs only code."""
+        if fn.name in self.wants:
+            return self.wants[fn.name]
+        self.wants[fn.name] = frozenset()       # what a recursive call is told
+        if fn.body is None or fn.fails:
+            return self.wants[fn.name]
+        params, _ = self.tc.fn_sig[fn.name]
+        mine = {p.name: i for i, (p, t) in enumerate(zip(fn.params, params))
+                if not (isinstance(t, Ref) and t.mut) and self.owning(t)}
+        out = {i for p, i in mine.items() if p in self.written(fn)}
+        last = Deaths(fn).last if mine else ()
+
+        def kept(n):
+            """`n` is given a home. Where did it live?"""
+            if isinstance(n, Block):
+                return kept(n.stmts[-1]) if n.stmts else None
+            if isinstance(n, If):
+                return kept(n.then), kept(n.els)
+            if isinstance(n, Match):
+                return [kept(b) for _, _, b in n.arms]
+            if isinstance(n, Return):
+                return kept(n.e)
+            dead = False
+            while isinstance(n, FieldGet):
+                dead, n = dead or id(n) in last, n.obj
+            if isinstance(n, Name) and n.id in mine \
+                    and (dead or id(n) in last):
+                out.add(mine[n.id])
+
+        kept(fn.body)
+        for n in walk(fn.body) if mine else ():
+            if isinstance(n, (Let, Assign)):
+                kept(n.value)
+            elif isinstance(n, RecordLit):
+                for _, e in n.fields:
+                    kept(e)
+            elif isinstance(n, Match):
+                kept(n.scrut)
+            elif isinstance(n, Call) and isinstance(n.fn, Name):
+                f = self.fns.get(n.fn.id)
+                for i in self.takes(f) if f else range(len(n.args)):
+                    kept(n.args[i])
+        self.wants[fn.name] = frozenset(out)
+        return self.wants[fn.name]
+
+    def function(self, fn, given=frozenset()):
+        """The C for `fn`, which may take what each parameter in `given`
+           holds: whoever calls it has no more use for that."""
+        if (fn.name, given) in self.done:
+            return self.done[fn.name, given]
         saved = {k: self.__dict__.get(k) for k in
                  ("out", "vars", "env", "n", "lets", "again", "line", "last",
                   "callees")}
@@ -1191,7 +1373,7 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
             self.refuse(f"{fn.name}, which can fail")
         loops = self.checker.recursive(fn.name)
         safe = re.sub(r"[^A-Za-z0-9]", "_", fn.name)
-        name = self.done[fn.name] = f"f{len(self.done)}_{safe}"
+        name = self.done[fn.name, given] = f"f{len(self.done)}_{safe}"
         params, ret = self.tc.fn_sig[fn.name]
         self.lets, self.last = {}, Deaths(fn).last
         self.callees, declared = set(), False
@@ -1199,12 +1381,15 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
             self.out, self.vars, self.env, self.n = [], [], {}, 0
             self.again = False
             sig, written = [], self.written(fn)
-            for p, t in zip(fn.params, params):
+            for i, (p, t) in enumerate(zip(fn.params, params)):
                 c = self.ctype(t)
                 mut = isinstance(t, Ref) and t.mut
                 if mut:
                     sig.append(f"{c} *restrict p_{p.name}")
                     self.env[p.name] = Local(f"(*p_{p.name})", strip(t))
+                elif i in given:
+                    sig.append(f"{c} *p_{p.name}")
+                    self.env[p.name] = Local(f"(*p_{p.name})", strip(t), True)
                 elif self.owning(t):
                     sig.append(f"const {c} *p_{p.name}")
                     place, mine = f"(*p_{p.name})", p.name in written
@@ -1229,7 +1414,8 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
             v = self.block(fn.body, True)
             self.vars.append(("result", self.norm(ret)))
             # A local is dead once returned, so it is moved, not copied.
-            if any(v.c == c for c, _ in self.vars):
+            if any(v.c == c for c, _ in self.vars) \
+                    or any(v.c == f"(*p_{fn.params[i].name})" for i in given):
                 v.temp = True
             self.own("result", v, ret)
             if not self.again:
@@ -1262,7 +1448,7 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
         which = standard(fn)
         if which not in HOST:
             self.refuse(f"{fn.name}, which has no body")
-        name = self.done[fn.name] = f"f{len(self.done)}_" \
+        name = self.done[fn.name, frozenset()] = f"f{len(self.done)}_" \
             + which.replace(".", "_")
         params, ret = self.tc.fn_sig[fn.name]
         lib = which.split(".")[0]
@@ -1413,6 +1599,9 @@ __attribute__((noreturn, cold)) static void hew_die(const char *why) {
 }
 __attribute__((noreturn, cold)) static void hew_interrupted(void) {
     hew_die("interrupted: the deadline passed at a back-edge");
+}
+static inline int64_t hew_rem(int64_t a, int64_t b) {
+    return b == -1 ? 0 : a % b;
 }
 // Empty, and opaque to the C compiler: a branch around it stays a branch.
 #ifdef HEW_NO_STEER

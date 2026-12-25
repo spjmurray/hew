@@ -155,13 +155,13 @@ static void hew_screen_draw(uint32_t from, uint32_t to, uint32_t how) {
     glUseProgram(hew_gl.programs[0]);
     glColorMask(how != 1, 1, 1, 1);
     glDepthMask(how == 0 || how == 2);
-    (how == 1 || how == 4 ? glDisable : glEnable)(GL_DEPTH_TEST);
+    (how == 1 || how >= 4 ? glDisable : glEnable)(GL_DEPTH_TEST);
     glDepthFunc(GL_GEQUAL);
     (how == 1 || how == 2 ? glEnable : glDisable)(GL_STENCIL_TEST);
     glStencilFunc(how == 1 ? GL_ALWAYS : GL_NOTEQUAL, 0, 1);
     glStencilOp(GL_ZERO, how == 1 ? GL_INVERT : GL_ZERO,
         how == 1 ? GL_INVERT : GL_ZERO);
-    if (how >= 3) glTextureBarrier();
+    if (how == 3 || how == 4) glTextureBarrier();
     glDrawArrays(GL_TRIANGLES, (int)from, (int)(to - from));
 }
 

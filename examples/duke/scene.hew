@@ -8,12 +8,13 @@
 use screen { Screen, Corner, Word, screen, view, corners, clear, draw }
 use map { Map, Sector, Wall, NONE, sector_ok, wall_ok }
 use fixed { Turn, Near, Tall, clip, int, low, high, has, area, length }
+use cut { Cut, cut, cuts_ok }
 use sight { Eye, Visit, from_eye }
 use atlas { Atlas, Skin, Remaps, moving }
 
 // Corners `from .. to`, one of `draw`'s ways.
 type Pass = { from: u32, to: u32, how: u32 }
-    where from <= to, how <= 4, (to - from) % 3 == 0
+    where from <= to, how <= 5, (to - from) % 3 == 0
 
 fact whole(xs: list<Corner>) -> bool { len(xs) % 3 == 0 && len(xs) <= 3000000 }
 
@@ -237,16 +238,17 @@ fn paint(k: Skin, shade: i32, pal: i64, dark: i64, v: Visit) -> Paint
             lo: v.lo, hi: v.hi }
 }
 
-// One flat, as a fan from the sector's first corner. Drawn twice: first
+// One flat, in the triangles `cs` that its sector comes to. If it comes to
+// none it is a fan from the sector's first corner, drawn twice: first
 // flipping whether each pixel is inside, so that a hole or a hollow comes
 // out right, then filling what is.
 fn flat(xs: &mut list<Corner>, ps: &mut list<Pass>, m: Map, e: Eye, a: Atlas,
-        r: Remaps, clock: u32, h: Hinge, v: Visit, top: bool) -> bool
-    requires whole(xs), v.sector < len(m.sectors), len(ps) <= 100000
+        r: Remaps, clock: u32, h: Hinge, v: Visit, top: bool, cs: list<Cut>) -> bool
+    requires whole(xs), v.sector < len(m.sectors), len(ps) <= 100000, cuts_ok(cs, m.sectors[v.sector].walls),
+             all i in 0 .. len(ps) :: ps[i].to <= len(xs)
     ensures  whole(xs), len(xs) >= old(len(xs)),
              len(ps) >= old(len(ps)), len(ps) <= old(len(ps)) + 2,
-             all i in 0 .. old(len(ps)) :: ps[i] == old(ps)[i],
-             all i in old(len(ps)) .. len(ps) :: ps[i].to <= len(xs)
+             all i in 0 .. len(ps) :: ps[i].to <= len(xs)
     uses     { clock.deadline }
 {
     let s = m.sectors[v.sector];
@@ -264,13 +266,58 @@ fn flat(xs: &mut list<Corner>, ps: &mut list<Pass>, m: Map, e: Eye, a: Atlas,
                         if top { s.ceil_x } else { s.floor_x },
                         if top { s.ceil_y } else { s.floor_y }, h, e);
             let from = len(xs);
-            fan(xs, m, e, h, v, top, q, l);
-            let to = len(xs);
-            ps = append(ps, Pass { from: from, to: to, how: 1 });
-            ps = append(ps, Pass { from: from, to: to, how: 2 });
-            true
+            if len(cs) > 0 {
+                pieces(xs, m, e, h, v, top, q, l, cs);
+                more(ps, from, len(xs))
+            } else {
+                fan(xs, m, e, h, v, top, q, l);
+                let to = len(xs);
+                ps = append(ps, Pass { from: from, to: to, how: 1 });
+                ps = append(ps, Pass { from: from, to: to, how: 2 });
+                true
+            }
         }
     }
+}
+
+// Along with the pass before, if that was of the same kind.
+fn more(ps: &mut list<Pass>, from: u32, to: u32) -> bool
+    requires from <= to, from % 3 == 0, to % 3 == 0, len(ps) <= 100000,
+             all i in 0 .. len(ps) :: ps[i].to <= from
+    ensures  len(ps) >= old(len(ps)), len(ps) <= old(len(ps)) + 1,
+             all i in 0 .. len(ps) :: ps[i].to <= to
+    uses     { clock.deadline }
+{
+    let n = len(ps);
+    if n > 0 && ps[n - 1].how == 0 && ps[n - 1].to == from && ps[n - 1].from % 3 == 0 { ps[n - 1].to = to; true } else {
+        ps = append(ps, Pass { from: from, to: to, how: 0 });
+        true
+    }
+}
+
+fn pieces(xs: &mut list<Corner>, m: Map, e: Eye, h: Hinge, v: Visit, top: bool,
+          p: Paint, l: Lay, cs: list<Cut>) -> bool
+    requires whole(xs), v.sector < len(m.sectors), cuts_ok(cs, m.sectors[v.sector].walls)
+    ensures  whole(xs), len(xs) >= old(len(xs))
+    uses     { clock.deadline }
+{
+    let s = m.sectors[v.sector];
+    let was = len(xs);
+    let i: u32 = 0;
+    while i < len(cs)
+        invariant i <= len(cs), whole(xs), len(xs) >= was, cuts_ok(cs, s.walls),
+                  sector_ok(s, len(m.walls)), v.sector < len(m.sectors)
+        decreases len(cs) - i
+    {
+        let a = m.walls[s.wall + cs[i].a];
+        let b = m.walls[s.wall + cs[i].b];
+        let c = m.walls[s.wall + cs[i].c];
+        triangle(xs, flat_corner(m, e, h, v.sector, top, p, l, a.x, a.y),
+                 flat_corner(m, e, h, v.sector, top, p, l, b.x, b.y),
+                 flat_corner(m, e, h, v.sector, top, p, l, c.x, c.y));
+        i = i + 1
+    };
+    true
 }
 
 fn with_wrap(p: Paint, k: Skin) -> Paint
@@ -625,8 +672,9 @@ fn world(xs: &mut list<Corner>, ps: &mut list<Pass>, m: Map, e: Eye, a: Atlas,
         decreases len(vs) - i
     {
         let h = hinge(m, vs[i].sector);
-        flat(xs, ps, m, e, a, r, clock, h, vs[i], true);
-        flat(xs, ps, m, e, a, r, clock, h, vs[i], false);
+        let cs = cut(m, vs[i].sector);
+        flat(xs, ps, m, e, a, r, clock, h, vs[i], true, cs);
+        flat(xs, ps, m, e, a, r, clock, h, vs[i], false, cs);
         i = i + 1
     };
     true

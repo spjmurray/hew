@@ -2950,6 +2950,31 @@ fn odd(n: u32) -> bool decreases n uses { clock.deadline }
 fn f(n: u32) -> R uses { clock.deadline }
 { let t = make(3); let u = flip(t, 2); let k = put(u, 5);
   R { a: t, b: u, c: [k, even(n), odd(n)] } }""", ([4], [5])),
+        ("an argument that is given, and one that is still wanted",
+         """type G = { xs: list<u32>, ys: list<u32>, n: u32 }
+type R = { a: G, b: G, c: G, d: u32 }
+fn on(g: G) -> G uses { }
+{ let r = g; r.n = g.n % 100 + 1; r.xs = [g.n, r.n, len(g.xs)]; r }
+fn both(g: G) -> G uses { }
+{ let r = g; r.xs = [r.n]; r.ys = g.xs; r }
+fn pick(g: G, h: G, k: bool) -> G uses { } { if k { g } else { h } }
+fn f(n: u32) -> R requires n < 50 uses { }
+{ let g = G { xs: [n], ys: [n, 9], n: n }; let a = on(g); let b = both(g);
+  let c = pick(on(on(b)), pick(a, b, n > 4), n > 3); g = both(g);
+  R { a: pick(g, g, true), b: a, c: c, d: len(g.ys) % 100 + len(b.xs) % 100 } }""", ([3], [4], [5])),
+        ("the lowest value, and what is left of it by -1",
+         """type R = { a: i64, b: i64, c: i32 }
+fn f(x: i64, y: i64, z: i32) -> R requires y != 0, z != 0 uses { }
+{ R { a: x % y, b: if y == -1 { 0 } else { x / y }, c: z % z } }""",
+         ([-9223372036854775808, -1, -1], [-9223372036854775808, 3, -2147483648], [-7, -1, 5])),
+        ("division and comparing at the ends of a type",
+         """type R = { a: i64, b: i64, c: i64, d: i32, e: bool, f: bool, g: i64, h: bool }
+fn f(x: i64, y: i64, u: u32, w: u64) -> R
+    requires y != 0, y >= -9, y <= 9, u > 0, x > -9223372036854775807, x < 9000000000000000000 uses { }
+{ let v: i32 = -7; let one_: i64 = x;
+  R { a: x / y, b: x % y, c: x / 3, d: v / 2, e: x < -7, f: u > 4294967290, g: one_ % -4, h: w > 18446744073709551600 } }""",
+         ([-9223372036854775806, -1, 3, 18446744073709551610], [-7, 2, 4294967295, 5],
+          [8999999999999999999, -3, 1, 8999999999999999999])),
     ]:
         _p, _b = os.path.join(_t, "b.hew"), os.path.join(_t, "b")
         with open(_p, "w") as _f:
@@ -2963,6 +2988,20 @@ fn f(n: u32) -> R uses { clock.deadline }
             case(f"compiled as interpreted: {_label} {_a}",
                  _g.stdout == _want and not _g.returncode,
                  f"want {_want}got  {_g.stdout}{_g.stderr[:900]}")
+
+    # What is copied, by the C. `on` may take what `f` gives it, and must not
+    # take what `f` still wants.
+    for _more, _copies in (("n", 0), ("len(g.xs)", 1)):
+        with open(_p, "w") as _f:
+            _f.write(f"""type G = {{ xs: list<u32>, n: u32 }}
+fn on(g: G) -> G uses {{ }} {{ let r = g; r.n = 7; r }}
+fn f(n: u32) -> u32 requires n < 100 uses {{ }}
+{{ let g = G {{ xs: [n], n: n }}; let h = on(g); let k = {_more}; h.n % 9 + len(h.xs) % 9 + k % 9 }}""")
+        _gd, _gc = hewc.program(_p)
+        _c = hewc.emit(_gd, _gc, _p, "f")
+        _c = _c[_c.index("_on("):]
+        _n = len(re.findall(r"\w+_copy\(", _c))
+        case(f"compiled: {_copies} copies where `{_more}` is wanted after", _n == _copies, f"{_n}\n{_c}")
 
     # A million deep, on half a megabyte of stack. A dead value that
     # is copied, not moved, makes this quadratic, and it times out.
@@ -4159,7 +4198,7 @@ with tempfile.TemporaryDirectory() as _t:
         case(f"duke: `{_main}` is well formed", not _gc.errors, f"{_gc.errors[:1]}")
     for _file, _least in (("small", 100), ("seen", 150), ("ears", 450), ("mixer", 550),
                           ("overlay", 150), ("things", 100), ("menu", 240), ("front", 65), ("tally", 115),
-                          ("film", 250), ("cinema", 120), ("fixtures", 1000), ("monitor", 190), ("mirror", 500), ("stack", 400), ("sight", 200),
+                          ("film", 250), ("cinema", 120), ("fixtures", 1000), ("monitor", 190), ("mirror", 500), ("cut", 250), ("stack", 400), ("sight", 200),
                           ("tape", 250), ("words", 150), ("chart", 800), ("ink", 550), ("shoulder", 100),
                           ("glass", 240), ("gear", 600), ("keys", 800), ("cheat", 600), ("hud", 1000), ("slime", 1700),
                           ("con", 1000), ("load", 200), ("keep", 700), ("save", 100),
@@ -4200,6 +4239,8 @@ with tempfile.TemporaryDirectory() as _t:
             ("film.hew", "if d + n > 64000 { 64000 } else { d + n }", "d + n", "along"),
             ("fixtures.hew", "if room > 0 { r % room } else { 0 }", "r % room", "melts"),
             ("monitor.hew", "if at > s.bytes || len(ys) > s.bytes - at { false } else { patch(s, at, ys) }", "patch(s, at, ys)", "pictured"),
+            ("cut.hew", "a.point2 >= r.wall && a.point2 - r.wall < r.walls", "a.point2 >= r.wall", "knots"),
+            ("cut.hew", "if n > MOST() { none } else {", "if false { none } else {", "cut"),
             ("mirror.hew", "if !old_one && len(r) < 64", "if !old_one", "added"),
             ("mirror.hew", "else { point(cs, a, b, c) } }", "else { stump(cs, a, b, c) } }", "trimmed"),
             ("stack.hew", "while i < 4096 && !is_marker", "while i <= 4096 && !is_marker", "marker"),
@@ -4351,6 +4392,45 @@ case("duke: rows are stood on end", [d.fields["b"] for d in _got] == [0, 3, 1, 4
 case("duke: a leaning picture covers the window",
      [_it.call("covers", [320, 200, _c, _s]) for _c, _s in ((16384, 0), (0, 16384), (11585, 11585))] == [324, 204, 370],
      f"{[_it.call('covers', [320, 200, _c, _s]) for _c, _s in ((16384, 0), (0, 16384), (11585, 11585))]}")
+
+# A room's outline in triangles. Every one must turn as the room does, and
+# between them come to its area: then they cover it, and nothing twice.
+_p = os.path.join(DUKE, "cut.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+
+
+def _cut(*rings):
+    _w = []
+    for _ring in rings:
+        _at = len(_w)
+        _w += [(x, y, _at + (k + 1) % len(_ring)) for k, (x, y) in enumerate(_ring)]
+    return _cut_walls(_w)
+
+
+def _cut_walls(_w):
+    _m = hewrun.Record("Map", dict(
+        sectors=[hewrun.Record("Sector", dict(wall=0, walls=len(_w)))],
+        walls=[hewrun.Record("Wall", dict(x=x, y=y, point2=p)) for x, y, p in _w]))
+    _of = lambda a, b, c: (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    return [_of(*(_w[t.fields[k]] for k in "abc")) for t in _it.call("cut", [_m, 0])]
+
+
+_square = [(0, 0), (900, 0), (900, 900), (0, 900)]
+_pillar = lambda x, y: [(x, y), (x, y + 100), (x + 100, y + 100), (x + 100, y)]
+for _what, _rings, _area in (
+        ("a square", [_square], 1620000),
+        ("a room with a corner in it", [[(0, 0), (900, 0), (100, 100), (0, 900)]], 180000),
+        ("a room round a pillar", [_square, _pillar(400, 400)], 1600000),
+        ("a room round two pillars", [_square, _pillar(200, 400), _pillar(600, 500)], 1580000),
+        ("a shut door, that doubles back", [[(0, 0), (0, 576), (0, 30), (-64, 0), (-128, 30), (-128, 576), (-128, 0)]], 3840)):
+    _got = _cut(*_rings)
+    case(f"duke: {_what} is cut into triangles",
+         abs(sum(_got)) == _area and (min(_got) >= 0 or max(_got) <= 0), f"{_got}")
+for _what, _got in (("a room that crosses itself", _cut([(0, 0), (900, 900), (900, 0), (0, 900)])),
+                    ("a room with a pillar outside it", _cut(_square, [(5, -200), (5, -100), (100, -100)])),
+                    ("a room with no end", _cut_walls([(0, 0, 1), (900, 0, 2), (900, 900, 1)])),
+                    ("a room whose walls are another's", _cut_walls([(0, 0, 1), (900, 0, 2), (900, 900, 7)]))):
+    case(f"duke: {_what} is not cut wrongly", _got == [], f"{_got}")
 
 # What is in a mirror is seen from as far behind it. Whether it is what the
 # original shows is `framecheck.py`'s to say.

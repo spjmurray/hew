@@ -208,11 +208,11 @@ fn clear(s: &mut Screen) -> bool
     ensures s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes), s.width == old(s.width), s.height == old(s.height)
 ```
 
-**`draw`** **trusted** — Corners `from .. to` as triangles, one of five ways: 0 nearest wins; 1 marks no pixel but flips whether each is inside; 2 fills what is inside, and forgets it; 3 as 0 but hides nothing behind it, and may read the picture; 4 over everything, and may read the picture.
+**`draw`** **trusted** — Corners `from .. to` as triangles, one of six ways: 0 nearest wins; 1 marks no pixel but flips whether each is inside; 2 fills what is inside, and forgets it; 3 as 0 but hides nothing behind it, and may read the picture; 4 over everything, and may read the picture; 5 as 4, but may not read it, so that many can go at once: the later is over the earlier.
 
 ```
 fn draw(s: &mut Screen, from: u32, to: u32, how: u32) -> bool
-    requires s.programs == 2, from <= to, to <= s.corners, how <= 4, (to - from) % 3 == 0
+    requires s.programs == 2, from <= to, to <= s.corners, how <= 5, (to - from) % 3 == 0
     ensures s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes), s.width == old(s.width), s.height == old(s.height)
 ```
 
