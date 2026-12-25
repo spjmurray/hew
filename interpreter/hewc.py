@@ -1230,17 +1230,49 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
 
     def find(self, m, k):
         """Whether a map has a key, and where its value is."""
-        k = self.key_in(m, k)
-        if self.norm(m.ty).name == "map":
+        ty, seen = self.norm(m.ty), (m.c, k.c)
+        c = self.look(m, self.key_in(m, k))
+        if ty.name == "map":
             t = self.fresh(U32)
-            self.emit(f"{t} = {self.core_call(m, 'find', *self.held_in(m), k)};")
+            self.emit(f"{t} = {c};")
+        else:
+            t = c
+        self.found[seen] = t
+        self.spots.add(t)
+        return self.spot(m, t)
+
+    def look(self, m, k):
+        return self.core_call(
+            m, "find" if self.norm(m.ty).name == "map" else "place",
+            *self.held_in(m), k)
+
+    def spot(self, m, t):
+        """Of where `look` said: whether it is there, and its value's place."""
+        if self.norm(m.ty).name == "map":
             return f"({t} != 0)", f"{m.c}.m_vs.at[{t}].m_v"
-        t = self.core_call(m, "place", *self.held_in(m), k)
         return f"{t}.m_found", (f"{m.c}.m_pool.at[{m.c}.m_dir.at[{t}.m_d].m_b]"
                                 f".m_at.at[{t}.m_i].m_v")
 
     def map_at(self, m, k):
-        return Val(self.find(m, k)[1], self.norm(m.ty).args[1], place=m.place)
+        """The value of a key that is held. A program has mostly just asked
+           `has`, so where that found it is looked at first. The key is there
+           if a place in use has it, which is all that looking would say: so
+           what has been done to the map since need not be followed."""
+        ty, t = self.norm(m.ty), self.found.get((m.c, k.c))
+        if t is None:
+            return Val(self.find(m, k)[1], ty.args[1], place=m.place)
+        want = self.key_in(m, k)
+        if ty.name == "map":
+            there = (f"{t} != 0 && {t} <= {m.c}.m_n && "
+                     f"{m.c}.m_es.at[{t}].m_key == {want}")
+        else:
+            d = f"{m.c}.m_dir.at[{t}.m_d]"
+            there = (f"{t}.m_found && {t}.m_d < {m.c}.m_nd && "
+                     f"{t}.m_i < {d}.m_n && "
+                     f"{m.c}.m_pool.at[{d}.m_b].m_at.at[{t}.m_i].m_k == {want}")
+        self.emit(f"if (__builtin_expect(!({there}), 0)) {{")
+        self.emit(f"{t} = {self.look(m, want)}; }}")
+        return Val(self.spot(m, t)[1], ty.args[1], place=m.place)
 
     def map_change(self, m, name, k, v=None):
         """`keep` or `forget`, in the map itself."""
@@ -1468,8 +1500,10 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
 
     # ── functions
     def storage(self, c, t):
-        """A variable. An owning one starts empty, which is all zeroes."""
-        return f"    {self.ctype(t)} {c}{' = {0}' if self.owning(t) else ''};"
+        """A variable. An owning one starts empty, which is all zeroes, and
+           so does a place in a map, which is nowhere."""
+        zero = self.owning(t) or c in self.spots
+        return f"    {self.ctype(t)} {c}{' = {0}' if zero else ''};"
 
     # A choice of where to look next, made on something just loaded. As a
     # branch, the processor guesses and starts fetching; as a conditional
@@ -1580,7 +1614,7 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
             return self.done[fn.name, given]
         saved = {k: self.__dict__.get(k) for k in
                  ("out", "vars", "env", "n", "lets", "again", "line", "last",
-                  "callees", "quiet")}
+                  "callees", "quiet", "found", "spots")}
         # What a map runs on is not in anybody's row, so nothing is said there
         # of a deadline and nothing may come of one. `keys` is, and polls.
         self.quiet = "@" in fn.name
@@ -1597,7 +1631,7 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
         self.callees, declared = set(), False
         while True:
             self.out, self.vars, self.env, self.n = [], [], {}, 0
-            self.again = False
+            self.again, self.found, self.spots = False, {}, set()
             sig, written = [], self.written(fn)
             for i, (p, t) in enumerate(zip(fn.params, params)):
                 c = self.ctype(t)
@@ -1686,6 +1720,7 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
         cname = self.function(fn)
         params, ret = self.tc.fn_sig[name]
         self.out, self.vars, self.env, self.n = [], [], {}, 0
+        self.found, self.spots = {}, set()
         self.lets, self.again, self.last = {}, False, set()
         self.callees = set()
         self.ctype(ret)

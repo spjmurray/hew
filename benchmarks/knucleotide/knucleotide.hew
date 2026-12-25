@@ -1,19 +1,16 @@
 // k-nucleotide, from the Computer Language Benchmarks Game.
 //
 // Counts every overlapping frame of 1, 2, 3, 4, 6, 12 and 18 letters in the
-// third sequence, each in a hash table that grows, one length at a time.
+// third sequence, each in a map, one length at a time.
 //
-// A frame is a number in base four. The prover knows a slot index is in
-// range because it is masked by one less than the table's length. It does
-// not know the table keeps free slots, so `add` can report that it did not.
+// A frame is a number in base four. No count passes how many letters have been
+// read, so none overflows, and nothing here can fail.
 
 use io { Byte, write }
 use bytes { put_byte, put_number, read_all }
 
 type Code  = { c: u8 }           where c <= 3        // A C T G
-type Slot  = { key: u64, n: u32 }                    // n == 0: free
-type Table = { at: list<Slot>, used: u32, ok: bool } where len(at) >= 1
-type Index = u32 where this <= 4294967295
+type Count = { n: u32 }
 type Two   = u8 where this <= 3
 
 fact letter(c: u8) -> u8
@@ -66,98 +63,38 @@ fn encode(xs: list<Byte>, from: u32) -> list<Code>
     out
 }
 
-fn empty_table(size: u32) -> Table
-    requires size >= 1
+fn add(t: &mut map<u64, Count>, key: u64, seen: u32) -> bool
+    requires len(t) <= seen, seen < 4294967294,
+             all q in keys(t) :: t[q].n <= seen
+    ensures  len(t) <= seen + 1,
+             all q in keys(t) :: t[q].n <= seen + 1
     uses     { clock.deadline }
 {
-    let at: list<Slot> = [Slot { key: 0, n: 0 }];
-    while len(at) < size
-        invariant len(at) >= 1, len(at) <= size
-        decreases size - len(at)
-    {
-        at = append(at, Slot { key: 0, n: 0 })
-    };
-    Table { at: at, used: 0, ok: true }
-}
-
-// The slot holding `key`, or the free one it belongs in. If the table is
-// full of other keys, some slot that is neither.
-fn seek(t: Table, key: u64) -> u32
-    ensures result < len(t.at)
-    uses    { clock.deadline }
-{
-    let m = len(t.at) - 1;
-    let i: u32 = Index((key ^ (key / 128)) & m);
-    let left = m;
-    while left > 0 && t.at[i].n != 0 && t.at[i].key != key
-        invariant m == len(t.at) - 1, i <= m
-        decreases left
-    {
-        i = (i + 1) & m;
-        left = left - 1
-    };
-    i
-}
-
-fn add(t: &mut Table, key: u64, by: u32) -> bool
-    uses { clock.deadline }
-{
-    let i = seek(t, key);
-    let n = t.at[i].n;
-    if n == 0 {
-        t.at[i].key = key;
-        t.at[i].n = by;
-        if t.used < 4294967295 { t.used = t.used + 1 };
+    if has(t, key) { t[key].n = t[key].n + 1; true } else {
+        t = keep(t, key, Count { n: 1 });
         true
-    } else {
-        if t.at[i].key == key && n <= 4294967295 - by {
-            t.at[i].n = n + by;
-            true
-        } else {
-            t.ok = false;
-            false
-        }
     }
 }
 
-fn double(t: Table) -> Table
-    uses { clock.deadline }
-{
-    let n = len(t.at);
-    let out = empty_table(if n <= 2147483647 { 2 * n } else { n });
-    let i = 0;
-    while i < n
-        invariant i <= n, n == len(t.at)
-        decreases n - i
-    {
-        if t.at[i].n != 0 { add(out, t.at[i].key, t.at[i].n) };
-        i = i + 1
-    };
-    if !t.ok { out.ok = false };
-    out
-}
-
 // Every frame of `k` letters. `mask` is four to the k, less one.
-fn frames(cs: list<Code>, k: u32, mask: u64) -> Table
-    requires k >= 1,
+fn frames(cs: list<Code>, k: u32, mask: u64) -> map<u64, Count>
+    requires k >= 1, len(cs) < 4294967294,
              mask <= 68719476735
     uses     { clock.deadline }
 {
-    let t = empty_table(16);
+    let t: map<u64, Count> = [];
     let key: u64 = 0;
     let i = 0;
     let n = len(cs);
     while i < n
-        invariant i <= n, n == len(cs), k >= 1,
+        invariant i <= n, n == len(cs), k >= 1, n < 4294967294,
+                  len(t) <= i, all q in keys(t) :: t[q].n <= i,
                   mask <= 68719476735, key <= mask
         decreases n - i
     {
         key = (key * 4 + cs[i].c) & mask;
-        i = i + 1;
-        if i >= k {
-            add(t, key, 1);
-            if t.used > len(t.at) / 2 { t = double(t) }
-        }
+        if i + 1 >= k { add(t, key, i) };
+        i = i + 1
     };
     t
 }
@@ -203,53 +140,55 @@ fn put_frame(out: &mut list<Byte>, key: u64, k: u32) -> bool
 }
 
 // The most frequent first, as a percentage to three places. The largest is
-// taken out each time, so equal counts come out in table order.
+// taken out each time, so equal counts come out in the order first seen.
 fn frequencies(cs: list<Code>, k: u32, mask: u64) -> bool
     requires k >= 1,
-             k <= 18,
+             k <= 18, len(cs) < 4294967294,
              mask <= 68719476735
     uses     { io.write, clock.deadline }
 {
     let t = frames(cs, k, mask);
     let total: u64 = if len(cs) >= k { len(cs) - k + 1 } else { 1 };
-    let left = len(t.at);
+    let ks = keys(t);
+    let left = len(ks);
     while left > 0
-        invariant total >= 1, total <= 4294967296, k >= 1, k <= 18
+        invariant total >= 1, total <= 4294967296, k >= 1, k <= 18,
+                  ks == keys(t), left <= len(ks)
         decreases left
     {
         let best = 0;
         let i = 0;
-        while i < len(t.at)
-            invariant i <= len(t.at), best < len(t.at)
-            decreases len(t.at) - i
+        while i < len(ks)
+            invariant i <= len(ks), best < len(ks), ks == keys(t)
+            decreases len(ks) - i
         {
-            if t.at[i].n > t.at[best].n { best = i };
+            if t[ks[i]].n > t[ks[best]].n { best = i };
             i = i + 1
         };
-        let n: u64 = t.at[best].n;
+        let n: u64 = t[ks[best]].n;
         if n > 0 {
             let milli = (200000 * n + total) / (2 * total);
             let line: list<Byte> = [];
-            put_frame(line, t.at[best].key, k);
+            put_frame(line, ks[best], k);
             put_byte(line, 32);
             put_number(line, milli / 1000, 1);
             put_byte(line, 46);
             put_number(line, milli % 1000, 3);
             put_byte(line, 10);
             write(line, 0, len(line));
-            t.at[best].n = 0
+            t[ks[best]].n = 0
         };
         left = left - 1
     };
     write([Byte { b: 10 }], 0, 1);
-    t.ok
+    true
 }
 
 // How often one frame occurs: the first `k` letters of `q`.
 fn occurrences(cs: list<Code>, q: list<Code>, k: u32, mask: u64) -> bool
     requires k >= 1,
              k <= 18,
-             k <= len(q),
+             k <= len(q), len(cs) < 4294967294,
              mask <= 68719476735
     uses     { io.write, clock.deadline }
 {
@@ -263,9 +202,8 @@ fn occurrences(cs: list<Code>, q: list<Code>, k: u32, mask: u64) -> bool
         key = (key * 4 + q[i].c) & mask;
         i = i + 1
     };
-    let s = seek(t, key);
     let line: list<Byte> = [];
-    put_number(line, if t.at[s].key == key { t.at[s].n } else { 0 }, 1);
+    put_number(line, if has(t, key) { t[key].n } else { 0 }, 1);
     put_byte(line, 9);
     i = 0;
     while i < k
@@ -277,7 +215,7 @@ fn occurrences(cs: list<Code>, q: list<Code>, k: u32, mask: u64) -> bool
     };
     put_byte(line, 10);
     write(line, 0, len(line));
-    t.ok
+    true
 }
 
 fn main() -> u8
@@ -292,12 +230,14 @@ fn main() -> u8
              Code { c: 0 }, Code { c: 0 }, Code { c: 2 }, Code { c: 2 },
              Code { c: 2 }, Code { c: 0 }, Code { c: 2 }, Code { c: 0 },
              Code { c: 3 }, Code { c: 2 }];
-    let a = frequencies(cs, 1, 3);
-    let b = frequencies(cs, 2, 15);
-    let c = occurrences(cs, q, 3, 63);
-    let d = occurrences(cs, q, 4, 255);
-    let e = occurrences(cs, q, 6, 4095);
-    let f = occurrences(cs, q, 12, 16777215);
-    let g = occurrences(cs, q, 18, 68719476735);
-    if input.whole && a && b && c && d && e && f && g { 0 } else { 1 }
+    if input.whole && len(cs) < 4294967294 {
+        frequencies(cs, 1, 3);
+        frequencies(cs, 2, 15);
+        occurrences(cs, q, 3, 63);
+        occurrences(cs, q, 4, 255);
+        occurrences(cs, q, 6, 4095);
+        occurrences(cs, q, 12, 16777215);
+        occurrences(cs, q, 18, 68719476735);
+        0
+    } else { 1 }
 }
