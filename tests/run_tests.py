@@ -4563,6 +4563,7 @@ with tempfile.TemporaryDirectory() as _t:
             ("monitor.hew", "if at > s.bytes || len(ys) > s.bytes - at { false } else { patch(s, at, ys) }", "patch(s, at, ys)", "pictured"),
             ("cut.hew", "a.point2 >= r.wall && a.point2 - r.wall < r.walls", "a.point2 >= r.wall", "knots"),
             ("thrift.hew", "while i <= z && i < len(bs)", "while i <= z", "wants"),
+            ("thrift.hew", " && len(ns) < 4194304", "", "went"),
             ("thrift.hew", "min(m - at, 2048 - at % 2048)", "2048 - at % 2048", "poured"),
             ("font.hew", "|| f.at > a ||", "||", "placed"),
             ("cut.hew", "if n > MOST() { none } else {", "if false { none } else {", "cut"),
@@ -4744,6 +4745,15 @@ _got += [_placed(*_a) for _a in ((2100, 2200, 4000, 4096), (6144, 6200, 6300, 71
                                  (3000, 3100, 6200, 6300), (0, 1, 2, 3), (7000, 7100, 9000, 9001))]
 case("duke: a sample is looked for where it was kept, and not played if it was not",
      _got == [[2100, 2200, 4000, 4096], [52, 152, 1952, 2048], [2048, 2104, 2204, 3072], None, None, None, None], f"{_got}")
+
+# A drum is hit, an instrument is chosen, and a note of it is played twice and let
+# go. The song is gone through twice as well, so each is met more than once.
+_track = bytes((0, 0x99, 38, 90, 0, 0xC0, 5, 0, 0x90, 60, 100, 0, 60, 100, 0, 60, 0, 0, 0xFF, 0x2F, 0))
+_song = b"MThd" + struct.pack(">I3H", 6, 0, 1, 96) + b"MTrk" + struct.pack(">I", len(_track)) + _track
+_xs = [_rec("Byte", {"b": _b}) for _b in b"KenSilverman" + struct.pack("<I12sI", 1, b"A.MID", len(_song)) + _song]
+_ns = _it.call("every_song", [_xs, _it.call("grp_open", [_xs])])
+_got = sorted(tuple(_k.fields[_f] for _f in ("bank", "prog", "key", "vel")) for _k in _ns.keys())
+case("duke: which notes the songs play, each once", _got == [(0, 5, 60, 100), (128, 0, 38, 90)], f"{_got}")
 
 sys.path.insert(0, DUKE)
 import duke as _duke                                                 # noqa: E402
