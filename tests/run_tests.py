@@ -3496,7 +3496,7 @@ fn slim(n: u32) -> u32 decreases n uses { clock.deadline }
         _o.write(_s.replace("type Id    = u64",
                             "type Id    = { a: u64, b: i64, n: u32 }"))
     _, _c = hewmod.program(_p)
-    _v = hewvc.verify(_c, written=False)
+    _v = hewvc.verify(_c)              # as `check` asks: the quick way gives up
     case("what a map runs proves with a record for a key, all of it",
          len(_v) > 600 and all(o.result.kind == "PROVED" for o in _v))
     for _why, _a, _z, _fn in (
