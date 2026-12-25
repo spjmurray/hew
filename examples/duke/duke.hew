@@ -25,7 +25,9 @@ use screen { Screen, Corner, Event, Word, screen, open, close, show, event, now,
 use map { Map, map_open, NONE }
 use load { Episode, Number, Place, called, stage, volumes, last, Kit, Opened, Backdrop, sip, kit, dress, backdrop, told, Size, word, eye, leaning }
 use grp { Grp, grp_open, filed }
-use midi { Sf2, sf2_open }
+use midi { Sf2, sf2_open, no_sf2 }
+use dsp { Tables as Fonts }
+use thrift { spared }
 use sound { Speaker, speaker, silence }
 use font { readable }
 use song { inside_all }
@@ -2425,12 +2427,20 @@ fn on_the_table(s: Scene) -> bool
     }
 }
 
-// The music, and whatever else there is, after how long it is.
-fn the_rest() -> list<Byte>
+// The music: the songs, in an archive of their own, with a font but for its
+// samples after it, and then those.
+type Music = { fs: list<Byte>, d: Disc } where filed(d.g, len(fs))
+
+fn music(t: Fonts) -> Music
     uses { io.read, clock.deadline }
 {
     let n = sip(4);
-    sip(if len(n) == 4 { le32(n, 0) } else { 0 })
+    let fs = sip(min(if len(n) == 4 { le32(n, 0) } else { 0 }, 67108864));
+    let g = grp_open(fs);
+    let sf = sf2_open(fs, if g.end <= len(fs) { g.end } else { 0 });
+    n = sip(4);
+    let left = spared(fs, g, sf, t, min(if len(n) == 4 { le32(n, 0) } else { 0 }, 4026531840));
+    Music { fs: fs, d: Disc { g: g, sf: left } }
 }
 
 // How far on it is from the last thirtieth of a second.
@@ -2572,7 +2582,7 @@ fn main() -> u8
                 if !f.ok || !inside(f.at, f.size, len(xs)) { 3 } else {
                     match map_open(xs, f.at, f.size) {
                         Refused(why, which) => 2,
-                        Loaded(m) => started(xs, the_rest(), k, m, if own > 0 { Place { episode: Episode(0), level: Number(8) } } else { called(xs, tail) },
+                        Loaded(m) => started(xs, k, m, if own > 0 { Place { episode: Episode(0), level: Number(8) } } else { called(xs, tail) },
                                              ms, if own > 0 { own - 1 } else { NO_BOARD() }, le32(xs, tail + 12), le32(xs, tail + 16)),
                     }
                 }
@@ -2686,7 +2696,7 @@ fn with_maps(m: Menu, maps: Boards, board: u32) -> Menu
     r
 }
 
-fn started(xs: list<Byte>, fs: list<Byte>, kit_: Kit, m: Map, at: Place, maps: Boards, board: u32, skill: u32, frames: u32) -> u8
+fn started(xs: list<Byte>, kit_: Kit, m: Map, at: Place, maps: Boards, board: u32, skill: u32, frames: u32) -> u8
     requires len(xs) >= TAIL(), kit_.shaders.e <= len(xs) - TAIL(), board <= 90, len(xs) <= 67108864, kit_.shaders.ok, kit_.shaders.e <= len(xs),
              filed(kit_.grp, len(xs))
     uses     { io.read, io.write, screen.screen, sound.sound, clock.deadline }
@@ -2718,13 +2728,12 @@ fn started(xs: list<Byte>, fs: list<Byte>, kit_: Kit, m: Map, at: Place, maps: B
                    tube: tube(), song: Song(stage(at.episode, at.level)), changed: false, frozen: 0, snap: false, help: 0,
                    arrived: if skill % 16 == 0 || frames != 0 || wired_ { -1 } else { -2 }, want: Nothing, club: cl, wire: unwired(wired_), guess: Guess { ok: false, p: w.p, was: w.p } };
     g.front.menu.wired = wired_;
-    let gg = grp_open(fs);
-    let d = Disc { g: gg, sf: sf2_open(fs, if gg.end <= len(fs) { gg.end } else { 0 }) };
-    let a = amp(d.sf);
+    let a = amp(no_sf2());
+    let mu = music(a.r.t);
     let s = open(1280, 800, true);
     let p = speaker(44100);
     dress(s, xs, k);
-    let ts = play(s, p, a, w, al, g, b, c, k, xs, d, fs, frames, words);
+    let ts = play(s, p, a, w, al, g, b, c, k, xs, mu.d, mu.fs, frames, words);
     silence(p);
     close(s);
     let out = stamped(ts);

@@ -4055,7 +4055,7 @@ with tempfile.TemporaryDirectory() as _t:
         case(f"duke: `{_main}` is well formed", not _gc.errors, f"{_gc.errors[:1]}")
     for _file, _least in (("small", 100), ("seen", 150), ("ears", 450), ("mixer", 550),
                           ("overlay", 150), ("things", 100), ("menu", 240), ("front", 65), ("tally", 115),
-                          ("film", 250), ("cinema", 120), ("fixtures", 1000), ("monitor", 190), ("mirror", 500), ("cut", 250), ("stack", 400), ("sight", 200),
+                          ("film", 250), ("cinema", 120), ("fixtures", 1000), ("monitor", 190), ("mirror", 500), ("cut", 250), ("thrift", 180), ("stack", 400), ("sight", 200),
                           ("tape", 250), ("words", 150), ("chart", 800), ("ink", 550), ("shoulder", 100),
                           ("glass", 240), ("gear", 600), ("keys", 800), ("cheat", 600), ("hud", 1000), ("slime", 1700),
                           ("con", 1000), ("load", 200), ("keep", 700), ("save", 100),
@@ -4097,6 +4097,9 @@ with tempfile.TemporaryDirectory() as _t:
             ("fixtures.hew", "if room > 0 { r % room } else { 0 }", "r % room", "melts"),
             ("monitor.hew", "if at > s.bytes || len(ys) > s.bytes - at { false } else { patch(s, at, ys) }", "patch(s, at, ys)", "pictured"),
             ("cut.hew", "a.point2 >= r.wall && a.point2 - r.wall < r.walls", "a.point2 >= r.wall", "knots"),
+            ("thrift.hew", "while i <= z && i < len(bs)", "while i <= z", "wants"),
+            ("thrift.hew", "min(m - at, 2048 - at % 2048)", "2048 - at % 2048", "poured"),
+            ("font.hew", "|| f.at > a ||", "||", "placed"),
             ("cut.hew", "if n > MOST() { none } else {", "if false { none } else {", "cut"),
             ("mirror.hew", "if !old_one && len(r) < 64", "if !old_one", "added"),
             ("mirror.hew", "else { point(cs, a, b, c) } }", "else { stump(cs, a, b, c) } }", "trimmed"),
@@ -4249,6 +4252,55 @@ case("duke: rows are stood on end", [d.fields["b"] for d in _got] == [0, 3, 1, 4
 case("duke: a leaning picture covers the window",
      [_it.call("covers", [320, 200, _c, _s]) for _c, _s in ((16384, 0), (0, 16384), (11585, 11585))] == [324, 204, 370],
      f"{[_it.call('covers', [320, 200, _c, _s]) for _c, _s in ((16384, 0), (0, 16384), (11585, 11585))]}")
+
+# A font is kept only as far as the songs go. What a note plays is moved to
+# where that is, and one that is not all there is not played.
+_p = os.path.join(DUKE, "thrift.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_rec = hewrun.Record
+_bs = [_rec("Block", {"on": _k in (2, 3, 6), "at": 0}) for _k in range(8)]
+_it.call("numbered", [_bs])
+_sf = _it.call("no_sf2", [])
+_shape = _rec("Shape", dict(delay=0, attack=1, hold=0, decay=1, release=1))
+_whole = {_k: 0 for _k in ("cents", "atten", "pan", "drop", "sag", "resonance", "bend_env", "open_env", "bend_lfo",
+                           "open_lfo", "loud_lfo", "lfo", "vibrato", "vib", "lfo_after", "vib_after", "group")}
+
+
+def _placed(a, b, c, d):
+    _pt = _rec("Patch", dict(_whole, start=a, lstart=b, lend=c, stop=d, loops=True, until=False, rate=44100,
+                             cutoff=13500, amp=_shape, shape=_shape))
+    _r = _it.call("placed", [_sf, _pt])
+    return [list(_r.payload.values())[0].fields[_k] for _k in ("start", "lstart", "lend", "stop")] if _r.payload else None
+
+
+_got = [_placed(2100, 2200, 4000, 4096)]
+_sf.fields["blocks"] = _bs
+_got += [_placed(*_a) for _a in ((2100, 2200, 4000, 4096), (6144, 6200, 6300, 7168), (2100, 2200, 4000, 4097),
+                                 (3000, 3100, 6200, 6300), (0, 1, 2, 3), (7000, 7100, 9000, 9001))]
+case("duke: a sample is looked for where it was kept, and not played if it was not",
+     _got == [[2100, 2200, 4000, 4096], [52, 152, 1952, 2048], [2048, 2104, 2204, 3072], None, None, None, None], f"{_got}")
+
+sys.path.insert(0, DUKE)
+import duke as _duke                                                 # noqa: E402
+_chunk = lambda n, b: struct.pack("<4sI", n, len(b)) + b + bytes(len(b) % 2)
+_list = lambda n, b: _chunk(b"LIST", n + b)
+_pdta, _smpl = _list(b"pdta", _chunk(b"phdr", bytes(76))), bytes(range(100))
+_font = _chunk(b"RIFF", b"sfbk" + _list(b"INFO", _chunk(b"INAM", b"odd")) + _list(b"sdta", _chunk(b"smpl", _smpl)) + _pdta)
+with tempfile.TemporaryDirectory() as _t:
+    _p = os.path.join(_t, "a.sf2")
+    with open(_p, "wb") as _f:
+        _f.write(_font)
+    _head, _at, _size = _duke.tables(_p)
+    case("duke.py: a font is its tables, and where its samples are",
+         _font[_at:_at + _size] == _smpl and _pdta in _head and _smpl not in _head
+         and struct.unpack_from("<I", _head, 4)[0] == len(_head) - 8, f"{_at} {_size} {_head}")
+    with open(_p, "wb") as _f:
+        _f.write(b"RIFF and nothing else of the kind")
+    case("duke.py: what is not a font is none", _duke.tables(_p) == (b"", 0, 0), f"{_duke.tables(_p)}")
+_grp = b"KenSilverman" + struct.pack("<I12sI12sI", 2, b"A.ART", 5, b"B.MID", 6) + b"12345MThd.."[:11]
+case("duke.py: the songs are sent by themselves",
+     _duke.songs(_grp) == b"KenSilverman" + struct.pack("<I12sI", 1, b"B.MID", 6) + b"MThd..", f"{_duke.songs(_grp)}")
+sys.path.remove(DUKE)
 
 # A room's outline in triangles. Every one must turn as the room does, and
 # between them come to its area: then they cover it, and nothing twice.

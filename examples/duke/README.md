@@ -122,6 +122,7 @@ the clear, and asks nobody who they are.
 | `you` `keys` `gear` | the player |
 | `stand` `slime` `fly` `machine` `effects` `act` `spawn` `hurt` `harm` `fire` `stir` | everything else in it |
 | `ears` `mixer` | which sounds are heard, and the noise they make |
+| `thrift` | which of a font's samples the songs will sound, so that the rest are not kept |
 | `midi` `font` `voice` `song` `strip` `room` `echo` `dsp` `band` | the music |
 | `front` `menu`, `menu.txt` | the title, the menus, and what they say |
 | `options` `settled` `dials` | what can be set, as it is kept, and the keys that set it |

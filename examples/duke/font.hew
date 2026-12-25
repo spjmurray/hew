@@ -6,7 +6,7 @@
 // one side of anything sampled in stereo.
 
 use io { Byte }
-use midi { Sf2, fits, tab16, tab32, span }
+use midi { Sf2, Block, fits, tab16, tab32, span }
 use dsp { Tables, Level, gain_of, level_of }
 
 fact GENS() -> u32 { 61 }
@@ -541,13 +541,36 @@ fn patch(xs: list<Byte>, sf: Sf2, t: Tables, g: Gens, key: u32, soft: Fine) -> F
         let lend = moved(tab32(xs, sf.shdr, sf.shdr_b, o + 32), g[3].v, g[50].v);
         let rate = tab32(xs, sf.shdr, sf.shdr_b, o + 36);
         let tuned = tab16(xs, sf.shdr, sf.shdr_b, o + 40);
-        if start >= stop || stop > sf.smpl_b / 2 || rate < 400 || rate > 192000 {
+        if start >= stop || stop > sf.far || rate < 400 || rate > 192000 {
             Mute
         } else {
             let fair = lstart >= start && lstart < lend && lend <= stop;
             Sounds(finish(t, g, key, start, stop,
                           if fair { lstart } else { start },
                           if fair { lend } else { stop }, fair, rate, tuned, soft))
+        }
+    } }
+}
+
+// Where the sample is, of what was kept of the font, if it was.
+fn placed(sf: Sf2, p: Patch) -> Found
+    uses { }
+{
+    let a = p.start / 1024;
+    let z = (p.stop - 1) / 1024;
+    if len(sf.blocks) == 0 { Sounds(p) } else {
+    if z >= len(sf.blocks) { Mute } else {
+        let f = sf.blocks[a];
+        let l = sf.blocks[z];
+        // as many are kept from the first to the last as there are
+        if !f.on || !l.on || f.at > a || l.at < f.at || l.at - f.at != z - a { Mute } else {
+            let by = (a - f.at) * 1024;
+            let q = p;
+            q.start = q.start - by;
+            q.lstart = q.lstart - by;
+            q.lend = q.lend - by;
+            q.stop = q.stop - by;
+            Sounds(q)
         }
     } }
 }
@@ -682,7 +705,10 @@ fn add(xs: list<Byte>, sf: Sf2, t: Tables, from: Gens, ms: Mods, key: u32,
     let g = from;
     let soft = modulated(t, g, ms, key, vel);
     match patch(xs, sf, t, g, key, soft) {
-        Sounds(p) => { out = append(out, p); true },
+        Sounds(p) => match placed(sf, p) {
+            Sounds(q) => { out = append(out, q); true },
+            Mute => false,
+        },
         Mute => false,
     }
 }

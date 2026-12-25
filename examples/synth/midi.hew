@@ -647,8 +647,13 @@ fact fits(xs: list<Byte>, at: u32, bytes: u32) -> bool
 
 // Where each chunk of the SoundFont starts and how long it is. Offsets
 // into the stream, not into a copy: the file is read in place.
+// Which 1024 samples of a font are here, and how many of those there are
+// before them. With none, all of it is.
+type Block = { on: bool, at: u32 }
+
 type Sf2 = {
     ok: bool,
+    far: u32, blocks: list<Block>,   // samples in the font, and which are here
     smpl: u32, smpl_b: u32,          // 16-bit sample data
     phdr: u32, phdr_b: u32,          // presets
     pbag: u32, pbag_b: u32,
@@ -664,7 +669,8 @@ type Sf2 = {
 fn no_sf2() -> Sf2
     uses { }
 {
-    Sf2 { ok: false, smpl: 0, smpl_b: 0, phdr: 0, phdr_b: 0,
+    let none: list<Block> = [];
+    Sf2 { ok: false, far: 0, blocks: none, smpl: 0, smpl_b: 0, phdr: 0, phdr_b: 0,
           pbag: 0, pbag_b: 0, pgen: 0, pgen_b: 0, inst: 0, inst_b: 0,
           ibag: 0, ibag_b: 0, igen: 0, igen_b: 0, shdr: 0, shdr_b: 0,
           pmod: 0, pmod_b: 0, imod: 0, imod_b: 0 }
@@ -748,6 +754,7 @@ fn sf2_open(xs: list<Byte>, at: u32) -> Sf2
             sf.ok = sf.smpl_b >= 2 && sf.phdr_b >= 38 && sf.pbag_b >= 4
                  && sf.pgen_b >= 4 && sf.inst_b >= 22 && sf.ibag_b >= 4
                  && sf.igen_b >= 4 && sf.shdr_b >= 46;
+            sf.far = sf.smpl_b / 2;
             sf
         }
     } }
