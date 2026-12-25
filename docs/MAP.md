@@ -41,15 +41,15 @@ better. `rigs/map/run.py` does it, and `rigs/map/results.txt` has the seconds.
 
 | | what it needs | `map` | `ordered` |
 |---|---|---|---|
-| k-nucleotide | counts by key | **0.92** | |
-| lru, 1,000 entries | a key's slot | 1.34 | |
-| lru, 1,000,000 entries | a key's slot | **0.54** | |
-| lru, both sizes | and the oldest entry | | 5.2 and 2.5, with `map` |
-| heapsort, 4,000,000 | everything in order | | 1.01, in 38 MB and not 92 |
-| LRAT checker | a clause by number | 1.12 | |
-| SAT solver, 250 variables | the most active | | 1.20 |
+| k-nucleotide | counts by key | **0.94** | |
+| lru, 1,000 entries | a key's slot | 1.37 | |
+| lru, 1,000,000 entries | a key's slot | **0.52** | |
+| lru, both sizes | and the oldest entry | | 5.1 and 2.5, with `map` |
+| heapsort, 4,000,000 | everything in order | | 1.15, in 50 MB and not 92 |
+| LRAT checker | a clause by number | 1.16 | |
+| SAT solver, 250 variables | the most active | | 1.19 |
 | SAT solver, 16,000 variables | the most active | | **0.26** |
-| sparse array, well filled | a value by index | 1.29 | |
+| sparse array, well filled | a value by index | 1.39 | |
 | sparse array, 1 in 100 used | a value by index | **0.08**, in 17 MB and not 605 | |
 
 - **Neither does the other's job.** An `ordered` finds the most active variable
@@ -127,7 +127,7 @@ what stops anyone choosing keys for the strong one. No program can see it. It
 is not a cryptographic defence and is not claimed as one.
 
 - **k-nucleotide is on `map`**, and lost its table and its one way to fail.
-- **lru stays as it is.** At the published size, 1,000 entries, a `map` is 34%
+- **lru stays as it is.** At the published size, 1,000 entries, a `map` is 37%
   slower. At 1,000,000 it is nearly twice as fast.
 - Compiled from hew, a chained table was 10% slower than the same in C at
   100,000 keys, and 30% to 70% on lookups at 4,000,000. Why is not
