@@ -99,13 +99,35 @@ fn tri(n: u32) -> u32 decreases n uses { clock.deadline }
 """
 
 
+# With maps in it, a program is as much again to compile.
+MAPS = LIB.replace("ts: list<Tree> }", """ts: list<Tree>, hm: map<u32, Row>,
+             om: ordered<i32, In>, mm: ordered<u8, map<i64, u32>> }""") + """fn learn(m: &mut map<u32, Row>, k: u32, r: Row) -> u32 uses { }
+{ let was = len(m); m = keep(m, k, r); was + len(m) }
+fn drain(m: ordered<i32, In>, n: u32) -> u32 uses { clock.deadline }
+{ let t = 0; let i = 0;
+  while i < n && len(m) > 0 invariant true decreases n - i
+  { let k = if i % 2 == 0 { lowest(m) } else { highest(m) };
+    t = (t * 3 + m[k].v) % 61; m = forget(m, k); i = i + 1 }; t }
+fn walk(m: map<u32, Row>) -> u32 uses { clock.deadline }
+{ let ks = keys(m); let t = 0; let i = 0;
+  while i < len(ks) invariant true decreases len(ks) - i
+  { t = (t * 2 + ks[i] + sum(m[ks[i]]) % 61) % 61; i = i + 1 }; t }
+"""
+
+MADE = """let hm: map<u32, Row> = [];
+    let om: ordered<i32, In> = [];
+    let mm: ordered<u8, map<i64, u32>> = [];
+    """
+
+
 class Gen:
     def __init__(self, r):
         self.r, self.k, self.depth = r, 0, 0
         self.nums, self.ins, self.rows = ["x", "y"], [], []
         self.sums, self.trees = [], []
         # A program leans on some of it. All of it at once is thin on each.
-        self.on = r.choice(["", "", "sums", "trees", "trees", "sums trees"])
+        self.on = r.choice(["", "maps", "sums", "trees", "maps", "sums trees",
+                            "maps sums"])
 
     def pick(self, *fs):
         return self.r.choice(fs)()
@@ -207,6 +229,24 @@ class Gen:
             more += [
                 lambda: f"(weigh({self.sumplace()}) % 61)",
                 lambda: f"(weigh(trade({self.sumplace()}, {a()} % 61)) % 61)"]
+        if "maps" in self.on:
+            m, h = self.maps()
+            k, j = self.key(), self.signed()
+            more += [
+                lambda: f"(if has({m}, {k}) {{ {m}[{k}].tag % 61 }} else "
+                        f"{{ {a()} }})",
+                lambda: f"(if has({m}, {k}) {{ sum({m}[{k}]) % 61 }} else "
+                        f"{{ len({m}) }})",
+                lambda: f"(if has({h}, {j}) {{ put({h}[{j}], {a()}) }} else "
+                        f"{{ {a()} }})",
+                lambda: f"(if has({h}, {j}) && {j} < highest({h}) {{ "
+                        f"{h}[key_above({h}, {j})].v }} else {{ 60 }})",
+                lambda: f"(if len({h}) > 0 && lowest({h}) < {j} {{ "
+                        f"{h}[key_below({h}, {j})].v }} else {{ 60 }})",
+                lambda: f"drain({h}, {self.r.randint(0, 4)})",
+                lambda: f"walk({m})", lambda: f"(len({m}) + len({h}))",
+                lambda: f"(learn({m}, {k}, {self.rowplace()}) % 61)",
+                lambda: f"len(forget({m}, {k}))"]
         if "trees" in self.on:
             more += [
                 lambda: f"total({self.treeplace()}, {self.r.randint(0, 5)})",
@@ -245,6 +285,12 @@ class Gen:
             lambda: f"o.ns[{a()} % len(o.ns)]",
             lambda: f"len({self.rowplace()}.cs)",
             lambda: f"(if {self.cond(d - 1)} {{ {a()} }} else {{ {a()} }})")
+
+    def maps(self):
+        return self.r.choice(["o.hm", "p.hm"]), self.r.choice(["o.om", "p.om"])
+
+    def key(self):
+        return self.r.choice(["1", "2", "3", "x", "o.c", "4294967295"])
 
     def signed(self):
         return self.r.choice([
@@ -330,6 +376,32 @@ class Gen:
             lambda: f"{{ let {self.r.choice(self.nums)} = {self.num()}; "
                     f"o.c = {self.num()}; }};",
             lambda: f"{self.num()};"]
+        if "maps" in self.on:
+            m, h = self.maps()
+            m2, h2 = self.maps()
+            k, j = self.key(), self.signed()
+            b, i = self.r.choice(["7", "8", "255"]), self.name()
+            step = self.r.choice(["1", "33", "4096"])
+            opts += [
+                lambda: f"{m} = keep({m}, {k}, {self.row()});",
+                lambda: f"{m} = keep({m2}, {k}, {self.rowplace()});",
+                lambda: f"{h} = keep({h}, {j}, In {{ v: {self.small()} }});",
+                lambda: f"{h} = forget({h2}, {j});",
+                lambda: f"{m} = forget({m}, {k});", lambda: f"{m} = {m2};",
+                lambda: f"if has({m}, {k}) {{ {m}[{k}].cs = append("
+                        f"{m}[{k}].cs, {self.inplace()}); true }} else "
+                        "{ true };",
+                lambda: f"if has({m}, {k}) {{ {m} = keep({m}, 2, {m}[{k}]); "
+                        "true } else { true };",
+                # Enough of them to outgrow what a map starts with, some of
+                # them alike to the hash it starts with.
+                lambda: f"let {i} = 0; while {i} < {self.r.randint(9, 40)} "
+                        f"invariant true decreases 99 - {i} {{ {m} = keep({m},"
+                        f" {i} * {step}, o.r); {i} = {i} + 1 }};",
+                lambda: f"if has(o.mm, {b}) {{ o.mm = keep(o.mm, {b}, "
+                        f"keep(o.mm[{b}], {j}, {self.num(0)})); true }} else "
+                        f"{{ let {i}: map<i64, u32> = []; "
+                        f"o.mm = keep(o.mm, {b}, {i}); true }};"] * 2
         if "sums" in self.on:
             opts += [
                 lambda: let(self.sums, self.sum_),
@@ -383,16 +455,18 @@ fn again(o: &mut Out, p: Out, x: u32, y: u32, d: u32) -> u32
         if more:
             body = f"again(o, p, x, y, {self.r.randint(1, 3)});\n    {body}"
         row = "Row { cs: [In { v: Low(3) }, In { v: Low(8) }], tag: 0 }"
-        return LIB + more + f"""
+        maps = "maps" in self.on
+        made, held = (MADE, ", hm: hm, om: om, mm: mm") if maps else ("", "")
+        return (MAPS if maps else LIB) + more + f"""
 fn go(x: u32, y: u32) -> Out
     requires x <= 60, y <= 60
     uses {{ clock.deadline }}
 {{
-    let o = Out {{ a: In {{ v: Low(x) }}, b: In {{ v: Low(1) }}, c: y, n: -7,
+    {made}let o = Out {{ a: In {{ v: Low(x) }}, b: In {{ v: Low(1) }}, c: y, n: -7,
                   s: 3, w: 5000000000, r: {row},
                   rows: [{row}], ns: [x, 2], m: Num(x),
                   ms: [Held(In {{ v: Low(2) }}, -4)], t: Node(Leaf, y, Leaf),
-                  cage: Cage {{ t: Leaf, s: Nil }}, ts: [Leaf] }};
+                  cage: Cage {{ t: Leaf, s: Nil }}, ts: [Leaf]{held} }};
     let p = o;
     {body}
     {self.r.choice('op')}

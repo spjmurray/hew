@@ -67,6 +67,9 @@ class Gen:
     def __init__(self, r):
         self.r = r
         self.masks = r.random() < 0.25
+        # Of its own, so that a seed still gives the program it did.
+        self.maps = random.Random(repr(r.getstate())).random() < 0.35
+        self.asked = {"m": "1", "h": "-1"}
 
     def low(self, n):
         """The low part of a number: as a remainder, or as a mask, which
@@ -143,6 +146,58 @@ class Gen:
         return (f"if {self.cond()} {{ let t = 0 + {v}; "
                 f"let q = In {{ v: Low({v}) }}; t < 60 }} else {{ true }}")
 
+    def key(self, m):
+        r, e = self.r, self.num
+        return r.choice([str(r.randint(0, 5)), f"({e(0)} {self.low(8)})"]) \
+            if m == "m" else r.choice(
+                [str(r.randint(-3, 3)), "n", f"(n % {r.randint(2, 5)})"])
+
+    def mapped(self):
+        """A map changed, or asked something."""
+        r, e = self.r, self.num
+        m = r.choice("mhh")
+        k, j = self.key(m), self.key(m)
+        if k.lstrip("-").isdigit():
+            self.asked[m] = k
+        v = f"In {{ v: Low({e(1)} {self.low(32)}) }}"
+        opts = [
+            lambda: f"{m} = keep({m}, {k}, {v})",
+            lambda: f"{m} = keep(keep({m}, {k}, {v}), {j}, {v})",
+            # Changed, and asked at once about what changed.
+            lambda: f"{m} = forget({m}, {k}); t = if has({m}, {k}) "
+                    f"{{ 40 + len({m}) }} else {{ 50 + len({m}) }}",
+            lambda: f"{m} = forget(keep({m}, {k}, {v}), {k}); t = if "
+                    f"has({m}, {k}) {{ {m}[{k}].v }} else {{ len({m}) }}",
+            lambda: f"{m} = keep({m}, {k}, {v}); t = {m}[{k}].v",
+            lambda: f"{m} = keep({m}, {k}, {v}); t = if has({m}, {j}) "
+                    f"{{ {m}[{j}].v }} else {{ 50 + len({m}) }}",
+            lambda: f"t = len({m})", lambda: f"t = len(keys({m}))",
+            lambda: f"t = if has({m}, {k}) {{ {m}[{k}].v }} else {{ {e(0)} }}",
+            lambda: f"if has({m}, {k}) {{ {m}[{k}].v = Low({e(1)} "
+                    f"{self.low(16)}); true }} else {{ {m} = "
+                    f"keep({m}, {j}, {v}); true }}",
+            lambda: f"if has({m}, {k}) {{ put"
+                    f"({m}[{k}], Low({e(0)} {self.low(16)})) }} else {{ true }}",
+            lambda: f"if {self.cond()} {{ {m} = forget({m}, {k}); true }} else "
+                    f"{{ {m} = keep({m}, {k}, {v}); true }}",
+            lambda: f"t = if len({m}) > 1 && keys({m})[0] < keys({m})[1] "
+                    f"{{ 1 }} else {{ 2 }}",
+            lambda: f"t = if all z in keys({m}) :: {m}[z].v < "
+                    f"{r.randint(3, 20)} {{ 1 }} else {{ 0 }}"]
+        if m == "h":
+            opts += [
+                lambda: f"h = keep(keep(h, {k}, {v}), {j}, {v}); "
+                        f"n = {r.choice(['lowest', 'highest'])}(h)",
+                lambda: f"h = keep(keep(h, {k}, {v}), 9, {v}); n = if {j} < 9 "
+                        f"{{ key_above(h, {j}) }} else {{ 0 }}",
+                lambda: "if len(h) > 0 { n = highest(h) - lowest(h); true } "
+                        "else { true }",
+                lambda: f"if len(h) > 0 && {k} < highest(h) {{ n = "
+                        f"key_above(h, {k}); true }} else {{ n = 4; true }}",
+                lambda: f"if len(h) > 0 && {k} > lowest(h) {{ n = "
+                        f"key_below(h, {k}); true }} else {{ n = 5; true }}"] * 2
+        return r.choice(opts)()
+
     def place(self):
         return self.r.choice(["o.a", "o.b", "q"])
 
@@ -185,6 +240,8 @@ class Gen:
                     f"{{ Big => {{ t = {e(1)}; {e(1)} }} }}",
             lambda: f"t = twice(Low({e(1)} {self.low(16)}))",
         ]
+        if self.maps:
+            opts += [self.mapped] * 20
         if d:
             opts += [
                 lambda: f"if {self.cond()} {self.block(d-1, 'true')} else "
@@ -205,7 +262,12 @@ class Gen:
 
     def make(self):
         self.body = "; ".join(self.stmt()
-                              for _ in range(self.r.randint(1, 4)))
+                              for _ in range(self.r.randint(1, 4)
+                                             + 3 * self.maps))
+        if self.maps:
+            self.body += "".join(
+                f"; t = t % 32 * 8 + (if has({m}, {k}) {{ 4 + {m}[{k}].v % 4 "
+                f"}} else {{ len({m}) % 4 }})" for m, k in self.asked.items())
         self.tail = self.num(1)
 
     def program(self, args, claim):
@@ -218,7 +280,9 @@ class Gen:
             "fn main(o: &mut Out, x: u32, y: u32, n: i32) -> u32\n"
             f"    requires {given}\n    ensures {claim}\n"
             "    uses { clock.deadline }\n"
-            f"{{ let t = 0 + x; let q = In {{ v: Low(3) }}; {self.body};\n"
+            "{ let t = 0 + x; let q = In { v: Low(3) }; "
+            + ("let m: map<u32, In> = []; let h: ordered<i32, In> = []; "
+               if self.maps else "") + f"{self.body};\n"
             "  o.t = t; o.q = q; o.n = n;"
             f"  {self.tail} }}\n")
 
@@ -396,6 +460,15 @@ def breakages():
         ("5: facts leak out of their branch", E, "merge", leaky),
         ("5: an element's type is a global fact", E, "element", everywhere),
         ("4: `append` puts its element first", E, "b_append", first),
+        ("4: `forget` forgets nothing", E, "b_forget",
+         lambda orig: lambda self, n, a, st: a[0]),
+        ("4: one more key is as many keys", E, "one_more",
+         lambda orig: lambda self, big, small: big == small),
+        ("4: the lowest key is the highest", E, "extreme",
+         lambda orig: lambda self, name, rep, m, more, there, first, *a: orig(
+             self, name, rep, m, more, there,
+             hewvc.operator.ge if first is hewvc.operator.le
+             else hewvc.operator.le, *a)),
         ("1: a lent field is not handed back", E, "write", no_writeback),
         ("2: a fallback starts from before", E, "havoc", rollback),
         ("1: a condition's writes are lost", E, "x_If", blind_if),
