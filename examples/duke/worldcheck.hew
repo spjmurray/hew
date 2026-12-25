@@ -783,6 +783,6 @@ fn shows(o: &mut Out, w: &mut World, b: Book, xs: list<Byte>, c: Con, lv: Place,
     if what == -4 { huds(o, w, b, xs, c, lv, how, if alone(w) { silence() } else { chatter(slot(Wide(t))) }) } else {
     if what == -3 { poses(o, w, b, t, how, n == 6) } else {
     if what == -2 { said(o, w) } else {
-    if what == -1 { rows(o, w, ss, ws) } else {
+    if what == -1 || what == -5 { rows(o, w, ss, ws) } else {
     if what == t && t >= 0 { whole(o, w, ss, ws) } else { true } } } } }
 }

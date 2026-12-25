@@ -235,11 +235,12 @@ def eyes(b):
 
 
 def tapes(b, wide):
-    """A line for the state before, then for each tick a line and its sound."""
-    out, at = [(ints(b[:LINE * 4]), b"")], LINE * 4
-    while at + LINE * 4 + 4 <= len(b):
-        row = ints(b[at:at + LINE * 4])
-        at += LINE * 4
+    """A line for each player before, then for each tick those and its sound."""
+    row_ = LINE * 4 * MANY
+    out, at = [(ints(b[:row_]), b"")], row_
+    while at + row_ + 4 <= len(b):
+        row = ints(b[at:at + row_])
+        at += row_
         n = struct.unpack_from("<i", b, at)[0]
         at += 4
         size = n * (4 if wide else 2)

@@ -42,7 +42,8 @@ type Ears = { on: bool, talk: bool, ambience: bool, locked: bool, noises: list<N
     where len(owners) <= 64, len(silent) <= 4096, dice <= 2147483647,
           handles <= 4294967294, echo <= 63, delay >= 256, delay <= 1024
 
-type Listener = { x: i32, y: i32, z: i32, sector: u32, angle: i64, leaving: i32 }
+type Listener = { x: i32, y: i32, z: i32, sector: u32, angle: i64, leaving: i32,
+                  who: i32, rivals: bool }              // which player it is, and if the others are against them
 
 fn ears(arcs: Arcs, noises: list<Noise>, files: list<File>, on: bool) -> Ears
     uses { }
@@ -417,10 +418,10 @@ fn round_corners(m: Map, o: Things, l: Listener, i: u32, d: i64) -> i64
     }
 }
 
-fn the_player(o: Things, i: u32) -> bool
+fn the_player(o: Things, l: Listener, i: u32) -> bool
     uses { }
 {
-    if i > 4095 { false } else { o.ss[i].pic == APLAYER() && o.ss[i].y_vel == 0 }
+    if i > 4095 { false } else { o.ss[i].pic == APLAYER() && o.ss[i].y_vel == l.who }
 }
 
 fn humming(o: Things, i: u32) -> bool
@@ -563,6 +564,13 @@ fn making(e: Ears, i: u32, n: u32) -> bool
     yes
 }
 
+// What those one is against have to say is not heard.
+fn a_rival(o: Things, l: Listener, i: u32) -> bool
+    uses { }
+{
+    if i > 4095 { false } else { l.rivals && o.ss[i].pic == APLAYER() && o.ss[i].y_vel != l.who }
+}
+
 // From somewhere, made by something: `xyzsound`. `dying` is that it is a
 // monster with no life left. A handle, or 0.
 fn placed_sound(e: &mut Ears, m: Map, o: Things, l: Listener, n: u32, i: u32, x: i32, y: i32, z: i32,
@@ -575,7 +583,7 @@ fn placed_sound(e: &mut Ears, m: Map, o: Things, l: Listener, n: u32, i: u32, x:
         0
     } else {
         if marked(h, 128) { plain(e, m, o, n); 0 } else {
-            if marked(h, 4) && a_voice(e) { 0 } else {
+            if marked(h, 4) && (a_voice(e) || a_rival(o, l, i)) { 0 } else {
                 let pitch = pitched(e, k);
                 let d = clip(high(stretched(m, o, i, h, off(l, x, y, z)) + lg(k.volume), 0), 4398046511104);
                 let far = round_corners(m, o, l, i, d);
@@ -604,7 +612,7 @@ fn begins(e: &mut Ears, m: Map, o: Things, l: Listener, n: u32, i: u32, x: i32, 
         let same = if at < len(e.owners) { e.owners[at].by == i } else { false };
         if same || c > 1 || dying { last_stops(e, m, o, n) } else { true }
     } else { true };
-    let own = the_player(o, i);
+    let own = the_player(o, l, i);
     let angle: u32 = if own { 0 } else { bearing(e, l, x, y) };
     if !there(e, n) { 0 } else { set_off(e, m, o, n, i, angle, pitch, high(if own || marked(lg(k.how), 16) { 0 } else { far }, 6720) / 64) }
 }
@@ -675,7 +683,7 @@ fn turn_one(e: &mut Ears, m: Map, o: Things, l: Listener, w: Owner) -> bool
     if i > 4095 { false } else {
         let s = o.ss[i];
         let h = how(e, w.n);
-        let own = the_player(o, i);
+        let own = the_player(o, l, i);
         let away = if own { 0 } else { stretched(m, o, i, h, off(l, s.x, s.y, s.z)) };
         let d = clip(high(away + lg(noise(e, w.n).volume), 0), 4398046511104);
         let far = round_corners(m, o, l, i, d);

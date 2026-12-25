@@ -478,20 +478,25 @@ fn overhearing(w: World) -> Listener
     let i = w.filmed.by;
     if i > 4095 { l } else {
         let s = w.o.ss[i];
-        Listener { x: s.x, y: s.y, z: s.z, sector: s.sector, angle: Pos(circle(s.angle)), leaving: l.leaving }
+        Listener { x: s.x, y: s.y, z: s.z, sector: s.sector, angle: Pos(circle(s.angle)), leaving: l.leaving,
+                   who: l.who, rivals: l.rivals }
     }
 }
 
 fn listener(w: World) -> Listener
     uses { }
 {
+    let who = signed(w.view);
+    let rivals = len(w.seats) > 1 && w.rules.kind != 1;
     if w.view == w.who || w.view >= len(w.seats) {
         Listener { x: w.me.old_x, y: w.me.old_y, z: w.me.old_z, sector: w.p.sector,
-                   angle: Pos(w.p.angle) + w.me.glance, leaving: w.me.leaving }
+                   angle: Pos(w.p.angle) + w.me.glance, leaving: w.me.leaving,
+                   who: who, rivals: rivals }
     } else {
         let s = w.seats[w.view].c;
         Listener { x: s.me.old_x, y: s.me.old_y, z: s.me.old_z, sector: s.p.sector,
-                   angle: Pos(s.p.angle) + s.me.glance, leaving: s.me.leaving }
+                   angle: Pos(s.p.angle) + s.me.glance, leaving: s.me.leaving,
+                   who: who, rivals: rivals }
     }
 }
 

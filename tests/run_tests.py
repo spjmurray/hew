@@ -4290,6 +4290,21 @@ case("duke: a shield that is down is down from both sides, and nothing else is",
      == [(0, 4), (0, 174), (7, 85), (0, 4), (7, 85)], f"{[_w.fields for _w in _m.fields['walls']]}")
 case("duke: which way is which", [_it.call("sign", [_k]) for _k in (-9, 0, 9)] == [-1, 0, 1])
 
+# Whose voice is one's own, and whose is not heard at all.
+_p = os.path.join(DUKE, "ears.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_body = lambda pic, who: _rec("Sprite", dict(dict.fromkeys(
+    "x y z stat shade pal clip x_repeat y_repeat x_off y_off sector status angle owner x_vel z_vel lotag hitag extra".split(), 0),
+    pic=pic, y_vel=who))
+_o = _rec("Things", {"ss": [_body(1405, 0), _body(1405, 1), _body(1680, 1)] + [_body(0, 0)] * 4093, "sects": None, "stats": None})
+_ear = lambda who, rivals: _rec("Listener", dict(x=0, y=0, z=0, sector=0, angle=0, leaving=0, who=who, rivals=rivals))
+case("duke: whoever is looked through is who one is",
+     [[_it.call("the_player", [_o, _ear(_w, False), _k]) for _k in (0, 1, 2, 4294967295)] for _w in (0, 1)]
+     == [[True, False, False, False], [False, True, False, False]])
+case("duke: what the others say is only heard on the same side",
+     [[_it.call("a_rival", [_o, _ear(0, _r), _k]) for _k in (0, 1, 2, 4294967295)] for _r in (False, True)]
+     == [[False] * 4, [False, True, False, False]])
+
 # Several players. Whether those nobody is playing do as the original's is
 # `BOTS=1 worldcheck.py`'s to say, and how the table looks `tallycheck.py`'s.
 _p = os.path.join(DUKE, "bots.hew")
