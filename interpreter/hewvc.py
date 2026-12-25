@@ -502,6 +502,10 @@ class Engine:
         if kind == "i":
             old, ix, st = self.element(cur, head, st, line)
             inner, st = self.rebuild(old, rest, val, st, line)
+            if isinstance(rep, T.App) and rep.name in T.MAPS:
+                out = self.stored(rep, cur.term, ix, inner.term)
+                return Val(out, cur.ty), \
+                    self.construct(cur.ty, out, st, line)
             at, ln, _ = self.listy(rep)
             out = self.e.uf(f"store!{rep}", [cur.term.sort(), ix.sort(),
                                              inner.term.sort()],
@@ -548,8 +552,17 @@ class Engine:
         return term
 
     def element(self, xs, key, st, line):
-        """`xs[i]`, which requires `i < len(xs)`."""
+        """`xs[i]`, which requires `i < len(xs)`, or `m[k]`, which requires
+           that `k` is a key of it."""
         rep = T.underlying(T.strip(xs.ty), self.types)
+        if isinstance(rep, T.App) and rep.name in T.MAPS:
+            k, st = self.run(key, st)
+            k = self.coerce(k, rep.args[0], st, line).term
+            ok = self.held(rep, xs.term, k)
+            self.owe(st, ok, "key in map", line, "the key is in the map")
+            el = Val(self.z3.Select(self.mapped(rep)[1](xs.term), k),
+                     rep.args[1])
+            return el, k, self.typed(el, st.know(ok))
         at, ln, mem = self.listy(rep)
         if rep.name != "list":
             raise Unmodelled(f"indexing a {rep}")
@@ -559,6 +572,210 @@ class Engine:
         self.owe(st, ok, "index in range", line, "the index is in the list")
         el = Val(at(xs.term, ix), rep.args[0])
         return el, ix, self.typed(el, st.know(ok, mem(el.term, xs.term)))
+
+    # ── maps
+    #
+    # A map, to the solver, is which keys it has and what is at each, both
+    # arrays, and how many there are. The arrays are the solver's own, so what
+    # `keep` and `forget` do to them is said without a quantifier.
+    def mapped(self, rep):
+        """Which keys, what is at each, and how many."""
+        z3, m = self.z3, self.e.sort(rep)
+        k, v = map(self.e.sort, rep.args)
+        return (self.e.uf(f"keys!{rep}", [m],
+                          z3.ArraySort(k, z3.BoolSort(self.ctx))),
+                self.e.uf(f"vals!{rep}", [m], z3.ArraySort(k, v)),
+                self.e.uf(f"len!{rep}", [m], self.u32))
+
+    def size(self, rep, m):
+        """How many keys, which `keep` never lets past what it has room
+           for."""
+        n = self.length(self.mapped(rep)[2](m))
+        self.define(self.compare(operator.le, Val(n, T.U32),
+                                 self.literal(T.MOST_KEYS)))
+        return n
+
+    def held(self, rep, m, k):
+        """Is `k` a key of `m`? If so, `m` is not empty."""
+        out = self.z3.Select(self.mapped(rep)[0](m), k)
+        self.define(self.z3.Implies(out, self.some(self.size(rep, m))))
+        return out
+
+    def some(self, n):
+        return self.compare(operator.gt, Val(n, T.U32), self.literal(0))
+
+    def one_more(self, big, small):
+        num = self.e.num
+        return num.compare(
+            operator.eq, self.exact(Val(self.length(big), T.U32)),
+            num.exact("+", self.exact(Val(self.length(small), T.U32)),
+                      num.const(1)))
+
+    def order(self, rep, m):
+        """The keys of `m`, in the order `keys` has them. Those of an
+           `ordered` depend on which they are and nothing else. Those of a
+           `map` are in slots, and where each is depends on how it got there."""
+        ks = self.e.sort(T.App("list", (rep.args[0],)))
+        if rep.name == "ordered":
+            m = self.mapped(rep)[0](m)
+        return self.e.uf(f"order!{rep}", [m.sort()], ks)(m)
+
+    def stored(self, rep, m, k, v):
+        """`m` with another value at `k`, which is a key of it."""
+        has, vals, ln = self.mapped(rep)
+        out = self.e.uf(f"store!{rep}", [m.sort(), k.sort(), v.sort()],
+                        m.sort())(m, k, v)
+        self.define(has(out) == has(m))
+        self.define(vals(out) == self.z3.Store(vals(m), k, v))
+        self.define(ln(out) == ln(m))
+        self.define(self.order(rep, out) == self.order(rep, m))
+        return out
+
+    def map_of(self, a):
+        rep = T.underlying(T.strip(a.ty), self.types)
+        if not (isinstance(rep, T.App) and rep.name in T.MAPS):
+            raise Unmodelled(f"{rep} as a map")
+        return rep, a.term
+
+    def empty_map(self, rep):
+        z3 = self.z3
+        has = self.mapped(rep)[0]
+        out = self.e.uf(f"empty!{rep}", [], self.e.sort(rep))()
+        self.define(has(out) == z3.K(self.e.sort(rep.args[0]),
+                                     z3.BoolVal(False, self.ctx)))
+        self.define(z3.Not(self.some(self.size(rep, out))))
+        return Val(out, rep)
+
+    def b_has(self, n, a, st):
+        rep, m = self.map_of(a[0])
+        k = self.coerce(a[1], rep.args[0], st, n.line).term
+        return Val(self.held(rep, m, k), T.BOOL)
+
+    def b_keep(self, n, a, st):
+        z3 = self.z3
+        rep, m = self.map_of(a[0])
+        has, vals, ln = self.mapped(rep)
+        k, v = (self.coerce(x, ty, st, n.line).term
+                for x, ty in zip(a[1:], rep.args))
+        old = self.held(rep, m, k)
+        room = z3.Or(old, self.compare(
+            operator.lt, Val(self.size(rep, m), T.U32),
+            self.literal(T.MOST_KEYS)))
+        self.owe(st, room, "room to keep", n.line,
+                 "the key is there, or there is room for one more")
+        out = self.e.uf(f"keep!{rep}", [m.sort(), k.sort(), v.sort()],
+                        m.sort())(m, k, v)
+        self.define(has(out) == z3.Store(has(m), k,
+                                         z3.BoolVal(True, self.ctx)))
+        self.define(vals(out) == z3.Store(vals(m), k, v))
+        self.define(z3.Implies(old, z3.And(
+            ln(out) == ln(m), self.order(rep, out) == self.order(rep, m))))
+        self.define(z3.Implies(z3.And(room, z3.Not(old)),
+                               self.one_more(ln(out), ln(m))))
+        return Val(out, rep)
+
+    def b_forget(self, n, a, st):
+        z3 = self.z3
+        rep, m = self.map_of(a[0])
+        has, vals, ln = self.mapped(rep)
+        k = self.coerce(a[1], rep.args[0], st, n.line).term
+        old = self.held(rep, m, k)
+        out = self.e.uf(f"forget!{rep}", [m.sort(), k.sort()],
+                        m.sort())(m, k)
+        self.define(has(out) == z3.Store(has(m), k,
+                                         z3.BoolVal(False, self.ctx)))
+        self.define(vals(out) == vals(m))
+        # What was not there is not missed.
+        self.define(z3.Implies(z3.Not(old), z3.And(
+            ln(out) == ln(m), self.order(rep, out) == self.order(rep, m))))
+        self.define(z3.Implies(old, self.one_more(ln(m), ln(out))))
+        return Val(out, rep)
+
+    def b_keys(self, n, a, st):
+        """Each key once. Where each is has a name, so that whoever has been
+           through them all has seen any one."""
+        z3 = self.z3
+        rep, m = self.map_of(a[0])
+        has = self.mapped(rep)[0]
+        K = rep.args[0]
+        lst = T.App("list", (K,))
+        at, ln, mem = self.listy(lst)
+        out, k = self.order(rep, m), self.e.sort(K)
+        q = z3.Const("q!keys", k)
+        i, j = z3.Const("i!keys", self.u32), z3.Const("j!keys", self.u32)
+        where = self.e.uf(f"where!{rep}", [out.sort(), k], self.u32)
+        self.define(ln(out) == self.size(rep, m))
+        self.define(z3.ForAll([q], mem(q, out) == z3.Select(has(m), q)))
+
+        def place(x):
+            """A position in the list. To the solver a number may be less than
+               none, and what is said here of one that is would be false."""
+            small = self.e.num.in_type(x, 32, False)
+            fits = self.below(x, ln(out))
+            return fits if small is None else z3.And(small, fits)
+        self.define(z3.ForAll([q], z3.Implies(z3.Select(has(m), q), z3.And(
+            place(where(out, q)), at(out, where(out, q)) == q))))
+        self.define(z3.ForAll([i], z3.Implies(
+            place(i), z3.Select(has(m), at(out, i)))))
+        apart = self.compare(operator.lt, Val(at(out, i), K),
+                             Val(at(out, j), K)) \
+            if rep.name == "ordered" else at(out, i) != at(out, j)
+        self.define(z3.ForAll([i, j], z3.Implies(z3.And(
+            place(i), place(j), self.below(i, j)), apart)))
+        return Val(out, lst)
+
+    def b_lowest(self, n, a, st):
+        """Of the keys, the one that none is beyond."""
+        rep, m = self.map_of(a[0])
+        ln = self.size(rep, m)
+        self.owe(st, self.some(ln), "a key to find", n.line,
+                 "the map is not empty")
+        return self.extreme(n.fn.id, rep, m, [], self.some(ln),
+                            operator.le if n.fn.id == "lowest"
+                            else operator.ge)
+
+    b_highest = b_lowest
+
+    def b_key_above(self, n, a, st):
+        """The nearest key on one side of another, where there is one."""
+        rep, m = self.map_of(a[0])
+        k = self.coerce(a[1], rep.args[0], st, n.line)
+        up = n.fn.id == "key_above"
+        ln = self.size(rep, m)
+        far = self.extreme("highest" if up else "lowest", rep, m, [],
+                           self.some(ln), operator.ge if up else operator.le)
+        side = operator.gt if up else operator.lt
+        there = self.z3.And(self.some(ln), self.compare(side, far, k))
+        self.owe(st, there, "a key to find", n.line,
+                 f"a key is {'above' if up else 'below'} that one")
+        return self.extreme(n.fn.id, rep, m, [k.term], there,
+                            operator.le if up else operator.ge,
+                            lambda q: self.compare(side, q, k))
+
+    b_key_below = b_key_above
+
+    def extreme(self, name, rep, m, more, there, first,
+                among=lambda q: None):
+        """If `there` is one, the first of the keys `among` which it is. It
+           depends on which keys there are, and so on nothing else of `m`."""
+        z3, K = self.z3, rep.args[0]
+        has = self.mapped(rep)[0](m)
+        k = self.e.sort(K)
+        out = Val(self.e.uf(f"{name}!{rep}", [has.sort(), *(
+            x.sort() for x in more)], k)(has, *more), K)
+        q = z3.Const("q!first", k)
+
+        def one_of(v):
+            got = among(v)
+            held = z3.Select(has, v.term)
+            return held if got is None else z3.And(held, got)
+        small = self.e.num.in_type(out.term, *self.num(K))
+        if small is not None:
+            self.define(small)
+        self.define(z3.Implies(there, z3.And(one_of(out), z3.ForAll(
+            [q], z3.Implies(one_of(Val(q, K)),
+                            self.compare(first, out, Val(q, K)))))))
+        return out
 
     # ── joining paths
     def merge(self, c, a, b, base):
@@ -1078,6 +1295,10 @@ class Engine:
         """A list or set written out: exactly these, in this order."""
         z3 = self.z3
         rep = T.underlying(T.strip(want), self.types) if want else None
+        if isinstance(rep, T.App) and rep.name in T.MAPS:
+            if n.args:
+                raise Unmodelled(f"a {rep.name} written out")
+            return self.empty_map(rep), st
         ety = rep.args[0] if isinstance(rep, T.App) else None
         args, st = self.args(n.args, [ety] * len(n.args), st)
         if ety is None:
@@ -1105,6 +1326,8 @@ class Engine:
         rep = T.underlying(T.strip(a[0].ty), self.types)
         if rep == T.STR:
             ln = self.e.uf("len!string", [a[0].term.sort()], self.u32)
+        elif isinstance(rep, T.App) and rep.name in T.MAPS:
+            return Val(self.size(rep, a[0].term), T.U32)
         else:
             ln = self.listy(rep)[1]
         return Val(self.length(ln(a[0].term)), T.U32)
@@ -1203,6 +1426,17 @@ class Engine:
                 x = Val(v, ty)
                 return z3.And(self.compare(operator.le, lo, x),
                               self.compare(operator.lt, x, hi))
+        elif isinstance(n.src, Call) and isinstance(n.src.fn, Name) \
+                and n.src.fn.id == "keys":
+            # Of the keys, and not of the list there would be of them.
+            (m,), st = self.args(n.src.args, [None], st)
+            rep, m = self.map_of(m)
+            ty, has = rep.args[0], self.mapped(rep)[0](m)
+
+            def inside(v):
+                small = self.e.num.in_type(v, *self.num(ty))
+                m = z3.Select(has, v)
+                return m if small is None else z3.And(m, small)
         else:
             xs, st = self.run(n.src, st)
             rep = T.underlying(T.strip(xs.ty), self.types)

@@ -78,7 +78,10 @@ SIGNED = {"i8": 8, "i16": 16, "i32": 32, "i64": 64}
 UNSIGNED = {"u8": 8, "u16": 16, "u32": 32, "u64": 64}
 INTS = {**SIGNED, **UNSIGNED}
 PRIMS = set(INTS) | {"bool", "string"}
-CONTAINERS = {"list": 1, "set": 1, "tuple": None}
+CONTAINERS = {"list": 1, "set": 1, "tuple": None, "map": 2, "ordered": 2}
+# Values by key. An `ordered` can also be asked about the order of its keys.
+MAPS = ("map", "ordered")
+MOST_KEYS = 4294967294              # that one ever has
 
 BOOL = Prim("bool")
 STR = Prim("string")
@@ -133,12 +136,28 @@ def _resolve_base(name, ref, decls, where, errs):
                 errs.append((ref.line, f"{where}: tuple needs at least two "
                                        f"element types, as tuple<A, B>"))
                 return None
+        elif len(args) != want and name in MAPS:
+            errs.append((ref.line, f"{where}: {name} needs the types of its "
+                                   f"keys and values written, as "
+                                   f"{name}<K, V>"))
+            return None
         elif len(args) != want:
             errs.append((ref.line,
                          f"{where}: {name} needs its element type written, "
                          f"as {name}<T>. A bare `{name}` is a hole, and a "
                          f"hole is what a type checker exists to refuse"))
             return None
+        if name in MAPS:
+            k = underlying(args[0], decls)
+            if not is_int(k):
+                errs.append((ref.line, f"{where}: the keys of a {name} are "
+                                       f"integers, not {args[0]}"))
+                return None
+            if holds_linear(args[1], decls):
+                errs.append((ref.line, f"{where}: a {name} cannot hold a "
+                                       f"{args[1]}, which is linear: `forget` "
+                                       f"would lose one"))
+                return None
         return App(name, args)
     if name in decls:
         if ref.args:
@@ -146,6 +165,20 @@ def _resolve_base(name, ref, decls, where, errs):
         return Named(name)
     errs.append((ref.line, f"{where}: no such type {name!r}"))
     return None
+
+
+def holds_linear(t, decls, seen=()):
+    """Is there a linear value in one of these?"""
+    if isinstance(t, App):
+        return any(holds_linear(a, decls, seen) for a in t.args)
+    d = decls.get(t.name) if isinstance(t, Named) else None
+    if d is None or t in seen:
+        return False
+    refs = [f.ty for f in d.fields] + [p.ty for _, ps in d.variants for p in ps]
+    if d.kind == "alias" and d.base is not None:
+        refs.append(d.base)
+    return d.linear or any(holds_linear(of_ref(x), decls, (*seen, t))
+                           for x in refs)
 
 
 # ── assignability ───────────────────────────────────────────────────────
@@ -236,12 +269,14 @@ def _alias_base(d):
     arguments were dropped, so every quantifier over a Trail was refused
     with "quantifies over a list or set, not list" — the args were gone
     and the message could not say so."""
-    nxt = d.base.name
-    if d.base.args:
-        return App(nxt, tuple(
-            Prim(a.name) if a.name in PRIMS else Named(a.name)
-            for a in d.base.args))
-    return Prim(nxt) if nxt in PRIMS else Named(nxt)
+    return of_ref(d.base)
+
+
+def of_ref(ref):
+    """A TypeRef already known to resolve, as a type."""
+    if ref.args:
+        return App(ref.name, tuple(map(of_ref, ref.args)))
+    return Prim(ref.name) if ref.name in PRIMS else Named(ref.name)
 
 
 def underlying(t, types, depth=0):
@@ -327,6 +362,21 @@ BUILTIN_SIGS = {
     "triple":   ([T, U, V], App("tuple", (T, U, V))),
     "set":      (None, None),        # variadic; handled at the call site
 }
+
+
+# What is done with a map: what it takes and what it gives, in the terms of the
+# map it is given.
+MAP_OPS = {
+    "has":    ("mk", "bool"),
+    "keep":   ("mkv", "m"),
+    "forget": ("mk", "m"),
+    "keys":   ("m", "ks"),
+    "lowest": ("m", "k"),
+    "highest": ("m", "k"),
+    "key_above": ("mk", "k"),
+    "key_below": ("mk", "k"),
+}
+ORDER_OPS = ("lowest", "highest", "key_above", "key_below")
 
 
 def instantiate(sig, args, types):
@@ -595,6 +645,9 @@ class TypeChecker:
             if isinstance(o, App) and o.name == "list":
                 self.want(k, U32, ln, r, "a list index")
                 return o.args[0]
+            if isinstance(o, App) and o.name in MAPS:
+                self.want(k, o.args[0], ln, r, f"a key of a {o.name}")
+                return o.args[1]
             if isinstance(o, App) and o.name == "tuple":
                 self.err(ln, f"{r.where()}: a tuple is indexed by a literal "
                              f"position, not a value")
@@ -919,7 +972,11 @@ class TypeChecker:
             if not args:
                 want = underlying(strip(self.expected), self.c.types) \
                     if self.expected is not None else None
-                if isinstance(want, App) and want.name in ("list", "set"):
+                if isinstance(want, App) and want.name in ("list", "set",
+                                                           *MAPS):
+                    # Which it is, for whoever runs it. An empty one says
+                    # nothing of itself.
+                    n.makes = want.name
                     return self.expected
                 self.err(ln, f"{r.where()}: an empty list literal has no "
                              f"element type. Write it at the binding, as "
@@ -937,6 +994,8 @@ class TypeChecker:
                 self.err(ln, f"{r.where()}: an empty set has no element type")
                 return None
             return App("set", (args[0] or INT_LIT,))
+        if name in MAP_OPS:
+            return self.infer_map_op(name, args, r, ln)
         if name in BUILTIN_SIGS:
             sig = BUILTIN_SIGS[name]
             if name in ("len", "empty"):
@@ -944,10 +1003,10 @@ class TypeChecker:
                 if len(args) != 1:
                     self.err(ln, f"{r.where()}: {name} takes one argument")
                 elif a is not None and not (
-                        (isinstance(a, App) and a.name in ("list", "set"))
+                        (isinstance(a, App) and a.name in ("list", "set", *MAPS))
                         or a == STR):
-                    self.err(ln, f"{r.where()}: {name} wants a list, set or "
-                                 f"string, not {a}")
+                    self.err(ln, f"{r.where()}: {name} wants a list, set, map "
+                                 f"or string, not {a}")
                 return U32 if name == "len" else BOOL
             ret, _ = instantiate(sig, args, self.c.types)
             if ret is None:
@@ -973,6 +1032,33 @@ class TypeChecker:
                      f"signature and no body, so the trusted surface is in "
                      f"the source")
         return None
+
+    def infer_map_op(self, name, args, r, ln):
+        """What each takes is what its map has: these are for any key and
+           any value, which a signature here could not say of two types."""
+        takes, gives = MAP_OPS[name]
+        if len(args) != len(takes):
+            self.err(ln, f"{r.where()}: {name} takes {len(takes)} "
+                         f"argument(s), given {len(args)}")
+            return None
+        if args[0] is None:
+            return None
+        m = underlying(strip(args[0]), self.c.types)
+        if not (isinstance(m, App) and m.name in MAPS):
+            self.err(ln, f"{r.where()}: {name} wants a map or an ordered, "
+                         f"not {args[0]}")
+            return None
+        if name in ORDER_OPS and m.name != "ordered":
+            self.err(ln, f"{r.where()}: a map has no order, so {name} has no "
+                         f"answer. Make it an ordered<{m.args[0]}, "
+                         f"{m.args[1]}>")
+            return None
+        is_ = {"m": m, "k": m.args[0], "v": m.args[1], "bool": BOOL,
+               "ks": App("list", (m.args[0],))}
+        for a, w in list(zip(args, takes))[1:]:
+            self.want(a, is_[w], ln, r, f"a {'key' if w == 'k' else 'value'} "
+                                        f"given to {name}")
+        return is_[gives]
 
     def check_args(self, name, n, env, r, ln):
         params, ret = self.fn_sig[name]

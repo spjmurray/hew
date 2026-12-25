@@ -9,12 +9,14 @@ Dynamic: type refinements at construction, preconditions on entry,
 postconditions on exit, and the `when` condition of every raised variant.
 """
 from __future__ import annotations
+import bisect
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Optional
 from hewast import *
 from hewast import Assign, While, Within, UseDecl
-from hewtype import INTS, SIGNED, Named, Prim, TypeChecker, underlying
+from hewtype import (INTS, MAP_OPS, MAPS, MOST_KEYS, SIGNED, Named, Prim, TypeChecker,
+                     underlying)
 from hewborrow import BorrowChecker
 
 
@@ -367,7 +369,10 @@ class Checker:
         direct = {n: False for n in g}
         for r in self.regions():
             if r.owner in direct and any(
-                    isinstance(x, (While, Quant, Within)) for x in walk(r.node)):
+                    isinstance(x, (While, Quant, Within)) or
+                    # The one builtin whose answer is as long as its argument.
+                    isinstance(x, Call) and isinstance(x.fn, Name)
+                    and x.fn.id == "keys" for x in walk(r.node)):
                 direct[r.owner] = True
         for n in g:
             if self.recursive(n):
@@ -921,6 +926,7 @@ SPEC_BUILTINS = {
     "len": 1, "abs": 1, "popcount": 1, "empty": 1,
     "min": 2, "max": 2, "shl": 2, "shr": 2, "append": 2, "pair": 2,
     "triple": 3, "scatter": 3,
+    **{name: len(takes) for name, (takes, _) in MAP_OPS.items()},
     # `old(e)` is e's value on entry. Total, because entry has already
     # happened. Legal only in an `ensures` — see the check below; there
     # is no entry state for a precondition, an invariant or a type's
@@ -1513,6 +1519,11 @@ class Interp:
             o, k = self.operands([n.obj, n.key], env)
             if isinstance(o, dict):
                 return o.get(k, set())
+            if isinstance(o, Table):
+                if k not in o.at:
+                    raise HewError(f"{at(self.file, n.line)}: {k} is not a key "
+                                   f"of `{show(n.obj)}`")
+                return o.at[k]
             if not 0 <= k < len(o):
                 raise HewError(f"{at(self.file, n.line)}: index {k} of a list "
                                f"of {len(o)}")
@@ -1753,7 +1764,7 @@ class Interp:
         out = []
         for i, a in enumerate(nodes):
             v = self.eval(a, env)
-            if isinstance(v, (Record, Variant, list)) \
+            if isinstance(v, (Record, Variant, list, Table)) \
                     and not (i < len(kinds) and kinds[i].startswith("&")) \
                     and (shared or any(map(self.may_write, nodes[i + 1:]))):
                 v = own(v, self.types)
@@ -1769,6 +1780,8 @@ class Interp:
     def do_call(self, n, env):
         if isinstance(n.fn, Name):
             name = n.fn.id
+            if name == "__list" and getattr(n, "makes", None) in MAPS:
+                return Table(n.makes == "ordered")
             if name == "__list":
                 return [own(self.eval(a, env), self.types) for a in n.args]
             if name == "old":
@@ -1785,6 +1798,8 @@ class Interp:
                     raise HewError(f"{at(self.file, n.line)}: `append` to a "
                                    f"list with no room for one more")
                 args[1] = own(args[1], self.types)
+            if name in MAP_OPS:
+                return self.map_op(name, args, n.line)
             if name in BUILTINS:
                 return BUILTINS[name](*args)
             if name in self.variant_owner:
@@ -1823,6 +1838,20 @@ class Interp:
                 raise HewError(f"{at(self.file, n.line)}: no handler for {opname}")
             return h(*args)
         raise HewError(f"{at(self.file, n.line)}: cannot call {n.fn!r}")
+
+    def map_op(self, name, args, line):
+        m, *rest = args
+        if name == "keys":
+            self.safepoints += 1
+            if self.deadline is not None and self.now() > self.deadline:
+                raise Interrupted(f"{at(self.file, line)}: the deadline passed "
+                                  f"before `keys`")
+        elif name == "keep":
+            rest[1] = own(rest[1], self.types)
+        try:
+            return getattr(m, name)(*rest)
+        except LookupError as e:
+            raise HewError(f"{at(self.file, line)}: {e.args[0]}")
 
     def quant(self, n, env):
         if isinstance(n.src, Range):
@@ -1979,6 +2008,9 @@ def snapshot(v, depth=0):
         return {snapshot(x, depth + 1) for x in v}
     if isinstance(v, dict):
         return {k: snapshot(x, depth + 1) for k, x in v.items()}
+    if isinstance(v, Table):
+        return Table(v.ordered, v.ks,
+                     {k: snapshot(x, depth + 1) for k, x in v.at.items()})
     return v
 
 
@@ -2058,7 +2090,85 @@ def scatter(seed, key, mask):
     return x & mask
 
 
+class Table:
+    """A `map` or an `ordered`: a value, so whatever changes one makes
+       another. A map's keys are in slots, and `keys` gives them in that
+       order, which is the compiler's too: a new key takes the next slot, and
+       the last key takes the slot of one that goes."""
+    def __init__(self, ordered, ks=(), at=()):
+        self.ordered, self.ks, self.at = ordered, list(ks), dict(at)
+
+    def __len__(self):
+        return len(self.ks)
+
+    def __eq__(self, other):
+        # Equal ones answer alike whatever is asked, and `keys` is asked.
+        return isinstance(other, Table) and self.ks == other.ks \
+            and self.at == other.at
+
+    def __repr__(self):
+        return "{" + ", ".join(f"{k}: {self.at[k]!r}" for k in self.ks) + "}"
+
+    def __setitem__(self, k, v):
+        """A value that was lent, handed back."""
+        self.at[k] = v
+
+    def has(self, k):
+        return k in self.at
+
+    def keep(self, k, v):
+        out = Table(self.ordered, self.ks, self.at)
+        if k not in out.at:
+            if len(out.ks) >= MOST_KEYS:
+                raise LookupError("`keep` in a map with no room for one more")
+            if self.ordered:
+                bisect.insort(out.ks, k)
+            else:
+                out.ks.append(k)
+        out.at[k] = v
+        return out
+
+    def forget(self, k):
+        out = Table(self.ordered, self.ks, self.at)
+        if k in out.at:
+            del out.at[k]
+            i = out.ks.index(k)
+            if self.ordered:
+                del out.ks[i]
+            else:
+                last = out.ks.pop()
+                if i < len(out.ks):
+                    out.ks[i] = last
+        return out
+
+    def keys(self):
+        return list(self.ks)
+
+    def lowest(self):
+        if not self.ks:
+            raise LookupError("the lowest key of an empty map")
+        return self.ks[0]
+
+    def highest(self):
+        if not self.ks:
+            raise LookupError("the highest key of an empty map")
+        return self.ks[-1]
+
+    def key_above(self, k):
+        i = bisect.bisect_right(self.ks, k)
+        if i == len(self.ks):
+            raise LookupError(f"no key is above {k}")
+        return self.ks[i]
+
+    def key_below(self, k):
+        i = bisect.bisect_left(self.ks, k)
+        if i == 0:
+            raise LookupError(f"no key is below {k}")
+        return self.ks[i - 1]
+
+
 BUILTINS = {
+    **{name: None for name in MAP_OPS},     # methods of a Table, done apart
     "scatter": scatter,
     "len": lambda x: len(x),
     "abs": abs,
