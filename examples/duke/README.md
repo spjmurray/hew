@@ -44,7 +44,9 @@ the first. There the source plays on over the body, and this goes on to the next
 
 Maps of your own are in the menu, with the episodes, if they are beside the `GRP`
 or in the folder `MAPS` names. That wants the full game, as the original does.
-K looks through whoever is in a recording. The later edition's say which map they were made on, and it is found
+K looks through whoever is in a recording. Where a map has cameras for the
+purpose, one is seen from those as the player passes, as the original's are; while
+one is made they show as a mark that blinks. The later edition's say which map they were made on, and it is found
 by its name.
 
 The cheats are typed while playing: D, N, then `cornholio` or `kroz` (not to be
@@ -112,6 +114,7 @@ the clear, and asks nobody who they are.
 | `coarse` | the picture with half the detail |
 | `chart` `ink` | the map: its lines, its floors, and small letters |
 | `fixtures` | what only the full game has standing about: reactors, force spheres, the range |
+| `works` | what only its maps have moving: lifts in two places, shields, escalators, drills; and a recording's cameras |
 | `shoulder` | the view from behind the player |
 | `space` `clip` `scan` `seen` `player` | where things are, moving, and lines of sight |
 | `world` `things` `level` `tick` | a level, and one thirtieth of a second of it |
@@ -150,7 +153,8 @@ unit, by a script that says what it compares:
 | `movecheck.py` `walkcheck.py` | single moves, and walks |
 | `worldcheck.py` | whole levels a tick at a time: every sector, wall and thing; and with `BACK=1` that a recording plays back as it was |
 | `HUDS=1`, `POSES=1`, `SOUNDS=1`, `TAPE=1 worldcheck.py` | what is over the picture, how things look, what is asked to sound, and every sample that comes out |
-| `EYES=0`, `EYES=1`, `MAP=1 worldcheck.py` | where it is seen from, and from over the shoulder; every line of the map |
+| `EYES=0`, `EYES=1`, `EYES=4`, `MAP=1 worldcheck.py` | where it is seen from, from over the shoulder, and in a recording; every line of the map |
+| `MACHINES=5,16,17,18,19,21,22,26,35,126 worldcheck.py` | the same, in maps made up of rooms that move as only the full game's do |
 | `MIRROR=1` with `POSES=1` | how things look in one |
 | `OVER=1`, `UP=1`, `UP=2` with `HUDS=1` or `POSES=1` | the same as those, from over the shoulder or with the map up |
 | `CHEATS=clip@50,stuff@90 worldcheck.py` | the same, with words typed before those ticks |

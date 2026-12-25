@@ -44,7 +44,7 @@ use gear { Kind, load, arm, most }
 use act { act, hit_by, stride, near_door }
 use slime { slimes }
 use fixtures { a_prop, does, swells, blows_about, side_bolt }
-use effects { locator }
+use works { locator }
 use fly { was_at, tag_at, blasts }
 
 type Bit = u32 where this <= 5

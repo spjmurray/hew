@@ -98,6 +98,10 @@ source alone.
 | 72 | `MENUES.C`, `menus`, 2724 | Choosing a map for several, whether what is killed comes back is asked of how hard the last game was and not the next, and as 3 where that is 4 at its hardest | read; here it is asked of the next |
 | 73 | `GAME.C`, `typemode`, 2167 | "SEND MESSAGE TO..." asks if a key is past 1 *or* before the last, as every key is. Any other than those listed sends to all, and escape gives up only because it comes before 1 | read; kept here |
 | 74 | `MENUES.C`, `menus`, 2828 | In the shareware USER MAP has nothing of its own to do and goes on to what START GAME does | read; kept here |
+| 75 | `ACTORS.C`, `moveeffectors`, 5677 | The room that is a beast aims with the angle from the player to it, and not the other way about, so what it fires goes away from whoever it is after | shown: `MACHINES=5 worldcheck.py`; kept here |
+| 76 | `SECTOR.C`, `operatesectors`, 967 | Pressing what falls a piece at a time, once its own piece has gone, reads the tag of the thing before the first | shown: `MACHINES=21`; here nothing else is told, and it still sounds |
+| 77 | `SECTOR.C`, `operatesectors`, 632 | A split door whose corners are no longer square, as when a room that turns has a corner in common with it, has no middle to be found, and the wall before the first is read for one | shown: `MACHINES=5,126` with a turning room beside the door; here it does not part |
+| 78 | `ACTORS.C`, `moveeffectors`, 6679 | An escalator pushes only the player at this machine, though it lifts them all | read; here it does both to everybody |
 
 JFDuke, which the comparisons run, has some of its own. `MV_16BitReverb` in
 `mix.c` was assembler, and its C takes the sign with the top byte, so an echo

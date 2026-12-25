@@ -1,0 +1,862 @@
+// The effectors only the whole game's maps have, a tick at a time, by the
+// original's numbers; and what those that move a sector's walls share.
+
+use world { alone, Book, World }
+use small { lg, big, circle, sh }
+use map { Map, NONE, sector_ok }
+use fixed { cosine, sine, clip, low, high }
+use things { first, after, remove, to_sector }
+use space { halve }
+use player { rise }
+use small { I32, U32, Pos, sh, sc, uc, big, lg, mag, signed, slot, circle, grid, only }
+use world { World, Book, sit, playing, say, rand, chance, place, part, shift, floor_at, ceil_at, tag_bits }
+use stir { way, turning, apart, from_player, rotated, drag }
+use machine { CEILING, moving, summon, heaved }
+use pics { BIGFORCE, EXPLOSION2, FIRELASER, REACTOR, REACTOR2, SMALLSMOKE }
+use spawn { spawn }
+use fire { shoot }
+use seen { cansee }
+use act { hit_by }
+
+fn works(w: &mut World, b: Book, i: u32, n: u32, k: i32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    if k == 5 { beast(w, b, i, n) } else {
+    if k == 16 { blocker(w, b, i, n) } else {
+    if k == 17 { warping(w, i, n) } else {
+    if k == 18 { inching(w, i, n) } else {
+    if k == 19 { shield(w, i, n) } else {
+    if k == 21 { cascade(w, i, n) } else {
+    if k == 22 { tooth(w, i, n) } else {
+    if k == 26 { escalator(w, b, i, n) } else {
+    if k == 27 { films(w, b, i, n) } else {
+    if k == 35 { drill(w, b, i, n) } else { false } } } } } } } } } }
+}
+
+// ── moving a sector ───────────────────────────────────────────────────
+
+fn reshape(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let v = sh(s.x_vel);
+    let a = circle(s.angle);
+    let x = big(lg(s.x) + part(v, cosine(b.sines, a)));
+    let y = big(lg(s.y) + part(v, sine(b.sines, a)));
+    w.o.ss[i].x = x;
+    w.o.ss[i].y = y;
+    if s.sector >= len(w.m.sectors) { false } else {
+        let h = w.hs[i].h;
+        outline(w, b, s.sector, x, y, h.b, h.c)
+    }
+}
+
+fn outline(w: &mut World, b: Book, n: u32, x: i32, y: i32, from: i32, a: i32) -> bool
+    requires n < len(w.m.sectors)
+    uses     { clock.deadline }
+{
+    let c = w.m.sectors[n];
+    let k: u32 = 0;
+    let at = if from >= 0 && from < 2048 { U32(from) } else { 2048 };
+    while k < c.walls && at + k < 2048
+        invariant k <= c.walls, sector_ok(c, 8192), at <= 2048
+        decreases c.walls - k
+    {
+        let p = w.corners[at + k];
+        let r = rotated(b.sines, 0, 0, p.x, p.y, a);
+        drag(w.m, c.wall + k, r.x + x, r.y + y);
+        k = k + 1
+    };
+    true
+}
+
+fn stay(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    place(w, i, s.x, s.y, s.z)
+}
+
+fn reshaped(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    reshape(w, b, i);
+    stay(w, i)
+}
+
+fn aboard(w: World, n: u32) -> bool
+    uses { }
+{
+    w.p.sector == n && w.p.grounded
+}
+
+fn locator(w: World, k: i32, n: i32) -> u32
+    ensures result == NONE() || result <= 4095
+    uses    { clock.deadline }
+{
+    let i = first(w.o.stats, 7);
+    let left: u32 = 4096;
+    let got = NONE();
+    while i != NONE() && left > 0
+        invariant i == NONE() || i <= 4095, got == NONE() || got <= 4095
+        decreases if i != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        if w.o.ss[i].lotag == k && (n == -1 || signed(w.o.ss[i].sector) == n) {
+            got = i;
+            i = NONE()
+        } else { i = after(w.o.stats, i) }
+    };
+    got
+}
+
+// Something only whoever is at this machine is told.
+fn say_here(w: &mut World, n: i32) -> bool
+    uses { clock.deadline }
+{
+    let was = w.who;
+    let v = w.view;
+    sit(w, v);
+    say(w, n);
+    sit(w, was);
+    true
+}
+
+fn sign(v: i64) -> i64
+    ensures result >= -1, result <= 1
+    uses    { }
+{
+    if v > 0 { 1 } else { if v < 0 { -1 } else { 0 } }
+}
+
+// ── 5: a sector that is a beast ───────────────────────────────────────
+// It goes from place to place, firing, and brings its ceiling with it.
+
+fn beast(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    if from_player(w, i) < 8192 {
+        w.o.ss[i].angle = signed(way(b, lg(s.x) - w.p.x, lg(s.y) - w.p.y));
+        shoot(w, b, i, FIRELASER());
+        w.o.ss[i].angle = s.angle
+    };
+    if w.o.ss[i].owner == -1 {
+        w.hs[i].h.e = 0;
+        let q = closest(w, i);
+        if q <= 4095 {
+            w.o.ss[i].owner = signed(q);
+            w.o.ss[i].z_vel = I32(sign(lg(w.o.ss[q].z) - w.o.ss[i].z) * 16)
+        }
+    };
+    let o = slot(w.o.ss[i].owner);
+    if o > 4095 { false } else {
+        if apart(w, o, i) < 1024 { w.o.ss[i].owner = -1; true } else {
+            w.o.ss[i].x_vel = 256;
+            prowls(w, b, i, n, o)
+        }
+    }
+}
+
+// The place nearest the player, of those there are. How many is left in `e`.
+fn closest(w: &mut World, i: u32) -> u32
+    requires i <= 4095
+    ensures  result == NONE() || result <= 4095
+    uses     { clock.deadline }
+{
+    let you = w.you;
+    let best: i64 = 2147483647;
+    let got = NONE();
+    let k: i32 = 0;
+    let on = true;
+    while on && k < 4096
+        invariant k >= 0, k <= 4096, got == NONE() || got <= 4095
+        decreases 4096 - k
+    {
+        let j = locator(w, k, -1);
+        if j > 4095 { on = false } else {
+            let d = apart(w, you, j);
+            if best > d { best = d; got = j };
+            true
+        };
+        if on { w.hs[i].h.e = k + 1 };
+        k = k + 1
+    };
+    got
+}
+
+fn prowls(w: &mut World, b: Book, i: u32, n: u32, o: u32) -> bool
+    requires i <= 4095, n <= 1023, o <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let to = way(b, lg(w.o.ss[o].x) - s.x, lg(w.o.ss[o].y) - s.y);
+    let q = halve(turning(s.angle, Pos(to)), 8);
+    w.o.ss[i].angle = sh(lg(s.angle) + q);
+    let c = lg(w.hs[i].h.c);
+    if chance(w, 32) {
+        w.hs[i].h.c = big(c + q);
+        w.m.sectors[n].ceil_shade = 127
+    } else {
+        let at = way(b, w.p.x - s.x, w.p.y - s.y);
+        w.hs[i].h.c = big(c + halve(turning(c + 512, Pos(at)), 4));
+        w.m.sectors[n].ceil_shade = 0
+    };
+    if hit_by(w, b, i) {
+        w.hs[i].h.d = big(lg(w.hs[i].h.d) + 1);
+        if w.hs[i].h.d == 5 {
+            w.o.ss[i].z_vel = sh(lg(w.o.ss[i].z_vel) + 1024);
+            say_here(w, 7)
+        } else { true }
+    } else { true };
+    let v = lg(sh(w.o.ss[i].z_vel));
+    w.o.ss[i].z = big(lg(w.o.ss[i].z) + v);
+    ceil_at(w.m, n, big(lg(w.m.sectors[n].ceil_z) + v));
+    let round = slot(w.hs[i].h.a);
+    if round < len(w.m.sectors) { ceil_at(w.m, round, big(lg(w.m.sectors[round].ceil_z) + v)) } else { true };
+    reshaped(w, b, i)
+}
+
+// ── 16: what turns about a reactor ────────────────────────────────────
+
+fn a_reactor_in(w: World, n: u32) -> bool
+    uses { clock.deadline }
+{
+    let j = first(w.o.sects, if n <= 1023 { n } else { 1024 });
+    let left: u32 = 4096;
+    let got = false;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        if w.o.ss[j].pic == REACTOR() || w.o.ss[j].pic == REACTOR2() { got = true };
+        j = after(w.o.sects, j)
+    };
+    got
+}
+
+fn blocker(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    w.hs[i].h.c = big(lg(w.hs[i].h.c) + 32);
+    let c = w.m.sectors[n];
+    let up = c.floor_z >= c.ceil_z && c.ceil_z < w.hs[i].h.d;
+    if c.floor_z < c.ceil_z { w.o.ss[i].shade = 0 };
+    if up && !a_reactor_in(w, n) { remove(w.o, i) } else {
+        if up { w.o.ss[i].shade = 1 };
+        ceil_at(w.m, n, big(lg(c.ceil_z) + (if w.o.ss[i].shade != 0 { 1024 } else { -512 })));
+        reshaped(w, b, i)
+    }
+}
+
+// ── 17: lifts that are in two places ──────────────────────────────────
+
+fn warping(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let h = w.hs[i].h;
+    let v = lg(sh(w.o.ss[i].y_vel));
+    let q = clip(clip(h.a, 1) * v * 4, 131072);
+    let floor = big(lg(w.m.sectors[n].floor_z) + q);
+    let ceil = big(lg(w.m.sectors[n].ceil_z) + q);
+    floor_at(w.m, n, floor);
+    ceil_at(w.m, n, ceil);
+    riders(w, n, q);
+    riding(w, n, q, floor, ceil);
+    if h.a == 0 { true } else {
+        if mag(lg(floor) - h.c) <= v { summon(w, i, 0); true } else {
+            if (if h.a == -1 { floor > h.d } else { ceil < h.e }) || h.b == 0 { true } else {
+                w.hs[i].h.b = 0;
+                let j = next_door(w, i, n, h.a);
+                if j <= 4095 { all_across(w, i, n, j) } else { true }
+            }
+        }
+    }
+}
+
+fn riders(w: &mut World, n: u32, q: i64) -> bool
+    requires q >= -131072, q <= 131072
+    uses     { clock.deadline }
+{
+    let was = w.who;
+    let k: u32 = 0;
+    while k < 8
+        invariant k <= 8, q >= -131072, q <= 131072
+        decreases 8 - k
+    {
+        if playing(w, k) {
+            sit(w, k);
+            let s = w.o.ss[w.you];
+            if s.sector == n && s.status == 10 && s.owner >= 0 {
+                if alone(w) { w.me.old_z = big(w.p.z) };
+                w.p.z = rise(w.p.z + q);
+                w.under = lg(big(w.under + q));
+                if !alone(w) { w.me.old_z = big(w.p.z) }
+            }
+        };
+        k = k + 1
+    };
+    sit(w, was);
+    true
+}
+
+fn riding(w: &mut World, n: u32, q: i64, floor: i32, ceil: i32) -> bool
+    requires n <= 1023, q >= -131072, q <= 131072
+    uses     { clock.deadline }
+{
+    let j = first(w.o.sects, n);
+    let left: u32 = 4096;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095, q >= -131072, q <= 131072
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let s = w.o.ss[j];
+        if s.status != 3 {
+            w.hs[j].h.was_z = s.z;
+            w.o.ss[j].z = big(lg(s.z) + q)
+        };
+        w.hs[j].h.floor = floor;
+        w.hs[j].h.ceil = ceil;
+        j = after(w.o.sects, j)
+    };
+    true
+}
+
+// The one of the same lift that is the next up or down.
+fn next_door(w: World, i: u32, n: u32, a: i32) -> u32
+    requires i <= 4095, n <= 1023
+    ensures  result == NONE() || result <= 4095
+    uses     { clock.deadline }
+{
+    let to = lg(w.m.sectors[n].hitag) - a;
+    let tag = w.o.ss[i].hitag;
+    let j = first(w.o.stats, 3);
+    let left: u32 = 4096;
+    let got = NONE();
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095, got == NONE() || got <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let s = w.o.ss[j];
+        let here = i != j && s.lotag == 17 && s.hitag == tag && s.sector < len(w.m.sectors);
+        if if here { w.m.sectors[s.sector].hitag == to } else { false } { got = j; j = NONE() } else {
+            j = after(w.o.stats, j)
+        }
+    };
+    got
+}
+
+// All of them that are in it, to the same place in the other.
+fn all_across(w: &mut World, i: u32, n: u32, j: u32) -> bool
+    requires i <= 4095, n <= 1023, j <= 4095
+    uses     { clock.deadline }
+{
+    let m_ = w.o.ss[j].sector;
+    if m_ > 1023 { false } else {
+        let dx = lg(w.o.ss[j].x) - w.o.ss[i].x;
+        let dy = lg(w.o.ss[j].y) - w.o.ss[i].y;
+        let dz = lg(w.m.sectors[m_].floor_z) - w.m.sectors[n].floor_z;
+        riders_across(w, n, m_, dx, dy, dz);
+        let k = first(w.o.sects, n);
+        let left: u32 = 4096;
+        while k != NONE() && left > 0
+            invariant k == NONE() || k <= 4095, m_ <= 1023, dx >= -4294967296, dx <= 4294967296,
+                      dy >= -4294967296, dy <= 4294967296, dz >= -4294967296, dz <= 4294967296
+            decreases if k != NONE() { left } else { 0 }
+        {
+            left = left - 1;
+            let next = after(w.o.sects, k);
+            let s = w.o.ss[k];
+            if s.status == 10 && s.owner >= 0 {
+                w.hs[k].h.floor = w.m.sectors[m_].floor_z;
+                w.hs[k].h.ceil = w.m.sectors[m_].ceil_z;
+                to_sector(w.o, k, m_);
+                true
+            } else { if s.status != 3 { across(w, k, m_, dx, dy, dz) } else { true } };
+            k = next
+        };
+        true
+    }
+}
+
+fn across(w: &mut World, k: u32, to: u32, dx: i64, dy: i64, dz: i64) -> bool
+    requires k <= 4095, to <= 1023, dx >= -4294967296, dx <= 4294967296, dy >= -4294967296, dy <= 4294967296,
+             dz >= -4294967296, dz <= 4294967296
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[k];
+    let x = big(lg(s.x) + dx);
+    let y = big(lg(s.y) + dy);
+    let z = big(lg(s.z) + dz);
+    w.hs[k].h.was_x = x;
+    w.hs[k].h.was_y = y;
+    w.hs[k].h.was_z = z;
+    to_sector(w.o, k, to);
+    place(w, k, x, y, z);
+    w.hs[k].h.floor = w.m.sectors[to].floor_z;
+    w.hs[k].h.ceil = w.m.sectors[to].ceil_z;
+    true
+}
+
+fn riders_across(w: &mut World, n: u32, to: u32, dx: i64, dy: i64, dz: i64) -> bool
+    requires to <= 1023, dx >= -4294967296, dx <= 4294967296, dy >= -4294967296, dy <= 4294967296,
+             dz >= -4294967296, dz <= 4294967296
+    uses     { clock.deadline }
+{
+    let was = w.who;
+    let k: u32 = 0;
+    while k < 8
+        invariant k <= 8, to <= 1023, dx >= -4294967296, dx <= 4294967296, dy >= -4294967296, dy <= 4294967296,
+                  dz >= -4294967296, dz <= 4294967296
+        decreases 8 - k
+    {
+        if playing(w, k) {
+            sit(w, k);
+            let s = w.o.ss[w.you];
+            if s.sector == n && s.status == 10 && s.owner >= 0 {
+                w.p.x = grid(w.p.x + dx);
+                w.p.y = grid(w.p.y + dy);
+                w.p.z = rise(w.p.z + dz);
+                w.p.was_x = w.p.x;
+                w.p.was_y = w.p.y;
+                w.me.old_x = big(w.p.x);
+                w.me.old_y = big(w.p.y);
+                w.me.old_z = big(w.p.z);
+                w.under = lg(w.m.sectors[to].floor_z);
+                w.p.sector = to;
+                w.p.bob = 0
+            }
+        };
+        k = k + 1
+    };
+    sit(w, was);
+    true
+}
+
+// ── 18: a floor or ceiling that goes a little way each time ───────────
+
+fn inching(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let h = w.hs[i].h;
+    if h.a == 0 { true } else {
+        let s = w.o.ss[i];
+        let c = w.m.sectors[n];
+        let e = lg(sh(c.extra));
+        let out = s.pal != 0;
+        let over = if s.angle == 512 {
+            let z = if out { lg(c.ceil_z) - e } else { lg(c.ceil_z) + e };
+            let there_ = if out { z <= h.b } else { z >= s.z };
+            ceil_at(w.m, n, if there_ { if out { h.b } else { s.z } } else { big(z) });
+            there_
+        } else {
+            let v = if out { e } else { 0 - e };
+            let z = lg(c.floor_z) + v;
+            floor_at(w.m, n, big(z));
+            heaved(w, n, v);
+            let there_ = if out { z >= h.b } else { z <= s.z };
+            if there_ { floor_at(w.m, n, if out { h.b } else { s.z }) } else { true };
+            there_
+        };
+        if over { remove(w.o, i) } else {
+            let t = lg(h.c) + 1;
+            w.hs[i].h.c = big(if t >= s.hitag { 0 } else { t });
+            if t >= s.hitag { w.hs[i].h.a = 0 };
+            true
+        }
+    }
+}
+
+// ── 19: a shield, until something goes off in it ──────────────────────
+
+fn shield(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let tag = w.o.ss[i].hitag;
+    if w.hs[i].h.a == 0 {
+        if boom_in(w, n) { say_here(w, 8); shuts_on(w, i, tag) } else { true }
+    } else {
+        if w.hs[i].h.a == 1 { w.hs[i].h.a = 2; no_force(w.m, n) } else { true };
+        let c = w.m.sectors[n];
+        if c.ceil_z < c.floor_z { ceil_at(w.m, n, big(lg(c.ceil_z) + lg(sh(w.o.ss[i].y_vel)))) } else {
+            ceil_at(w.m, n, c.floor_z);
+            swings_go(w, tag);
+            remove(w.o, i)
+        }
+    }
+}
+
+fn boom_in(w: World, n: u32) -> bool
+    uses { clock.deadline }
+{
+    let j = first(w.o.stats, 5);
+    let left: u32 = 4096;
+    let got = false;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        if w.o.ss[j].pic == EXPLOSION2() && w.o.ss[j].sector == n { got = true };
+        j = after(w.o.stats, j)
+    };
+    got
+}
+
+fn no_force(m: &mut Map, n: u32) -> bool
+    requires n < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { clock.deadline }
+{
+    let c = m.sectors[n];
+    let k: u32 = 0;
+    while k < c.walls
+        invariant k <= c.walls, sector_ok(c, len(m.walls)),
+                  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+        decreases c.walls - k
+    {
+        let at = c.wall + k;
+        if m.walls[at].over_pic == BIGFORCE() {
+            unforced(m, at);
+            let q = m.walls[at].next_wall;
+            if q < len(m.walls) { unforced(m, q) } else { true }
+        } else { true };
+        k = k + 1
+    };
+    true
+}
+
+fn unforced(m: &mut Map, at: u32) -> bool
+    requires at < len(m.walls)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    let v = m.walls[at].stat;
+    m.walls[at].stat = v / 128 % 2 * 128 + v / 32 % 2 * 32 + v / 8 % 2 * 8 + v / 2 % 4 * 2;
+    m.walls[at].over_pic = 0;
+    true
+}
+
+// What others turn about. It turns them from the start, unless a shield is to
+// go first.
+fn pivot(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    if s.owner != -1 { false } else {
+        w.o.ss[i].owner = signed(i);
+        let j = first(w.o.stats, 3);
+        let left: u32 = 4096;
+        while j != NONE() && left > 0
+            invariant j == NONE() || j <= 4095, i <= 4095
+            decreases if j != NONE() { left } else { 0 }
+        {
+            left = left - 1;
+            if w.o.ss[j].lotag == 19 && w.o.ss[j].hitag == s.hitag { w.hs[i].h.a = 0 };
+            j = after(w.o.stats, j)
+        };
+        true
+    }
+}
+
+// What is worked by the same shields: dark, and told to go.
+fn shuts_on(w: &mut World, i: u32, tag: i32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let l = first(w.o.stats, 3);
+    let left: u32 = 4096;
+    while l != NONE() && left > 0
+        invariant l == NONE() || l <= 4095, i <= 4095
+        decreases if l != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let s = w.o.ss[l];
+        let k = tag_bits(s.lotag) % 32768;
+        if s.hitag == tag {
+            if k == 0 { darkens(w, l) } else {
+                if (k == 1 || k == 12 || k == 19) && w.hs[l].h.a == 0 {
+                    w.hs[l].h.a = 1;
+                    w.o.ss[l].owner = signed(i)
+                };
+                true
+            }
+        } else { true };
+        l = after(w.o.stats, l)
+    };
+    true
+}
+
+fn darkens(w: &mut World, l: u32) -> bool
+    requires l <= 4095
+    uses     { }
+{
+    let o = slot(w.o.ss[l].owner);
+    let q = w.o.ss[l].sector;
+    if o > 4095 || q >= len(w.m.sectors) { false } else {
+        let s = w.o.ss[o];
+        both(w.m, q, s.shade, s.pal)
+    }
+}
+
+fn both(m: &mut Map, q: u32, shade: i32, pal: u32) -> bool
+    requires q < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    m.sectors[q].floor_shade = shade;
+    m.sectors[q].ceil_shade = shade;
+    coloured(m, q, pal)
+}
+
+fn coloured(m: &mut Map, q: u32, pal: u32) -> bool
+    requires q < len(m.sectors)
+    ensures  len(m.sectors) == old(len(m.sectors)), len(m.walls) == old(len(m.walls))
+    uses     { }
+{
+    m.sectors[q].floor_pal = pal;
+    m.sectors[q].ceil_pal = pal;
+    true
+}
+
+// It is down: what turned stops, and is lit as what it turned about.
+fn swings_go(w: &mut World, tag: i32) -> bool
+    uses { clock.deadline }
+{
+    let j = first(w.o.stats, 3);
+    let left: u32 = 4096;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let s = w.o.ss[j];
+        if s.lotag == 0 && s.hitag == tag { lit_as(w, s.sector, slot(s.owner)) } else { true };
+        j = after(w.o.stats, j)
+    };
+    true
+}
+
+fn lit_as(w: &mut World, n: u32, o: u32) -> bool
+    uses { }
+{
+    if o > 4095 { false } else {
+        let q = w.o.ss[o].sector;
+        w.hs[o].h.a = 2;
+        if q >= len(w.m.sectors) || n >= len(w.m.sectors) { false } else {
+            let c = w.m.sectors[q];
+            both(w.m, n, c.floor_shade, c.floor_pal)
+        }
+    }
+}
+
+// ── 21, 22: one after another, and a door's teeth ─────────────────────
+
+fn cascade(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { }
+{
+    if w.hs[i].h.a == 0 { true } else {
+        let s = w.o.ss[i];
+        let c = w.m.sectors[n];
+        let top = s.angle == 1536;
+        let z = if top { c.ceil_z } else { c.floor_z };
+        if w.hs[i].h.a == 1 {
+            w.o.ss[i].z_vel = sh(sign(lg(s.z) - z) * lg(sh(s.y_vel)) * 16);
+            w.hs[i].h.a = 2
+        };
+        if c.extra != 0 { w.m.sectors[n].extra = sh(lg(c.extra) - 1); true } else {
+            let to = lg(z) + w.o.ss[i].z_vel;
+            let there_ = mag(to - s.z) < 1024;
+            let v = if there_ { s.z } else { big(to) };
+            if top { ceil_at(w.m, n, v) } else { floor_at(w.m, n, v) };
+            if there_ { remove(w.o, i) } else { true }
+        }
+    }
+}
+
+fn tooth(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    if w.hs[i].h.b == 0 { true } else {
+        if moving(w, CEILING(), slot(w.hs[i].h.a)) != NONE() {
+            let c = w.m.sectors[n];
+            ceil_at(w.m, n, big(lg(c.ceil_z) + lg(sh(c.extra)) * 9))
+        } else { w.hs[i].h.b = 0; true }
+    }
+}
+
+// ── 26: a moving stair ────────────────────────────────────────────────
+// Each step goes eight ticks along, and back to where it began.
+
+fn escalator(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    w.o.ss[i].x_vel = 32;
+    let a = circle(w.o.ss[i].angle);
+    let x = part(32, cosine(b.sines, a));
+    let y = part(32, sine(b.sines, a));
+    let v = lg(sh(w.o.ss[i].z_vel));
+    risen(w, i, n, v);
+    ascends(w, n, x, y, v);
+    stepped(w, n, x, y, v);
+    reshaped(w, b, i)
+}
+
+fn risen(w: &mut World, i: u32, n: u32, v: i64) -> bool
+    requires i <= 4095, n <= 1023, v >= -32768, v <= 32767
+    uses     { }
+{
+    let k = clip(lg(w.o.ss[i].shade) + 1, 128);
+    let z = lg(w.m.sectors[n].floor_z);
+    if k > 7 {
+        w.o.ss[i].x = w.hs[i].h.d;
+        w.o.ss[i].y = w.hs[i].h.e;
+        w.o.ss[i].shade = 0;
+        floor_at(w.m, n, big(z - v * k + v))
+    } else {
+        w.o.ss[i].shade = sc(k);
+        floor_at(w.m, n, big(z + v))
+    }
+}
+
+fn ascends(w: &mut World, n: u32, x: i64, y: i64, v: i64) -> bool
+    requires n <= 1023, x >= -32768, x <= 32768, y >= -32768, y <= 32768, v >= -32768, v <= 32767
+    uses     { clock.deadline }
+{
+    let j = first(w.o.sects, n);
+    let left: u32 = 4096;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095, x >= -32768, x <= 32768, y >= -32768, y <= 32768, v >= -32768, v <= 32767
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let next = after(w.o.sects, j);
+        let s = w.o.ss[j];
+        if s.status != 3 && s.status != 10 {
+            w.hs[j].h.was_x = s.x;
+            w.hs[j].h.was_y = s.y;
+            place(w, j, big(lg(s.x) + x), big(lg(s.y) + y), big(lg(s.z) + v))
+        } else { true };
+        j = next
+    };
+    true
+}
+
+fn stepped(w: &mut World, n: u32, x: i64, y: i64, v: i64) -> bool
+    requires x >= -32768, x <= 32768, y >= -32768, y <= 32768, v >= -32768, v <= 32767
+    uses     { clock.deadline }
+{
+    let was = w.who;
+    let k: u32 = 0;
+    while k < 8
+        invariant k <= 8, x >= -32768, x <= 32768, y >= -32768, y <= 32768, v >= -32768, v <= 32767
+        decreases 8 - k
+    {
+        if playing(w, k) {
+            sit(w, k);
+            if w.o.ss[w.you].sector == n && w.p.grounded {
+                w.me.warm_x = big(lg(w.me.warm_x) + x * 32);
+                w.me.warm_y = big(lg(w.me.warm_y) + y * 32);
+                w.p.z = rise(w.p.z + v)
+            }
+        };
+        k = k + 1
+    };
+    sit(w, was);
+    true
+}
+
+// ── 27: a recording's own camera ──────────────────────────────────────
+// Whoever comes near is followed, and for a while after they have gone.
+
+fn films(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let t = w.hs[i].h.a;
+    if w.filmed.reel == 0 { false } else {
+        w.hs[i].h.turn = s.angle;
+        if w.o.ss[w.you].extra <= 0 || w.view != 0 { false } else {
+        if t < 0 { w.filmed.by = i; w.hs[i].h.a = t + 1; true } else {
+        if w.filmed.reel != 2 || w.me.camera != NONE() { false } else {
+            let to = way(b, w.p.x - s.x, w.p.y - s.y);
+            let sees = cansee(w.m, s.x, s.y, lg(s.z), n, big(w.p.x), big(w.p.y), w.p.z, w.p.sector);
+            if sees && from_player(w, i) < tag_bits(s.hitag) {
+                w.filmed.by = i;
+                w.hs[i].h.a = 999;
+                w.o.ss[i].angle = sh(lg(s.angle) + halve(turning(s.angle, Pos(to)), 8));
+                w.o.ss[i].y_vel = sh(100 + (lg(s.z) - w.p.z) / 257);
+                true
+            } else {
+                if !sees { w.o.ss[i].angle = signed(to) };
+                if t == 999 {
+                    w.hs[i].h.a = if w.filmed.by == i { 0 } else { if sees { -10 } else { -20 } };
+                    w.filmed.by = i
+                };
+                true
+            }
+        } } }
+    }
+}
+
+// ── 35: a drill ───────────────────────────────────────────────────────
+
+fn drill(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    if w.m.sectors[n].ceil_z > w.o.ss[i].z { smoulders(w, b, i) } else { true };
+    let c = w.m.sectors[n];
+    let v = lg(sh(w.o.ss[i].y_vel));
+    if w.hs[i].h.a == 0 {
+        let z = big(lg(c.ceil_z) + v);
+        ceil_at(w.m, n, z);
+        if z > c.floor_z { floor_at(w.m, n, z) } else { true };
+        if z > lg(w.o.ss[i].z) + 8192 { w.hs[i].h.a = 1 };
+        true
+    } else {
+        if w.hs[i].h.a == 1 {
+            let z = lg(c.ceil_z) - v * 4;
+            if z < w.hs[i].h.e { w.hs[i].h.a = 0; ceil_at(w.m, n, w.hs[i].h.e) } else { ceil_at(w.m, n, big(z)) }
+        } else { true }
+    }
+}
+
+fn smoulders(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let j: u32 = 0;
+    while j < 8
+        invariant j <= 8, i <= 4095
+        decreases 8 - j
+    {
+        w.o.ss[i].angle = sh(lg(w.o.ss[i].angle) + Pos(rand(w) % 512));
+        let k = spawn(w, b, i, SMALLSMOKE());
+        if k <= 4095 {
+            w.o.ss[k].x_vel = signed(96 + rand(w) % 128);
+            shift(w, b, k);
+            stay(w, k)
+        } else { true };
+        if chance(w, 16) { spawn(w, b, i, EXPLOSION2()) } else { 0 };
+        j = j + 1
+    };
+    true
+}

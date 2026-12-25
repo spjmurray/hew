@@ -6,7 +6,7 @@ use things { first, after }
 use fixed { has }
 use player { Wish }
 use small { slot }
-use world { alone, playing, sit, minds, whose, World, Book, Heard, rand, listener, rehum }
+use world { alone, playing, sit, minds, whose, World, Book, Heard, rand, overhearing, rehum }
 use machine { drives }
 use effects { effectors }
 use keys { keys }
@@ -64,7 +64,7 @@ fn turned_about(w: &mut World) -> bool
     uses { clock.deadline }
 {
     if !w.ears.on { false } else {
-        let l = listener(w);
+        let l = overhearing(w);
         swivel(w.ears, w.m, w.o, l);
         rehum(w)
     }
@@ -82,6 +82,7 @@ fn ticks(w: &mut World, b: Book, ks: list<Wish>) -> bool
 {
     let quiet: list<Heard> = [];
     w.noise = quiet;
+    w.filmed.by = NONE();
     if w.quake > 0 { w.quake = w.quake - 1 };
     w.ticks = w.ticks % 1073741824 + 1;
     let r = rand(w);

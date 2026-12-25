@@ -16,7 +16,7 @@ use grp { filed }
 use atlas { Found, named, four }
 use con { Con, con_open }
 use small { Pos, sh, signed, slot }
-use world { alone, kills_of, Rules, sit, faces, World, Book, Mind, rehum }
+use world { Reeling, alone, kills_of, Rules, sit, faces, World, Book, Mind, rehum }
 use keep { Reader, put_world, get_world }
 use pose { View, noted, pose }
 use player { Player }
@@ -538,6 +538,7 @@ fn play(o: &mut Out, w: &mut World, b: Book, kit: Kit, xs: list<Byte>, qc: Con, 
     let over = false;
     let e = Extent { ss: ss, ws: ws };
     let r = Tape { b: mix(), t: tables(220), frames: 0 };
+    if at_ == -10 { w.filmed.reel = Reeling(2) };
     let l = if at_ == -7 { leant(upright(), 0) } else { upright() };
     let c = chart();
     let lv = called(xs, tail);
@@ -562,7 +563,7 @@ fn play(o: &mut Out, w: &mut World, b: Book, kit: Kit, xs: list<Byte>, qc: Con, 
             ticks(w, b, ks);
             t = if t < 1000000 { t + 1 } else { t };
             shows(o, w, b, xs, qc, lv, at_, t, e.ss, e.ws);
-            if at_ == -6 || at_ == -7 { l = seen_by(o, w, b, kit, before, was, l, t) };
+            if at_ == -6 || at_ == -7 || at_ == -10 { l = seen_by(o, w, b, kit, before, was, l, t) };
             if at_ == -8 { c = looked(c, w.m, w.p.sector); charted(o, w, b, c, t) } else { true };
             if at_ == -5 { taped(o, r, w, xs) } else { true };
             over = over || at_ == t || w.me.over != 0

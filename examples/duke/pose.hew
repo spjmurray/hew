@@ -571,6 +571,18 @@ fn shadow(t: Sprite, z: i32) -> Sprite
     r
 }
 
+// While a recording is made, where it will be seen from is shown.
+fn a_camera(t: Sprite, clock: u32) -> Seen
+    uses { }
+{
+    let r = t;
+    r.pic = 11 + clock / 8 % 2;
+    r.x_repeat = 64;
+    r.y_repeat = 64;
+    r.stat = with(only(t.stat, 32767), 128);
+    Seen { t: r, dark: false, shadow: t, looks: -1, armed: false, gun: t }
+}
+
 fn pose(w: World, b: Book, v: View, i: u32) -> Seen
     requires i <= 4095
     uses     { clock.deadline }
@@ -578,6 +590,7 @@ fn pose(w: World, b: Book, v: View, i: u32) -> Seen
     let s = w.o.ss[i];
     let h = w.hs[i].h;
     let t = lit_by(w, v, i);
+    if s.pic == SECTOREFFECTOR() && s.lotag == 27 && w.filmed.reel == 1 { a_camera(t, v.clock) } else {
     if s.pic == SECTOREFFECTOR() || v.locked && unsuitable(s) { Seen { t: hidden(t), dark: false, shadow: t, looks: h.looks, armed: false, gun: t } } else {
         let u = midway(w, v, i, if s.pic == NATURALLIGHTNING() { dim(t, -127) } else { t });
         let l = dressed(w, b, v, i, u);
@@ -599,5 +612,5 @@ fn pose(w: World, b: Book, v: View, i: u32) -> Seen
                        dark: dark, shadow: shadow(r, z), looks: signed(e.pic), armed: armed_, gun: gun }
             }
         }
-    }
+    } }
 }

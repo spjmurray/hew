@@ -6,7 +6,7 @@
 use io { Byte }
 use map { Sector, Wall, Sprite, Map, sector_ok, wall_ok }
 use things { Link, Links, Things }
-use world { Mind, Head, Cycler, Moving, Corner2, Slot, Me, Arm, Powers, Way, Drive, Chair, Score, Had, Seat, Rules, Start, Bot, World }
+use world { Mind, Head, Cycler, Moving, Corner2, Slot, Me, Arm, Powers, Way, Drive, Reeling, Film, Chair, Score, Had, Seat, Rules, Start, Bot, World }
 use space { Grid }
 use player { Rise, Fast, Tick, Seed, Player }
 use fixed { Deg }
@@ -21,7 +21,7 @@ type U64 = u64 where this <= 18446744073709551615
 type I64 = i64 where this >= -9223372036854775808, this <= 9223372036854775807
 
 // Which types these are. It changes when they do.
-fact made_of() -> u32 { 1291154164 }
+fact made_of() -> u32 { 1074459643 }
 
 fn put(o: &mut list<Byte>, v: i64) -> bool
     uses { clock.deadline }
@@ -1260,6 +1260,34 @@ fn get_drive_list(xs: list<Byte>, r: &mut Reader) -> list<Drive>
     out
 }
 
+fn put_reeling(o: &mut list<Byte>, v: Reeling) -> bool
+    uses { clock.deadline }
+{
+    put(o, I64(v))
+}
+
+fn get_reeling(xs: list<Byte>, r: &mut Reader, was: Reeling) -> Reeling
+    uses { clock.deadline }
+{
+    let v = get_u32(xs, r);
+    if v <= 2 { Reeling(v) } else { r.ok = false; was }
+}
+
+fn put_film(o: &mut list<Byte>, v: Film) -> bool
+    uses { clock.deadline }
+{
+    put_reeling(o, v.reel);
+    put(o, I64(v.by))
+}
+
+fn get_film(xs: list<Byte>, r: &mut Reader, was: Film) -> Film
+    uses { clock.deadline }
+{
+    let f_reel = get_reeling(xs, r, was.reel);
+    let f_by = get_u32(xs, r);
+    Film { reel: f_reel, by: f_by }
+}
+
 fn put_chair(o: &mut list<Byte>, v: Chair) -> bool
     uses { clock.deadline }
 {
@@ -1589,6 +1617,7 @@ fn put_world(o: &mut list<Byte>, v: World) -> bool
     put(o, I64(v.sky));
     put(o, v.under);
     put(o, I64(v.showing));
+    put_film(o, v.filmed);
     put(o, I64(v.luck));
     put(o, I64(v.quake));
     put(o, I64(v.ticks));
@@ -1634,6 +1663,7 @@ fn get_world(xs: list<Byte>, r: &mut Reader, was: World) -> World
     let f_sky = get_u32(xs, r);
     let f_under = whole(xs, r);
     let f_showing = get_u32(xs, r);
+    let f_filmed = get_film(xs, r, was.filmed);
     let f_luck = get_u32(xs, r);
     let f_quake = get_i32(xs, r);
     let f_ticks = get_u32(xs, r);
@@ -1644,7 +1674,7 @@ fn get_world(xs: list<Byte>, r: &mut Reader, was: World) -> World
     let f_starts = get_start_list(xs, r);
     let f_bots = get_bot_list(xs, r);
     let f_dice = get_u32(xs, r);
-    if len(f_bots) == 8 && len(f_starts) <= 16 && len(f_seats) >= 1 && len(f_seats) <= 8 && f_who < len(f_seats) && f_view < len(f_seats) && len(f_arms) == 12 && f_under >= -2147483648 && f_under <= 2147483647 && len(f_drives) == 64 && f_driving <= 63 && len(f_m.sectors) == 1024 && len(f_m.walls) == 8192 && len(f_hs) == 4096 && len(f_corners) == 2048 && len(f_litter) == 1024 && f_dropped <= 1023 && f_you <= 4095 && f_kills <= 65535 && f_used <= 2048 && len(f_cyclers) <= 256 && len(f_movers) <= 512 && len(was.noise) <= 512 { World { full: f_full, atomic: f_atomic, beams: f_beams, m: f_m, o: f_o, hs: f_hs, p: f_p, you: f_you, seed: f_seed, skill: f_skill, peace: f_peace, cyclers: f_cyclers, movers: f_movers, corners: f_corners, used: f_used, litter: f_litter, dropped: f_dropped, kills: f_kills, dead: f_dead, secrets: f_secrets, noise: was.noise, ears: was.ears, exit_x: f_exit_x, exit_y: f_exit_y, me: f_me, arms: f_arms, powers: f_powers, drives: f_drives, driving: f_driving, sky: f_sky, under: f_under, showing: f_showing, luck: f_luck, quake: f_quake, ticks: f_ticks, seats: f_seats, who: f_who, view: f_view, rules: f_rules, starts: f_starts, bots: f_bots, dice: f_dice } } else { r.ok = false; was }
+    if len(f_bots) == 8 && len(f_starts) <= 16 && len(f_seats) >= 1 && len(f_seats) <= 8 && f_who < len(f_seats) && f_view < len(f_seats) && len(f_arms) == 12 && f_under >= -2147483648 && f_under <= 2147483647 && len(f_drives) == 64 && f_driving <= 63 && len(f_m.sectors) == 1024 && len(f_m.walls) == 8192 && len(f_hs) == 4096 && len(f_corners) == 2048 && len(f_litter) == 1024 && f_dropped <= 1023 && f_you <= 4095 && f_kills <= 65535 && f_used <= 2048 && len(f_cyclers) <= 256 && len(f_movers) <= 512 && len(was.noise) <= 512 { World { full: f_full, atomic: f_atomic, beams: f_beams, m: f_m, o: f_o, hs: f_hs, p: f_p, you: f_you, seed: f_seed, skill: f_skill, peace: f_peace, cyclers: f_cyclers, movers: f_movers, corners: f_corners, used: f_used, litter: f_litter, dropped: f_dropped, kills: f_kills, dead: f_dead, secrets: f_secrets, noise: was.noise, ears: was.ears, exit_x: f_exit_x, exit_y: f_exit_y, me: f_me, arms: f_arms, powers: f_powers, drives: f_drives, driving: f_driving, sky: f_sky, under: f_under, showing: f_showing, filmed: f_filmed, luck: f_luck, quake: f_quake, ticks: f_ticks, seats: f_seats, who: f_who, view: f_view, rules: f_rules, starts: f_starts, bots: f_bots, dice: f_dice } } else { r.ok = false; was }
 }
 
 fn put_zoom(o: &mut list<Byte>, v: Zoom) -> bool

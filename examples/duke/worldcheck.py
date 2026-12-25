@@ -10,6 +10,8 @@ get up again. DUMP=t makes either write the whole world after
 tick t. MONSTERS=BOSS1,BOSS3 puts those in the maps in place of the ones that
 are there: the shareware has the rules of most of the later ones. Prints, for each map, how many ticks were the same, and what was
 different first. LEVELS=0,3,11 plays only those, where 11 is E2L1.
+MACHINES=17,26 plays maps made up of rooms with those effectors in, which the shareware's
+do not have: 126 is a split door, and 22 brings a toothed one with it.
 PLAYERS=4 has that many, COOP=1 has them on one side and 2 has nothing come back, and
 FFIRE=1 lets friends be hurt; ARMED=1 gives them everything.
 BACK=1 has it recorded and played back instead, with nothing of the original's: every tick
@@ -286,6 +288,139 @@ def peopled(grp, names, seed):
     return bytes(out)
 
 
+def rooms(r, kinds):
+    """A map: rooms side by side, every other one with something that moves in it."""
+    wide, side = 7, 1536
+    ss, ws, things = [], [], []
+    tag = lambda: r.randrange(1, 12)
+
+    def put(n, pic, lotag=0, hitag=0, z=None, ang=None, pal=0, shade=0, dx=None, dy=None):
+        x, y = n % wide * side, n // wide * side
+        things.append(struct.pack("<3i2hbBbB2B2b10h", x + (r.randrange(300, side - 300) if dx is None else dx),
+                                  y + (r.randrange(300, side - 300) if dy is None else dy), ss[n][1] if z is None else z,
+                                  0, pic, shade, pal, 32, 0, 64, 64, 0, 0, n, 0, r.choice((0, 512, 1024, 1536)) if ang is None else ang,
+                                  -1, 0, 0, 0, lotag, hitag, -1))
+
+    for n in range(wide * wide):
+        # ceiling, floor, lotag, hitag, extra
+        ss.append([r.choice((-40960, -32768, -49152)), r.choice((0, 0, -2048, 2048, 4096)), 0, 0, 0])
+    odd = [n for n in range(wide * wide) if n % 2]
+    r.shuffle(odd)
+    even = [n for n in range(wide * wide) if n % 2 == 0 and n != wide * wide // 2]
+    lifts, beasts, jaws, forced, movers = 0, 0, set(), set(), set()
+    corners = lambda n: {n - wide - 1, n - wide + 1, n + wide - 1, n + wide + 1}
+    while odd:
+        kind, n = r.choice(kinds), odd.pop()
+        beasts += kind == 5
+        if kind == 5 and beasts > 2:                # more fill the table of things with what they fire
+            continue
+        # What moves takes its neighbours' corners with it, and a lopsided door has the original read before its walls.
+        if kind == 126 and movers & corners(n) or kind in (5, 16, 26) and jaws & corners(n):
+            kind = 18
+        if kind in (5, 16, 26):
+            movers.add(n)
+        c, on = ss[n], tag()
+        c[0], c[1], c[4] = r.choice((-24576, -16384, c[1])), r.choice((0, 1024, c[1])), r.choice((32, 64, 128, 256))
+        if r.random() < .6:
+            put(n, 2, on)
+        if r.random() < .5:
+            put(n, 5, r.choice((71, 165, 169, 74)), r.choice((0, 167)))
+        if kind == 17:
+            lifts += 1
+            c[0], hitag = c[1] - 20480, 500 + lifts
+            group = [n] + [odd.pop() for _ in range(min(r.choice((1, 1, 2)), len(odd)))]
+            for k, m in enumerate(group):
+                ss[m][0], ss[m][1], ss[m][2], ss[m][3], ss[m][4] = c[0], c[1], 15, k + 1, c[4]
+                put(m, 1, 17, hitag, shade=20 * (k == 0), dx=side // 2, dy=side // 2)
+        elif kind == 21:
+            hitag = 600 + tag()
+            c[2] = 28
+            for m in [n] + [odd.pop() for _ in range(min(r.choice((1, 2, 3)), len(odd)))]:
+                ss[m][4] = r.choice((8, 16, 40))
+                put(m, 1, 21, hitag, z=ss[m][1] + r.choice((-8192, -4096, 4096)), ang=r.choice((1536, 512)))
+        elif kind == 22:
+            c[2], c[3] = 29, 700 + tag()
+            for m in r.sample(even, 2):
+                ss[m][4] = r.choice((16, 32, -16))
+                put(m, 1, 22, c[3])
+        elif kind == 26:
+            put(n, 1, 26, 0, shade=r.choice((0, 1)))
+        elif kind == 126:
+            c[0] = c[1] = -8192
+            c[2] = 26
+            jaws.add(n)
+        elif kind == 19:
+            hitag = 800 + n
+            forced.add(n)
+            put(n, 1, 19, hitag)
+            put(n, 1238)
+            if odd and not jaws & corners(odd[-1]):
+                m = odd.pop()
+                movers.add(m)
+                ss[m][4] = 32
+                put(m, 1, 0, hitag, ang=0)
+                put(r.choice(even), 1, 1, hitag, ang=r.choice((0, 1536)))
+        elif kind == 18:
+            put(n, 1, 18, r.choice((2, 8, 20)), z=r.randrange(-20000, 4000) // 256 * 256, pal=r.choice((0, 1)))
+            put(n, 2, tag())
+        elif kind == 16:
+            put(n, 1, 16, dx=side // 2, dy=side // 2)
+            if r.random() < .6:
+                put(n, 1088, dx=side // 2, dy=side // 2)
+        elif kind == 5:
+            put(n, 1, 5, dx=side // 2, dy=side // 2)
+            for k in range(3):
+                put(r.choice(even), 6, k)
+        elif kind == 35:
+            c[0] = c[1] - 24576
+            put(n, 1, 35, z=c[1] - 8192)
+    for _ in range(16):
+        put(r.choice(even), 3, tag())
+    for _ in range(14):
+        put(r.randrange(wide * wide), r.choice((1680, 1680, 2000, 1238, 51, 37, 28)))
+    for k in range(16):
+        put(r.choice(even), 1405, k % 2)
+    # the walls, which a split door has two halves of on its left and right, and nothing past
+    first, sides = [], {}
+    for n in range(wide * wide):
+        first.append(len(ws))
+        x, y = n % wide * side, n // wide * side
+        far, mid = x + side, y + side // 2
+        ring = [(x, y, 0, -1), (far, y, 1, 0), (far, y + side, 0, 1), (x, y + side, -1, 0)]
+        if n in jaws:
+            ring[2:2] = [(far, mid - 200, 0, 0), (far - 64, mid, 0, 0), (far, mid + 200, 0, 0)]
+            ring += [(x, mid + 200, 0, 0), (x + 64, mid, 0, 0), (x, mid - 200, 0, 0)]
+        for k, (px, py, ox, oy) in enumerate(ring):
+            m = n + oy * wide + ox
+            there = (ox or oy) and 0 <= n % wide + ox < wide and 0 <= m < wide * wide and not (ox and {n, m} & jaws)
+            if there:
+                sides[n, m] = len(ws)
+            ws.append([px, py, first[n] + (k + 1) % len(ring), m if there else -1, n])
+    out = struct.pack("<4ihhH", 7, wide * side // 2, wide * side // 2, ss[wide * wide // 2][1] - 8192, 0, wide * wide // 2, len(ss))
+    for n, (top, z, lotag, hitag, extra) in enumerate(ss):
+        out += struct.pack("<2h2i4hb3B2hb5B3h", first[n], sum(w[4] == n for w in ws), top, z, 0, 0, 181, 0, 0, 0, 0, 0, 183, 0, 0, 0, 0, 0, 0, 0, lotag, hitag, extra)
+    out += struct.pack("<H", len(ws))
+    for x, y, after, sector, n in ws:
+        stat, over = (85, 230) if n in forced and sector >= 0 else (0, 0)
+        out += struct.pack("<2i6hb5B3h", x, y, after, sides[sector, n] if sector >= 0 else -1, sector, stat, 191, over, 0, 0, 8, 8, 0, 0, 0, 0, -1)
+    return out + struct.pack("<H", len(things)) + b"".join(things)
+
+
+def machined(grp, kinds, seed):
+    """The same game, with a map of those in place of each of its first episode's."""
+    r, n = random.Random(seed), struct.unpack_from("<I", grp, 12)[0]
+    at, heads, out = 16 + 16 * n, b"", b""
+    for i in range(n):
+        name, size = struct.unpack_from("<12sI", grp, 16 + 16 * i)
+        b = grp[at:at + size]
+        at += size
+        if re.match(rb"E1L\d.MAP", name):
+            b = rooms(r, kinds)
+        heads += struct.pack("<12sI", name, len(b))
+        out += b
+    return grp[:16] + heads + out
+
+
 # In the original's order.
 WORDS = ("cornholio stuff scotty coords view time unlock cashman items rate skill beta hyper monsters - - todd "
          "showmap kroz allen clip weapons inventory keys debug").split()
@@ -310,6 +445,11 @@ def main():
         zoo.write(peopled(open(path, "rb").read(), os.environ["MONSTERS"].split(","), int(os.environ.get("SEED", 0))))
         zoo.flush()
         path = zoo.name
+    if os.environ.get("MACHINES"):
+        works = tempfile.NamedTemporaryFile(suffix=".grp")
+        works.write(machined(open(path, "rb").read(), [int(k) for k in os.environ["MACHINES"].split(",")], int(os.environ.get("SEED", 0))))
+        works.flush()
+        path = works.name
     grp = open(path, "rb").read() + open(os.path.join(HERE, "duke.glsl"), "rb").read()
     good = total = 0
     plays = [(x, skill, peace, crowd(x, n)) for x in levels]

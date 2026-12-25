@@ -666,3 +666,5 @@ fact WALLBLOOD7() -> u32 { 2307 }
 fact WALLBLOOD8() -> u32 { 2308 }
 fact WOMAN() -> u32 { 4874 }
 fact XXXSTACY() -> u32 { 4470 }
+fact S_ELEVATOR_ON() -> u32 { 71 }
+fact S_ELEVATOR_OFF() -> u32 { 73 }

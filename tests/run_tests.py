@@ -4079,6 +4079,10 @@ with tempfile.TemporaryDirectory() as _t:
             ("wire.hew", "clip(Pos(v) - 128, most)", "Pos(v) - 128", "signed_"),
             ("wire.hew", "len(rows) < many && (len(rows) + 1) * 8 * PACKET() <= len(xs)", "len(rows) < many", "exchanged"),
             ("wire.hew", "is_in(set_, n) || set_ + BIT(n) > 255", "is_in(set_, n)", "and_one"),
+            ("works.hew", "if m_ > 1023 { false } else {", "if false { false } else {", "all_across"),
+            ("works.hew", "if o > 4095 { false } else {\n        let q = w.o.ss[o].sector;", "if false { false } else {\n        let q = w.o.ss[o].sector;", "lit_as"),
+            ("works.hew", "if q < len(m.walls) { unforced(m, q) } else { true }", "unforced(m, q)", "no_force"),
+            ("machine.hew", "if by > 4095 || i > 4095 {", "if by > 4095 {", "warps"),
             ("contest.hew", "if c.level >= last { 0 } else { c.level + 1 }", "c.level + 1", "changed"),
             ("menu.hew", "if m.at == 0 { n - 1 } else { m.at - 1 }", "m.at - 1", "pointed")]:
         _dir = os.path.join(_t, _file + _fn)
@@ -4268,6 +4272,23 @@ for _n, _want in ((0, "00:00"), (25, "00:00"), (26, "00:01"), (1559, "00:59"), (
     case(f"duke: {_n} ticks are {_want or 'something'}", _said == _want or _want is None and len(_said) == 5, _said)
 case("duke: and the sums come up a part at a time",
      [_it.call("rung", [t]) for t in (0, 180, 181, 240, 241, 361, 421, 541, 601, 99999)] == [0, 0, 1, 1, 2, 3, 4, 5, 6, 6])
+
+# What only the whole game's maps have moving in them. Whether it moves as the
+# original's does is `MACHINES=17,26 worldcheck.py`'s to say.
+_p = os.path.join(DUKE, "works.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+_side = lambda pic, stat, back: _rec("Wall", dict(dict.fromkeys(
+    "x y point2 next_sector pic shade pal x_repeat y_repeat x_pan y_pan lotag hitag extra".split(), 0),
+    next_wall=back, stat=stat, over_pic=pic))
+_m = _rec("Map", {"sectors": [_rec("Sector", dict(dict.fromkeys(
+    "ceil_z floor_z ceil_stat floor_stat ceil_pic ceil_slope ceil_shade ceil_pal ceil_x ceil_y floor_pic floor_slope "
+    "floor_shade floor_pal floor_x floor_y visibility lotag hitag extra".split(), 0), wall=0, walls=3))],
+    "walls": [_side(230, 85, 3), _side(230, 255, 4294967295), _side(7, 85, 4), _side(230, 85, 0), _side(7, 85, 2)]})
+_it.call("no_force", [_m, 0])
+case("duke: a shield that is down is down from both sides, and nothing else is",
+     [(_w.fields["over_pic"], _w.fields["stat"]) for _w in _m.fields["walls"]]
+     == [(0, 4), (0, 174), (7, 85), (0, 4), (7, 85)], f"{[_w.fields for _w in _m.fields['walls']]}")
+case("duke: which way is which", [_it.call("sign", [_k]) for _k in (-9, 0, 9)] == [-1, 0, 1])
 
 # Several players. Whether those nobody is playing do as the original's is
 # `BOTS=1 worldcheck.py`'s to say, and how the table looks `tallycheck.py`'s.

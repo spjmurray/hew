@@ -43,7 +43,7 @@ use scene { Pass, whole, world, passes_ok, paint_all }
 use player { Player, Wish, pushing }
 use small { big, with, only, lg, circle, slot, signed, Pos, U32 }
 use you { think, health }
-use world { shouted, Rules, alone as alone_, say, World, Book, sound, sounding, hush_all }
+use world { Reeling, shouted, Rules, alone as alone_, say, World, Book, sound, sounding, hush_all }
 use level { afresh,  by_oneself, Many, party, Party, book, begin }
 use wire { one_less, one_more, sealed, far_ahead, posts, unwired, all_of_them, CANNOT, CAN, as_contest, and_one, LEAVES, is_in, finished_one, compares, first_tiding, early, PACKET, exchanged, BEGINS, in_one, SAYS, LOADS, SAVES, HOLDS, BIT, SHOUTS, READY, tiding, Turns, Wire, Tiding, Packet }
 use club { looks_from, head_count, history, departs, sum_of, Club, club, matched, ready_words, in_full, called_by, for_them, moves_on, over_again, asked_for, decided, house_of, guests, next_eyes }
@@ -398,9 +398,10 @@ fn frame(s: &mut Screen, w: &mut World, b: Book, xs: list<Byte>, c: Con, k: Kit,
     let bars = Bars(bars_of(w));
     let v = picture_of(size, Span(s.width), Span(s.height), bars);
     let sight = watched(w, b, m, k, g.glass.lean, clock, g.was, part, seen(v.w, o.detail), seen(v.h, o.detail));
-    let e = if o.tilting { leaning(k.sines, sight.e, circle(w.me.lean)) } else { sight.e };
+    let e = if o.tilting && w.filmed.by > 4095 { leaning(k.sines, sight.e, circle(w.me.lean)) } else { sight.e };
     let unsaid: list<Digit> = [];
-    let how = How { back: g.glass.lean.on, up: c_.up, size: size, cross: o.cross, tells: o.messages, song: if w.me.said == 26 { announced(c.songs[g.song], g.changed) } else { unsaid }, bars: bars, names: names_in(g) };
+    let film = w.filmed.by <= 4095;
+    let how = How { back: g.glass.lean.on || film, up: if film { 0 } else { c_.up }, size: size, cross: o.cross && !film, tells: o.messages, song: if w.me.said == 26 { announced(c.songs[g.song], g.changed) } else { unsaid }, bars: bars, names: names_in(g) };
     let cs: list<Corner> = [];
     let ps: list<Pass> = [];
     if size > 8 { surrounded(cs, ps, k, v, Span(s.width), Span(s.height), bars) } else { true };
@@ -827,6 +828,7 @@ fn passes(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, ks: list<Wish
     r.before = w.m;
     let does_ = if alone_(w) { ks } else { decided(w, b, ks) };
     if g.front.reel.ok && !show { r.front = recorded(r, does_) };
+    w.filmed.reel = if show { Reeling(2) } else { if g.front.reel.ok { Reeling(1) } else { Reeling(0) } };
     if alone_(w) { tick(w, b, wish_of(does_, 0)) } else { all_tick(w, b, does_) };
     fades(r.club.talk, g.front.menu.set.size);
     if g.front.reel.ok && !show && (alone_(w) && health(w) <= 0 || w.me.over != 0 || w.me.pressed >= 28) { r.front.menu.set.record = false };
@@ -2461,6 +2463,21 @@ fn goes_on(s: &mut Screen, al: &mut Album, w: &mut World, g: Game, b: Book, k: K
     }
 }
 
+// What has been pressed, and all that comes of it but playing.
+fn readied(s: &mut Screen, px: &mut Still, al: &mut Album, w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, clock: Clock) -> Game
+    requires s.programs == 2, s.width >= 16, s.height >= 16, filed(k.grp, len(xs)), len(xs) >= 1, len(xs) <= 67108864
+    ensures  s.programs == 2, s.width == old(s.width), s.height == old(s.height)
+    uses     { io.write, screen.screen, clock.deadline }
+{
+    let r = g;
+    r.held = listen(s, g.held, g.front.menu.set.speed);
+    r = if film_on(r.front.s) { projected(s, px, w, r, k, xs, clock) } else { fronted(w, r, b, k, xs, clock) };
+    r = obeyed(s, al, w, r, b, k, xs);
+    r = settles(w, r);
+    r = in_the_can(r, b.atomic);
+    snapped_up(s, xs, k, w, r)
+}
+
 fn play(s: &mut Screen, p: &mut Speaker, a: &mut Amp, w: &mut World, al: &mut Album, first: Game, b: Book, c: Con, k: Kit, xs: list<Byte>,
         d: Disc, fs: list<Byte>, frames: u32, words: u32) -> list<Stamp>
     requires s.programs == 2, s.width >= 16, s.height >= 16, filed(k.grp, len(xs)), filed(d.g, len(fs)), !a.on,
@@ -2480,16 +2497,11 @@ fn play(s: &mut Screen, p: &mut Speaker, a: &mut Amp, w: &mut World, al: &mut Al
         decreases if g.held.quit || g.over { 0 } else { left }
     {
         left = left - 1;
-        g.held = listen(s, g.held, g.front.menu.set.speed);
         let t = now(s);
         let gone = if t > start { t - start } else { 0 };
         let tics = Clock(Pos(gone / 100) * 12 + Pos(gone % 100) * 12 / 100);
         let film = film_on(g.front.s);
-        g = if film { projected(s, px, w, g, k, xs, tics) } else { fronted(w, g, b, k, xs, tics) };
-        g = obeyed(s, al, w, g, b, k, xs);
-        g = settles(w, g);
-        g = in_the_can(g, b.atomic);
-        g = snapped_up(s, xs, k, w, g);
+        g = readied(s, px, al, w, g, b, k, xs, tics);
         if frames == 0 && !g.front.menu.up { written_down(al, g.front.menu.set) } else { true };
         heeded(a, g.front.menu.set, g.frozen != 0);
         if film { al.up = 11; true } else { put_up(s, al, k, g.front.menu); true };

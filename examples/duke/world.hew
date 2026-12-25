@@ -144,6 +144,7 @@ type World = {
     drives: list<Drive>, driving: u32,
     sky: u32, under: i64,                       // the first open sector; the floor below the player
     showing: u32,                               // the screen a camera is on
+    filmed: Film,
     luck: u32, quake: i32, ticks: u32,          // one number for all this tick, and how many so far
     seats: list<Seat>, who: u32, view: u32,     // who is in the world itself, and whose eyes it is seen by
     rules: Rules, starts: list<Start>,
@@ -464,6 +465,23 @@ fn chance(w: &mut World, odds: u32) -> bool
 }
 
 // Where the player's ears are.
+// A recording: not one, being made, or being shown; and the camera of its own
+// it is seen from, if any, this tick. The original's `recstat`, `camerasprite`.
+type Film = { reel: Reeling, by: u32 }
+type Reeling = u32 where this <= 2
+
+// Where what is going on is heard from: a recording's camera, if it is seen from one.
+fn overhearing(w: World) -> Listener
+    uses { }
+{
+    let l = listener(w);
+    let i = w.filmed.by;
+    if i > 4095 { l } else {
+        let s = w.o.ss[i];
+        Listener { x: s.x, y: s.y, z: s.z, sector: s.sector, angle: Pos(circle(s.angle)), leaving: l.leaving }
+    }
+}
+
 fn listener(w: World) -> Listener
     uses { }
 {
