@@ -3117,7 +3117,7 @@ fn slim(n: u32) -> u32 decreases n uses { clock.deadline }
 
     # The ordered map that hew has not got yet, against a sorted list.
     import bisect as _bis                                            # noqa: E402
-    _map = os.path.join(ROOT, "rigs", "map")
+    _map, _core = (os.path.join(ROOT, *d) for d in (("rigs", "map"), ("core",)))
     _b = os.path.join(_t, "replay")
     hewc.build(os.path.join(_map, "replay.hew"), "main", _b)
 
@@ -3140,7 +3140,8 @@ fn slim(n: u32) -> u32 decreases n uses { clock.deadline }
             else:
                 j = i + held
                 for x in (vs[key] if held else 7,
-                          ks[j] if j < len(ks) else 8, ks[i - 1] if i else 9):
+                          ks[j] if j < len(ks) else 8, ks[i - 1] if i else 9,
+                          len(ks)):
                     h = (h * 31 + x) % 1000000007
         return "".join(f"{x}\n" for x in [h, *ks])
 
@@ -3163,8 +3164,11 @@ fn slim(n: u32) -> u32 decreases n uses { clock.deadline }
              "{ more(dir, nd, pool, p, q, w) }", "{ true }", "grow"),
             ("in one arm of an `if`, keeps the old value",
              "        set_in(dir, nd, pool, s.d, s.i, val, q, w);\n", "",
-             "keep")):
-        _s = open(os.path.join(_map, "ordered.hew")).read()
+             "set_key"),
+            ("in one arm of an `if`, does not count a new key",
+             "Size { nd: p.nd, n: n + 1 }", "Size { nd: p.nd, n: n }",
+             "set_key")):
+        _s = open(os.path.join(_core, "ordered.hew")).read()
         assert _s.count(_a) == 1, _why
         _p = os.path.join(_t, "broken_ordered.hew")
         with open(_p, "w") as _o:
@@ -3220,12 +3224,12 @@ fn slim(n: u32) -> u32 decreases n uses { clock.deadline }
              "insert"),
             ("in one arm of an `if`, puts a key and does not count it",
              "key, val, fresh, q, w)\n    }", "key, val, fresh, q, w);\n"
-             "        n\n    }", "keep"),
+             "        n\n    }", "set_key"),
             ("deletes a key and keeps its value", "    vs[i].v = vs[n].v;\n",
              "", "take"),
             ("stops a lookup early", "while i != 0 && es[i].key != key",
              "while i > 1 && es[i].key != key", "seek")):
-        _s = open(os.path.join(_map, "hashed.hew")).read()
+        _s = open(os.path.join(_core, "hashed.hew")).read()
         assert _s.count(_a) == 1, _why
         _p = os.path.join(_t, "broken_hashed.hew")
         with open(_p, "w") as _o:

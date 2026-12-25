@@ -6,7 +6,7 @@
 use io { Byte, read, write }
 use bytes { next_number, put_byte, put_number }
 use ordered { Val, Item, Block, Dir, Ordered, sited, apart, climbing, ordered,
-              begins, before, place, keep, forget, key_above, key_below, keys,
+              begins, before, place, set_key, lose_key, next_key, prev_key, all_keys,
               nothing }
 
 type Word = u32 where this <= 4294967295
@@ -36,6 +36,7 @@ fn play(steps: u32, span: u64) -> bool
     let dir = o.dir;
     let pool = o.pool;
     let nd = o.nd;
+    let n = o.n;
     let r: u64 = 1;
     let h: u64 = 0;
     let k = 0;
@@ -57,19 +58,28 @@ fn play(steps: u32, span: u64) -> bool
         // Forgetting wins half the time, so that blocks empty as well as fill.
         let more: u64 = if k / 4096 % 2 == 0 { 4 } else { 1 };
         if kind < more {
-            if len(pool) < 4294967294 && len(dir) < 4294967294 {
-                nd = keep(dir, nd, pool, key, Val { v: k }, 0, none)
-            }
+            if n < 4294967295 && len(pool) < 4294967294 && len(dir) < 4294967294 {
+                let to = set_key(dir, nd, n, pool, key, Val { v: k }, 0, none);
+                nd = to.nd;
+                n = to.n;
+                true
+            } else { true }
         } else {
             if kind < 5 {
-                nd = forget(dir, nd, pool, key, 0, none)
+                if n >= 1 {
+                    let to = lose_key(dir, nd, n, pool, key, 0, none);
+                    nd = to.nd;
+                    n = to.n;
+                    true
+                } else { true }
             } else {
                 let s = place(dir, nd, pool, key);
                 h = mix(h, if s.found { pool[dir[s.d].b].at[s.i].v.v } else { 7 });
-                let a = key_above(dir, nd, pool, key, 0);
+                let a = next_key(dir, nd, pool, key, 0);
                 h = mix(h, if a.there { a.k } else { 8 });
-                let b = key_below(dir, nd, pool, key, 0);
-                h = mix(h, if b.there { b.k } else { 9 })
+                let b = prev_key(dir, nd, pool, key, 0);
+                h = mix(mix(h, if b.there { b.k } else { 9 }), n);
+                true
             }
         };
         k = k + 1
@@ -79,7 +89,7 @@ fn play(steps: u32, span: u64) -> bool
     put_byte(out, 10);
     write(out, 0, len(out));
     if nd <= 33554431 {
-        let ks = keys(dir, nd, pool, 0);
+        let ks = all_keys(dir, nd, pool, 0);
         let i = 0;
         while i < len(ks)
             invariant i <= len(ks)

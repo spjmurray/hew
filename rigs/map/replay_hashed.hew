@@ -5,7 +5,7 @@
 use io { Byte, read, write }
 use bytes { next_number, put_byte, put_number }
 use hashed { Val, Cell, Entry, Head, Mode, Map, filed, distinct, linked,
-             nearest, headed, find, keep, forget, keys, nothing }
+             nearest, headed, find, set_key, lose_key, all_keys, nothing }
 
 type Word = u32 where this <= 4294967295
 
@@ -59,12 +59,12 @@ fn play(steps: u32, span: u64, stride: u64) -> bool
         let more: u64 = if k / 4096 % 2 == 0 { 4 } else { 1 };
         if kind < more {
             if n < 4294967294 {
-                n = keep(es, hs, vs, mode, n, key, Val { v: k },
+                n = set_key(es, hs, vs, mode, n, key, Val { v: k },
                          11400714819323198485, 0, none)
             }
         } else {
             if kind < 5 {
-                n = forget(es, hs, vs, mode, n, key, 0, none)
+                n = lose_key(es, hs, vs, mode, n, key, 0, none)
             } else {
                 let i = find(es, hs, mode, n, key);
                 h = mix(mix(h, if i != 0 { vs[i].v.v } else { 7 }), n)
@@ -78,7 +78,7 @@ fn play(steps: u32, span: u64, stride: u64) -> bool
     put_number(out, if mode.seed == 0 { 0 } else { 1 }, 1);
     put_byte(out, 10);
     write(out, 0, len(out));
-    let ks = keys(es, n, 0);
+    let ks = all_keys(es, n, 0);
     let i = 0;
     while i < len(ks)
         invariant i <= len(ks)

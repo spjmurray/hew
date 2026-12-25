@@ -136,13 +136,13 @@ fn play(limit: u32, rounds: u32) -> Score uses { clock.deadline }
 '''
     if order:
         head = LRU + '''use hashed { Map, Val, no_map, slot, admit_key, forget_slot }
-use ordered { Ordered, Val as Who, nothing, keep, forget }
+use ordered { Ordered, Val as Who, nothing, set_key, lose_key }
 '''
         touch = '''now = now + 1;
             let was = m.vs[%s].v.at;
             let who = Who { key: %s };
-            o.nd = forget(o.dir, o.nd, o.pool, was, 0, who);
-            o.nd = keep(o.dir, o.nd, o.pool, now, who, 0, who);
+            o.nd = lose_key(o.dir, o.nd, o.pool, was, 0, who);
+            o.nd = set_key(o.dir, o.nd, o.pool, now, who, 0, who);
             m.vs[%s].v.at = now;
             true'''
         play = (play
@@ -156,12 +156,12 @@ use ordered { Ordered, Val as Who, nothing, keep, forget }
                 let old = o.pool[o.dir[0].b].at[0];
                 let c = slot(m, old.v.key);
                 forget_slot(m, c);
-                o.nd = forget(o.dir, o.nd, o.pool, old.k, 0, old.v);
+                o.nd = lose_key(o.dir, o.nd, o.pool, old.k, 0, old.v);
                 true
             } else { true };
             now = now + 1;
             let who = Who { key: key };
-            o.nd = keep(o.dir, o.nd, o.pool, now, who, 0, who);
+            o.nd = set_key(o.dir, o.nd, o.pool, now, who, 0, who);
             admit_key(m, key, Val { val: key, at: now });
             true''')
                 .replace("GOT", touch % ("g", "pick(r1, span)", "g")))
@@ -318,7 +318,7 @@ def satlib(use):
     if not use:
         return {"main.hew": t.s}
     i = t.s.index("\nuse ") + 1
-    t.s = (t.s[:i] + "use ordered { Ordered, Val as Nil, nothing, keep, forget, highest }\n"
+    t.s = (t.s[:i] + "use ordered { Ordered, Val as Nil, nothing, set_key, lose_key, most_key }\n"
            + t.s[i:])
     t.swap("    bad:     bool,\n}\n    where nvars",
            "    bad:     bool,\n    ord:     Ordered,\n    inq:     list<Flag>,\n}\n    where nvars")
@@ -343,7 +343,7 @@ fn all_of(act: list<Act>, inq: list<Flag>, n: u32, every: bool) -> Ordered
     let v = 0;
     while v < n decreases n - v {
         if every || inq[v].on {
-            o.nd = keep(o.dir, o.nd, o.pool, rated(act[v].a, v), nil, 0, nil)
+            o.nd = set_key(o.dir, o.nd, o.pool, rated(act[v].a, v), nil, 0, nil)
         };
         v = v + 1
     };
@@ -361,8 +361,8 @@ fn all_of(act: list<Act>, inq: list<Flag>, n: u32, every: bool) -> Ordered
         if s.inq[v].on {
             let nil = Nil { x: 0 };
             let k = rated(s.act[v].a, v);
-            s.ord.nd = forget(s.ord.dir, s.ord.nd, s.ord.pool, was, 0, nil);
-            s.ord.nd = keep(s.ord.dir, s.ord.nd, s.ord.pool, k, nil, 0, nil);
+            s.ord.nd = lose_key(s.ord.dir, s.ord.nd, s.ord.pool, was, 0, nil);
+            s.ord.nd = set_key(s.ord.dir, s.ord.nd, s.ord.pool, k, nil, 0, nil);
             true
         } else { true }
     };''')
@@ -371,7 +371,7 @@ fn all_of(act: list<Act>, inq: list<Flag>, n: u32, every: bool) -> Ordered
                     s.inq[v].on = true;
                     let nil = Nil { x: 0 };
                     let k = rated(s.act[v].a, v);
-                    s.ord.nd = keep(s.ord.dir, s.ord.nd, s.ord.pool, k, nil, 0, nil)
+                    s.ord.nd = set_key(s.ord.dir, s.ord.nd, s.ord.pool, k, nil, 0, nil)
                 }
 ''')
     j = t.s.index("fn decide(")
@@ -381,9 +381,9 @@ fn all_of(act: list<Act>, inq: list<Flag>, n: u32, every: bool) -> Ordered
     while best == none() && s.ord.dir[0].n > 0 decreases s.ord.nd
     {
         let nil = Nil { x: 0 };
-        let k = highest(s.ord.dir, s.ord.nd, s.ord.pool, 0);
+        let k = most_key(s.ord.dir, s.ord.nd, s.ord.pool, 0);
         let v = Var(16383 - k % 16384);
-        s.ord.nd = forget(s.ord.dir, s.ord.nd, s.ord.pool, k, 0, nil);
+        s.ord.nd = lose_key(s.ord.dir, s.ord.nd, s.ord.pool, k, 0, nil);
         s.inq[v].on = false;
         if s.val[v].v == 2 { best = v }
     };
