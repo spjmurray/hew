@@ -100,7 +100,8 @@ fn tri(n: u32) -> u32 decreases n uses { clock.deadline }
 
 
 # With maps in it, a program is as much again to compile.
-MAPS = LIB.replace("ts: list<Tree> }", """ts: list<Tree>, hm: map<u32, Row>,
+MAPS = LIB.replace("type Out =", "type At = { n: i32, k: u32, b: u8 }\ntype Out =").replace(
+    "ts: list<Tree> }", """ts: list<Tree>, hm: map<u32, Row>, rm: map<At, In>,
              om: ordered<i32, In>, mm: ordered<u8, map<i64, u32>> }""") + """fn learn(m: &mut map<u32, Row>, k: u32, r: Row) -> u32 uses { }
 { let was = len(m); m = keep(m, k, r); was + len(m) }
 fn drain(m: ordered<i32, In>, n: u32) -> u32 uses { clock.deadline }
@@ -115,6 +116,7 @@ fn walk(m: map<u32, Row>) -> u32 uses { clock.deadline }
 """
 
 MADE = """let hm: map<u32, Row> = [];
+    let rm: map<At, In> = [];
     let om: ordered<i32, In> = [];
     let mm: ordered<u8, map<i64, u32>> = [];
     """
@@ -232,6 +234,7 @@ class Gen:
         if "maps" in self.on:
             m, h = self.maps()
             k, j = self.key(), self.signed()
+            rm, at = self.r.choice(["o.rm", "p.rm"]), self.at
             more += [
                 lambda: f"(if has({m}, {k}) {{ {m}[{k}].tag % 61 }} else "
                         f"{{ {a()} }})",
@@ -246,7 +249,14 @@ class Gen:
                 lambda: f"drain({h}, {self.r.randint(0, 4)})",
                 lambda: f"walk({m})", lambda: f"(len({m}) + len({h}))",
                 lambda: f"(learn({m}, {k}, {self.rowplace()}) % 61)",
-                lambda: f"len(forget({m}, {k}))"]
+                lambda: f"len(forget({m}, {k}))",
+                lambda: f"(if has({rm}, {at()}) {{ {rm}[{at()}].v }} else "
+                        f"{{ len({rm}) }})",
+                lambda: f"(if {at()} == {at()} {{ {a()} }} else {{ {a()} }})",
+                lambda: f"(if len({rm}) > 0 && keys({rm})[0] != {at()} "
+                        f"{{ keys({rm})[0].k % 61 }} else {{ {a()} }})",
+                lambda: f"(scatter({self.r.choice([0, 7])}, {at()}, {a()}) "
+                        "% 61)"]
         if "trees" in self.on:
             more += [
                 lambda: f"total({self.treeplace()}, {self.r.randint(0, 5)})",
@@ -291,6 +301,13 @@ class Gen:
 
     def key(self):
         return self.r.choice(["1", "2", "3", "x", "o.c", "4294967295"])
+
+    def at(self):
+        """A key that is a record, its fields in either order."""
+        r = self.r
+        k, n = f"k: {self.key()}", f"n: {r.choice(['-1', '0', 'o.n'])}"
+        return "(At { " + ", ".join(r.choice([[k, n, "b: 1"], [n, "b: 2", k]])) \
+            + " })"
 
     def signed(self):
         return self.r.choice([
@@ -382,7 +399,17 @@ class Gen:
             k, j = self.key(), self.signed()
             b, i = self.r.choice(["7", "8", "255"]), self.name()
             step = self.r.choice(["1", "33", "4096"])
+            rm, q = self.r.choice(["o.rm", "p.rm"]), self.at()
             opts += [
+                lambda: f"{rm} = keep({rm}, {q}, In {{ v: {self.small()} }});",
+                lambda: f"{{ let k = {q}; {rm} = keep({rm}, k, {self.inplace()});"
+                        f" k.k = {self.num(0)}; {rm} = forget({rm}, k); }};",
+                lambda: f"if has({rm}, {q}) {{ {rm}[{q}].v = {self.small()}; "
+                        f"true }} else {{ {rm} = forget(o.rm, {q}); true }};",
+                lambda: f"let {i} = 0; while {i} < {self.r.randint(9, 40)} "
+                        f"invariant true decreases 99 - {i} {{ {rm} = keep("
+                        f"{rm}, At {{ k: {i} * {step}, b: 1, n: o.n }}, o.a); "
+                        f"{i} = {i} + 1 }};",
                 lambda: f"{m} = keep({m}, {k}, {self.row()});",
                 lambda: f"{m} = keep({m2}, {k}, {self.rowplace()});",
                 lambda: f"{h} = keep({h}, {j}, In {{ v: {self.small()} }});",
@@ -456,7 +483,7 @@ fn again(o: &mut Out, p: Out, x: u32, y: u32, d: u32) -> u32
             body = f"again(o, p, x, y, {self.r.randint(1, 3)});\n    {body}"
         row = "Row { cs: [In { v: Low(3) }, In { v: Low(8) }], tag: 0 }"
         maps = "maps" in self.on
-        made, held = (MADE, ", hm: hm, om: om, mm: mm") if maps else ("", "")
+        made, held = (MADE, ", hm: hm, rm: rm, om: om, mm: mm") if maps else ("", "")
         return (MAPS if maps else LIB) + more + f"""
 fn go(x: u32, y: u32) -> Out
     requires x <= 60, y <= 60

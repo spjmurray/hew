@@ -20,6 +20,23 @@ fn rekey(m: &mut map<u64, Val>, was: u64, key: u64, v: u32) -> bool
     true
 }
 
+// A key can be a record of integers: here a name of up to sixteen letters.
+type Name = { a: u64, b: u64 }
+
+fn rename(m: &mut map<Name, Val>, was: Name, now: Name) -> bool
+    requires has(m, was), !has(m, now)
+    ensures  len(m) == old(len(m)),
+             !has(m, was), has(m, now),
+             m[now] == old(m[was]),
+             all q in keys(old(m)) :: q != was ==> has(m, q) && m[q] == old(m)[q]
+    uses     { clock.deadline }
+{
+    let v = m[was];
+    m = forget(m, was);
+    m = keep(m, now, v);
+    true
+}
+
 // How often each was seen, and that nothing else was.
 fn tally(xs: list<Item>) -> map<u64, Val>
     requires len(xs) < 4294967294

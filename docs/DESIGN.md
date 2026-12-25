@@ -152,7 +152,7 @@ trusted kernel. Unaddressed.
 | fork at trust boundaries | **designed**, cost measured |
 | `refutes`, `lemma`, `assume` | **designed**, Z3-modelled only |
 | codegen: integers, `bool`, records, sums, `match`, types that contain themselves, lists, loops, recursion, `fn` and `fact` | **implemented** — `hewc.py`, through C; see §12o |
-| codegen: a record inside itself with no sum between, comparing sums or records, strings, sets, tuples, `linear`, effects, `fails`, `within`, quantifiers in code, a program's own host functions | **missing** — refused by name |
+| codegen: a record inside itself with no sum between, comparing sums, or records of more than integers, strings, sets, tuples, `linear`, effects, `fails`, `within`, quantifiers in code, a program's own host functions | **missing** — refused by name |
 | `scatter`: a hash a proof knows only to be a function and in range | **implemented** — §12q |
 | `map` and `ordered`: a hash and a tree, and the author picks | **implemented** — §12r. They run the proved code in `core/` |
 | `==` of two maps in compiled code | **missing** — refused by name |
@@ -1927,9 +1927,17 @@ its rows and links through every contract: 60 to 80 times the steps.
 **What they run is hew, and proved**: `core/hashed.hew`, `core/ordered.hew`. The
 backend takes a copy for each K and V, with V's own type for the value. A key
 goes in as a `u64`, a signed one with its top bit turned over, which keeps the
-order. The rows grow, and the hash is changed for a strong seeded one when a
+order; to a `map`, a record goes in as it is. The rows grow, and the hash is changed for a strong seeded one when a
 row passes sixteen, so nobody can choose keys that make a map slow. No program
 can see which hash it has: `keys` goes by slots.
+
+**A `map` can have a record of integers for a key**, because nothing in
+`core/hashed.hew` looks inside one: a key is compared, copied and given to
+`scatter`, which takes either sort. The suite proves the file again with a
+record there. `scatter` puts the seed into every field's step. Joining the
+fields first and seeding what came out would let two keys that met there meet
+under any seed. An `ordered` keeps to integers, since nothing says which of two
+records is first.
 
 **`has` and then `m[k]` look once.** The second looks first where the first found
 it. The key is there if that place is in use and has that key, which is all
@@ -1941,8 +1949,9 @@ looking twice.
 Trusted, and tested by both fuzzers and not proved:
 
 - That the solver's contract says what the one in `core/` does.
-- That the proof with a `u32` for the value holds for any other. The code moves
-  values and never looks inside one.
+- That the proof with a `u32` for the value holds for any other, and that with a
+  `u64` for the key, or the one record tried, for any other. The code never looks
+  inside either.
 - That there are fewer blocks than a `u32` counts, and that a count above none
   means a first block with something in it. Both are sums over blocks. The
   compiled code asks, and stops if not.

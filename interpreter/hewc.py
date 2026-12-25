@@ -44,7 +44,7 @@ from hewcore import with_cores                                        # noqa: E4
 from hewmod import STD, ModuleError, program, standard                             # noqa: E402
 from hewrun import Interp, root, walk                                   # noqa: E402
 from hewtype import (App, INTS, MAP_OPS, MAPS, Named, Prim, Ref, SIGNED,           # noqa: E402
-                     TypeChecker, resolve, strip, underlying)
+                     TypeChecker, key_fields, resolve, strip, underlying)
 
 U32, BOOL = Prim("u32"), Prim("bool")
 CC = ["cc", "-O3", "-march=native", "-std=gnu11"]
@@ -872,6 +872,9 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
         ta, tb = self.norm(a.ty), self.norm(b.ty)
         if op in ("==", "!=") and ta == tb == BOOL:
             return Val(f"({a.c} {op} {b.c})", BOOL)
+        if op in ("==", "!=") and ta == tb and self.key_fields(ta):
+            return Val(("!" if op == "!=" else "") + self.same(ta, a.c, b.c),
+                       BOOL)
         if not (is_num(ta) and is_num(tb)):
             self.refuse(f"`{op}` on {ta} and {tb}")
         # C converts a negative operand to unsigned when the other one is.
@@ -1199,10 +1202,54 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
             ("es", "hs", "mode", "n") if self.norm(m.ty).name == "map" else
             ("dir", "nd", "pool"))]
 
+    def key_fields(self, t):
+        return key_fields(t, self.types)
+
+    def same(self, t, a, b):
+        """Whether two of a type that can be a key are equal, as C."""
+        if is_num(t):
+            return f"({a} == {b})"
+        return self.record_fn(t, "same", "bool", f"{self.ctype(t)} a, "
+                              f"{self.ctype(t)} b", "return " + " && ".join(
+                                  f"a.m_{f} == b.m_{f}"
+                                  for f, _ in self.key_fields(t)) + ";") \
+            + f"({a}, {b})"
+
+    def scatter(self, seed, k, mask):
+        """`scatter`, of either sort of key. hewrun.py has the same."""
+        t = self.norm(k.ty)
+        if is_num(t):
+            return f"hew_scatter({seed}, {k.c}, {mask})"
+        body = "uint64_t h = 0; " + " ".join(
+            f"h = hew_stir(seed, h, (uint64_t){'(int64_t)' * signed(ty)}"
+            f"a.m_{f});" for f, ty in sorted(self.key_fields(t),
+                                             key=lambda x: x[0]))
+        return self.record_fn(
+            t, "scatter", "uint32_t", f"uint64_t seed, {self.ctype(t)} a, "
+            "uint32_t mask", body + " return (uint32_t)h & mask;") \
+            + f"({seed}, {k.c}, {mask})"
+
+    def record_fn(self, t, what, ret, params, body):
+        name = f"{self.ctype(t)}_{what}"
+        if name not in self.shown:
+            self.shown.add(name)
+            self.struct_c.append(
+                f"static inline {ret} {name}({params}) {{ {body} }}")
+        return name
+
+    def no_key(self, m):
+        """A key for what core/ says of any key, and never reads."""
+        K = self.norm(m.ty).args[0]
+        return "0" if is_num(K) else f"({self.ctype(K)}){{0}}"
+
     def key_in(self, m, k):
         """A key as core/ has it. Worked out once, and before anything else
            is done to the map."""
         want = self.norm(m.ty).args[0]
+        if not is_num(want):
+            t = self.fresh(want)
+            self.emit(f"{t} = {k.c};")
+            return t
         self.holds(want, k)
         t = self.fresh(Prim("u64"))
         self.emit(f"{t} = (uint64_t)(int64_t)({k.c}) ^ INT64_MIN;"
@@ -1211,6 +1258,8 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
 
     def key_out(self, m, c):
         want = self.norm(m.ty).args[0]
+        if not is_num(want):
+            return c
         return f"(({self.ctype(want)})({c}{' ^ INT64_MIN' * signed(want)}))"
 
     def nothing_at_all(self, m):
@@ -1224,7 +1273,7 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
 
     def map_empty(self, m):
         z = self.nothing_at_all(m)
-        t = self.core_call(m, "nothing", z, "0", z)
+        t = self.core_call(m, "nothing", z, self.no_key(m), z)
         c = self.ctype(m.ty)
         self.emit(f"{c}_free(&{m.c}); {m.c} = {t}; {t} = ({c}){{0}};")
 
@@ -1264,7 +1313,9 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
         want = self.key_in(m, k)
         if ty.name == "map":
             there = (f"{t} != 0 && {t} <= {m.c}.m_n && "
-                     f"{m.c}.m_es.at[{t}].m_key == {want}")
+                     + self.same(ty.args[0] if self.key_fields(ty.args[0])
+                                 else Prim("u64"),
+                                 f"{m.c}.m_es.at[{t}].m_key", want))
         else:
             d = f"{m.c}.m_dir.at[{t}.m_d]"
             there = (f"{t}.m_found && {t}.m_d < {m.c}.m_nd && "
@@ -1285,7 +1336,8 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
             if v is not None:
                 more.append("hew_seed()")
             self.emit(f"{n} = " + self.core_call(
-                m, code, es, hs, f"{m.c}.m_vs", mode, n, *more, "0", z) + ";")
+                m, code, es, hs, f"{m.c}.m_vs", mode, n, *more,
+                self.no_key(m), z) + ";")
             return
         d, nd, pool = self.held_in(m)
         if v is not None:
@@ -1359,7 +1411,7 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
             self.die_if(f"{parts[1]} > 33554431u", "out of memory")
         if not self.quiet:
             self.emit("HEW_SAFEPOINT();")
-        ks = self.core_call(m, "all_keys", *parts, "0")
+        ks = self.core_call(m, "all_keys", *parts, self.no_key(m))
         lst = App("list", (ty.args[0],))
         c, t = self.ctype(lst), self.fresh(lst)
         self.emit(f"{c}_room(&{t}, {ks}.len); {t}.len = {ks}.len;")
@@ -1374,7 +1426,8 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
         if name not in self.shown:
             self.shown.add(name)
             K, V = t.args
-            key = (f"((int64_t)(%s ^ INT64_MIN))" if signed(K) else "%s")
+            key = "((int64_t)(%s ^ INT64_MIN))" \
+                if is_num(K) and signed(K) else "%s"
             each = "bool more = false; "
             if t.name == "map":
                 each += "for (uint32_t i = 1; i <= a->m_n; i++) {{ {} }}"
@@ -1470,7 +1523,7 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
         if name == "popcount" and not signed(self.norm(vs[0].ty)):
             return Val(f"((uint32_t)__builtin_popcountll({vs[0].c}))", U32)
         if name == "scatter":
-            return Val(f"hew_scatter({vs[0].c}, {vs[1].c}, {vs[2].c})", U32)
+            return Val(self.scatter(vs[0].c, vs[1], vs[2].c), U32)
         self.refuse(f"a call to `{name}`")
 
     def call_fn(self, fn, n):
@@ -1877,6 +1930,15 @@ static inline uint32_t hew_scatter(uint64_t seed, uint64_t key, uint32_t mask) {
     uint64_t k = key ^ seed;
     return (uint32_t)hew_fold((hew_fold((uint32_t)k * 2654435769ull)
         ^ hew_fold((k >> 32) * 2246822519ull)) * 3266489917ull) & mask;
+}
+// One field of a record, after those before it.
+static inline uint64_t hew_stir(uint64_t seed, uint64_t h, uint64_t x) {
+    if (!seed) {
+        HEW_BRANCH();
+        h = (h ^ x) * 11400714819323198485ull;
+        return h ^ h >> 32;
+    }
+    return hew_scatter(seed ^ h * 11400714819323198485ull, x, UINT32_MAX);
 }
 // The hash of a map that has been given awkward keys. Nothing a program can do
 // shows which it is, and whoever chooses the keys cannot know.

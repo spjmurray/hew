@@ -1520,10 +1520,10 @@ class Interp:
             if isinstance(o, dict):
                 return o.get(k, set())
             if isinstance(o, Table):
-                if k not in o.at:
+                if not o.has(k):
                     raise HewError(f"{at(self.file, n.line)}: {k} is not a key "
                                    f"of `{show(n.obj)}`")
-                return o.at[k]
+                return o[k]
             if not 0 <= k < len(o):
                 raise HewError(f"{at(self.file, n.line)}: index {k} of a list "
                                f"of {len(o)}")
@@ -1531,6 +1531,8 @@ class Interp:
         if isinstance(n, RecordLit):
             fields = {k: own(self.eval(v, env), self.types)
                       for k, v in n.fields}
+            # Worked out as written, and held as declared, which shows.
+            fields = {f.name: fields[f.name] for f in self.types[n.ty].fields}
             rec = Record(n.ty, fields)
             self.check_refinement(n.ty, rec, n.line)
             # Ownership follows the value. A linear value a function CREATES
@@ -1847,7 +1849,7 @@ class Interp:
                 raise Interrupted(f"{at(self.file, line)}: the deadline passed "
                                   f"before `keys`")
         elif name == "keep":
-            rest[1] = own(rest[1], self.types)
+            rest = [own(x, self.types) for x in rest]
         try:
             return getattr(m, name)(*rest)
         except LookupError as e:
@@ -2079,6 +2081,18 @@ def scatter(seed, key, mask):
        same three give the same row. hew_scatter in hewc.py is this. Seed 0
        keeps neighbours together, and is poor on some patterns. Any other
        stirs every bit."""
+    if isinstance(key, Record):
+        # A record's fields one after another, by name. The seed is in every
+        # step, or two that met without it would meet whatever it was.
+        h, m = 0, 2**64 - 1
+        for _, x in sorted(key.fields.items()):
+            if seed == 0:
+                h = ((h ^ x & m) * 11400714819323198485) & m
+                h ^= h >> 32
+            else:
+                h = scatter(seed ^ h * 11400714819323198485 & m, x & m,
+                            2**32 - 1)
+        return h & mask
     if seed == 0:
         x = key ^ key >> 7
     else:
@@ -2095,6 +2109,11 @@ class Table:
        another. A map's keys are in slots, and `keys` gives them in that
        order, which is the compiler's too: a new key takes the next slot, and
        the last key takes the slot of one that goes."""
+    @staticmethod
+    def called(k):
+        """What Python can look a key up by."""
+        return tuple(sorted(k.fields.items())) if isinstance(k, Record) else k
+
     def __init__(self, ordered, ks=(), at=()):
         self.ordered, self.ks, self.at = ordered, list(ks), dict(at)
 
@@ -2107,31 +2126,35 @@ class Table:
             and self.at == other.at
 
     def __repr__(self):
-        return "{" + ", ".join(f"{k}: {self.at[k]!r}" for k in self.ks) + "}"
+        return "{" + ", ".join(
+            f"{k}: {self.at[self.called(k)]!r}" for k in self.ks) + "}"
 
     def __setitem__(self, k, v):
         """A value that was lent, handed back."""
-        self.at[k] = v
+        self.at[self.called(k)] = v
+
+    def __getitem__(self, k):
+        return self.at[self.called(k)]
 
     def has(self, k):
-        return k in self.at
+        return self.called(k) in self.at
 
     def keep(self, k, v):
         out = Table(self.ordered, self.ks, self.at)
-        if k not in out.at:
+        if not out.has(k):
             if len(out.ks) >= MOST_KEYS:
                 raise LookupError("`keep` in a map with no room for one more")
             if self.ordered:
                 bisect.insort(out.ks, k)
             else:
                 out.ks.append(k)
-        out.at[k] = v
+        out[k] = v
         return out
 
     def forget(self, k):
         out = Table(self.ordered, self.ks, self.at)
-        if k in out.at:
-            del out.at[k]
+        if out.has(k):
+            del out.at[self.called(k)]
             i = out.ks.index(k)
             if self.ordered:
                 del out.ks[i]
@@ -2142,7 +2165,7 @@ class Table:
         return out
 
     def keys(self):
-        return list(self.ks)
+        return [snapshot(k) for k in self.ks]
 
     def lowest(self):
         if not self.ks:

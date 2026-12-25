@@ -148,9 +148,16 @@ def _resolve_base(name, ref, decls, where, errs):
                          f"hole is what a type checker exists to refuse"))
             return None
         if name in MAPS:
-            k = underlying(args[0], decls)
-            if not is_int(k):
-                errs.append((ref.line, f"{where}: the keys of a {name} are "
+            ints = is_int(underlying(args[0], decls))
+            if name == "ordered" and not ints:
+                more = ". There is no order to put records in: use a map" \
+                    if key_fields(args[0], decls) else ""
+                errs.append((ref.line, f"{where}: the keys of an ordered are "
+                                       f"integers, not {args[0]}{more}"))
+                return None
+            if not ints and not key_fields(args[0], decls):
+                errs.append((ref.line, f"{where}: the keys of a map are "
+                                       f"integers, or records of nothing but "
                                        f"integers, not {args[0]}"))
                 return None
             if holds_linear(args[1], decls):
@@ -165,6 +172,17 @@ def _resolve_base(name, ref, decls, where, errs):
         return Named(name)
     errs.append((ref.line, f"{where}: no such type {name!r}"))
     return None
+
+
+def key_fields(t, decls):
+    """The fields of a record that can be the key of a `map`, each with its
+       type: a plain one, of nothing but integers. Otherwise none."""
+    t = underlying(t, decls)
+    d = decls.get(t.name) if isinstance(t, Named) else None
+    if d is None or d.kind != "record" or d.linear:
+        return []
+    out = [(f.name, underlying(of_ref(f.ty), decls)) for f in d.fields]
+    return out if all(is_int(ty) for _, ty in out) else []
 
 
 def holds_linear(t, decls, seen=()):
@@ -1008,7 +1026,11 @@ class TypeChecker:
                     self.err(ln, f"{r.where()}: {name} wants a list, set, map "
                                  f"or string, not {a}")
                 return U32 if name == "len" else BOOL
-            ret, _ = instantiate(sig, args, self.c.types)
+            given = args
+            if name == "scatter" and len(args) == 3 and args[1] is not None \
+                    and key_fields(strip(args[1]), self.c.types):
+                given = [args[0], Prim("u64"), args[2]]     # any sort of key
+            ret, _ = instantiate(sig, given, self.c.types)
             if ret is None:
                 self.err(ln, f"{r.where()}: {name} does not accept "
                              f"({', '.join(str(a) for a in args)})")

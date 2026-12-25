@@ -3,18 +3,19 @@
 It is hew, in `core/`, and proved there, by the suite. For each type of map in
 a program the compiler takes a copy, under names no program can write, with the
 map's own type of value for `Val`: the code moves values and never looks in
-one. So what is trusted here is that a proof for one type of value holds for
-another, and what `hewc.py` does with the answers.
+one. So what is trusted here is that a proof for one type of value or key holds
+for another, and what `hewc.py` does with the answers.
 
-Keys are `u64` in there. A signed one has its top bit turned over on the way in
-and back on the way out, which keeps their order.
+Keys that are integers are `u64` in there. A signed one has its top bit turned
+over on the way in and back on the way out, which keeps their order. A `map`
+may have a record of integers for a key, and then that is its `Id`.
 """
 from __future__ import annotations
 import os
 
 from hewast import TypeDecl, TypeRef
 from hewmod import read_module, rename
-from hewtype import MAPS, App, Ref, underlying
+from hewtype import MAPS, App, Ref, key_fields, underlying
 
 CORE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                     "core")
@@ -63,9 +64,13 @@ def with_cores(decls, checker, path):
     for t in maps_in(checker):
         end = ends[t] = f"@{len(ends)}"
         for d in read_module(os.path.join(CORE, FILE[t.name])):
-            if isinstance(d, TypeDecl) and d.name == "Val":
-                d = TypeDecl("Val", "alias", [], [], ref_of(t.args[1]), [],
-                             d.line)
+            if isinstance(d, TypeDecl):
+                own = {"Val": t.args[1]}
+                if t.name == "map" and key_fields(t.args[0], checker.types):
+                    own["Id"] = t.args[0]
+                if d.name in own:
+                    d = TypeDecl(d.name, "alias", [], [], ref_of(own[d.name]),
+                                 [], d.line)
             more.append((end, d))
     if not ends:
         return decls, checker, ends
@@ -75,7 +80,7 @@ def with_cores(decls, checker, path):
     out = list(decls)
     for end, d in more:
         if isinstance(d, TypeDecl) and d.base is not None \
-                and d.name == "Val":
+                and d.name in ("Val", "Id"):
             # What it stands for is the program's name and not one of these.
             d.name += end
             out.append(d)

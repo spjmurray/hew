@@ -18,6 +18,7 @@ fuzzer that finds nothing has to show it could have.
 """
 import os
 import random
+import re
 import sys
 from contextlib import contextmanager
 from dataclasses import replace
@@ -37,6 +38,7 @@ type In  = { v: Low }
 type Out = { a: In, b: In, c: u32, xs: list<In>,
             t: u32, q: In, n: i32 }
     where c <= 60
+type At  = { n: i32, k: u32 }
 type S   = | Nil | One(u32) | Two(In)
 
 fact twice(n: Low) -> u32 { n * 2 }
@@ -69,7 +71,7 @@ class Gen:
         self.masks = r.random() < 0.25
         # Of its own, so that a seed still gives the program it did.
         self.maps = random.Random(repr(r.getstate())).random() < 0.35
-        self.asked = {"m": "1", "h": "-1"}
+        self.asked = {"m": "1", "h": "-1", "c": "At { k: 1, n: -1 }"}
 
     def low(self, n):
         """The low part of a number: as a remainder, or as a mask, which
@@ -148,6 +150,8 @@ class Gen:
 
     def key(self, m):
         r, e = self.r, self.num
+        if m == "c":
+            return f"At {{ k: {self.key('m')}, n: {self.key('h')} }}"
         return r.choice([str(r.randint(0, 5)), f"({e(0)} {self.low(8)})"]) \
             if m == "m" else r.choice(
                 [str(r.randint(-3, 3)), "n", f"(n % {r.randint(2, 5)})"])
@@ -155,9 +159,9 @@ class Gen:
     def mapped(self):
         """A map changed, or asked something."""
         r, e = self.r, self.num
-        m = r.choice("mhh")
+        m = r.choice("mhhcc")
         k, j = self.key(m), self.key(m)
-        if k.lstrip("-").isdigit():
+        if not re.search(r"\b[a-z][.\w]*\b(?!:)", k):
             self.asked[m] = k
         v = f"In {{ v: Low({e(1)} {self.low(32)}) }}"
         opts = [
@@ -171,6 +175,8 @@ class Gen:
             lambda: f"{m} = keep({m}, {k}, {v}); t = {m}[{k}].v",
             lambda: f"{m} = keep({m}, {k}, {v}); t = if has({m}, {j}) "
                     f"{{ {m}[{j}].v }} else {{ 50 + len({m}) }}",
+            lambda: "let k = At { k: 1, n: n }; c = keep(c, k, q); k.n = 2; "
+                    f"t = if has(c, k) {{ c[k].v }} else {{ len(c) }}",
             lambda: f"t = len({m})", lambda: f"t = len(keys({m}))",
             lambda: f"t = if has({m}, {k}) {{ {m}[{k}].v }} else {{ {e(0)} }}",
             lambda: f"if has({m}, {k}) {{ {m}[{k}].v = Low({e(1)} "
@@ -180,8 +186,8 @@ class Gen:
                     f"({m}[{k}], Low({e(0)} {self.low(16)})) }} else {{ true }}",
             lambda: f"if {self.cond()} {{ {m} = forget({m}, {k}); true }} else "
                     f"{{ {m} = keep({m}, {k}, {v}); true }}",
-            lambda: f"t = if len({m}) > 1 && keys({m})[0] < keys({m})[1] "
-                    f"{{ 1 }} else {{ 2 }}",
+            lambda: f"t = if len({m}) > 1 && keys({m})[0]{'.k' * (m == 'c')} "
+                    f"< keys({m})[1]{'.k' * (m == 'c')} {{ 1 }} else {{ 2 }}",
             lambda: f"t = if all z in keys({m}) :: {m}[z].v < "
                     f"{r.randint(3, 20)} {{ 1 }} else {{ 0 }}"]
         if m == "h":
@@ -282,6 +288,7 @@ class Gen:
             "    uses { clock.deadline }\n"
             "{ let t = 0 + x; let q = In { v: Low(3) }; "
             + ("let m: map<u32, In> = []; let h: ordered<i32, In> = []; "
+               "let c: map<At, In> = []; "
                if self.maps else "") + f"{self.body};\n"
             "  o.t = t; o.q = q; o.n = n;"
             f"  {self.tail} }}\n")

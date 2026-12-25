@@ -1399,7 +1399,7 @@ class Engine:
         """Some function of the three, and no more than the mask. Which one is
            nobody's to know, so that a proof holds whatever the hash."""
         U64 = T.Prim("u64")
-        s, k, m = (self.coerce(v, ty, st, n.line)
+        s, k, m = (self.coerce(v, ty, st, n.line) if self.num(v.ty) else v
                    for v, ty in zip(a, (U64, U64, T.U32)))
         f = self.e.uf("scatter!", [v.term.sort() for v in (s, k, m)], self.u32)
         row = Val(self.length(f(s.term, k.term, m.term)), T.U32)
@@ -1438,8 +1438,12 @@ class Engine:
             ty, has = rep.args[0], self.mapped(rep)[0](m)
 
             def inside(v):
-                small = self.e.num.in_type(v, *self.num(ty))
                 m = z3.Select(has, v)
+                if self.num(ty) is None:
+                    # A record, and what is so of any one of its type.
+                    is_one = self.typed(Val(v, ty), State({}, (), None)).path
+                    return conj(z3, (m, *is_one))
+                small = self.e.num.in_type(v, *self.num(ty))
                 return m if small is None else z3.And(m, small)
         else:
             xs, st = self.run(n.src, st)

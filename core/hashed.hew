@@ -1,5 +1,5 @@
 // What a `map` runs, proved: `set_key`, `lose_key` and `all_keys`, over any
-// `u64` keys and whatever the hash. See docs/MAP.md.
+// keys and whatever the hash. See docs/MAP.md.
 //
 // Entries are numbered from 1. Each is in a row, by its hash, and links to the
 // next in that row. A new one goes on the front, so that links always run from a
@@ -11,7 +11,10 @@
 //
 // `q` and `w` are any key and value at all, as in ordered.hew.
 
-type Entry = { key: u64, row: u32, next: u32 }
+// What a key is. Nothing here looks inside one: they are compared, copied and
+// given to `scatter`, so a record of integers does as well.
+type Id    = u64
+type Entry = { key: Id, row: u32, next: u32 }
 type Head  = { s: u32 }
 
 // In these, slot x is in no row. With x = 0 every one is.
@@ -36,7 +39,7 @@ fact headed(es: list<Entry>, hs: list<Head>, n: u32, x: u32) -> bool
         i != x && es[i].row == b ==> i <= hs[b].s)
 }
 
-fn seek(es: list<Entry>, hs: list<Head>, n: u32, b: u32, key: u64) -> u32
+fn seek(es: list<Entry>, hs: list<Head>, n: u32, b: u32, key: Id) -> u32
     requires b < len(hs),
              linked(es, len(hs), n, 0),
              nearest(es, n, 0),
@@ -61,7 +64,7 @@ fn seek(es: list<Entry>, hs: list<Head>, n: u32, b: u32, key: u64) -> u32
 }
 
 // Slot n + 1, at the front of row b.
-fn push(es: &mut list<Entry>, hs: &mut list<Head>, n: u32, b: u32, key: u64) -> u32
+fn push(es: &mut list<Entry>, hs: &mut list<Head>, n: u32, b: u32, key: Id) -> u32
     requires b < len(hs),
              n < 4294967294,
              linked(es, len(hs), n, 0),
@@ -139,7 +142,7 @@ fn lop(es: list<Entry>, hs: &mut list<Head>, n: u32, i: u32) -> bool
 }
 
 // Put slot i in row b's chain, where its number belongs.
-fn splice(es: &mut list<Entry>, hs: &mut list<Head>, n: u32, i: u32, b: u32, key: u64) -> bool
+fn splice(es: &mut list<Entry>, hs: &mut list<Head>, n: u32, i: u32, b: u32, key: Id) -> bool
     requires i >= 1, i <= n, b < len(hs),
              linked(es, len(hs), n, i),
              nearest(es, n, i),
@@ -207,7 +210,7 @@ fn remove(es: &mut list<Entry>, hs: &mut list<Head>, n: u32, i: u32) -> u32
 // ── rows from keys, and growth
 // The hash in use. 0 is the cheap one.
 type Mode = { seed: u64 }
-fact home(seed: u64, mask: u32, key: u64) -> u32 { scatter(seed, key, mask) }
+fact home(seed: u64, mask: u32, key: Id) -> u32 { scatter(seed, key, mask) }
 
 fact filed(es: list<Entry>, n: u32, mask: u32, seed: u64) -> bool
 {
@@ -217,7 +220,7 @@ fact distinct(es: list<Entry>, n: u32) -> bool
 {
     n < len(es) && (all i in 1 .. n + 1 :: all j in 1 .. i :: es[i].key != es[j].key)
 }
-fn row_of(seed: u64, mask: u32, key: u64) -> u32
+fn row_of(seed: u64, mask: u32, key: Id) -> u32
     ensures result == home(seed, mask, key), result <= mask
     uses    { }
 {
@@ -289,7 +292,7 @@ fn crowded(es: list<Entry>, hs: list<Head>, n: u32, b: u32) -> bool
 }
 
 // ── what a map stands on
-fn find(es: list<Entry>, hs: list<Head>, mode: Mode, n: u32, key: u64) -> u32
+fn find(es: list<Entry>, hs: list<Head>, mode: Mode, n: u32, key: Id) -> u32
     requires len(hs) >= 1,
              filed(es, n, len(hs) - 1, mode.seed),
              distinct(es, n),
@@ -304,7 +307,7 @@ fn find(es: list<Entry>, hs: list<Head>, mode: Mode, n: u32, key: u64) -> u32
     seek(es, hs, n, row_of(mode.seed, len(hs) - 1, key), key)
 }
 
-fn insert(es: &mut list<Entry>, hs: &mut list<Head>, mode: &mut Mode, n: u32, key: u64, fresh: u64) -> u32
+fn insert(es: &mut list<Entry>, hs: &mut list<Head>, mode: &mut Mode, n: u32, key: Id, fresh: u64) -> u32
     requires n < 4294967294,
              len(hs) >= 1,
              filed(es, n, len(hs) - 1, mode.seed),
@@ -366,12 +369,12 @@ type Val  = { v: u32 }
 type Cell = { v: Val }
 
 // q is held, with w; or with something.
-fact holds(es: list<Entry>, vs: list<Cell>, n: u32, q: u64, w: Val) -> bool
+fact holds(es: list<Entry>, vs: list<Cell>, n: u32, q: Id, w: Val) -> bool
 {
     n < len(es) && n < len(vs) &&
     (any i in 1 .. n + 1 :: es[i].key == q && vs[i].v == w)
 }
-fact is_held(es: list<Entry>, n: u32, q: u64) -> bool
+fact is_held(es: list<Entry>, n: u32, q: Id) -> bool
 {
     n < len(es) && (any i in 1 .. n + 1 :: es[i].key == q)
 }
@@ -390,8 +393,8 @@ fn store(vs: &mut list<Cell>, i: u32, val: Val) -> bool
 
 // A key that is not held.
 fn put_new(es: &mut list<Entry>, hs: &mut list<Head>, vs: &mut list<Cell>,
-           mode: &mut Mode, n: u32, key: u64, val: Val, fresh: u64,
-           q: u64, w: Val) -> u32
+           mode: &mut Mode, n: u32, key: Id, val: Val, fresh: u64,
+           q: Id, w: Val) -> u32
     requires n < 4294967294,
              len(hs) >= 1,
              n < len(vs),
@@ -421,7 +424,7 @@ fn put_new(es: &mut list<Entry>, hs: &mut list<Head>, vs: &mut list<Cell>,
 
 // The key in slot i goes. The last takes its slot.
 fn take(es: &mut list<Entry>, hs: &mut list<Head>, vs: &mut list<Cell>, mode: Mode,
-        n: u32, i: u32, q: u64, w: Val) -> u32
+        n: u32, i: u32, q: Id, w: Val) -> u32
     requires i >= 1, i <= n,
              len(hs) >= 1,
              n < len(vs),
@@ -449,8 +452,8 @@ fn take(es: &mut list<Entry>, hs: &mut list<Head>, vs: &mut list<Cell>, mode: Mo
 // `key` reads `val`, and every other key as before. `fresh` is the seed to use
 // if the cheap hash turns out to be a poor one.
 fn set_key(es: &mut list<Entry>, hs: &mut list<Head>, vs: &mut list<Cell>,
-        mode: &mut Mode, n: u32, key: u64, val: Val, fresh: u64,
-        q: u64, w: Val) -> u32
+        mode: &mut Mode, n: u32, key: Id, val: Val, fresh: u64,
+        q: Id, w: Val) -> u32
     requires n < 4294967294,
              len(hs) >= 1,
              n < len(vs),
@@ -480,7 +483,7 @@ fn set_key(es: &mut list<Entry>, hs: &mut list<Head>, vs: &mut list<Cell>,
 
 // `key` is not held, and every other key is as before.
 fn lose_key(es: &mut list<Entry>, hs: &mut list<Head>, vs: &mut list<Cell>, mode: Mode,
-          n: u32, key: u64, q: u64, w: Val) -> u32
+          n: u32, key: Id, q: Id, w: Val) -> u32
     requires len(hs) >= 1,
              n < len(vs),
              filed(es, n, len(hs) - 1, mode.seed),
@@ -505,10 +508,10 @@ fn lose_key(es: &mut list<Entry>, hs: &mut list<Head>, vs: &mut list<Cell>, mode
     if i != 0 { take(es, hs, vs, mode, n, i, q, w) } else { n }
 }
 
-type Key = { k: u64 }
+type Key = { k: Id }
 
 // Every key once, in the order of their slots, which no hash has a say in.
-fn all_keys(es: list<Entry>, n: u32, q: u64) -> list<Key>
+fn all_keys(es: list<Entry>, n: u32, q: Id) -> list<Key>
     requires distinct(es, n)
     ensures  len(result) == n,
              all j in 0 .. n :: all i in 0 .. j :: result[i].k != result[j].k,
@@ -531,8 +534,8 @@ fn all_keys(es: list<Entry>, n: u32, q: u64) -> list<Key>
 
 type Map = { es: list<Entry>, hs: list<Head>, vs: list<Cell>, mode: Mode, n: u32 }
 
-// Nothing held. `v` is what place 0, which is not used, has in it.
-fn nothing(v: Val, q: u64, w: Val) -> Map
+// Nothing held. `v` and `q` are what place 0, which is not used, has in it.
+fn nothing(v: Val, q: Id, w: Val) -> Map
     ensures len(result.hs) >= 1,
              result.n < len(result.vs),
              filed(result.es, result.n, len(result.hs) - 1, result.mode.seed),
@@ -544,6 +547,6 @@ fn nothing(v: Val, q: u64, w: Val) -> Map
              !holds(result.es, result.vs, result.n, q, w)
     uses     { clock.deadline }
 {
-    Map { es: [Entry { key: 0, row: 0, next: 0 }], hs: no_heads(8),
+    Map { es: [Entry { key: q, row: 0, next: 0 }], hs: no_heads(8),
           vs: [Cell { v: v }], mode: Mode { seed: 0 }, n: 0 }
 }

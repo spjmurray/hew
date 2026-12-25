@@ -1519,8 +1519,24 @@ case("a diverged branch is dropped from the join, not merged",
 # The two maps: what each operation refuses.
 print("maps")
 for _frag, _src in (
-        ("the keys of a map are integers, not bool",
+        ("the keys of a map are integers, or records of nothing but integers",
          "fn f(m: map<bool, u32>) -> u32 uses { } { 0 }"),
+        ("records of nothing but integers, not N",
+         "type N = { a: u8, b: bool } "
+         "fn f(m: map<N, u32>) -> u32 uses { } { 0 }"),
+        ("records of nothing but integers, not N",
+         "linear type N = { a: u8 } discharged_by shut "
+         "fn shut(n: N) -> bool uses { } "
+         "fn f(m: map<N, u32>) -> u32 uses { } { 0 }"),
+        ("no order to put records in: use a map",
+         "type N = { a: u8 } "
+         "fn f(m: ordered<N, u32>) -> u32 uses { } { 0 }"),
+        ("a key given to has has type O, expected N",
+         "type N = { a: u8 } type O = { a: u8 } "
+         "fn f(m: map<N, u32>, k: O) -> bool uses { } { has(m, k) }"),
+        ("scatter does not accept",
+         "type N = { a: bool } "
+         "fn f(k: N) -> u32 uses { } { scatter(0, k, 7) }"),
         ("as map<K, V>", "fn f(m: map<u8>) -> u32 uses { } { 0 }"),
         ("a map cannot hold a H, which is linear",
          "linear type H = { fd: u32 } discharged_by shut "
@@ -1635,6 +1651,45 @@ fn far(n: u32, by: u64) -> list<u64>
         m = keep(m, k, i);
         if i % 3 == 2 { m = forget(m, k - 2 * by) };
         k = k + by;
+        i = i + 1
+    };
+    keys(m)
+}
+type Name = { b: u64, a: i32, n: u8 } where n <= 200
+type Alias = Name
+fn name(i: u32) -> Name uses { }
+{ if i % 2 == 0 { Name { b: i, a: -3, n: 7 } } else { Name { n: 200, b: i / 2, a: 2147483647 } } }
+fn names(n: u32) -> list<Alias>
+    requires n <= 100000
+    uses { clock.deadline }
+{
+    let m: map<Alias, Cell> = [];
+    let i = 0;
+    while i < n invariant i <= n, n <= 100000, len(m) <= i decreases n - i {
+        let k = name(i);
+        if has(m, k) { m[k].v = i; true } else { m = keep(m, k, Cell { v: i }); true };
+        if i % 5 == 4 { m = forget(m, name(i - 3)); true } else { true };
+        i = i + 1
+    };
+    keys(m)
+}
+fn nest(n: u32) -> map<Name, map<Name, u32>> uses { }
+{ let a: map<Name, u32> = []; a = keep(a, name(n), 5);
+  let b: map<Name, map<Name, u32>> = []; b = keep(b, name(1), a); let two = name(2); b = keep(b, two, a);
+  b = keep(b, two, keep(b[two], name(3), 9)); b }
+fn hashed(s: u64, k: u64, a: i32, n: u8, m: u32) -> u32 requires n <= 200 uses { }
+{ scatter(s, Name { b: k, a: a, n: n }, m) }
+fn alike(x: u32, y: u32) -> bool ensures result == (name_of(x, 1) == name_of(y, 1)) uses { }
+{ let p = name_of(x, 1); let q = Name { n: 1, b: y, a: 0 }; p == q && !(p != q) }
+fact name_of(x: u32, n: u8) -> Name { Name { b: x, a: 0, n: 1 } }
+fn high(n: u32) -> list<Alias> uses { clock.deadline }
+{
+    let m: map<Alias, bool> = [];
+    let i = 0;
+    let b: u64 = 0;
+    while i < n decreases n - i {
+        m = keep(m, Name { b: b, a: -1, n: 0 }, true);
+        b = b + 72057594037927936;
         i = i + 1
     };
     keys(m)
@@ -2088,6 +2143,14 @@ fn other(n: u32) -> u32
              "m: ordered<i32, V>, k: i32",
              "key_above(m, k) == k + 1",
              "len(m) > 0, k < highest(m), k < 100"),
+            ("one field of a key is all of it", "m: map<N, V>, j: N, k: N",
+             "has(m, k)", "has(m, j), j.a == k.a"),
+            ("one field of a key is what is hashed",
+             "s: u64, j: N, k: N, m: u32",
+             "scatter(s, j, m) == scatter(s, k, m)", "j.a == k.a"),
+            ("false, of keys that are records", "m: map<N, V>, k: N", "false",
+             "has(m, k), len(m) > 2, keys(m)[0].a < k.a, "
+             "all q in keys(m) :: m[q].v > q.a"),
             ("same count, same map",
              "m: map<u32, V>, n: map<u32, V>",
              "m == n",
@@ -2110,7 +2173,8 @@ fn other(n: u32) -> u32
              "{ v: 2 })) == len(m), len(forget(forget(m, k), "
              "keys(m)[0])) >= 1, any q in keys(m) :: q != k && m[q].v "
              "== 3")):
-        _d = parse(f"type V = {{ v: u32 }}\nfn f({_ps}) -> bool "
+        _d = parse(f"type V = {{ v: u32 }}\ntype N = {{ a: u8, b: i32 }}"
+                   f" where a <= 9\nfn f({_ps}) -> bool "
                    + (f"requires {_need} " if _need else "")
                    + f"ensures {_claim} uses {{ clock.deadline }} {{ true }}",
                    "<maps>")
@@ -3424,6 +3488,17 @@ fn slim(n: u32) -> u32 decreases n uses { clock.deadline }
              _g.stdout[:60] + _g.stderr)
         case(f"and its hash {'changes' if _changes else 'does not change'}",
              _got[1:2] == [_changes], f"{_got[:2]}")
+    # Nor does its proof know what a key is: one of any other sort does.
+    _s = open(os.path.join(_core, "hashed.hew")).read()
+    assert _s.count("type Id    = u64") == 1
+    _p = os.path.join(_t, "record_hashed.hew")
+    with open(_p, "w") as _o:
+        _o.write(_s.replace("type Id    = u64",
+                            "type Id    = { a: u64, b: i64, n: u32 }"))
+    _, _c = hewmod.program(_p)
+    _v = hewvc.verify(_c, written=False)
+    case("what a map runs proves with a record for a key, all of it",
+         len(_v) > 600 and all(o.result.kind == "PROVED" for o in _v))
     for _why, _a, _z, _fn in (
             ("changes its hash and leaves its entries",
              "        rehash(es, hs, i, len(hs), fresh)\n", "        true\n",
@@ -3452,6 +3527,10 @@ fn slim(n: u32) -> u32 decreases n uses { clock.deadline }
         _o.write(MAPS_RUN)
     for _fn, _argss in (("f", ([4], [5], [9])), ("g", ([],)),
                         ("h", ([4], [40])),
+                        ("names", ([10], [333])), ("nest", ([4],)),
+                        ("alike", ([4, 4], [4, 5])), ("high", ([10], [200])),
+                        ("hashed", ([0, 77, -5, 3, 1023],
+                                    [99, 2**64 - 1, -5, 200, 2**32 - 1])),
                         ("far", ([40, 1], [400, 1048576], [400, 4294967296]))):
         _d, _c = hewmod.program(_p)
         assert not _c.errors, _c.errors

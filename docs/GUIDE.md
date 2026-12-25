@@ -413,7 +413,8 @@ shorten. The integer builtins are `min`, `max`, `abs`, `popcount`, and
 `shl` and `shr`, which are `u32` only; `&`, `|` and `^` are operators.
 
 `scatter(seed, key, mask)` is a hash: a `u32` no more than `mask`, which is one
-less than the number of rows, a power of two. A proof knows that, and that the
+less than the number of rows, a power of two. `key` is anything a `map` can have
+for one. A proof knows that, and that the
 same three give the same row, and nothing else. Seed 0 is quick and keeps
 neighbouring keys together, and is poor on some patterns. Any other stirs every
 bit.
@@ -510,8 +511,11 @@ fn note_all(xs: list<Item>) -> map<u64, Seen>
 }
 ```
 
-- A key is any integer type. A value is anything but a linear one, which
-  `forget` would lose.
+- A key is any integer type. That of a `map` can also be a record of nothing but
+  integers, which is how to look something up by name: pack the letters into
+  `u64`s, and have fields enough for the longest, since two keys are one only if
+  every field is. An `ordered` has no order to put records in.
+- A value is anything but a linear one, which `forget` would lose.
 - `m[k] = v` is not an assignable place. Use `keep`, or write a field.
 - `keys` of an `ordered` is ascending, and a proof may lean on it. That of a
   `map` is in no order that a proof may lean on, though every run gives the same.
