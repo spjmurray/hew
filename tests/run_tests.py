@@ -4050,7 +4050,7 @@ with tempfile.TemporaryDirectory() as _t:
         case(f"duke: `{_main}` is well formed", not _gc.errors, f"{_gc.errors[:1]}")
     for _file, _least in (("small", 100), ("seen", 150), ("ears", 450), ("mixer", 550),
                           ("overlay", 150), ("things", 100), ("menu", 240), ("front", 65), ("tally", 115),
-                          ("film", 250), ("cinema", 120), ("fixtures", 1000), ("monitor", 190), ("mirror", 500), ("stack", 400), ("sight", 200),
+                          ("film", 250), ("cinema", 120), ("fixtures", 1000), ("monitor", 190), ("mirror", 500), ("cut", 250), ("stack", 400), ("sight", 200),
                           ("tape", 250), ("words", 150), ("chart", 800), ("ink", 550), ("shoulder", 100),
                           ("glass", 240), ("gear", 600), ("keys", 800), ("cheat", 600), ("hud", 1000), ("slime", 1700),
                           ("con", 1000), ("load", 200), ("keep", 700), ("save", 100),
@@ -4091,6 +4091,8 @@ with tempfile.TemporaryDirectory() as _t:
             ("film.hew", "if d + n > 64000 { 64000 } else { d + n }", "d + n", "along"),
             ("fixtures.hew", "if room > 0 { r % room } else { 0 }", "r % room", "melts"),
             ("monitor.hew", "if at > s.bytes || len(ys) > s.bytes - at { false } else { patch(s, at, ys) }", "patch(s, at, ys)", "pictured"),
+            ("cut.hew", "a.point2 >= r.wall && a.point2 - r.wall < r.walls", "a.point2 >= r.wall", "knots"),
+            ("cut.hew", "if n > MOST() { none } else {", "if false { none } else {", "cut"),
             ("mirror.hew", "if !old_one && len(r) < 64", "if !old_one", "added"),
             ("mirror.hew", "else { point(cs, a, b, c) } }", "else { stump(cs, a, b, c) } }", "trimmed"),
             ("stack.hew", "while i < 4096 && !is_marker", "while i <= 4096 && !is_marker", "marker"),
@@ -4242,6 +4244,45 @@ case("duke: rows are stood on end", [d.fields["b"] for d in _got] == [0, 3, 1, 4
 case("duke: a leaning picture covers the window",
      [_it.call("covers", [320, 200, _c, _s]) for _c, _s in ((16384, 0), (0, 16384), (11585, 11585))] == [324, 204, 370],
      f"{[_it.call('covers', [320, 200, _c, _s]) for _c, _s in ((16384, 0), (0, 16384), (11585, 11585))]}")
+
+# A room's outline in triangles. Every one must turn as the room does, and
+# between them come to its area: then they cover it, and nothing twice.
+_p = os.path.join(DUKE, "cut.hew")
+_it = Interp(hewc.program(_p)[0], _p)
+
+
+def _cut(*rings):
+    _w = []
+    for _ring in rings:
+        _at = len(_w)
+        _w += [(x, y, _at + (k + 1) % len(_ring)) for k, (x, y) in enumerate(_ring)]
+    return _cut_walls(_w)
+
+
+def _cut_walls(_w):
+    _m = hewrun.Record("Map", dict(
+        sectors=[hewrun.Record("Sector", dict(wall=0, walls=len(_w)))],
+        walls=[hewrun.Record("Wall", dict(x=x, y=y, point2=p)) for x, y, p in _w]))
+    _of = lambda a, b, c: (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    return [_of(*(_w[t.fields[k]] for k in "abc")) for t in _it.call("cut", [_m, 0])]
+
+
+_square = [(0, 0), (900, 0), (900, 900), (0, 900)]
+_pillar = lambda x, y: [(x, y), (x, y + 100), (x + 100, y + 100), (x + 100, y)]
+for _what, _rings, _area in (
+        ("a square", [_square], 1620000),
+        ("a room with a corner in it", [[(0, 0), (900, 0), (100, 100), (0, 900)]], 180000),
+        ("a room round a pillar", [_square, _pillar(400, 400)], 1600000),
+        ("a room round two pillars", [_square, _pillar(200, 400), _pillar(600, 500)], 1580000),
+        ("a shut door, that doubles back", [[(0, 0), (0, 576), (0, 30), (-64, 0), (-128, 30), (-128, 576), (-128, 0)]], 3840)):
+    _got = _cut(*_rings)
+    case(f"duke: {_what} is cut into triangles",
+         abs(sum(_got)) == _area and (min(_got) >= 0 or max(_got) <= 0), f"{_got}")
+for _what, _got in (("a room that crosses itself", _cut([(0, 0), (900, 900), (900, 0), (0, 900)])),
+                    ("a room with a pillar outside it", _cut(_square, [(5, -200), (5, -100), (100, -100)])),
+                    ("a room with no end", _cut_walls([(0, 0, 1), (900, 0, 2), (900, 900, 1)])),
+                    ("a room whose walls are another's", _cut_walls([(0, 0, 1), (900, 0, 2), (900, 900, 7)]))):
+    case(f"duke: {_what} is not cut wrongly", _got == [], f"{_got}")
 
 # What is in a mirror is seen from as far behind it. Whether it is what the
 # original shows is `framecheck.py`'s to say.

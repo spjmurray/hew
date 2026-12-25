@@ -1524,14 +1524,14 @@ fn freezes(w: &mut World, g: Game, slow: bool) -> Game
 fn summons(w: &mut World, g: Game) -> Summoned
     uses { clock.deadline }
 {
-    let r = Summoned { g: g, yes: false };
     let ps = g.held.presses;
+    let r = Summoned { g: g, yes: false };
     let i: u32 = 0;
     while i < len(ps) && !r.yes
         invariant i <= len(ps)
         decreases len(ps) - i
     {
-        r = summoned(w, g, ps[i]);
+        r = summoned(w, r.g, ps[i]);
         i = i + 1
     };
     r
@@ -1614,24 +1614,25 @@ fn fronted(w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>, clock: Clock
     requires filed(k.grp, len(xs))
     uses     { clock.deadline }
 {
-    let r = g;
     let was_up = !playing(g);
+    let reading = g.help != 0;
     // only a recording comes in behind the menus
     if g.arrived != -1 && in_play(g.front.s) { hushed(come_in(g, clock), true) } else {
-    r = if g.front.soon == 5 { if g.wire.on { offers(g) } else { contended(w, g, b, k, xs, clock) } } else { if g.front.soon != 0 && g.front.soon != 6 { commence(w, g, b, k, xs) } else {
+    let r = if g.front.soon == 5 { if g.wire.on { offers(g) } else { contended(w, g, b, k, xs, clock) } } else { if g.front.soon != 0 && g.front.soon != 6 { commence(w, g, b, k, xs) } else {
         if g.help != 0 { reads(g) } else { if was_up {
             if has_menu(g.front.s) { answering(w, g, clock) } else {
                 if between(g.front.s) { paused(w, g, b, k, xs, clock) } else { posing(w, g, b, k, xs, clock) } }
         } else {
             if g.club.talk.mode != 0 { chats(w, g) } else {
             let f = summons(w, g);
-            if f.yes { f.g } else { if escaped(g.held.presses) && (g.glass.chart.up == 0 || w.me.camera != NONE()) { looks_up(w, g) } else {
-                let h = minded(w, g, clock);
+            if f.yes { f.g } else { if escaped(f.g.held.presses) && (f.g.glass.chart.up == 0 || w.me.camera != NONE()) { looks_up(w, f.g) } else {
+                let h = minded(w, f.g, clock);
                 if h.wire.on { h } else { types(w, h, b, k, xs) }
             } } }
         } } }
     };
-    hushed(come_in(r, clock), was_up || g.help != 0 || !playing(r))
+    let deaf = was_up || reading || !playing(r);
+    hushed(come_in(r, clock), deaf)
     }
 }
 
@@ -1740,10 +1741,13 @@ fn chats(w: &mut World, g: Game) -> Game
 fn minded(w: &mut World, g: Game, clock: Clock) -> Game
     uses { clock.deadline }
 {
-    let r = g;
     let ps = g.held.presses;
+    let going = is_going(g.typing);
+    let nearer = g.held.nearer;
+    let further = g.held.further;
+    let r = g;
     let i: u32 = 0;
-    while i < len(ps) && !is_going(g.typing)
+    while i < len(ps) && !going
         invariant i <= len(ps)
         decreases len(ps) - i
     {
@@ -1756,7 +1760,7 @@ fn minded(w: &mut World, g: Game, clock: Clock) -> Game
         r.glass = tapped(r.glass, w, ps[i].key, circle_free(w.ticks, Part(0)));
         i = i + 1
     };
-    r.glass.chart = zoomed(r.glass.chart, g.held.nearer, g.held.further, clock);
+    r.glass.chart = zoomed(r.glass.chart, nearer, further, clock);
     r
 }
 
@@ -1983,6 +1987,13 @@ fn obeyed(s: &mut Screen, al: &mut Album, w: &mut World, g: Game, b: Book, k: Ki
     ensures  s.programs == 2, s.width == old(s.width), s.height == old(s.height)
     uses     { io.write, screen.screen, clock.deadline }
 {
+    match g.want { Nothing => g, _ => ordered(s, al, w, g, b, k, xs) }
+}
+fn ordered(s: &mut Screen, al: &mut Album, w: &mut World, g: Game, b: Book, k: Kit, xs: list<Byte>) -> Game
+    requires s.programs == 2, filed(k.grp, len(xs))
+    ensures  s.programs == 2, s.width == old(s.width), s.height == old(s.height)
+    uses     { io.write, screen.screen, clock.deadline }
+{
     let r = g;
     r.want = Nothing;
     match g.want {
@@ -2039,9 +2050,10 @@ fn snapped_up(s: &mut Screen, xs: list<Byte>, k: Kit, w: &mut World, g: Game) ->
     ensures s.programs == old(s.programs), s.width == old(s.width), s.height == old(s.height)
     uses    { io.write, screen.screen, clock.deadline }
 {
+    let wanted = g.snap;
     let r = g;
     r.snap = false;
-    if g.snap && s.width >= 1 && s.width <= 4096 && s.height >= 1 && s.height <= 4096
+    if wanted && s.width >= 1 && s.width <= 4096 && s.height >= 1 && s.height <= 4096
         && inside(k.pal.colours, 768, len(xs)) {
         let out: list<Byte> = [];
         let a = s.width;

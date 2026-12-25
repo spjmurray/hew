@@ -138,8 +138,23 @@ fn flatly(p: Paint, m: Mark) -> Paint
             nearer: 0, lo: p.lo, hi: p.hi }
 }
 
-// All of them, each its own pass: one may be seen through another. Those with
-// 8 to them go in `r`, and the rest in `v`, where the world is seen.
+// The next of them. What cannot be seen through goes with the one before, if
+// nor can that.
+fn laid(ps: &mut list<Pass>, from: u32, to: u32, blend: bool) -> bool
+    requires passes_ok(ps, from), from <= to, from % 3 == 0, to % 3 == 0, len(ps) <= 300000
+    ensures  passes_ok(ps, to), len(ps) <= old(len(ps)) + 1
+    uses     { clock.deadline }
+{
+    let n = len(ps);
+    if !blend && n > 0 && ps[n - 1].how == 5 && ps[n - 1].to == from && ps[n - 1].from % 3 == 0 { ps[n - 1].to = to; true } else {
+        ps = append(ps, Pass { from: from, to: to, how: if blend { 4 } else { 5 } });
+        true
+    };
+    true
+}
+
+// All of them, one over another. Those with 8 to them go in `r`, and the rest
+// in `v`, where the world is seen.
 fn overlay(xs: &mut list<Corner>, ps: &mut list<Pass>, r: Room, v: Room, a: Atlas, rs: Remaps, clock: u32,
            ms: list<Mark>) -> bool
     requires whole(xs), passes_ok(ps, len(xs)), len(ps) <= 200000
@@ -153,7 +168,7 @@ fn overlay(xs: &mut list<Corner>, ps: &mut list<Pass>, r: Room, v: Room, a: Atla
     {
         let from = len(xs);
         mark(xs, if has(ms[i].stat, 8) { r } else { v }, a, rs, clock, ms[i]);
-        ps = append(ps, Pass { from: from, to: len(xs), how: 4 });
+        laid(ps, from, len(xs), has(ms[i].stat, 1));
         i = i + 1
     };
     true
