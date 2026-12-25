@@ -2,8 +2,8 @@
 
     python3 rigs/threads/by_hand.py DIR
 
-DIR holds bt.c and kn.c, from hewc.py; bt_thr.c and kn_thr.c are written there.
-Set THREADS to run them. It edits text, so it breaks when hewc's output changes.
+DIR holds bt.c and kn.c, from hewc.py; bt_thr.c, kn_thr.c and bt_ar.c are
+written there. Set THREADS to run the first two. It edits text, so it breaks when hewc's output changes.
 """
 import os
 import re
@@ -67,3 +67,23 @@ static void run_all(const L4 *c, const L4 *q) { c_ = c; q_ = q; hew_seed(); int 
     for (int k = 0; k < 7; k++) if (write(1, out_[k], len_[k]) != (ssize_t)len_[k]) hew_die("write"); }
 '''%cases+body
 open(os.path.join(D, 'kn_thr.c'), 'w').write(s)
+# binary-trees again, on one thread, with its nodes in memory that goes all at once:
+# nothing is freed, and each round starts where the last one did
+s = open(os.path.join(D, 'bt.c')).read()
+i = s.index('#ifdef HEW_POOL')
+j = s.index('#endif\n', i) + 7
+s = s[:i] + '''#include <sys/mman.h>
+static char *ar_at, *ar_end;
+static void ar_open(void) { size_t n = (size_t)1 << 30; ar_at = mmap(0, n, PROT_READ|PROT_WRITE, MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE, -1, 0); if (ar_at == MAP_FAILED) hew_die("arena"); ar_end = ar_at + n; }
+#define HEW_POOL_OF(T)
+static inline void *hew_node(size_t size) { char *p = ar_at; if ((size_t)(ar_end - p) < size) hew_die("out of memory"); ar_at = p + size; return p; }
+#define HEW_NODE(T) hew_node(sizeof(struct T##_node))
+#define HEW_NODE_FREE(T, a) ((void)0)
+''' + s[j:]
+k = s.index('static uint64_t f4_churn(uint32_t p_depth, uint32_t p_times) {\n')
+e = s.index('\n}\n', k)
+c = put(s[k:e], 'S3_free(&t_5);', 't_5 = 0; ar_at = mark;', 2)
+c = c.replace('    uint32_t t_1;\n', '    char *mark = ar_at;\n    uint32_t t_1;\n', 1)
+s = s[:k] + c + s[e:]
+s = put(s, 'int main(int argc, char **argv) {', 'int main(int argc, char **argv) { ar_open();')
+open(os.path.join(D, 'bt_ar.c'), 'w').write(s)

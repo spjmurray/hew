@@ -35,6 +35,22 @@ Seconds.
 - k-nucleotide's seven counts share nothing but what they read. It stops at the
   longest count and the reading, which are not split.
 
+## Memory that goes all at once
+
+binary-trees at depth 21 on one core, with one thread. In the last, a round's nodes
+are cut from one block and nobody frees them: the next round starts at the same place,
+which is what DESIGN §10 has for a request.
+
+| | s | MB |
+|---|---|---|
+| `malloc` | 13.8 | 257 |
+| a pool, `-DHEW_POOL` | 7.6 | 130 |
+| C #2, Zerfas, pool | 4.55 | 163 |
+| **a block, dropped each round** | **4.32** | 129 |
+
+By hand: `hewc.py` does not know that a round's trees die with it, and here somebody
+told it.
+
 ## Messages
 
 A prime sieve, 4,000 primes: a task for each, passing about 8 million messages through
