@@ -41,19 +41,19 @@ better. `rigs/map/run.py` does it, and `rigs/map/results.txt` has the seconds.
 
 | | what it needs | `map` | `ordered` |
 |---|---|---|---|
-| k-nucleotide | counts by key | **0.95** | |
+| k-nucleotide | counts by key | **0.92** | |
 | lru, 1,000 entries | a key's slot | 1.34 | |
-| lru, 1,000,000 entries | a key's slot | **0.55** | |
-| lru, both sizes | and the oldest entry | | 5.1 and 2.5, with `map` |
-| heapsort, 4,000,000 | everything in order | | 1.00, in 38 MB and not 92 |
-| LRAT checker | a clause by number | 1.13 | |
-| SAT solver, 250 variables | the most active | | 1.19 |
-| SAT solver, 16,000 variables | the most active | | **0.21** |
-| sparse array, well filled | a value by index | 1.38 | |
-| sparse array, 1 in 100 used | a value by index | **0.06**, in 17 MB and not 1,177 | |
+| lru, 1,000,000 entries | a key's slot | **0.54** | |
+| lru, both sizes | and the oldest entry | | 5.2 and 2.5, with `map` |
+| heapsort, 4,000,000 | everything in order | | 1.01, in 38 MB and not 92 |
+| LRAT checker | a clause by number | 1.12 | |
+| SAT solver, 250 variables | the most active | | 1.20 |
+| SAT solver, 16,000 variables | the most active | | **0.26** |
+| sparse array, well filled | a value by index | 1.29 | |
+| sparse array, 1 in 100 used | a value by index | **0.08**, in 17 MB and not 605 | |
 
 - **Neither does the other's job.** An `ordered` finds the most active variable
-  among 16,000 five times faster than looking at them all. A `map` cannot
+  among 16,000 four times faster than looking at them all. A `map` cannot
   answer that without listing every key.
 - **A list indexed by number still wins where the numbers are dense**: the LRAT
   checker, the well-filled array. So does a scan of a few hundred.
@@ -131,14 +131,15 @@ then a plain statement about numbers, with no recursion.
 
 **All of it is proved**, in `rigs/map/hashed.hew`: `keep`, `forget` and `keys`, and
 under them growing and changing the hash. `python3 interpreter/hewprove.py
-rigs/map/hashed.hew` counts 808 obligations in 11 s, the dearest at two fifths of
-the solver's limit. For any key at all: after `keep` it reads as before, unless
+rigs/map/hashed.hew` counts 669 obligations in 10 s. For any key at all: after `keep` it reads as before, unless
 it is the one kept; after `forget` it is held as before, unless it is the one
 forgotten; `keys` has it once if it is held and not otherwise. Each says what
 becomes of the number held.
 
 It needed one builtin, `scatter`, a hash of which a proof knows only that it is a
-function and in range. Twelve broken versions were tried and none proves; the
+function and in range. Both types also led to a mend in the prover, which took
+an `if` a side at a time when it had changed a record and not when it had changed
+a list. Twelve broken versions were tried and none proves; the
 suite keeps three, and runs 200,000 steps against a Python model, with keys that
 make the hash change and keys that do not.
 
@@ -159,7 +160,7 @@ the last column were chosen for the cheap one. The seed, picked at start-up, is
 what stops anyone choosing keys for the strong one. No program can see it. It
 is not a cryptographic defence and is not claimed as one.
 
-- **k-nucleotide moves to `map`**, which is 5% faster than its own table.
+- **k-nucleotide moves to `map`**, which is 8% faster than its own table.
 - **lru stays as it is.** At the published size, 1,000 entries, a `map` is 34%
   slower. At 1,000,000 it is nearly twice as fast.
 - Compiled from hew, a chained table was 10% slower than the same in C at
@@ -181,8 +182,7 @@ has no recursion in it, where a B-tree's does.
 **All of it is proved**, in `rigs/map/ordered.hew`: `keep`, `forget`, `keys`,
 lowest, highest and the neighbours, and under them splitting, joining and
 reusing blocks. `python3 interpreter/hewprove.py rigs/map/ordered.hew` counts
-1,632 obligations in 17 s, the dearest at a fifth of the solver's limit, with
-the prover as it is. No change to it was needed.
+1,399 obligations in 18 s.
 
 What it says is what a caller will be told. For any key at all: after `keep` it
 reads as before, unless it is the one kept; after `forget` it is held as before,

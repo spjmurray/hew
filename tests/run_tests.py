@@ -3158,7 +3158,12 @@ fn slim(n: u32) -> u32 decreases n uses { clock.deadline }
              "    dir[d].lo = if i == 0 { key } else { dir[d].lo };\n", "",
              "put_in"),
             ("reuses a block in use", "    dir[d].b = b;\n    dir[d].n = n;\n",
-             "    dir[d].n = n;\n", "enter")):
+             "    dir[d].n = n;\n", "enter"),
+            ("in one arm of an `if`, builds no block",
+             "{ more(dir, nd, pool, p, q, w) }", "{ true }", "grow"),
+            ("in one arm of an `if`, keeps the old value",
+             "        set_in(dir, nd, pool, s.d, s.i, val, q, w);\n", "",
+             "keep")):
         _s = open(os.path.join(_map, "ordered.hew")).read()
         assert _s.count(_a) == 1, _why
         _p = os.path.join(_t, "broken_ordered.hew")
@@ -3211,7 +3216,11 @@ fn slim(n: u32) -> u32 decreases n uses { clock.deadline }
              _got[1:2] == [_changes], f"{_got[:2]}")
     for _why, _a, _z, _fn in (
             ("changes its hash and leaves its entries",
-             "        rehash(es, hs, i, len(hs), fresh);\n", "", "insert"),
+             "        rehash(es, hs, i, len(hs), fresh)\n", "        true\n",
+             "insert"),
+            ("in one arm of an `if`, puts a key and does not count it",
+             "key, val, fresh, q, w)\n    }", "key, val, fresh, q, w);\n"
+             "        n\n    }", "keep"),
             ("deletes a key and keeps its value", "    vs[i].v = vs[n].v;\n",
              "", "take"),
             ("stops a lookup early", "while i != 0 && es[i].key != key",

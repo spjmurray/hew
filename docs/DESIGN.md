@@ -1898,6 +1898,19 @@ does `fuzzc.py`. `tests/unsound/hash_known.hew` leans on which row it gives.
 
 Its first user is `rigs/map/hashed.hew`, the core of the `map` of `docs/MAP.md`.
 
+**An `if` that changed a list is taken a side at a time.** So was one that
+changed a record, and nobody had said lists. What two arms leave behind is
+`if c { this } else { that }`, and under an `all` that was a question at each
+place it was read. A claim about every item of a list then ran out of steps
+though either side alone was nothing: `grow`, in `rigs/map/ordered.hew`, took two
+million and failed, and takes twenty-eight thousand. The way round it was a
+`while` that went round once, known by its invariant and so never joined to
+anything. Both maps were written like that, and no longer are.
+
+Each side still has to prove, so it can only be slow and not wrong. Over 108
+files of the corpus, 78,025 obligations, no verdict changed and the steps fell by
+one in a hundred.
+
 ## 13. Evidence
 
 **Z3 rigs** (`rigs/`). Run under a deterministic harness. Discount them: the
