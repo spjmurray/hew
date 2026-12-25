@@ -110,8 +110,8 @@ int main(int n, char **v) {
 
 RACES = {
     "k-nucleotide": ("25000000", lambda t: [fasta(25000000)], [
-        ("its own table", "knucleotide/knucleotide.hew"),
-        ("map", V.knucleotide)]),
+        ("its own table", V.knucleotide),
+        ("map", "knucleotide/knucleotide.hew")]),
     "lru": ("1000 3000000", lambda t: [b"1000 3000000\n"], [
         ("its own table and list", "lru/lru.hew"),
         ("map, own list", lambda: V.lru(False)),
