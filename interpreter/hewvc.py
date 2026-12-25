@@ -1385,8 +1385,8 @@ class Already:
         return self.ident(self.forms[k])
 
     def choice(self, fs):
-        """What decides which of two records a formula speaks of, if
-           anything does: the condition of an `if` that changed one."""
+        """What decides which of two records or lists a formula speaks of,
+           if anything does: the condition of an `if` that changed one."""
         z3, seen, todo = self.z3, set(), list(fs)[::-1]
         while todo:
             t = todo.pop()
@@ -1397,7 +1397,8 @@ class Already:
                 todo.append(t.body())
             elif z3.is_app(t):
                 if t.decl().kind() == z3.Z3_OP_ITE \
-                        and t.sort().kind() == z3.Z3_DATATYPE_SORT \
+                        and t.sort().kind() in (
+                            z3.Z3_DATATYPE_SORT, z3.Z3_UNINTERPRETED_SORT) \
                         and self.closed(t.arg(0)):
                     return t.arg(0)
                 todo += t.children()

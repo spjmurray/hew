@@ -8,10 +8,6 @@
 // `q` and `w` are any key and value at all, and nothing but specifications
 // reads them. So what is said of them is said of every key: that is how `keep`
 // says that no other key has changed.
-//
-// Where there are two ways to go, a `while` that goes round once is used and
-// not an `if`: the prover loses a claim about every item when two versions of
-// a list meet after an `if`, and a loop is known by its invariant alone.
 
 type Val   = { v: u32 }
 type Item  = { k: u64, v: Val }
@@ -370,23 +366,7 @@ fn grow(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, p: u64, q: u64, w:
              holds(dir, nd, pool, q, w) == old(holds(dir, nd, pool, q, w))
     uses     { clock.deadline }
 {
-    while nd == len(dir)
-        invariant len(pool) >= old(len(pool)),
-                  nd == len(dir) ==> len(pool) < 4294967295,
-                  all d in 0 .. nd :: dir[d] == old(dir)[d],
-                  sited(dir, nd, len(pool)),
-                  apart(dir),
-                  climbing(dir, nd),
-                  ordered(dir, nd, pool),
-                  begins(dir, nd, pool),
-                  before(dir, nd, pool),
-                  absent(dir, nd, pool, p) == old(absent(dir, nd, pool, p)),
-                  holds(dir, nd, pool, q, w) == old(holds(dir, nd, pool, q, w))
-        decreases if nd == len(dir) { 1 } else { 0 }
-    {
-        more(dir, nd, pool, p, q, w)
-    };
-    true
+    if nd == len(dir) { more(dir, nd, pool, p, q, w) } else { true }
 }
 
 // The items of block d from `half` on go to a spare one.
@@ -603,29 +583,15 @@ fn put_new(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, key: u64, val: 
                  (old(holds(dir, nd, pool, q, w)) || q == key && w == val)
     uses     { clock.deadline }
 {
-    let m = nd;
-    let d = block_of(dir, m, key);
-    while dir[d].n == 128
-        invariant m >= nd, d < m, m <= len(dir), dir[d].n <= 128,
-                  dir[d].n == 128 ==> len(pool) < 4294967294 && len(dir) < 4294967294,
-                  d != 0 ==> dir[d].lo <= key,
-                  all e in d + 1 .. m :: dir[e].lo > key,
-                  absent(dir, m, pool, key),
-                  sited(dir, m, len(pool)),
-                  apart(dir),
-                  climbing(dir, m),
-                  ordered(dir, m, pool),
-                  begins(dir, m, pool),
-                  before(dir, m, pool),
-                  holds(dir, m, pool, q, w) == old(holds(dir, nd, pool, q, w))
-        decreases if dir[d].n == 128 { 1 } else { 0 }
-    {
-        grow(dir, m, pool, key, q, w);
+    let d = block_of(dir, nd, key);
+    let m = if dir[d].n == 128 {
+        grow(dir, nd, pool, key, q, w);
         // Keys that come in order leave full blocks behind them.
-        let half = if d + 1 == m && pool[dir[d].b].at[127].k < key { 127 } else { 64 };
-        m = split(dir, m, pool, d, half, key, q, w);
-        d = if dir[d + 1].lo <= key { d + 1 } else { d }
-    };
+        let half = if d + 1 == nd && pool[dir[d].b].at[127].k < key { 127 } else { 64 };
+        let up = split(dir, nd, pool, d, half, key, q, w);
+        d = if dir[d + 1].lo <= key { d + 1 } else { d };
+        up
+    } else { nd };
     let i = rank(pool[dir[d].b].at, dir[d].n, key);
     put_in(dir, m, pool, d, i, key, val, q, w);
     Put { nd: m, d: d, i: i }
@@ -696,54 +662,14 @@ fn take(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, d: u32, i: u32,
                   && q != old(pool[dir[d].b].at[i].k))
     uses     { clock.deadline }
 {
-    let key = pool[dir[d].b].at[i].k;
-    let m = nd;
-    let there = true;
     // A block's last item takes the block with it, unless it is the only one.
-    while there && m >= 2 && dir[d].n == 1
-        invariant m <= nd, m >= 1, m <= len(dir), d < nd,
-                  there ==> m == nd && dir[d].n <= 128 && i < dir[d].n
-                      && pool[dir[d].b].at[i].k == key,
-                  len(pool) == old(len(pool)),
-                  len(dir) == old(len(dir)),
-                  sited(dir, m, len(pool)),
-                  apart(dir),
-                  climbing(dir, m),
-                  ordered(dir, m, pool),
-                  begins(dir, m, pool),
-                  before(dir, m, pool),
-                  there ==> holds(dir, m, pool, q, w) == old(holds(dir, nd, pool, q, w)),
-                  !there ==> holds(dir, m, pool, q, w) ==
-                      (old(holds(dir, nd, pool, q, w)) && q != key)
-        decreases if there { 1 } else { 0 }
-    {
-        m = drop_block(dir, m, pool, d, q, w);
-        there = false
-    };
-    while there
-        invariant m <= nd, m >= 1, m <= len(dir), d < nd,
-                  there ==> m == nd && dir[d].n <= 128 && i < dir[d].n
-                      && (m > 1 ==> dir[d].n >= 2)
-                      && pool[dir[d].b].at[i].k == key,
-                  len(pool) == old(len(pool)),
-                  len(dir) == old(len(dir)),
-                  sited(dir, m, len(pool)),
-                  apart(dir),
-                  climbing(dir, m),
-                  ordered(dir, m, pool),
-                  begins(dir, m, pool),
-                  before(dir, m, pool),
-                  there ==> holds(dir, m, pool, q, w) == old(holds(dir, nd, pool, q, w)),
-                  !there ==> holds(dir, m, pool, q, w) ==
-                      (old(holds(dir, nd, pool, q, w)) && q != key)
-        decreases if there { 1 } else { 0 }
-    {
-        pull_from(dir, m, pool, d, i, q, w);
-        there = false
-    };
-    let e = if d < m { d } else { m - 1 };
-    m = tidy(dir, m, pool, e, q, w);
-    tidy(dir, m, pool, if e >= 1 { e - 1 } else { 0 }, q, w)
+    if nd >= 2 && dir[d].n == 1 {
+        drop_block(dir, nd, pool, d, q, w)
+    } else {
+        pull_from(dir, nd, pool, d, i, q, w);
+        let m = tidy(dir, nd, pool, d, q, w);
+        if d >= 1 { tidy(dir, m, pool, d - 1, q, w) } else { m }
+    }
 }
 
 // ── what `ordered` stands on
@@ -781,34 +707,13 @@ fn keep(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, key: u64, val: Val
     uses     { clock.deadline }
 {
     let s = place(dir, nd, pool, key);
-    let m = nd;
-    let d = s.d;
-    let i = s.i;
-    let out = !s.found;
-    while out
-        invariant d < m, m <= len(dir), dir[d].n <= 128,
-                  out ==> len(pool) < 4294967294 && len(dir) < 4294967294,
-                  out ==> absent(dir, m, pool, key),
-                  !out ==> i < dir[d].n,
-                  !out ==> pool[dir[d].b].at[i].k == key,
-                  sited(dir, m, len(pool)),
-                  apart(dir),
-                  climbing(dir, m),
-                  ordered(dir, m, pool),
-                  begins(dir, m, pool),
-                  before(dir, m, pool),
-                  q != key ==>
-                      holds(dir, m, pool, q, w) == old(holds(dir, nd, pool, q, w))
-        decreases if out { 1 } else { 0 }
-    {
-        let p = put_new(dir, m, pool, key, val, q, w);
-        m = p.nd;
-        d = p.d;
-        i = p.i;
-        out = false
-    };
-    set_in(dir, m, pool, d, i, val, q, w);
-    m
+    if s.found {
+        set_in(dir, nd, pool, s.d, s.i, val, q, w);
+        nd
+    } else {
+        let p = put_new(dir, nd, pool, key, val, q, w);
+        p.nd
+    }
 }
 
 // `key` is not held, and every other key is as before.
@@ -833,29 +738,7 @@ fn forget(dir: &mut list<Dir>, nd: u32, pool: &mut list<Block>, key: u64,
     uses     { clock.deadline }
 {
     let s = place(dir, nd, pool, key);
-    let m = nd;
-    let there = s.found;
-    while there
-        invariant m <= len(dir), s.d < 4294967295,
-                  there ==> s.d < m && dir[s.d].n <= 128 && s.i < dir[s.d].n
-                      && pool[dir[s.d].b].at[s.i].k == key,
-                  !there && q == key ==> !holds(dir, m, pool, q, w),
-                  len(pool) == old(len(pool)),
-                  len(dir) == old(len(dir)),
-                  sited(dir, m, len(pool)),
-                  apart(dir),
-                  climbing(dir, m),
-                  ordered(dir, m, pool),
-                  begins(dir, m, pool),
-                  before(dir, m, pool),
-                  q != key ==>
-                      holds(dir, m, pool, q, w) == old(holds(dir, nd, pool, q, w))
-        decreases if there { 1 } else { 0 }
-    {
-        m = take(dir, m, pool, s.d, s.i, q, w);
-        there = false
-    };
-    m
+    if s.found { take(dir, nd, pool, s.d, s.i, q, w) } else { nd }
 }
 
 // The least key held and the greatest. dir[0].n is 0 only when nothing is.

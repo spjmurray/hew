@@ -9,8 +9,7 @@
 // The hash is `scatter`, of which a proof knows only that it is a function and in
 // range. It starts as the cheap one, seed 0, and changes when a row passes 16.
 //
-// `q` and `w` are any key and value at all, as in ordered.hew, and so is the
-// `while` that goes round once.
+// `q` and `w` are any key and value at all, as in ordered.hew.
 
 type Entry = { key: u64, row: u32, next: u32 }
 type Head  = { s: u32 }
@@ -326,39 +325,15 @@ fn insert(es: &mut list<Entry>, hs: &mut list<Head>, mode: &mut Mode, n: u32, ke
              headed(es, hs, result, 0)
     uses     { clock.deadline }
 {
-    while n >= len(hs) && len(hs) <= 1073741824
-        invariant len(hs) >= 1, len(hs) <= max(old(len(hs)), 2147483648),
-                  n < len(es), n < 4294967294,
-                  mode.seed == old(mode.seed),
-                  all j in 1 .. n + 1 :: es[j].key == old(es[j].key),
-                  all j in 1 .. n + 1 :: es[j].key != key,
-                  filed(es, n, len(hs) - 1, mode.seed),
-                  distinct(es, n),
-                  linked(es, len(hs), n, 0),
-                  nearest(es, n, 0),
-                  headed(es, hs, n, 0)
-        decreases 4294967295 - len(hs)
-    {
+    if n >= len(hs) && len(hs) <= 1073741824 {
         rehash(es, hs, n, len(hs) * 2, mode.seed)
-    };
+    } else { true };
     let b = row_of(mode.seed, len(hs) - 1, key);
     let i = push(es, hs, n, b, key);
-    let change = mode.seed == 0 && crowded(es, hs, i, b);
-    while change
-        invariant i == n + 1, i < len(es), n < 4294967294, len(hs) >= 1,
-                  es[i].key == key,
-                  all j in 1 .. n + 1 :: es[j].key == old(es[j].key),
-                  filed(es, i, len(hs) - 1, mode.seed),
-                  distinct(es, i),
-                  linked(es, len(hs), i, 0),
-                  nearest(es, i, 0),
-                  headed(es, hs, i, 0)
-        decreases if change { 1 } else { 0 }
-    {
+    if mode.seed == 0 && crowded(es, hs, i, b) {
         mode.seed = fresh;
-        rehash(es, hs, i, len(hs), fresh);
-        change = false
-    };
+        rehash(es, hs, i, len(hs), fresh)
+    } else { true };
     i
 }
 
@@ -498,31 +473,9 @@ fn keep(es: &mut list<Entry>, hs: &mut list<Head>, vs: &mut list<Cell>,
     uses     { clock.deadline }
 {
     let i = find(es, hs, mode, n, key);
-    let m = n;
-    let out = i == 0;
-    while out
-        invariant out ==> m == n && n < 4294967294
-                      && (all j in 1 .. m + 1 :: es[j].key != key),
-                  !out ==> i >= 1 && i <= m && i < len(es) && es[i].key == key,
-                  old(has(es, n, key)) ==> m == n && !out,
-                  !old(has(es, n, key)) && !out ==> m == n + 1,
-                  len(hs) >= 1,
-                  m < len(vs),
-                  filed(es, m, len(hs) - 1, mode.seed),
-                  distinct(es, m),
-                  linked(es, len(hs), m, 0),
-                  nearest(es, m, 0),
-                  headed(es, hs, m, 0),
-                  q != key ==>
-                      holds(es, vs, m, q, w) == old(holds(es, vs, n, q, w))
-        decreases if out { 1 } else { 0 }
-    {
-        m = put_new(es, hs, vs, mode, m, key, val, fresh, q, w);
-        i = m;
-        out = false
-    };
-    vs[i].v = val;
-    m
+    if i != 0 { vs[i].v = val; n } else {
+        put_new(es, hs, vs, mode, n, key, val, fresh, q, w)
+    }
 }
 
 // `key` is not held, and every other key is as before.
@@ -549,29 +502,7 @@ fn forget(es: &mut list<Entry>, hs: &mut list<Head>, vs: &mut list<Cell>, mode: 
     uses     { clock.deadline }
 {
     let i = find(es, hs, mode, n, key);
-    let m = n;
-    let there = i != 0;
-    while there
-        invariant there ==> m == n && i >= 1 && i <= m && i < len(es)
-                      && es[i].key == key,
-                  !there && q == key ==> !holds(es, vs, m, q, w),
-                  !old(has(es, n, key)) ==> m == n && !there,
-                  old(has(es, n, key)) && !there ==> m == n - 1,
-                  len(hs) >= 1,
-                  m < len(vs),
-                  filed(es, m, len(hs) - 1, mode.seed),
-                  distinct(es, m),
-                  linked(es, len(hs), m, 0),
-                  nearest(es, m, 0),
-                  headed(es, hs, m, 0),
-                  q != key ==>
-                      holds(es, vs, m, q, w) == old(holds(es, vs, n, q, w))
-        decreases if there { 1 } else { 0 }
-    {
-        m = take(es, hs, vs, mode, m, i, q, w);
-        there = false
-    };
-    m
+    if i != 0 { take(es, hs, vs, mode, n, i, q, w) } else { n }
 }
 
 type Key = { k: u64 }
