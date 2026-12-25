@@ -385,6 +385,27 @@ fn tempo_at(xs: list<Byte>, at: u32) -> u32
 
 type Ticks = u64 where this <= 1152921504606846976
 
+// The event a cursor is on, and the cursor on the next.
+type Step = { e: Read, c: Cursor }
+
+fn step(xs: list<Byte>, c: Cursor) -> Step
+    requires c.at < c.stop, c.stop <= len(xs)
+    ensures  result.c.stop == c.stop, result.c.live ==> result.c.at > c.at && result.c.at < c.stop,
+             result.e.status == 0 || result.e.status >= 128 && result.e.status <= 239
+    uses     { clock.deadline }
+{
+    let e = read_event(xs, c.at, c.stop, c.status);
+    let status = if e.status >= 128 { e.status } else { c.status };
+    let ended = Cursor { at: c.stop, stop: c.stop, due: c.due, status: status, live: false };
+    if e.at >= c.stop || !e.live { Step { e: e, c: ended } } else {
+        let d = vlq(xs, e.at);
+        if !d.ok || d.pos >= c.stop { Step { e: e, c: ended } } else {
+            Step { e: e, c: Cursor { at: d.pos, stop: c.stop, status: status, live: true,
+                                     due: Ticks(min(c.due + d.value, 1152921504606846976)) } }
+        }
+    }
+}
+
 // The same cursor after everything due by `now`.
 type Turn = { c: Cursor, tempo: u32 } where tempo <= 16777215
 
@@ -394,34 +415,19 @@ fn turn(xs: list<Byte>, sf: Sf2, t: Tables, cs: &mut Channels, vs: &mut Voices,
     ensures  result.c.stop == from.stop
     uses     { clock.deadline }
 {
-    let at = from.at;
-    let status = from.status;
-    let due: u64 = from.due;
-    let live = from.live;
+    let c = from;
     let tempo: u32 = 0;
-    while live && due <= now && at < from.stop
-        invariant at <= from.stop, from.stop <= len(xs), status <= 239,
-                  due <= 1152921504606846976, tempo <= 16777215,
-                  readable(xs, sf)
-        decreases if live { from.stop - at } else { 0 }
+    while c.live && c.due <= now && c.at < c.stop
+        invariant c.stop == from.stop, from.stop <= len(xs), tempo <= 16777215, readable(xs, sf)
+        decreases if c.live { c.stop - c.at } else { 0 }
     {
-        let e = read_event(xs, at, from.stop, status);
-        if e.status >= 128 {
-            happens(xs, sf, t, cs, vs, e.status, e.a, e.b);
-            status = e.status
-        };
-        tempo = if e.tempo > 0 { e.tempo } else { tempo };
-        if e.at >= from.stop || !e.live { live = false; at = from.stop } else {
-            let d = vlq(xs, e.at);
-            live = d.ok && d.pos < from.stop;
-            at = if live { d.pos } else { from.stop };
-            due = Ticks(min(due + d.value, 1152921504606846976));
-            at = if at < from.stop { at } else { from.stop }
-        }
+        let s = step(xs, c);
+        if s.e.status >= 128 { happens(xs, sf, t, cs, vs, s.e.status, s.e.a, s.e.b) } else { true };
+        tempo = if s.e.tempo > 0 { s.e.tempo } else { tempo };
+        c = s.c
     };
-    Turn { c: Cursor { at: at, stop: from.stop, due: due, status: status,
-                       live: live && at < from.stop },
-           tempo: tempo }
+    c.live = c.live && c.at < c.stop;
+    Turn { c: c, tempo: tempo }
 }
 
 // Everything due before the end of this slice, track by track. False once

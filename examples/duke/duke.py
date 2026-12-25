@@ -77,9 +77,56 @@ def maps(folder, first, room):
     return b"KenSilverman" + struct.pack("<I", len(head) // 16) + head + body
 
 
-def feed(pipe, data, more):
+def songs(grp):
+    """The songs in an archive, in one of their own."""
+    head, body, at = b"", b"", 16 + 16 * struct.unpack_from("<I", grp, 12)[0]
+    for i in range((at - 16) // 16):
+        name, size = struct.unpack_from("<12sI", grp, 16 + 16 * i)
+        if grp[at:at + 4] == b"MThd":
+            head += struct.pack("<12sI", name, size)
+            body += grp[at:at + size]
+        at += size
+    return b"KenSilverman" + struct.pack("<I", len(head) // 16) + head + body
+
+
+def tables(font):
+    """A SoundFont but for its samples, and where those are and how many bytes."""
+    lists, at, size = b"", 0, 0
+    with open(font, "rb") as f:
+        head = f.read(12)
+        if head[:4] != b"RIFF" or head[8:] != b"sfbk":
+            return b"", 0, 0
+        while len(h := f.read(12)) == 12:
+            name, n, kind = struct.unpack("<4sI4s", h)
+            end = f.tell() - 4 + n + n % 2
+            if name == b"LIST" and kind == b"pdta":
+                lists += h + f.read(n - 4)
+            elif name == b"LIST" and kind == b"sdta":
+                while f.tell() < end and len(h := f.read(8)) == 8:
+                    kind, n = struct.unpack("<4sI", h)
+                    if kind == b"smpl":
+                        at, size = f.tell(), n
+                    f.seek(n + n % 2, 1)
+            f.seek(end)
+    # two bytes of samples, as there have to be some
+    lists += struct.pack("<4sI4s4sI", b"LIST", 14, b"sdta", b"smpl", 2) + bytes(2)
+    return struct.pack("<4sI4s", b"RIFF", 4 + len(lists), b"sfbk") + lists, at, size
+
+
+def feed(pipe, given, more):
+    """`given` is emptied as it goes, as nobody wants it again."""
     try:
-        pipe.write(data)
+        while given:
+            data = given.pop(0)
+            if isinstance(data, bytes):
+                pipe.write(data)
+                continue
+            path, at, left = data
+            with open(path, "rb") as f:
+                f.seek(at)
+                while left and (data := f.read(min(left, 1 << 16))):
+                    pipe.write(data)
+                    left -= len(data)
         pipe.flush()
         if not more:
             pipe.close()
@@ -133,8 +180,8 @@ def keep(pipe, folder, back, table):
 
 
 def given(grp, folder, beside, names, me, board, own, theirs, name, skill, frames, font):
-    """All the game is given to begin with. `me` has 256 on it if the others are at
-    machines of their own."""
+    """All the game is given to begin with, in pieces: bytes, or a file, where in it, and
+    how much. `me` has 256 on it if the others are at machines of their own."""
     demos = [found(grp, f"DEMO{n}.DMO", folder, beside) for n in (1, 2, 3)]
     saves = [found(b"", n, folder) for n in NAMES[:11]]
     front = (grp + open(os.path.join(HERE, "duke.glsl"), "rb").read()
@@ -148,9 +195,9 @@ def given(grp, folder, beside, names, me, board, own, theirs, name, skill, frame
             + struct.pack("<13I", *map(len, saves), len(board), theirs) + name.encode().ljust(12, b"\0") + struct.pack("<5I", skill, frames, *map(len, demos)))
     data = struct.pack("<I", len(data)) + data
     font = os.environ.get("FONT", FONT)
-    music = grp + open(font, "rb").read() if font and os.path.exists(font) else b""
-    data += struct.pack("<I", len(music)) + music
-    return data
+    music, at, size = tables(font) if font and os.path.exists(font) else (b"", 0, 0)
+    music = songs(grp) + music if size else b""
+    return [data, struct.pack("<I", len(music)) + music + struct.pack("<I", size)] + [(font, at, size)] * bool(size)
 
 
 def asked():
@@ -199,9 +246,12 @@ def main():
         raise SystemExit("\nnobody is waiting any more")
     data = given(grp, folder, beside, names, 256 + table.me if table else 0, board, own, theirs, name, skill,
                  0 if table else frames, os.environ.get("FONT", FONT))
+    del grp, board
     if frames and not table:
-        r = subprocess.run([a.exe], input=data, capture_output=True)
-        code, said = r.returncode, r.stderr.decode()
+        p = subprocess.Popen([a.exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        threading.Thread(target=feed, args=(p.stdin, data, False), daemon=True).start()
+        times, said = p.stdout.read(), p.stderr.read().decode()
+        code = p.wait()
     else:
         p = subprocess.Popen([a.exe], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         threading.Thread(target=feed, args=(p.stdin, data, table), daemon=True).start()
@@ -214,7 +264,7 @@ def main():
     if code:
         raise SystemExit(f"exit {code} {said}")
     if frames and not table:
-        at = struct.unpack(f"<{len(r.stdout) // 4}I", r.stdout)
+        at = struct.unpack(f"<{len(times) // 4}I", times)
         took = sorted(b - a for a, b in zip(at, at[1:]))
         print(f"{name}: {len(at)} frames, {1000 * (len(at) - 1) / (at[-1] - at[0]):.0f} a second; "
               f"half took {took[len(took) // 2]} ms or less, 99 in 100 {took[len(took) * 99 // 100]}, "

@@ -1,0 +1,278 @@
+// Only as much of a SoundFont as the songs will sound. One of them can be a
+// hundred times the size of the game, and nearly all of that is instruments that
+// nothing here plays.
+//
+// Which notes there are is found by going through each song as `song` does, but
+// for the sound, and twice: the second time round begins with the instruments
+// that the first ended on, and so does every one after it.
+
+use io { Byte, read }
+use grp { Grp, filed }
+use midi { Sf2, Block }
+use dsp { Tables }
+use font { patches, readable, Patch }
+use song { Player, Cursor, Step, step, open_song, move_to, advance, inside_all }
+use voice { Seven }
+
+// By whether it is a drum, the instrument, the key and how hard.
+type Mark = { on: bool }
+type Marks = list<Mark> where len(this) == 4194304
+
+type Prog = { n: Seven }
+type Progs = list<Prog> where len(this) == 16
+
+fn marks() -> Marks
+    uses { clock.deadline }
+{
+    let ms: list<Mark> = [];
+    while len(ms) < 4194304
+        invariant len(ms) <= 4194304
+        decreases 4194304 - len(ms)
+    {
+        ms = append(ms, Mark { on: false })
+    };
+    Marks(ms)
+}
+
+fn progs() -> Progs
+    uses { clock.deadline }
+{
+    let ps: list<Prog> = [];
+    while len(ps) < 16
+        invariant len(ps) <= 16
+        decreases 16 - len(ps)
+    {
+        ps = append(ps, Prog { n: Seven(0) })
+    };
+    Progs(ps)
+}
+
+type Went = { c: Cursor, tempo: u32 } where tempo <= 16777215
+
+// One track, up to `now`.
+fn went(xs: list<Byte>, from: Cursor, now: u64, ps: &mut Progs, ms: &mut Marks) -> Went
+    requires from.stop <= len(xs)
+    ensures  result.c.stop == from.stop
+    uses     { clock.deadline }
+{
+    let c = from;
+    let tempo: u32 = 0;
+    while c.live && c.due <= now && c.at < c.stop
+        invariant c.stop == from.stop, from.stop <= len(xs), tempo <= 16777215
+        decreases if c.live { c.stop - c.at } else { 0 }
+    {
+        let s = step(xs, c);
+        let chan = s.e.status % 16;
+        let kind = s.e.status / 16;
+        if kind == 12 { ps[chan].n = s.e.a };
+        if kind == 9 && s.e.b >= 1 {
+            ms[(if chan == 9 { 2097152 } else { 0 }) + ps[chan].n * 16384 + s.e.a * 128 + s.e.b].on = true
+        };
+        tempo = if s.e.tempo > 0 { s.e.tempo } else { tempo };
+        c = s.c
+    };
+    c.live = c.live && c.at < c.stop;
+    Went { c: c, tempo: tempo }
+}
+
+// All of a song, or an hour of it.
+fn through(xs: list<Byte>, first: Player, ps: &mut Progs, ms: &mut Marks) -> bool
+    requires inside_all(first, len(xs))
+    uses     { clock.deadline }
+{
+    let p = first;
+    let going = true;
+    let left: u32 = 2480625;
+    while going && left > 0
+        invariant inside_all(p, len(xs))
+        decreases left
+    {
+        going = slice(xs, p, ps, ms);
+        left = left - 1
+    };
+    true
+}
+
+fn slice(xs: list<Byte>, p: &mut Player, ps: &mut Progs, ms: &mut Marks) -> bool
+    requires inside_all(p, len(xs))
+    ensures  inside_all(p, len(xs))
+    uses     { clock.deadline }
+{
+    let now = p.now / 4194304;
+    let tempo = p.uspq;
+    let going = false;
+    let i: u32 = 0;
+    while i < len(p.cursors)
+        invariant inside_all(p, len(xs)), tempo >= 1, tempo <= 16777215
+        decreases if i < len(p.cursors) { len(p.cursors) - i } else { 0 }
+    {
+        let r = went(xs, p.cursors[i], now, ps, ms);
+        move_to(p, i, r.c, len(xs));
+        if r.tempo > 0 { tempo = r.tempo };
+        going = going || r.c.live;
+        i = i + 1
+    };
+    p.uspq = tempo;
+    advance(p);
+    going
+}
+
+fn every_song(xs: list<Byte>, g: Grp) -> Marks
+    requires filed(g, len(xs))
+    uses     { clock.deadline }
+{
+    let ms = marks();
+    let i: u32 = 0;
+    while i < len(g.files)
+        invariant i <= len(g.files), filed(g, len(xs))
+        decreases len(g.files) - i
+    {
+        match open_song(xs, g.files[i].at, g.files[i].size) {
+            NotMusic => true,
+            Playing(p) => {
+                let ps = progs();
+                through(xs, p, ps, ms);
+                through(xs, p, ps, ms)
+            },
+        };
+        i = i + 1
+    };
+    ms
+}
+
+// ── which samples those are ───────────────────────────────────────────
+
+fact MOST() -> u32 { 2097152 }
+
+fn blocks(n: u32) -> list<Block>
+    requires n <= MOST()
+    ensures  len(result) == n
+    uses     { clock.deadline }
+{
+    let bs: list<Block> = [];
+    while len(bs) < n
+        invariant len(bs) <= n
+        decreases n - len(bs)
+    {
+        bs = append(bs, Block { on: false, at: 0 })
+    };
+    bs
+}
+
+fn wants(bs: &mut list<Block>, p: Patch) -> bool
+    ensures len(bs) == old(len(bs))
+    uses    { clock.deadline }
+{
+    let i = p.start / 1024;
+    let z = (p.stop - 1) / 1024;
+    while i <= z && i < len(bs)
+        invariant len(bs) == old(len(bs))
+        decreases if i < len(bs) { len(bs) - i } else { 0 }
+    {
+        bs[i].on = true;
+        i = i + 1
+    };
+    true
+}
+
+// `sf` has all of its samples still, as far as this is concerned.
+fn wanted(xs: list<Byte>, sf: Sf2, t: Tables, ms: Marks) -> list<Block>
+    requires readable(xs, sf)
+    ensures  len(result) <= MOST()
+    uses     { clock.deadline }
+{
+    let bs = blocks(min(sf.far / 1024 + 1, MOST()));
+    let i: u32 = 0;
+    while i < 4194304
+        invariant i <= 4194304, len(bs) <= MOST(), readable(xs, sf)
+        decreases 4194304 - i
+    {
+        if ms[i].on {
+            let ps = patches(xs, sf, t, if i >= 2097152 { 128 } else { 0 }, i / 16384 % 128, i / 128 % 128, i % 128);
+            each(bs, ps)
+        } else { true };
+        i = i + 1
+    };
+    numbered(bs);
+    bs
+}
+
+fn each(bs: &mut list<Block>, ps: list<Patch>) -> bool
+    ensures len(bs) == old(len(bs))
+    uses    { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < len(ps)
+        invariant i <= len(ps), len(bs) == old(len(bs))
+        decreases len(ps) - i
+    {
+        wants(bs, ps[i]);
+        i = i + 1
+    };
+    true
+}
+
+fn numbered(bs: &mut list<Block>) -> bool
+    ensures len(bs) == old(len(bs))
+    uses    { clock.deadline }
+{
+    let n: u32 = 0;
+    let i: u32 = 0;
+    while i < len(bs)
+        invariant i <= len(bs), n <= i, len(bs) == old(len(bs))
+        decreases len(bs) - i
+    {
+        bs[i].at = n;
+        if bs[i].on { n = n + 1 };
+        i = i + 1
+    };
+    true
+}
+
+// The samples go by, `m` bytes of them, and those that are wanted stay.
+fn poured(xs: &mut list<Byte>, bs: list<Block>, m: u32) -> bool
+    requires len(xs) <= 67108864, m <= 4026531840
+    ensures  len(xs) >= old(len(xs))
+    uses     { io.read, clock.deadline }
+{
+    let none: list<Byte> = [];
+    let was = len(xs);
+    let gone = none;
+    let at: u32 = 0;
+    let go = true;
+    while go && at < m
+        invariant at <= m, m <= 4026531840, was <= 67108864, len(xs) >= was, len(xs) - was <= at, was == old(len(xs))
+        decreases if go { m - at } else { 0 }
+    {
+        let b = at / 2048;
+        let n = min(m - at, 2048 - at % 2048);
+        gone = none;
+        let got = if b < len(bs) && bs[b].on { read(xs, n) } else { read(gone, n) };
+        at = at + got;
+        go = got > 0
+    };
+    true
+}
+
+// What is left of the font whose tables, and the songs, are in `xs`. The `m`
+// bytes of its samples are next to be read, and are read whatever comes of it.
+fn spared(xs: &mut list<Byte>, g: Grp, sf: Sf2, t: Tables, m: u32) -> Sf2
+    requires filed(g, len(xs)), len(xs) <= 67108864, m <= 4026531840
+    ensures  filed(g, len(xs)), len(xs) >= old(len(xs))
+    uses     { io.read, clock.deadline }
+{
+    let r = sf;
+    let none: list<Block> = [];
+    r.far = m / 2;
+    r.blocks = none;
+    let was = len(xs);
+    if !r.ok || !readable(xs, r) { poured(xs, none, m); r.ok = false; r } else {
+        let bs = wanted(xs, r, t, every_song(xs, g));
+        poured(xs, bs, m);
+        r.blocks = bs;
+        r.smpl = was;
+        r.smpl_b = len(xs) - was;
+        r.ok = r.smpl_b >= 2;
+        r
+    }
+}
