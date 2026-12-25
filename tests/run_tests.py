@@ -2934,6 +2934,26 @@ fn odd(n: u32) -> bool decreases n uses { clock.deadline }
 fn f(n: u32) -> R uses { clock.deadline }
 { let t = make(3); let u = flip(t, 2); let k = put(u, 5);
   R { a: t, b: u, c: [k, even(n), odd(n)] } }""", ([4], [5])),
+        ("an argument that is given, and one that is still wanted",
+         """type G = { xs: list<u32>, ys: list<u32>, n: u32 }
+type R = { a: G, b: G, c: G, d: u32 }
+fn on(g: G) -> G uses { }
+{ let r = g; r.n = g.n % 100 + 1; r.xs = [g.n, r.n, len(g.xs)]; r }
+fn both(g: G) -> G uses { }
+{ let r = g; r.xs = [r.n]; r.ys = g.xs; r }
+fn pick(g: G, h: G, k: bool) -> G uses { } { if k { g } else { h } }
+fn f(n: u32) -> R requires n < 50 uses { }
+{ let g = G { xs: [n], ys: [n, 9], n: n }; let a = on(g); let b = both(g);
+  let c = pick(on(on(b)), pick(a, b, n > 4), n > 3); g = both(g);
+  R { a: pick(g, g, true), b: a, c: c, d: len(g.ys) % 100 + len(b.xs) % 100 } }""", ([3], [4], [5])),
+        ("division and comparing at the ends of a type",
+         """type R = { a: i64, b: i64, c: i64, d: i32, e: bool, f: bool, g: i64, h: bool }
+fn f(x: i64, y: i64, u: u32, w: u64) -> R
+    requires y != 0, y >= -9, y <= 9, u > 0, x > -9223372036854775807, x < 9000000000000000000 uses { }
+{ let v: i32 = -7; let one_: i64 = x;
+  R { a: x / y, b: x % y, c: x / 3, d: v / 2, e: x < -7, f: u > 4294967290, g: one_ % -4, h: w > 18446744073709551600 } }""",
+         ([-9223372036854775806, -1, 3, 18446744073709551610], [-7, 2, 4294967295, 5],
+          [8999999999999999999, -3, 1, 8999999999999999999])),
     ]:
         _p, _b = os.path.join(_t, "b.hew"), os.path.join(_t, "b")
         with open(_p, "w") as _f:
@@ -2947,6 +2967,20 @@ fn f(n: u32) -> R uses { clock.deadline }
             case(f"compiled as interpreted: {_label} {_a}",
                  _g.stdout == _want and not _g.returncode,
                  f"want {_want}got  {_g.stdout}{_g.stderr[:900]}")
+
+    # What is copied, by the C. `on` may take what `f` gives it, and must not
+    # take what `f` still wants.
+    for _more, _copies in (("n", 0), ("len(g.xs)", 1)):
+        with open(_p, "w") as _f:
+            _f.write(f"""type G = {{ xs: list<u32>, n: u32 }}
+fn on(g: G) -> G uses {{ }} {{ let r = g; r.n = 7; r }}
+fn f(n: u32) -> u32 requires n < 100 uses {{ }}
+{{ let g = G {{ xs: [n], n: n }}; let h = on(g); let k = {_more}; h.n % 9 + len(h.xs) % 9 + k % 9 }}""")
+        _gd, _gc = hewc.program(_p)
+        _c = hewc.emit(_gd, _gc, _p, "f")
+        _c = _c[_c.index("_on("):]
+        _n = len(re.findall(r"\w+_copy\(", _c))
+        case(f"compiled: {_copies} copies where `{_more}` is wanted after", _n == _copies, f"{_n}\n{_c}")
 
     # A million deep, on half a megabyte of stack. A dead value that
     # is copied, not moved, makes this quadratic, and it times out.
