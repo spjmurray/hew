@@ -36,14 +36,15 @@ def entries(text):
         if kind == "effect":
             continue
         words = " ".join(x.lstrip("/ ") for x in note.splitlines()).strip()
-        # `uses` says what may happen; a reader choosing a function is
-        # asking what it wants and what it gives.
+        # An empty `uses` is left out. Any other is owed by every caller.
         sig = re.split(r"\n\s+(?=requires|ensures|decreases|uses|fails|budget)",
                        rest)
         lines = [f"{kind} {name}{tidy(sig[0])}" if sig[0][:1] in "(<"
                  else f"{kind} {name} {tidy(sig[0])}"]
         lines += ["    " + tidy(c) for c in sig[1:]
-                  if c.startswith(("requires", "ensures", "fails"))]
+                  if c.startswith(("requires", "ensures", "fails"))
+                  or c.startswith("uses") and not re.fullmatch(
+                      r"uses \{\s*\}", tidy(c))]
         yield kind, name, words, lines, kind == "fn" and not body
 
 

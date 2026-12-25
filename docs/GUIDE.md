@@ -135,6 +135,10 @@ fn bucket(b: Bag, h: u64) -> u32
 }
 ```
 
+**Integer literals are decimal**: there is no `0xff`. In a list literal they have
+no width of their own, so `let w: list<u8> = [1, 2]` is refused. `append` them to
+an empty list, or bind each as a `u8` first.
+
 **There is no float.** A decimal literal is recognised and
 then refused: floating-point addition is not associative, and `NaN`
 breaks the ordering refinements rely on.
@@ -391,7 +395,8 @@ not a variant.
 
 There is no `set_at`. To write an element in place, hold *records* in
 the list and write their fields — `xs[i] = v` is not an assignable
-place, `xs[i].f = v` is. That is why a list you intend to update holds
+place, `xs[i].f = v` is. Nor is it for a list of records: write each field.
+That is why a list you intend to update holds
 `Cell` rather than `u32`.
 
 ```hew
@@ -456,6 +461,10 @@ fn count_up(n: u32) -> list<Cell>
     xs
 }
 ```
+
+An empty `[]`, of a list or a map, has an element type only from a `let` that
+declares one. Inside a record literal, or assigned to a field, it is refused:
+bind it first.
 
 `append(xs, x)` returns a new list. Binding a list copies it, so
 `let xs = h.cells` then writing `xs[i].v` does not touch `h`; write back
@@ -620,7 +629,9 @@ effect store {
 ```
 
 Every operation a function may reach is in its `uses` row, and the row
-is the whole truth — a caller never reads the body.
+is the whole truth — a caller never reads the body. That goes for `std/` too: what
+calls `read` or `write` has `io.read` or `io.write` in its row, and so does its
+caller, up to `main`.
 
 ```hew
 fn record(k: u32, v: u32) -> bool
@@ -726,6 +737,7 @@ costs you only where you actually write.
 | `two live borrows` (static) | one call takes the same place twice, one `&mut` | read the value into a local first |
 | `a later argument of the same call writes` (static) | a borrow starts where its argument is evaluated, so the arguments after it are inside it | bind that argument first |
 | `branches of 'if' have types … and …` (static) | an `if` with an `else` whose arms end in assignments of different types | end both arms the same way |
+| ``cannot compile `==` on`` | it is of two sums, or of records of more than integers: it proves, but the backend has no code for it | `match` on it |
 | `UNKNOWN` / `canceled` | the query exceeded the solver's step budget | see below |
 | `UNMODELLED` | the prover cannot express it | isolate it in a one-line `fn` |
 
@@ -743,8 +755,13 @@ cost is a design constraint, not an afterthought.
 
 What works, in rough order of how often:
 
-- **Respell the obligation.** Extraction into a helper usually does
-  *not* help, because it loses the store relation the caller needs.
+- **Split a function that does a lot.** Many writes to one record, or a loop
+  body with many arms, can run out of steps or time as one function and prove at
+  once as several. The exchange in `benchmarks/` needed it in two of the three
+  times it was written or changed.
+- **Respell the obligation.** Where it is one hard claim that fails, extraction
+  into a helper usually does *not* help, because it loses the store relation the
+  caller needs.
 - **Give the hypothesis the goal's shape.** A quantified goal discharges
   from a quantified hypothesis over the same range, and generally not
   from the equivalent named facts — even with the index lemma supplied,

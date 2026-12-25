@@ -30,6 +30,7 @@ type Octet = u8 where this <= 255
 
 ```
 fn read_all() -> Input
+    uses { io.read, clock.deadline }
 ```
 
 **`inside`** — Do `size` bytes from `at` lie inside `n`? It cannot wrap, as `at + size <= n` can.
@@ -67,6 +68,7 @@ fn put_byte(out: &mut list<Byte>, b: u8) -> bool
 fn put_bytes(out: &mut list<Byte>, xs: list<u8>) -> bool
     requires len(xs) <= 4294967295 - len(out)
     ensures len(out) == old(len(out)) + len(xs)
+    uses { clock.deadline }
 ```
 
 **`put_le32`** — Append a u32, little-endian.
@@ -83,6 +85,7 @@ fn put_le32(out: &mut list<Byte>, v: u32) -> bool
 fn put_number(out: &mut list<Byte>, n: u64, width: u32) -> bool
     requires len(out) <= 4294967275, width <= 20
     ensures len(out) >= old(len(out)), len(out) <= old(len(out)) + 20
+    uses { clock.deadline }
 ```
 
 **`Number`**
@@ -97,6 +100,7 @@ type Number = { value: u64, end: u32, ok: bool }
 fn next_number(xs: list<Byte>, at: u32) -> Number
     requires at <= len(xs)
     ensures result.end >= at, result.end <= len(xs)
+    uses { clock.deadline }
 ```
 
 ## io
@@ -113,6 +117,7 @@ type Byte = { b: u8 }
 fn read(into: &mut list<Byte>, max: u32) -> u32
     requires max >= 1, max <= 4294967295 - len(into)
     ensures result <= max, old(len(into)) <= 4294967295 - result, len(into) == old(len(into)) + result
+    uses { io.read }
 ```
 
 **`write`** **trusted** — Write bytes `from` up to but not including `to` to standard output.
@@ -120,6 +125,7 @@ fn read(into: &mut list<Byte>, max: u32) -> u32
 ```
 fn write(xs: list<Byte>, from: u32, to: u32) -> bool
     requires from <= to, to <= len(xs)
+    uses { io.write }
 ```
 
 ## screen
@@ -154,12 +160,14 @@ type Event = { kind: u32, code: i32, by: i32 }
 fn open(width: u32, height: u32, shown: bool) -> Screen
     requires width >= 1, width <= 4096, height >= 1, height <= 4096
     ensures result.width == width, result.height == height, result.corners == 0, result.programs == 0, result.bytes == 0
+    uses { screen.screen }
 ```
 
 **`close`** **trusted**
 
 ```
 fn close(s: Screen) -> bool
+    uses { screen.screen }
 ```
 
 **`program`** **trusted** — The next program: bytes `vertex .. fragment` are its vertex shader and `fragment .. end` its fragment shader. The first draws the picture and the second puts it in the window.
@@ -168,6 +176,7 @@ fn close(s: Screen) -> bool
 fn program(s: &mut Screen, xs: list<Byte>, vertex: u32, fragment: u32, end: u32) -> bool
     requires s.programs < 2, vertex < fragment, fragment < end, end <= len(xs)
     ensures s.programs == old(s.programs) + 1, s.corners == old(s.corners), s.bytes == old(s.bytes), s.width == old(s.width), s.height == old(s.height)
+    uses { screen.screen }
 ```
 
 **`memory`** **trusted** — Bytes the shaders can read: a texture of unsigned bytes, 4096 wide, on unit 0. The picture itself is on unit 1.
@@ -176,6 +185,7 @@ fn program(s: &mut Screen, xs: list<Byte>, vertex: u32, fragment: u32, end: u32)
 fn memory(s: &mut Screen, xs: list<Byte>) -> bool
     requires len(xs) >= 1, len(xs) <= 67108864
     ensures s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == len(xs), s.width == old(s.width), s.height == old(s.height)
+    uses { screen.screen }
 ```
 
 **`patch`** **trusted** — Other bytes in place of some of them, from `at` on.
@@ -184,6 +194,7 @@ fn memory(s: &mut Screen, xs: list<Byte>) -> bool
 fn patch(s: &mut Screen, at: u32, xs: list<Byte>) -> bool
     requires at <= s.bytes, len(xs) <= s.bytes - at
     ensures s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes), s.width == old(s.width), s.height == old(s.height)
+    uses { screen.screen }
 ```
 
 **`view`** **trusted** — `uniform int view[16]`, in both programs.
@@ -192,6 +203,7 @@ fn patch(s: &mut Screen, at: u32, xs: list<Byte>) -> bool
 fn view(s: &mut Screen, ws: list<Word>) -> bool
     requires s.programs == 2, len(ws) == 16
     ensures s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes), s.width == old(s.width), s.height == old(s.height)
+    uses { screen.screen }
 ```
 
 **`corners`** **trusted**
@@ -199,6 +211,7 @@ fn view(s: &mut Screen, ws: list<Word>) -> bool
 ```
 fn corners(s: &mut Screen, xs: list<Corner>) -> bool
     ensures s.corners == len(xs), s.programs == old(s.programs), s.bytes == old(s.bytes), s.width == old(s.width), s.height == old(s.height)
+    uses { screen.screen }
 ```
 
 **`clear`** **trusted** — Empty the picture: every pixel 0, and nothing in front of anything.
@@ -206,6 +219,7 @@ fn corners(s: &mut Screen, xs: list<Corner>) -> bool
 ```
 fn clear(s: &mut Screen) -> bool
     ensures s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes), s.width == old(s.width), s.height == old(s.height)
+    uses { screen.screen }
 ```
 
 **`draw`** **trusted** — Corners `from .. to` as triangles, one of six ways: 0 nearest wins; 1 marks no pixel but flips whether each is inside; 2 fills what is inside, and forgets it; 3 as 0 but hides nothing behind it, and may read the picture; 4 over everything, and may read the picture; 5 as 4, but may not read it, so that many can go at once: the later is over the earlier.
@@ -214,6 +228,7 @@ fn clear(s: &mut Screen) -> bool
 fn draw(s: &mut Screen, from: u32, to: u32, how: u32) -> bool
     requires s.programs == 2, from <= to, to <= s.corners, how <= 5, (to - from) % 3 == 0
     ensures s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes), s.width == old(s.width), s.height == old(s.height)
+    uses { screen.screen }
 ```
 
 **`pixels`** **trusted** — Append the top left of the picture, a byte a pixel, top row first.
@@ -222,6 +237,7 @@ fn draw(s: &mut Screen, from: u32, to: u32, how: u32) -> bool
 fn pixels(s: &mut Screen, width: u32, height: u32, into: &mut list<Byte>) -> bool
     requires width <= s.width, height <= s.height, len(into) <= 4294967295 - width * height
     ensures s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes), s.width == old(s.width), s.height == old(s.height), len(into) == old(len(into)) + width * height
+    uses { screen.screen }
 ```
 
 **`show`** **trusted** — Put the picture in the window, and wait for the display to take it.
@@ -230,6 +246,7 @@ fn pixels(s: &mut Screen, width: u32, height: u32, into: &mut list<Byte>) -> boo
 fn show(s: &mut Screen) -> bool
     requires s.programs == 2
     ensures s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes), s.width == old(s.width), s.height == old(s.height)
+    uses { screen.screen }
 ```
 
 **`event`** **trusted** — The next thing the player did, or kind 0.
@@ -237,6 +254,7 @@ fn show(s: &mut Screen) -> bool
 ```
 fn event(s: &mut Screen) -> Event
     ensures result.kind <= 6, s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes), s.width == old(s.width), s.height == old(s.height)
+    uses { screen.screen }
 ```
 
 **`now`** **trusted** — Milliseconds since `open`.
@@ -244,6 +262,7 @@ fn event(s: &mut Screen) -> Event
 ```
 fn now(s: &mut Screen) -> u32
     ensures s.programs == old(s.programs), s.corners == old(s.corners), s.bytes == old(s.bytes), s.width == old(s.width), s.height == old(s.height)
+    uses { screen.screen }
 ```
 
 ## sound
@@ -260,12 +279,14 @@ linear type Speaker = { rate: u32 } discharged_by silence where rate >= 8000, ra
 fn speaker(rate: u32) -> Speaker
     requires rate >= 8000, rate <= 192000
     ensures result.rate == rate
+    uses { sound.sound }
 ```
 
 **`silence`** **trusted**
 
 ```
 fn silence(s: Speaker) -> bool
+    uses { sound.sound }
 ```
 
 **`ahead`** **trusted** — Frames queued and not yet taken to be played.
@@ -273,6 +294,7 @@ fn silence(s: Speaker) -> bool
 ```
 fn ahead(s: &mut Speaker) -> u32
     ensures s.rate == old(s.rate)
+    uses { sound.sound }
 ```
 
 **`queue`** **trusted** — Two bytes for the left, low first, and two for the right, to follow what is queued already.
@@ -281,4 +303,5 @@ fn ahead(s: &mut Speaker) -> u32
 fn queue(s: &mut Speaker, xs: list<Byte>) -> bool
     requires len(xs) % 4 == 0
     ensures s.rate == old(s.rate)
+    uses { sound.sound }
 ```
