@@ -1,0 +1,94 @@
+use bytes { read_all, next_number, put_number }
+use io { Byte, write }
+
+type V = { v: u32 }
+type Low = u32 where this <= 4294967295
+
+fn times(a: u32, b: u32) -> u32
+    uses { }
+{
+    let w: u64 = a;
+    Low((w * b) & 4294967295)
+}
+
+fn key(i: u32) -> u32
+    uses { }
+{
+    let x = times(i, 2654435761);
+    x = times(x ^ shr(x, 15), 2246822507);
+    x = times(x ^ shr(x, 13), 3266489909);
+    x ^ shr(x, 16)
+}
+
+// Another order for 0 .. n.
+fn other(i: u32, n: u32) -> u32
+    requires n >= 1
+    uses { }
+{
+    let w: u64 = i;
+    let m: u64 = n;
+    Low((w * 7919) % m)
+}
+
+fn fill(m: &mut ordered<u32, V>, n: u32) -> bool
+    requires n <= 100000000, len(m) == 0
+    uses { clock.deadline }
+{
+    let i = 0;
+    while i < n
+        invariant i <= n, n <= 100000000, len(m) <= i
+        decreases n - i
+    {
+        m = keep(m, key(i), V { v: i });
+        i = i + 1
+    };
+    true
+}
+
+fn look(m: ordered<u32, V>, n: u32) -> u32
+    uses { clock.deadline }
+{
+    let i = 0;
+    let hits = 0;
+    while i < n
+        invariant i <= n, hits <= i
+        decreases n - i
+    {
+        if has(m, key(other(i, n))) { hits = hits + 1; true } else { true };
+        i = i + 1
+    };
+    hits
+}
+
+fn drain(m: &mut ordered<u32, V>, n: u32) -> bool
+    uses { clock.deadline }
+{
+    let i = 0;
+    while i < n
+        invariant i <= n
+        decreases n - i
+    {
+        m = forget(m, key(other(i, n)));
+        i = i + 1
+    };
+    true
+}
+
+fn main() -> u8
+    uses { io.read, io.write, clock.deadline }
+{
+    let xs = read_all();
+    let a = next_number(xs.bytes, 0);
+    let b = next_number(xs.bytes, a.end);
+    let m: ordered<u32, V> = [];
+    let out: list<Byte> = [];
+    if a.value <= 100000000 {
+        let n = Low(a.value);
+        fill(m, n);
+        if b.value >= 1 { put_number(out, look(m, n), 1) } else { true };
+        if b.value >= 2 { drain(m, n) } else { true };
+        put_number(out, len(m), 2)
+    } else { false };
+    write(out, 0, len(out));
+    0
+}

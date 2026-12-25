@@ -81,7 +81,8 @@ interpreter/   lexer, parser, checker, type checker, borrow checker,
 docs/          DESIGN.md (authoritative), GRAMMAR.md (asserted by tests)
 examples/      the corpus, including deliberate rejection suites
 tests/         run_tests.py — the whole suite, one file
-benchmarks/    the measurements that back specific design decisions
+benchmarks/    the measurements that back specific design decisions, and in
+               exchange/README.md how hew does against C, Rust and Go
 ```
 
 ## Running it

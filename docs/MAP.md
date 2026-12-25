@@ -162,6 +162,20 @@ and removing every key (`ns` a key for all three, i7-1270P):
 | a `u32` key is held as one, and not as a `u64` | 630 | 35 |
 | and an insertion searches once, not twice | 550 | 35 |
 
+Against Rust's `BTreeMap` and C++'s `std::map`, a red-black tree, with 3,000,000
+scattered keys looked up and removed in another order than they went in:
+
+| ns a key | insert | look up | remove | all, s | MB |
+|---|---|---|---|---|---|
+| `ordered` | 234 | 186 | 224 | 1.94 | 36 |
+| `BTreeMap` | 202 | 251 | 251 | 2.11 | 48 |
+| `std::map` | 589 | 731 | 696 | 6.05 | 141 |
+
+At 1,000,000 `BTreeMap` is a little ahead. **Keys in a regular pattern turn it
+round**: with `i * 2654435761`, used in the order they went in, `std::map` took
+0.77 s, `BTreeMap` 1.32 and `ordered` 1.66. `rigs/map/trees/run.py` does the
+scattered ones.
+
 The other figures here are from before, with `u64` keys. Holding keys apart from
 their values would make the search a fifth quicker again, by a sketch in C, and
 make reading a value another wait for memory. It was not tried.
