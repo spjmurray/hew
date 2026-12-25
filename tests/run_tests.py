@@ -4038,7 +4038,7 @@ with tempfile.TemporaryDirectory() as _t:
             ("board.hew", "while on && i < 12", "while on && i < 13", "called"),
             ("menu.hew", "p.way == 2 && a + 15 < n", "p.way == 2", "browsed"),
             ("save.hew", "while i < 12 && Pos(i) < n", "while Pos(i) < n", "get_name"),
-            ("lock.hew", "if i < len(w.m.walls)", "if true", "locks"),
+            ("lock.hew", "if i < len(w.m.walls)", "if true", "walls_locked"),
             ("reel.hew", "if len(d) <= 16384", "if true", "developed"),
             ("reel.hew", "if i + 1 >= len(xs) { on = false; true } else {", "if false { true } else {", "longest"),
             ("tape.hew", "while i < end && len(out) < 65536", "while len(out) < 65536", "as_it_was"),
@@ -4447,7 +4447,7 @@ with tempfile.TemporaryDirectory() as _t:
             _last = _x
         for _k in range(0, len(_d), 16380):
             _said += _packed(_d[_k:_k + 16380])
-    _tape = struct.pack("<I4B16x", 3000, 1, 10, 3, 1) + _said
+    _tape = struct.pack("<I4BH14x", 3000, 1, 10, 3, 0, 1) + _said
     _out = subprocess.run([_exe], input=_tape, capture_output=True)
     case("duke: a recording is unpacked as it was packed",
          _out.returncode == 0 and _out.stdout == struct.pack("<3I", 1, 11, 3) + b"".join(
@@ -4460,7 +4460,7 @@ with tempfile.TemporaryDirectory() as _t:
               _r.randrange(-32767, 32768), _r.randrange(1 << 32)) for _ in range(1700)]
     for _label, _rows in (("a game", _want), ("one tick", _want[:1]), ("what will not pack", _wild)):
         for _new in (0, 1):
-            _made = subprocess.run([_put], input=bytes([_new, 1, 11, 3]) + b"".join(struct.pack("<bbhhI", *_w) for _w in _rows),
+            _made = subprocess.run([_put], input=bytes([_new, 1, 11, 3, 1, 0, 0]) + b"".join(struct.pack("<bbhhI", *_w) for _w in _rows),
                                    capture_output=True).stdout
             _got = subprocess.run([_exe], input=_made, capture_output=True)
             case(f"duke: a recording of {_label} is one that can be read, {'later' if _new else 'first'} edition",
@@ -4469,14 +4469,38 @@ with tempfile.TemporaryDirectory() as _t:
             if _new == 0 and _rows is _want:
                 case("duke: and is as the original packs it", _made[24:] == _said, f"{len(_made)}")
     # The later edition's, whose head has the players' names and a map's in it.
-    _new_said = subprocess.run([_put], input=bytes([1, 1, 11, 3]) + b"".join(_raw), capture_output=True).stdout[675:]
+    _new_said = subprocess.run([_put], input=bytes([1, 1, 11, 3, 1, 0, 0]) + b"".join(_raw), capture_output=True).stdout[675:]
     def _later(ver=116, players=1, calm=0, board=b""):
         _h = struct.pack("<I6BHH16x", 3000, ver, 1, 10, 3, 0, 0, players, calm)
         return _h.ljust(546, b"\0") + board.ljust(128, b"\0") + b"\1" + _new_said
     _new = subprocess.run([_exe], input=_later(), capture_output=True)
     case("duke: and so is one of the later edition's",
          _new.returncode == 0 and _new.stdout == _out.stdout, f"{_new.returncode} {len(_new.stdout)}")
-    for _label, _bad in (("two players", _later(players=2)), ("the monsters off", _later(calm=1)),
+    case("duke: and with the monsters off", subprocess.run([_exe], input=_later(calm=1), capture_output=True).returncode == 0)
+    # Several players: each one's is how it differs from the same one's before,
+    # and the head says how many, by what rules, and what they are called.
+    for _n in (2, 3, 4, 5, 7, 8):
+        _rows = [_r.choice(_wild[:9]) if _r.random() < .1 else _want[_k % 3000] for _k in range(_n * 5300 // _n)]
+        _rows = _rows[:len(_rows) // _n * _n]
+        _raw = [struct.pack("<bbhhI", *_w) for _w in _rows]
+        _said, _each = b"", 16384 // (10 * _n) * 10 * _n
+        for _from in range(0, len(_rows), 2520):
+            _part = b"".join(_raw[_from:_from + 2520])
+            _d = bytes(_a - _b & 255 for _a, _b in zip(_part, bytes(10 * _n) + _part))
+            _said += b"".join(_packed(_d[_k:_k + _each]) for _k in range(0, len(_d), _each))
+        for _new in (0, 1):
+            _made = subprocess.run([_put], input=bytes([_new, 1, 11, 3, _n, 2, 0]) + b"".join(_raw), capture_output=True).stdout
+            _got = subprocess.run([_exe], input=_made, capture_output=True)
+            case(f"duke: what {_n} did is read as it was written, {'later' if _new else 'first'} edition",
+                 _got.returncode == 0 and _got.stdout == struct.pack("<3I", 1, 11, 3) + b"".join(
+                     struct.pack("<4iI", x, y, t, l, k) for t, l, x, y, k in _rows), f"{_got.returncode} {len(_made)}")
+            if _new == 0:
+                case(f"duke: and what {_n} did is as the original packs it", _made[24:] == _said, f"{len(_made)} {len(_said)}")
+            else:
+                case(f"duke: with a head as the original's for {_n}", _made[:674 + _n] ==
+                     struct.pack("<I6BHHiiii", len(_rows), 116, 1, 10, 3, 2, 1, _n, 0, 0, 0, 1, 0)
+                     + b"".join(bytes([65 + _k]).ljust(32, b"\0") if _k < 8 else bytes(32) for _k in range(16)) + bytes(4 + 128) + b"\1" * _n)
+    for _label, _bad in (("nine players", _later(players=9)), ("none", _later(players=0)), ("ticks for some of them only", _later(players=7)),
                          ("somebody's own map, where one of the game's should be", _later(board=b"MINE.MAP")), ("a later version yet", _later(ver=118))):
         _got = subprocess.run([_exe], input=_bad, capture_output=True)
         case(f"duke: but not with {_label}", _got.returncode == 2, f"{_got.returncode}")

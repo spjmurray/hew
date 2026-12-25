@@ -30,10 +30,12 @@ use dash { hud }
 use overlay { Span }
 use pane { Fit, Bars, picture_of, walled, edged, edge_room }
 use bots { crowd }
-use club { moves_on }
+use club { guests, house_of, sum_of, decided, moves_on }
 use level { Party, Many, Which, party, by_oneself, afresh, kept, book, begin }
 use player { Wish }
 use tick { ticks }
+use tape { Hard, Tape as Reel, Tin, did, wound as unwind }
+use reel { did_these, developed }
 use cheat { works }
 use ears { ears, passed_on }
 use things { after, first }
@@ -304,7 +306,9 @@ fn main() -> u8
                         w.ears = ears(k.arcs, c.noises, voices(xs, k.grp, c.noises), loud);
                         let none: list<Byte> = [];
                         let o = Out { xs: none, sum: 0, whole: true };
-                        play(o, w, book(k, c), k, xs, c, tail, len(m.sectors), len(m.walls));
+                        if le32(xs, tail + 20) == 4294967287 { played_back(o, w, book(k, c), m, xs, tail) } else {
+                            play(o, w, book(k, c), k, xs, c, tail, len(m.sectors), len(m.walls))
+                        };
                         write(o.xs, 0, len(o.xs));
                         0
                     },
@@ -312,6 +316,68 @@ fn main() -> u8
             }
         },
     }
+}
+
+// Recorded, packed, unpacked and played again: what the world came to at every
+// tick, the first time and then the second.
+fn played_back(o: &mut Out, w: &mut World, b: Book, m: Map, xs: list<Byte>, tail: u32) -> bool
+    requires tail <= 1000000000, len(xs) == tail + 28
+    uses     { clock.deadline }
+{
+    let lv = called(xs, tail);
+    let hard_ = skill(le32(xs, tail + 12) % 256);
+    let v = w;
+    let rows: list<Byte> = [];
+    let none: list<Digit> = [];
+    let nobody: list<Named> = [];
+    let n = le32(xs, tail + 24);
+    let np = len(w.seats);
+    let wide = np * 20;
+    let from = if n <= tail / wide { tail - n * wide } else { 0 };
+    let k: u32 = 0;
+    while k < n && k < 40000 && w.me.over == 0
+        invariant k <= 40000
+        decreases 40000 - k
+    {
+        let at = from + k * wide;
+        if at + wide <= len(xs) {
+            let hopes = all_wish(w, b, xs, Row { at: at, n: np, of: len(xs) }, false, le32(xs, tail + 12) / 8192 % 2 == 1);
+            let ks = decided(w, b, hopes);
+            did_these(rows, ks, np);
+            ticks(w, b, ks);
+            num(o, sum_of(w))
+        } else { false };
+        k = k + 1
+    };
+    let t = Reel { ok: true, episode: lv.episode, level: lv.level, skill: clip_skill(hard_), rows: rows, board: none, house: house_of(v), names: nobody };
+    let made = developed(t, b.atomic);
+    if len(made) > 1000000000 { false } else {
+        let r = unwind(made, Tin { at: 0, size: len(made) });
+        v = begin(b, m, Number(r.level), r.skill, r.house.peace, v.full, guests(b, r.house));
+        let i: u32 = 0;
+        while i < k && r.ok
+            invariant i <= k
+            decreases k - i
+        {
+            let ks: list<Wish> = [];
+            while len(ks) < np
+                invariant len(ks) <= np
+                decreases np - len(ks)
+            {
+                ks = append(ks, did(r, i, len(ks)))
+            };
+            ticks(v, b, ks);
+            num(o, sum_of(v));
+            i = i + 1
+        };
+        r.ok
+    }
+}
+
+fn clip_skill(n: i32) -> Hard
+    uses { }
+{
+    if n < 1 { Hard(1) } else { if n > 4 { Hard(4) } else { Hard(n) } }
 }
 
 // Everybody given everything, for more to happen.

@@ -1,34 +1,52 @@
 // The packing of a recording, for `tests/run_tests.py`: rows of ten bytes in,
-// after which edition's it is to be, how many episodes on, the level and how
-// hard, a byte each; and the file out.
+// after which edition's it is to be, how many episodes on, the level, how hard,
+// how many players, what kind of game, and 1 for no friendly fire, 2 for nothing
+// marked, 4 for things coming back and 8 for no monsters, a byte each; and the
+// file out. Players are called A, B and so on.
 
 use io { Byte, write }
 use bytes { read_all }
 use reel { developed }
-use hud { Digit }
+use tape { Tape, House, Hard }
+use small { Pos }
+use hud { Digit, Named }
 
-type Hard = u32 where this <= 4
+fn called() -> list<Named>
+    ensures len(result) == 8
+    uses    { clock.deadline }
+{
+    let out: list<Named> = [];
+    while len(out) < 8
+        invariant len(out) <= 8
+        decreases 8 - len(out)
+    {
+        out = append(out, Named { cs: [Digit { d: 65 + len(out) }] })
+    };
+    out
+}
 
 fn main() -> u8
     uses { io.read, io.write, clock.deadline }
 {
     let xs = read_all().bytes;
     let rows: list<Byte> = [];
-    let i: u32 = 4;
+    let i: u32 = 7;
     while i < len(xs)
         decreases if i < len(xs) { len(xs) - i } else { 0 }
     {
         if len(rows) < 4000000000 { let b = xs[i]; rows = append(rows, b) };
         i = i + 1
     };
-    if len(xs) < 4 { 1 } else {
-        if xs[1].b > 3 || xs[2].b < 1 || xs[2].b > 11 || xs[3].b > 4 { 1 } else {
+    if len(xs) < 7 { 1 } else {
+        if xs[1].b > 3 || xs[2].b < 1 || xs[2].b > 11 || xs[3].b > 4 || xs[3].b < 1 || xs[4].b < 1 || xs[4].b > 8 || xs[5].b > 2 { 1 } else {
             let none: list<Digit> = [];
-            let out = developed(rows, Hard(xs[1].b), Level(xs[2].b), Hard(xs[3].b), none, xs[0].b != 0);
+            let r = Pos(xs[6].b);
+            let h = House { players: xs[4].b, kind: xs[5].b, friendly: r % 2 == 0, markers: r / 2 % 2 == 0, items: r / 4 % 2 == 1,
+                            gear: xs[4].b > 1, peace: r / 8 % 2 == 1 };
+            let t = Tape { ok: true, episode: xs[1].b, level: xs[2].b, skill: Hard(Pos(xs[3].b)), rows: rows, board: none, house: h, names: called() };
+            let out = developed(t, xs[0].b != 0);
             write(out, 0, len(out));
             0
         }
     }
 }
-
-type Level = u32 where this >= 1, this <= 11

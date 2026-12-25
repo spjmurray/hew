@@ -12,6 +12,8 @@ are there: the shareware has the rules of most of the later ones. Prints, for ea
 different first. LEVELS=0,3,11 plays only those, where 11 is E2L1.
 PLAYERS=4 has that many, COOP=1 has them on one side and 2 has nothing come back, and
 FFIRE=1 lets friends be hurt; ARMED=1 gives them everything.
+BACK=1 has it recorded and played back instead, with nothing of the original's: every tick
+must come to the same again, and BOTS=1 has the others play for themselves.
 ARMS=1 has the player forever changing between the shrinker and what is either side of it."""
 
 import os
@@ -319,6 +321,14 @@ def main():
         word, at = c.split("@")
         plays = [(a, s, p, typed(q, WORDS.index(word), int(at))) for a, s, p, q in plays]
     for level, skill, peace, play in plays:
+        if os.environ.get("BACK"):
+            a = struct.unpack(f"<{len(b) // 4}I", b) if (b := ours(prog, grp, level, skill, peace, play, -9)[1]) else ()
+            half = len(a) // 2
+            same = sum(x == y for x, y in zip(a[:half], a[half:]))
+            good, total = good + same, total + max(half, 1)
+            print(f"{called(level)[:-4]}: {same} of {half} ticks the same played back"
+                  + ("" if same == half else f", from {next(k for k in range(half) if a[k] != a[half + k])} not"))
+            continue
         if os.environ.get("HUDS"):
             a = huds(ours(prog, grp, level, skill, peace, play, -4 - 16 * HOW)[1])
             b = huds(theirs(ref, path, level, skill, peace, play, -4))

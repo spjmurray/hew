@@ -11,10 +11,11 @@ use world { U64, World, Book, Rules, alone, playing, sit }
 use map { Sprite, Map }
 use load { Number }
 use level { begin, Kept, Party, Many, Which, by_oneself, afresh, kept, party }
-use player { Wish }
+use player { pushing, Wish }
 use tick { ticks }
 use stir { quickkill }
 use things { remove }
+use tape { by_itself, House }
 use bots { crowd }
 
 // `me_` is the player at this machine, whoever is being looked through. If
@@ -176,12 +177,45 @@ fn asked_for(b: Book, n: u32, me_: u32) -> Party
     }
 }
 
-// A tick, in which the one at this machine does as told.
-fn together(w: &mut World, b: Book, c: Club, mine: Wish) -> bool
+// What everybody does comes to a push, before anybody has: what is recorded is
+// that, so it is what is played.
+fn decided(w: World, b: Book, ks: list<Wish>) -> list<Wish>
     uses { clock.deadline }
 {
-    let ks = crowd(w, b, c.me_, mine);
-    ticks(w, b, ks)
+    let out: list<Wish> = [];
+    let n: u32 = 0;
+    while n < len(ks)
+        invariant n <= len(ks), len(out) == n
+        decreases len(ks) - n
+    {
+        let k = ks[n];
+        out = append(out, if k.told || n >= len(w.seats) { k } else {
+            if n == w.who { pushing(b.sines, w.p, k, lg(w.me.warm_x), lg(w.me.warm_y)) } else {
+                let c = w.seats[n].c;
+                pushing(b.sines, c.p, k, lg(c.me.warm_x), lg(c.me.warm_y))
+            }
+        });
+        n = n + 1
+    };
+    out
+}
+
+// The rules a recording is made under, and those of one that was.
+fn house_of(w: World) -> House
+    uses { }
+{
+    if alone(w) || len(w.seats) < 1 || len(w.seats) > 8 { by_itself(w.peace) } else {
+        let r = w.rules;
+        House { players: len(w.seats), kind: r.kind, friendly: r.friendly, markers: r.markers, items: r.items, gear: r.gear, peace: w.peace }
+    }
+}
+
+fn guests(b: Book, h: House) -> Party
+    uses { clock.deadline }
+{
+    if h.players == 1 { by_oneself(afresh(b)) } else {
+        party(b, Rules { kind: h.kind, friendly: h.friendly, markers: h.markers, items: h.items, gear: h.gear }, Many(h.players), Which(0))
+    }
 }
 
 // Somebody has gone, and what they were with them.

@@ -32,7 +32,8 @@ F12 keeps a picture of the screen, as `DUKE0000.PCX` and up. I is the mark in th
 middle, U whether the mouse looks up and down, and caps lock whether to run.
 What is set is kept in `HEW.CFG`, in the same place. So is a recording, as
 `DEMO1.DMO`: choose it in the options before a game is begun, and it ends with the
-level, the player or the game. The first there was is kept, as `DEMO1.OLD`. The
+level, the player or the game; or of several players, with the level, the game or
+whoever leaves it. The first there was is kept, as `DEMO1.OLD`. The
 original can play it. The mark, and the mouse looking, start on, which the
 original's do not.
 `does` in `duke.hew` has the rest. The recordings the game came with play behind
@@ -43,7 +44,7 @@ the first. There the source plays on over the body, and this goes on to the next
 
 Maps of your own are in the menu, with the episodes, if they are beside the `GRP`
 or in the folder `MAPS` names. That wants the full game, as the original does.
-The later edition's recordings say which map they were made on, and it is found
+K looks through whoever is in a recording. The later edition's say which map they were made on, and it is found
 by its name.
 
 The cheats are typed while playing: D, N, then `cornholio` or `kroz` (not to be
@@ -71,7 +72,7 @@ It is each for himself; with `COOP=1` it is all on one side, and with `COOP=2`
 each for himself with nothing coming back once taken. `FFIRE=1` lets friends be
 hurt. K looks through the eyes of somebody on the same side, and O shows what the
 others are holding. Nothing stops for the menus, though pause stops it for
-all, and nothing is recorded.
+all.
 Without a map to begin with, the menu sets up the game. `NAME=` is what you are
 called.
 
@@ -93,8 +94,8 @@ host. Saving saves it on every machine, and loading wants the same on all. There
 are no cheats.
 
 Each machine works out the whole game, and what goes between them is what each
-player does in every tick, so a tick waits for the slowest. The original guessed
-where you would be meanwhile, and this does not: over a slow line it answers late.
+player does in every tick, so a tick waits for the slowest. Meanwhile you see where
+you will be, as in the original, and everybody else where they were.
 `wire` says what is sent and believes nothing it is sent; `relay.py` carries it, in
 the clear, and asks nobody who they are.
 
@@ -147,7 +148,7 @@ unit, by a script that says what it compares:
 | `ref.py` | every file, tile, sector, wall and sprite, by a second reader |
 | `concheck.py` | the rules, against the original's compiler |
 | `movecheck.py` `walkcheck.py` | single moves, and walks |
-| `worldcheck.py` | whole levels a tick at a time: every sector, wall and thing |
+| `worldcheck.py` | whole levels a tick at a time: every sector, wall and thing; and with `BACK=1` that a recording plays back as it was |
 | `HUDS=1`, `POSES=1`, `SOUNDS=1`, `TAPE=1 worldcheck.py` | what is over the picture, how things look, what is asked to sound, and every sample that comes out |
 | `EYES=0`, `EYES=1`, `MAP=1 worldcheck.py` | where it is seen from, and from over the shoulder; every line of the map |
 | `MIRROR=1` with `POSES=1` | how things look in one |
@@ -175,7 +176,6 @@ says otherwise. That is also the count of what was found, there and in hew.
 
 ## What is not here
 
-- Guessing where a player will be until the others have been heard from.
 - A shot that goes clean off the map is stopped at 131072 either way, which is
   as far as a map can go. The original's flies on. Two runs in 120 with several
   players showed it.

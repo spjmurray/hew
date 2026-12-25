@@ -5,7 +5,7 @@
 use io { Byte }
 use bytes { put_le32 }
 use small { Pos }
-use tape { Code, Book, pages }
+use tape { Code, Book, Tape, Many, pages }
 use player { Wish }
 use hud { Digit }
 use fixed { clip }
@@ -253,7 +253,7 @@ fn did_this(rows: &mut list<Byte>, k: Wish) -> bool
     ensures len(rows) == old(len(rows)) || len(rows) == old(len(rows)) + 10
     uses    { }
 {
-    if len(rows) >= 500000 { false } else {
+    if len(rows) >= 4000000 { false } else {
         rows = append(rows, Byte { b: Octet(low8(clip(k.turn, 127))) });
         rows = append(rows, Byte { b: Octet(low8(clip(k.look, 127))) });
         let e = low16(clip(k.east, 32767));
@@ -263,6 +263,23 @@ fn did_this(rows: &mut list<Byte>, k: Wish) -> bool
         rows = append(rows, Byte { b: Octet(s % 256) });
         rows = append(rows, Byte { b: Octet(s / 256) });
         put_le32(rows, k.keys);
+        true
+    }
+}
+
+// A tick of all of them, as long as there is room for it.
+fn did_these(rows: &mut list<Byte>, ks: list<Wish>, players: u32) -> bool
+    uses { clock.deadline }
+{
+    if len(rows) >= 3999900 || players > len(ks) { false } else {
+        let n: u32 = 0;
+        while n < players
+            invariant n <= players, players <= len(ks)
+            decreases players - n
+        {
+            did_this(rows, ks[n]);
+            n = n + 1
+        };
         true
     }
 }
@@ -281,32 +298,63 @@ fn noughts(o: &mut list<Byte>, n: u32) -> bool
     true
 }
 
-// How many ticks, where, how hard, and that one player is alone. The later
-// edition says which it is, and has the players' names and a map's.
-fn head(ticks: u32, episode: u32, level: u32, skill: u32, board: list<Digit>, later: bool) -> list<Byte>
-    requires episode <= 3, level >= 1, level <= 11, skill <= 4
-    uses     { clock.deadline }
+// How many ticks there are of players, where, how hard, how many of them and by
+// what rules: see `house_at`. The later edition says which it is, and has the
+// players' names and a map's.
+fn head(t: Tape, later: bool) -> list<Byte>
+    uses { clock.deadline }
 {
     let o: list<Byte> = [];
-    put_le32(o, ticks);
+    let h = t.house;
+    let some = h.players > 1;
+    put_le32(o, len(t.rows) / 10);
     if later { one_of(o, 116) } else { true };
-    one_of(o, episode); one_of(o, level - 1); one_of(o, skill); one_of(o, 0);
-    if later { one_of(o, 1) } else { true };
-    two(o, 1); two(o, 0);
-    two(o, if skill == 4 { 1 } else { 0 });
-    noughts(o, 10);
-    if later { noughts(o, 4 + 512 + 4); lettered(o, board); one_of(o, 1) } else { true };
+    one_of(o, t.episode); one_of(o, t.level - 1); one_of(o, Low(t.skill)); one_of(o, h.kind);
+    if later { one_of(o, if h.friendly { 1 } else { 0 }) } else { true };
+    two(o, h.players); two(o, if h.peace { 1 } else { 0 });
+    two(o, if t.skill == 4 { 1 } else { 0 }); two(o, 0);
+    two(o, if h.items { 1 } else { 0 }); two(o, 0);
+    two(o, if h.gear { 1 + (if h.friendly { 0 } else { 256 }) + (if h.markers { 0 } else { 512 }) } else { 0 }); two(o, 0);
+    if later {
+        noughts(o, 4);
+        let n: u32 = 0;
+        let nobody: list<Digit> = [];
+        while n < 16
+            invariant n <= 16
+            decreases 16 - n
+        {
+            lettered(o, if some && n < len(t.names) { t.names[n].cs } else { nobody }, 32);
+            n = n + 1
+        };
+        noughts(o, 4);
+        lettered(o, t.board, 128);
+        ones(o, h.players)
+    } else { true };
     o
 }
 
-// A name, in 128 letters.
-fn lettered(o: &mut list<Byte>, name: list<Digit>) -> bool
+fn ones(o: &mut list<Byte>, n: u32) -> bool
     uses { clock.deadline }
 {
     let i: u32 = 0;
-    while i < 128
-        invariant i <= 128
-        decreases 128 - i
+    while i < n
+        invariant i <= n
+        decreases n - i
+    {
+        one_of(o, 1);
+        i = i + 1
+    };
+    true
+}
+
+// A name, in so many letters.
+fn lettered(o: &mut list<Byte>, name: list<Digit>, many: u32) -> bool
+    uses { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < many
+        invariant i <= many
+        decreases many - i
     {
         one_of(o, if i < len(name) { name[i].d % 256 } else { 0 });
         i = i + 1
@@ -314,7 +362,7 @@ fn lettered(o: &mut list<Byte>, name: list<Digit>) -> bool
     true
 }
 
-fn differences(rows: list<Byte>, from: u32, to: u32, start: u32) -> list<Byte>
+fn differences(rows: list<Byte>, from: u32, to: u32, start: u32, players: Many) -> list<Byte>
     requires from <= to, to <= len(rows), start <= from
     uses     { clock.deadline }
 {
@@ -324,29 +372,41 @@ fn differences(rows: list<Byte>, from: u32, to: u32, start: u32) -> list<Byte>
         invariant i <= to, i >= from, to <= len(rows), start <= from, len(o) == i - from
         decreases to - i
     {
-        let was = if i - start >= 10 { Pos(rows[i - 10].b) } else { 0 };
+        let was = if i - start >= players * 10 { Pos(rows[i - players * 10].b) } else { 0 };
         o = append(o, Byte { b: Octet((Pos(rows[i].b) - was + 256) % 256) });
         i = i + 1
     };
     o
 }
 
-// Two and a half thousand ticks at a time, which is a block and what is left.
-fn developed(rows: list<Byte>, episode: u32, level: u32, skill: u32, board: list<Digit>, later: bool) -> list<Byte>
-    requires episode <= 3, level >= 1, level <= 11, skill <= 4
-    uses     { clock.deadline }
+// How much of a block whole ticks of so many fill.
+fn filled(players: Many) -> u32
+    ensures result >= 16000, result <= 16384
+    uses    { }
 {
-    let o = head(len(rows) / 10, episode, level, skill, board, later);
+    let n = players * 10;
+    if n == 10 { 16380 } else { if n == 20 { 16380 } else { if n == 30 { 16380 } else { if n == 40 { 16360 } else {
+    if n == 50 { 16350 } else { if n == 60 { 16380 } else { if n == 70 { 16380 } else { 16320 } } } } } } }
+}
+
+// Two and a half thousand ticks at a time, or as many less as there are more
+// players, which is a block and what is left.
+fn developed(t: Tape, later: bool) -> list<Byte>
+    uses { clock.deadline }
+{
+    let o = head(t, later);
+    let rows = t.rows;
+    let block = filled(Many(t.house.players));
     let at: u32 = 0;
     while at < len(rows)
-        invariant at <= len(rows)
+        invariant at <= len(rows), block >= 16000, block <= 16384
         decreases len(rows) - at
     {
         let a = at % 25200;
         let start = at - a;
-        let to = if a < 16380 { 16380 - a } else { 25200 - a };
+        let to = if a < block { block - a } else { 25200 - a };
         let end = if to < len(rows) - at { at + to } else { len(rows) };
-        let d = differences(rows, at, end, start);
+        let d = differences(rows, at, end, start, Many(t.house.players));
         if len(d) <= 16384 { joined(o, squeezed(d, later)) } else { false };
         at = end
     };

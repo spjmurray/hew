@@ -44,12 +44,13 @@ type Sum = { at: u32, sum: u32 }
 // `least` is the fewest there have been waiting in this `spell`, `lag` that
 // for the last lot, and `theirs` the least of the others'. `ready` and `can` are
 // a bit for each who is, `asked` that this one has said so. `spot` is which saved
-// game is wanted, or 10, and `promise` what that comes to. `apart` is that two
+// game is wanted, or 10, and `promise` what that comes to. `mine` is what
+// this one has done that the others have not all been heard from about. `apart` is that two
 // machines have come to differ, which nothing can mend. `at` is when the last
 // tick was.
 type Wire = { on: bool, out: list<Tiding>, sent: u32, done: u32, sums: list<Sum>, least: u32, spell: u32, lag: u32, theirs: u32,
-              ready: u32, can: u32, asked: bool, spot: u32, locked: bool, apart: bool, lost: bool, at: u32, promise: u32 }
-    where len(sums) == 64, len(out) <= 32, sent <= 4294967000, done <= 4294967000, ready <= 255, can <= 255, spell <= 64, spot <= 10
+              ready: u32, can: u32, asked: bool, spot: u32, locked: bool, apart: bool, lost: bool, at: u32, promise: u32, mine: list<Wish> }
+    where len(mine) <= 32, len(sums) == 64, len(out) <= 32, sent <= 4294967000, done <= 4294967000, ready <= 255, can <= 255, spell <= 64, spot <= 10
 
 fn unwired(on: bool) -> Wire
     uses { clock.deadline }
@@ -62,8 +63,9 @@ fn unwired(on: bool) -> Wire
         ss = append(ss, Sum { at: 0, sum: 0 })
     };
     let ws: list<Tiding> = [];
+    let none: list<Wish> = [];
     Wire { on: on, out: ws, sent: 0, done: 0, sums: ss, least: 99, spell: 0, lag: 0, theirs: 0, ready: 0, can: 0, asked: false, spot: 10,
-           locked: false, apart: false, lost: false, at: 0, promise: 0 }
+           locked: false, apart: false, lost: false, at: 0, promise: 0, mine: none }
 }
 
 fn tiding(deed: u32, to: u32, n: u32) -> Tiding
@@ -316,10 +318,31 @@ fn compares(o: &mut Wire, r: Turns, me_: u32) -> bool
     true
 }
 
-fn one_more(o: &mut Wire) -> bool
+fn one_more(o: &mut Wire, k: Wish) -> bool
     uses { }
 {
-    if o.sent >= 4294967000 { false } else { o.sent = o.sent + 1; true }
+    if o.sent >= 4294967000 { false } else {
+        o.sent = o.sent + 1;
+        if len(o.mine) < 32 { o.mine = append(o.mine, k) };
+        true
+    }
+}
+
+// The first of them has been answered.
+fn one_less(o: &mut Wire) -> bool
+    uses { clock.deadline }
+{
+    let rest: list<Wish> = [];
+    let i: u32 = 1;
+    while i < len(o.mine)
+        invariant i >= 1, i <= 32, len(o.mine) <= 32, len(rest) + 1 == i
+        decreases if i < len(o.mine) { len(o.mine) - i } else { 0 }
+    {
+        rest = append(rest, o.mine[i]);
+        i = i + 1
+    };
+    o.mine = rest;
+    true
 }
 
 // A tick done, and what it came to.

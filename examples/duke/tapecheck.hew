@@ -30,12 +30,12 @@ fn main() -> u8
         put(out, Pos(t.level));
         put(out, lg(t.skill));
         let i: u32 = 0;
-        let n = ticks(t);
+        let n = len(t.rows) / 10;
         while i < n
             invariant i <= n
             decreases n - i
         {
-            let k = did(t, i);
+            let k = did(t, i / t.house.players, i % t.house.players);
             put(out, k.east); put(out, k.south); put(out, k.turn); put(out, k.look); put(out, Pos(k.keys));
             i = i + 1
         };
