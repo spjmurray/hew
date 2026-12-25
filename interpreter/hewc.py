@@ -40,9 +40,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hewast import (Assign, Bin, Block, Call, FieldGet, FnDecl,     # noqa: E402
                     If, Index, Let, Lit, Match, Name, RecordLit, Return,
                     Un, While, at)
+from hewcore import with_cores                                        # noqa: E402
 from hewmod import STD, ModuleError, program, standard                             # noqa: E402
 from hewrun import Interp, root, walk                                   # noqa: E402
-from hewtype import (App, INTS, Named, Prim, Ref, SIGNED,           # noqa: E402
+from hewtype import (App, INTS, MAP_OPS, MAPS, Named, Prim, Ref, SIGNED,           # noqa: E402
                      TypeChecker, resolve, strip, underlying)
 
 U32, BOOL = Prim("u32"), Prim("bool")
@@ -360,7 +361,8 @@ class Val:
 
 class Emitter:
     def __init__(self, decls, checker, path):
-        self.path = path
+        decls, checker, self.ends = with_cores(decls, checker, path)
+        self.path, self.quiet = path, False
         self.types = checker.types
         self.checker = checker
         self.fns = {d.name: d for d in decls if isinstance(d, FnDecl)}
@@ -373,7 +375,7 @@ class Emitter:
         self.tc = TypeChecker(checker)
         self.structs, self.struct_c = {}, []
         self.held, self.late, self.nest, self.deep = {}, [], 0, False
-        self.libs = []
+        self.libs, self.shown = [], set()
         self.fn_c, self.done, self.protos = [], {}, []
         self.wants = {}
         self.steers = set()
@@ -413,6 +415,8 @@ class Emitter:
 
     def parts(self, t):
         """The types a value of this type is made of."""
+        if self.is_map(t):
+            return [self.core(t)]
         if isinstance(t, App):
             return [self.norm(a) for a in t.args]
         if not isinstance(t, Named):
@@ -440,6 +444,14 @@ class Emitter:
             self.held[t] = {p for p in self.inside(t) if t in self.inside(p)}
         return self.held[t]
 
+    def is_map(self, t):
+        return isinstance(t, App) and t.name in MAPS
+
+    def core(self, t, name=None):
+        """The type a map is, or another that its code has."""
+        return Named((name or ("Map" if t.name == "map" else "Ordered"))
+                     + self.ends[t])
+
     def is_sum(self, t):
         return isinstance(t, Named) and self.types[t.name].kind == "sum"
 
@@ -456,6 +468,8 @@ class Emitter:
             if t.name in INTS:
                 return ("int" if signed(t) else "uint") + f"{INTS[t.name]}_t"
             self.refuse(f"the type {t}")
+        if self.is_map(t):
+            return self.ctype(self.core(t))
         if t in self.structs:
             return self.structs[t]
         if self.nest:
@@ -678,6 +692,8 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
         if is_num(t):
             return f'printf("%lld", (long long){c});' if signed(t) else \
                    f'printf("%llu", (unsigned long long){c});'
+        if self.is_map(t):
+            return self.show_map(c, t)
         return f"{self.ctype(t)}_show(&{c});"
 
     # ── emission
@@ -797,6 +813,8 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
                        temp=dead and self.owning(ty))
         if isinstance(n, Index):
             o, k = self.exprs([n.obj, n.key])
+            if self.is_map(self.norm(o.ty)):
+                return self.map_at(o, k)
             return Val(f"{o.c}.at[{k.c}]", self.norm(o.ty).args[0],
                        place=o.place)
         if isinstance(n, RecordLit):
@@ -1061,7 +1079,10 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
                 and s.value.fn.id == "__list" and not s.value.args:
             self.ctype(ty)
             v = Val(self.fresh(ty), ty, True)
-            self.emit(f"{v.c}.len = 0;")
+            if self.is_map(self.norm(ty)):
+                self.map_empty(v)
+            else:
+                self.emit(f"{v.c}.len = 0;")
         else:
             v = self.expr(s.value)
         if s.ty is not None:
@@ -1106,7 +1127,8 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
 
     def while_(self, n):
         c, side = self.capture(lambda: self.expr(n.cond))
-        self.emit("HEW_SAFEPOINT();")
+        poll = "" if self.quiet else "HEW_SAFEPOINT(); "
+        self.emit(poll)
         if side:
             self.emit("for (;;) {")
             self.out += side
@@ -1114,11 +1136,11 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
         else:
             self.emit(f"while ({c.c}) {{")
         self.block(n.body, False)
-        self.emit("HEW_SAFEPOINT(); }")
+        self.emit(poll + "}")
 
     def assign(self, n):
         t = n.target
-        grow = self.append_in_place(n)
+        grow = self.append_in_place(n) or self.map_in_place(n)
         if grow is not None:
             return grow
         if self.impure(t):
@@ -1149,6 +1171,194 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
         dst = self.expr(n.target)
         self.push(dst, e)
         return dst
+
+    # ── maps: what core/ is asked, and what is made of its answers
+    def core_call(self, m, name, *args):
+        """A call of the code a map runs on, as C. Each argument is something
+           C can take the address of, wherever that is wanted."""
+        fn = self.fns[name + self.ends[self.norm(m.ty)]]
+        params, ret = self.tc.fn_sig[fn.name]
+        given = frozenset(i for i in self.takes(fn)
+                          if isinstance(args[i], Val) and args[i].temp)
+        cname = self.function(fn, given)
+        self.callees.add(cname)
+        args = [a.c if isinstance(a, Val) else a for a in args]
+        call = f"{cname}(" + ", ".join(
+            f"&{a}" if isinstance(p, Ref) and p.mut or self.owning(p) else a
+            for a, p in zip(args, params)) + ")"
+        if self.norm(ret) == BOOL or is_num(self.norm(ret)):
+            return call
+        t = self.fresh(ret)
+        self.emit(f"{self.ctype(ret)}_free(&{t}); {t} = {call};"
+                  if self.owning(ret) else f"{t} = {call};")
+        return t
+
+    def held_in(self, m):
+        """The parts of a map, in the order its code takes them."""
+        return [f"{m.c}.m_{f}" for f in (
+            ("es", "hs", "mode", "n") if self.norm(m.ty).name == "map" else
+            ("dir", "nd", "pool"))]
+
+    def key_in(self, m, k):
+        """A key as core/ has it. Worked out once, and before anything else
+           is done to the map."""
+        want = self.norm(m.ty).args[0]
+        self.holds(want, k)
+        t = self.fresh(Prim("u64"))
+        self.emit(f"{t} = (uint64_t)(int64_t)({k.c}) ^ INT64_MIN;"
+                  if signed(want) else f"{t} = {k.c};")
+        return t
+
+    def key_out(self, m, c):
+        want = self.norm(m.ty).args[0]
+        return f"(({self.ctype(want)})({c}{' ^ INT64_MIN' * signed(want)}))"
+
+    def nothing_at_all(self, m):
+        """A value for what core/ says of any value, and never reads."""
+        v = self.norm(m.ty).args[1]
+        return self.fresh(v) if self.owning(v) else \
+            f"({self.ctype(v)}){{0}}"
+
+    def die_if(self, cond, why):
+        self.emit(f'if (__builtin_expect({cond}, 0)) hew_die("{why}");')
+
+    def map_empty(self, m):
+        z = self.nothing_at_all(m)
+        t = self.core_call(m, "nothing", z, "0", z)
+        c = self.ctype(m.ty)
+        self.emit(f"{c}_free(&{m.c}); {m.c} = {t}; {t} = ({c}){{0}};")
+
+    def find(self, m, k):
+        """Whether a map has a key, and where its value is."""
+        k = self.key_in(m, k)
+        if self.norm(m.ty).name == "map":
+            t = self.fresh(U32)
+            self.emit(f"{t} = {self.core_call(m, 'find', *self.held_in(m), k)};")
+            return f"({t} != 0)", f"{m.c}.m_vs.at[{t}].m_v"
+        t = self.core_call(m, "place", *self.held_in(m), k)
+        return f"{t}.m_found", (f"{m.c}.m_pool.at[{m.c}.m_dir.at[{t}.m_d].m_b]"
+                                f".m_at.at[{t}.m_i].m_v")
+
+    def map_at(self, m, k):
+        return Val(self.find(m, k)[1], self.norm(m.ty).args[1], place=m.place)
+
+    def map_change(self, m, name, k, v=None):
+        """`keep` or `forget`, in the map itself."""
+        ty = self.norm(m.ty)
+        z = self.nothing_at_all(m)
+        code = "set_key" if name == "keep" else "lose_key"
+        more = [k] if v is None else [k, v]
+        if ty.name == "map":
+            es, hs, mode, n = self.held_in(m)
+            if v is not None:
+                more.append("hew_seed()")
+            self.emit(f"{n} = " + self.core_call(
+                m, code, es, hs, f"{m.c}.m_vs", mode, n, *more, "0", z) + ";")
+            return
+        d, nd, pool = self.held_in(m)
+        if v is not None:
+            # As many blocks as a u32 counts is eight terabytes, and nothing
+            # proves that it takes more keys than there can be.
+            self.die_if(f"{pool}.len >= 4294967294u || {d}.len >= 4294967294u",
+                        "out of memory")
+        t = self.core_call(m, code, d, nd, f"{m.c}.m_n", pool, *more, "0", z)
+        self.emit(f"{nd} = {t}.m_nd; {m.c}.m_n = {t}.m_n;")
+
+    def kept(self, m, v):
+        """A value about to go into a map, which may be where it is now."""
+        ty = self.norm(m.ty).args[1]
+        t = self.fresh(ty)
+        self.own(t, v, ty)
+        return Val(t, ty, self.owning(ty))
+
+    def map_in_place(self, n):
+        """`m = keep(m, k, v)`: the old map is dead, so it is changed."""
+        v = n.value
+        if not (isinstance(v, Call) and isinstance(v.fn, Name)
+                and v.fn.id in ("keep", "forget")
+                and same_place(n.target, v.args[0])) \
+                or any(map(self.impure, v.args[1:])):
+            return None
+        dst = self.expr(n.target)
+        k, *rest = self.exprs(v.args[1:])
+        k = self.key_in(dst, k)
+        self.map_change(dst, v.fn.id, k, *(self.kept(dst, x) for x in rest))
+        return dst
+
+    def map_op(self, name, vs):
+        m, *rest = vs
+        ty = self.norm(m.ty)
+        K = ty.args[0]
+        if name == "has":
+            return Val(self.find(m, rest[0])[0], BOOL)
+        if name in ("keep", "forget"):
+            k = self.key_in(m, rest[0])
+            rest = [self.kept(m, x) for x in rest[1:]]
+            t = self.fresh(ty)
+            self.own(t, m, ty)
+            t = Val(t, ty, True)
+            self.map_change(t, name, k, *rest)
+            return t
+        if name == "keys":
+            return self.map_keys(m)
+        parts = self.held_in(m)
+        if name in ("lowest", "highest"):
+            # That a count over none means a first block with something in it
+            # is a sum over them all, and nothing proves that either.
+            self.die_if(f"!{parts[0]}.at[0].m_n", "a map has lost count")
+            code = "least_key" if name == "lowest" else "most_key"
+            c = self.core_call(m, code, *parts, "0")
+        else:
+            k = self.key_in(m, rest[0])
+            code = "next_key" if name == "key_above" else "prev_key"
+            t = self.core_call(m, code, *parts, k, "0")
+            self.die_if(f"!{t}.m_there", "a map has lost a key")
+            c = f"{t}.m_k"
+        t = self.fresh(K)
+        self.emit(f"{t} = {self.key_out(m, c)};")
+        return Val(t, K)
+
+    def map_keys(self, m):
+        ty = self.norm(m.ty)
+        parts = self.held_in(m)
+        if ty.name == "map":
+            parts = [parts[0], parts[3]]
+        else:
+            self.die_if(f"{parts[1]} > 33554431u", "out of memory")
+        if not self.quiet:
+            self.emit("HEW_SAFEPOINT();")
+        ks = self.core_call(m, "all_keys", *parts, "0")
+        lst = App("list", (ty.args[0],))
+        c, t = self.ctype(lst), self.fresh(lst)
+        self.emit(f"{c}_room(&{t}, {ks}.len); {t}.len = {ks}.len;")
+        self.emit(f"for (uint32_t i = 0; i < {ks}.len; i++) {t}.at[i] = "
+                  + self.key_out(m, f"{ks}.at[i].m_k") + ";")
+        return Val(t, lst, True)
+
+    def show_map(self, c, t):
+        """As the interpreter has it: each key and its value, in the order
+           `keys` gives them."""
+        name = self.ctype(t) + "_shown"
+        if name not in self.shown:
+            self.shown.add(name)
+            K, V = t.args
+            key = (f"((int64_t)(%s ^ INT64_MIN))" if signed(K) else "%s")
+            each = "bool more = false; "
+            if t.name == "map":
+                each += "for (uint32_t i = 1; i <= a->m_n; i++) {{ {} }}"
+                k, v = "a->m_es.at[i].m_key", "a->m_vs.at[i].m_v"
+            else:
+                each += ("for (uint32_t d = 0; d < a->m_nd; d++) "
+                         "for (uint32_t i = 0; i < a->m_dir.at[d].m_n; i++) "
+                         "{{ {} }}")
+                item = "a->m_pool.at[a->m_dir.at[d].m_b].m_at.at[i]"
+                k, v = f"{item}.m_k", f"{item}.m_v"
+            one = 'if (more) printf(", "); more = true; ' \
+                + self.show(key % k, K) + ' printf(": "); ' + self.show(v, V)
+            self.struct_c.append(
+                f"static void {name}(const {self.ctype(t)} *a) {{ "
+                f'printf("{{"); {each.format(one)} printf("}}"); }}')
+        return f"{name}(&{c});"
 
     def push(self, dst, e):
         ty = self.norm(dst.ty)
@@ -1188,6 +1398,11 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
         if name in self.tc.variant_payload:
             return self.variant(name, n.args)
         vs = self.exprs(n.args)
+        if name in MAP_OPS:
+            return self.map_op(name, vs)
+        if name in ("len", "empty") and self.is_map(self.norm(vs[0].ty)):
+            c = f"{vs[0].c}.m_n"
+            return Val(c, U32) if name == "len" else Val(f"({c} == 0)", BOOL)
         if name in self.types:              # a refinement, already proved
             # So is that the value fits, which makes this the one place a
             # number may be narrowed.
@@ -1365,7 +1580,10 @@ static inline void {name}_dup({name} *a, const {name} *b) {{
             return self.done[fn.name, given]
         saved = {k: self.__dict__.get(k) for k in
                  ("out", "vars", "env", "n", "lets", "again", "line", "last",
-                  "callees")}
+                  "callees", "quiet")}
+        # What a map runs on is not in anybody's row, so nothing is said there
+        # of a deadline and nothing may come of one. `keys` is, and polls.
+        self.quiet = "@" in fn.name
         self.line = fn.line
         if fn.body is None:
             return self.host(fn)
@@ -1588,6 +1806,7 @@ RUNTIME = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/random.h>
 #include <sys/time.h>
 #include <unistd.h>
 
@@ -1623,6 +1842,15 @@ static inline uint32_t hew_scatter(uint64_t seed, uint64_t key, uint32_t mask) {
     uint64_t k = key ^ seed;
     return (uint32_t)hew_fold((hew_fold((uint32_t)k * 2654435769ull)
         ^ hew_fold((k >> 32) * 2246822519ull)) * 3266489917ull) & mask;
+}
+// The hash of a map that has been given awkward keys. Nothing a program can do
+// shows which it is, and whoever chooses the keys cannot know.
+static uint64_t hew_seed(void) {
+    static uint64_t seed;
+    while (!seed)
+        if (getrandom(&seed, sizeof seed, 0) != sizeof seed)
+            hew_die("cannot choose a hash");
+    return seed;
 }
 static void hew_alarm(int s) { (void)s; atomic_store(&hew_stop, 1); }
 static void hew_deadline(void) {
