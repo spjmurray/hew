@@ -1155,8 +1155,27 @@ static inline void {name}_free({name} *a) {{
             self.emit(f"if (!{c.c}) break;")
         else:
             self.emit(f"while ({c.c}) {{")
+        born, start = len(self.vars), len(self.out)
         self.block(n.body, False)
+        mine = [(c, t) for c, t in self.vars[born:] if self.owning(t)]
+        if any(self.boxed(t) or any(map(self.boxed, self.inside(t)))
+               for _, t in mine) and self.keeps_nothing(n.body):
+            self.out.insert(start, "HEW_PASS")
+            self.emit("HEW_PASSED(" + " ".join(
+                f"{c} = ({self.ctype(t)}){{0}};" for c, t in mine) + ")")
+            self.passes += 1
         self.emit(poll + "}")
+
+    def keeps_nothing(self, body):
+        """Does all that `body` allocates die with it? It does if no name from
+           outside that holds any memory is written, lent or taken here. Only
+           asked where there are trees: a list keeps its room between passes,
+           and that is quicker."""
+        out = {x for x, v in self.env.items() if self.owning(v.ty)}
+        if out & self.writes(body):
+            return False
+        return not any(id(x) in self.last and isinstance(root(x), Name)
+                       and root(x).id in out for x in walk(body))
 
     def assign(self, n):
         t = n.target
@@ -1701,7 +1720,7 @@ static inline void {name}_free({name} *a) {{
             return self.done[fn.name, given]
         saved = {k: self.__dict__.get(k) for k in
                  ("out", "vars", "env", "n", "lets", "again", "line", "last",
-                  "callees", "quiet", "found", "spots")}
+                  "callees", "quiet", "found", "spots", "passes")}
         # What a map runs on is not in anybody's row, so nothing is said there
         # of a deadline and nothing may come of one. `keys` is, and polls.
         self.quiet = "@" in fn.name
@@ -1719,6 +1738,7 @@ static inline void {name}_free({name} *a) {{
         while True:
             self.out, self.vars, self.env, self.n = [], [], {}, 0
             self.again, self.found, self.spots = False, {}, set()
+            self.passes = 0
             sig, written = [], self.written(fn)
             for i, (p, t) in enumerate(zip(fn.params, params)):
                 c = self.ctype(t)
@@ -1763,6 +1783,8 @@ static inline void {name}_free({name} *a) {{
         # check. The C compiler may fold several calls into one frame.
         size = " + ".join(["1024"] + [f"16 * sizeof({self.ctype(t)}) + 128"
                                       for _, t in self.vars])
+        if self.passes:
+            size += f" + {self.passes} * 2304"
         if self.callees:
             size += " + sizeof(union { " + " ".join(
                 f"char {c}[{c}_stack];" for c in sorted(self.callees)) + " })"
@@ -2041,7 +2063,16 @@ __attribute__((unused)) static uint32_t hew_next(uint32_t n) {
 #ifdef HEW_ARENA
 #include <sys/mman.h>
 static char *hew_at, *hew_end;
-static struct hew_spare { struct hew_spare *next; } *hew_spares[256];
+static struct hew_spare { struct hew_spare *next; }
+    *hew_first[256], **hew_spares = hew_first;
+#ifdef __SANITIZE_ADDRESS__
+#include <sanitizer/asan_interface.h>
+#define HEW_HIDE(p, n) __asan_poison_memory_region(p, n)
+#define HEW_SHOW(p, n) __asan_unpoison_memory_region(p, n)
+#else
+#define HEW_HIDE(p, n) ((void)0)
+#define HEW_SHOW(p, n) ((void)0)
+#endif
 __attribute__((noinline, cold)) static void hew_arena(void) {
     const char *e = getenv("HEW_MEMORY_MB");
     long mb = e ? atol(e) : 4096;
@@ -2050,7 +2081,18 @@ __attribute__((noinline, cold)) static void hew_arena(void) {
                   MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (hew_at == MAP_FAILED) hew_die("out of memory");
     hew_end = hew_at + ((size_t)mb << 20);
+    HEW_HIDE(hew_at, (size_t)(hew_end - hew_at));
 }
+// One pass of a loop that keeps nothing it allocates. What it takes is above the
+// mark, since it starts with no spares, so all of it goes by going back there.
+#define HEW_PASS \
+    if (__builtin_expect(!hew_at, 0)) hew_arena(); \
+    char *hew_mark = hew_at; \
+    struct hew_spare *hew_mine[256] = {0}, **hew_were = hew_spares; \
+    hew_spares = hew_mine;
+#define HEW_PASSED(...) \
+    __VA_ARGS__ hew_spares = hew_were; \
+    HEW_HIDE(hew_mark, (size_t)(hew_at - hew_mark)); hew_at = hew_mark;
 // Four sizes to each doubling, in sixteens. The same size is always the same
 // class, so nothing need be written beside a block to say how big it is.
 static inline uint32_t hew_class(size_t size, size_t *full) {
@@ -2068,29 +2110,44 @@ __attribute__((unused)) static inline void *hew_get(size_t size) {
     size_t full;
     uint32_t c = hew_class(size, &full);
     struct hew_spare *s = hew_spares[c];
-    if (s) { hew_spares[c] = s->next; return s; }
+    if (s) {
+        HEW_SHOW(s, size > sizeof *s ? size : sizeof *s);
+        hew_spares[c] = s->next;
+        return s;
+    }
     if (__builtin_expect(!hew_at, 0)) hew_arena();
     if ((size_t)(hew_end - hew_at) < full) hew_die("out of memory");
     void *p = hew_at;
     hew_at += full;
+    HEW_SHOW(p, size);
     return p;
 }
 __attribute__((unused)) static inline void hew_put(void *p, size_t size) {
     size_t full;
     if (!p) return;
     uint32_t c = hew_class(size, &full);
-    if ((char *)p + full == hew_at) { hew_at = p; return; }
+    if ((char *)p + full == hew_at) {
+        HEW_HIDE(p, full);
+        hew_at = p;
+        return;
+    }
     struct hew_spare *s = p;
+    HEW_SHOW(s, sizeof *s);
     s->next = hew_spares[c];
     hew_spares[c] = s;
+    HEW_HIDE(p, full);
 }
 __attribute__((unused)) static void *hew_regrow(void *p, size_t was, size_t size) {
     size_t had, full;
     if (!p) return hew_get(size);
-    if (hew_class(was, &had) == hew_class(size, &full)) return p;
+    if (hew_class(was, &had) == hew_class(size, &full)) {
+        HEW_SHOW(p, size);
+        return p;
+    }
     if ((char *)p + had == hew_at) {
         if ((size_t)(hew_end - (char *)p) < full) hew_die("out of memory");
         hew_at = (char *)p + full;
+        HEW_SHOW(p, size);
         return p;
     }
     void *q = hew_get(size);
@@ -2099,6 +2156,8 @@ __attribute__((unused)) static void *hew_regrow(void *p, size_t was, size_t size
     return q;
 }
 #else
+#define HEW_PASS
+#define HEW_PASSED(...)
 __attribute__((unused)) static inline void *hew_get(size_t size) {
     void *p = malloc(size);
     if (!p) hew_die("out of memory");
@@ -2143,6 +2202,9 @@ DEEP = r"""
 // A node is one `malloc`. With HEW_POOL it is cut from a block and goes back on
 // a list of its type's own, and no block is given back. It is there to time
 // what memory of a request's own might save (DESIGN 10), and is not that.
+#if defined HEW_POOL && defined HEW_ARENA
+#error "a pool keeps its blocks, and an arena takes them back"
+#endif
 #ifdef HEW_POOL
 #define HEW_POOL_OF(T) \
     static union T##_slot { union T##_slot *next; struct T##_node node; } \
@@ -2175,9 +2237,10 @@ static struct hew_job { hew_do *f; void *a; const void *b; } *hew_jobs;
 static size_t hew_njobs, hew_maxjobs;
 
 __attribute__((noinline, cold)) static void hew_more_jobs(void) {
-    size_t was = hew_maxjobs * sizeof *hew_jobs;
+    // Not from an arena: it outlives the pass of a loop that made it grow.
     hew_maxjobs = hew_maxjobs ? hew_maxjobs * 2 : 64;
-    hew_jobs = hew_regrow(hew_jobs, was, hew_maxjobs * sizeof *hew_jobs);
+    hew_jobs = realloc(hew_jobs, hew_maxjobs * sizeof *hew_jobs);
+    if (!hew_jobs) hew_die("out of memory");
 }
 __attribute__((unused)) static inline void hew_later(
         hew_do *f, void *a, const void *b) {

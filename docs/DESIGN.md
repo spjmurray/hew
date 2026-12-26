@@ -1832,6 +1832,11 @@ checked at run time, as are the widths.
   compiled program is one request, and there is nobody else to tell. The
   block is reserved and not touched, where §10 wants it touched. Input and
   lists come from it too, so the limit is on everything a program holds.
+  **A loop that keeps none of what it makes has it all taken back at once** at
+  the end of each pass, and frees no tree. It keeps none if nothing from outside
+  the loop that holds memory is written, lent or taken in its body. It is done
+  only where the body makes trees: a list keeps its room from one pass to the
+  next, and that is quicker.
 - **Every back-edge still polls** (law 12): one relaxed load, set by a timer
   from `HEW_DEADLINE_MS`. An interruption ends the process, because nothing
   the backend accepts could catch it.

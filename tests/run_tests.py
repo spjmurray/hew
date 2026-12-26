@@ -32,6 +32,78 @@ from hewast import Lit                                                 # noqa: E
 from hewrun import Interrupted                                          # noqa: E402
 
 VERBOSE = "-v" in sys.argv
+
+# Loops that make trees. `last`, `lent` and `listed` keep some of them.
+KEPT = """
+type Tree = | Leaf | Node(Tree, Tree)
+type Box = { t: Tree, n: u32 }
+
+fn make(d: u32) -> Tree
+    decreases d
+    uses { clock.deadline }
+{ if d == 0 { Node(Leaf, Leaf) } else { Node(make(d - 1), make(d - 1)) } }
+
+fn nodes(t: Tree, room: u32) -> u32
+    requires room >= 1
+    ensures result < room
+    decreases room
+    uses { clock.deadline }
+{ match t { Leaf => 0, Node(l, r) => if room < 2 { 0 } else {
+    1 + nodes(l, room / 2) + nodes(r, room / 2) } } }
+
+fn put(b: &mut Box, d: u32) -> bool uses { clock.deadline }
+{ b.t = make(d); true }
+
+// Keeps the last tree.
+fn last(n: u32) -> u32 requires n <= 6 ensures result < 1024 uses { clock.deadline }
+{
+    let keep = Leaf;
+    let i: u32 = 0;
+    while i < n invariant i <= n, n <= 6 decreases n - i
+    { let t = make(i); nodes(t, 1024); keep = t; i = i + 1 };
+    nodes(keep, 1024)
+}
+// Keeps it by lending.
+fn lent(n: u32) -> u32 requires n <= 6 ensures result < 1024 uses { clock.deadline }
+{
+    let b = Box { t: Leaf, n: 1 };
+    let i: u32 = 0;
+    while i < n invariant i <= n, n <= 6 decreases n - i
+    { let t = make(1); nodes(t, 1024); put(b, i); i = i + 1 };
+    nodes(b.t, 1024)
+}
+// Keeps them in a list.
+fn listed(n: u32) -> u32 requires n <= 6 ensures result < 1024 uses { clock.deadline }
+{
+    let ts: list<Tree> = [];
+    let i: u32 = 0;
+    while i < n invariant i <= n, n <= 6, len(ts) == i decreases n - i
+    { ts = append(ts, make(i)); i = i + 1 };
+    if len(ts) > 2 { nodes(ts[1], 1024) } else { 0 }
+}
+// Keeps nothing, but reads what was there, copies it, and nests.
+fn reads(n: u32) -> u32 requires n <= 6 ensures result < 200000 uses { clock.deadline }
+{
+    let old = make(3);
+    let sum: u32 = 0;
+    let i: u32 = 0;
+    while i < n invariant i <= n, n <= 6, sum <= i * 20000 decreases n - i
+    {
+        let mine = old;
+        let j: u32 = 0;
+        let in: u32 = 0;
+        while j < 4 invariant j <= 4, in <= j * 2048 decreases 4 - j
+        { let u = make(j); let v = u; in = in + nodes(u, 1024) + nodes(v, 1024); j = j + 1 };
+        mine = make(i);
+        sum = sum + in + nodes(mine, 1024) + nodes(old, 1024);
+        i = i + 1
+    };
+    let after = make(4);
+    sum + nodes(old, 1024) * 2 + nodes(after, 1024) * 3
+}
+fn go(n: u32) -> u32 requires n <= 6 uses { clock.deadline }
+{ last(n) + lent(n) * 2 + listed(n) * 3 + reads(n) * 4 }
+"""
 results = []
 
 
@@ -3171,6 +3243,30 @@ with tempfile.TemporaryDirectory() as _t:
     case("binary-trees: more than its arena holds is refused",
          _a.returncode == 1 and b"out of memory" in _a.stderr,
          str(_a.returncode) + str(_a.stderr)[-300:])
+    # A loop that keeps no tree lets a pass's memory go at once, and one that
+    # does keep one must not. The second build is told that none does.
+    _k = os.path.join(_t, "kept.hew")
+    with open(_k, "w") as _f:
+        _f.write(KEPT)
+    _keeps, _said = hewc.Emitter.keeps_nothing, []
+    for _rule in (_keeps, lambda *_: True):
+        hewc.Emitter.keeps_nothing = _rule
+        try:
+            hewc.build(_k, "go", _b + "_kept",
+                       ["-DHEW_ARENA", "-fsanitize=address,undefined"])
+            hewc.build(_k, "go", _b + "_kept.c")
+        finally:
+            hewc.Emitter.keeps_nothing = _keeps
+        _a = subprocess.run([_b + "_kept", "5"], capture_output=True, text=True,
+                            env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+        _said.append((_a, open(_b + "_kept.c").read().count("HEW_PASSED(") - 2))
+    (_a, _n), (_z, _m) = _said
+    case("an arena: a pass's trees go, and a kept one stays",
+         _a.stdout.strip() == "go(5) = 2162" and _n == 2,
+         f"{_n} {_a.stdout}{_a.stderr[-300:]}")
+    case("an arena: letting a kept tree go is caught",
+         _z.returncode != 0 and "use-after-poison" in _z.stderr and _m > _n,
+         f"{_m} {_z.returncode} {_z.stderr[-300:]}")
     _c = subprocess.run([_b], input=b"0\n", capture_output=True)
     _i = subprocess.run([sys.executable, os.path.join(
         ROOT, "interpreter", "hew.py"), "run", _p, "main"], input=b"0\n",
