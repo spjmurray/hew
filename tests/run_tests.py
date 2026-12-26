@@ -3411,6 +3411,13 @@ with tempfile.TemporaryDirectory() as _t:
         case(f"{_name}: interpreted, the same bytes",
              _i.stdout == _c.stdout and _i.returncode == 0,
              str(_i.stdout) + str(_i.stderr)[-300:])
+    # Its counts as tasks print what they print in turn.
+    hewc.build(os.path.join(ROOT, "rigs", "threads", "knucleotide.hew"),
+               "main", _b)
+    _i = subprocess.run([_b], input=_fa, capture_output=True)
+    case("knucleotide, a task for each count: the same bytes",
+         _i.returncode == 0 and _i.stdout == _c.stdout,
+         str(_i.stdout) + str(_i.stderr)[-300:])
 
     # pidigits, on the game's own sample; and more digits than there are
     # terms for is a failure, not a short answer that looks like success.

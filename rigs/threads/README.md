@@ -1,8 +1,27 @@
-# Threads, by hand, before hew has any
+# Threads
 
-**hew cannot do this.** Concurrency is designed (DESIGN §11) and not built. These are
-the C that `hewc.py` writes, with threads put in by hand, and one program that is
-all by hand. They say what the design could be worth, and are not hew's results.
+**`together` is hew's own**, and the first section is what it does. The rest was done by hand before
+hew had any: the C that `hewc.py` writes, with threads put in, and one program that is
+all by hand. Those say what the design could be worth, and are not hew's results.
+
+## `together`
+
+`knucleotide.hew` is `benchmarks/knucleotide` with a task for each of its seven counts, on 50 MB of
+input. 26 December 2026, i7-1270P held at 2.2 GHz, the middle of nine runs.
+
+| fast cores | s | processor s | MB |
+|---|---|---|---|
+| 1 | 1.07 | 1.07 | 81 |
+| 2 | 0.63 | 1.08 | 89 |
+| 4 | 0.40 | 1.09 | 91 |
+
+- **On one core the tasks cost nothing that shows**: the same counts in turn, without `together`, take 1.06.
+- **Four cores are near the most this split can give.** Reading takes 0.11 s and the longest count
+  0.28, and neither is shared out.
+- All sixteen threads of the machine take 0.44, more than four fast cores. A long count on a slow core is
+  the likely reason, and was not checked.
+
+## By hand
 
 25 December 2026, i7-1270P held at 2.2 GHz, on one, two and four fast cores, a thread
 to a core. All answers are right, and gcc's thread sanitizer finds no race in the
@@ -79,7 +98,7 @@ and what it showed:
     .venv/bin/python rigs/threads/serve.py DIR
     HEW_MEMORY_MB=100 DIR/serve 2 0 6 0 0 10
 
-Not done: handing an answer that holds memory to who asked, and any way to say this in hew.
+Not done: any way to accept requests in hew.
 
 ## Messages
 
@@ -102,6 +121,8 @@ schedulers do far more. Rivals are `1.go`, `3.rs`, `4.rs` and `5.rs` in
 
 ## To do it again
 
+    python3 interpreter/hewc.py rigs/threads/knucleotide.hew main DIR/kt
+    taskset -c 0,2,4,6 DIR/kt < INPUT
     python3 interpreter/hewc.py benchmarks/binarytrees/binarytrees.hew main DIR/bt.c
     python3 interpreter/hewc.py benchmarks/knucleotide/knucleotide.hew main DIR/kn.c
     python3 rigs/threads/by_hand.py DIR

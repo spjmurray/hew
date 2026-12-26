@@ -1,0 +1,252 @@
+// benchmarks/knucleotide, with a task for each count. A count answers with one
+// number, and its map goes when it ends. The longest are begun first.
+
+use io { Byte, write }
+use bytes { put_byte, put_number, read_all }
+
+type Code  = { c: u8 }           where c <= 3        // A C T G
+type Count = { n: u32 }
+type Two   = u8 where this <= 3
+
+fact letter(c: u8) -> u8
+{
+    if c == 0 { 65 } else { if c == 1 { 67 } else { if c == 2 { 84 } else { 71 } } }
+}
+
+// Where the letters of `>THREE` begin, or the end.
+fn third(xs: list<Byte>) -> u32
+    ensures result <= len(xs)
+    uses    { clock.deadline }
+{
+    let i = 0;
+    let n = len(xs);
+    let go = true;
+    while go && i < n
+        invariant i <= n, n == len(xs)
+        decreases if go { n - i } else { 0 }
+    {
+        if xs[i].b == 62 && n - i > 2 {
+            if xs[i + 1].b == 84 && xs[i + 2].b == 72 { go = false }
+        };
+        i = i + 1
+    };
+    while i < n && xs[i].b != 10
+        invariant i <= n, n == len(xs)
+        decreases n - i
+    {
+        i = i + 1
+    };
+    i
+}
+
+// Bits 1 and 2 of a letter, in either case, tell the four apart.
+fn encode(xs: list<Byte>, from: u32) -> list<Code>
+    requires from <= len(xs)
+    uses     { clock.deadline }
+{
+    let out: list<Code> = [];
+    let i = from;
+    let n = len(xs);
+    while i < n && xs[i].b != 62
+        invariant i <= n, n == len(xs), len(out) <= i
+        decreases n - i
+    {
+        let b = xs[i].b;
+        if b != 10 { out = append(out, Code { c: b / 2 % 4 }) };
+        i = i + 1
+    };
+    out
+}
+
+fn add(t: &mut map<u64, Count>, key: u64, seen: u32) -> bool
+    requires len(t) <= seen, seen < 4294967294,
+             all q in keys(t) :: t[q].n <= seen
+    ensures  len(t) <= seen + 1,
+             all q in keys(t) :: t[q].n <= seen + 1
+    uses     { clock.deadline }
+{
+    if has(t, key) { t[key].n = t[key].n + 1; true } else {
+        t = keep(t, key, Count { n: 1 });
+        true
+    }
+}
+
+// Every frame of `k` letters. `mask` is four to the k, less one.
+fn frames(cs: list<Code>, k: u32, mask: u64) -> map<u64, Count>
+    requires k >= 1, len(cs) < 4294967294,
+             mask <= 68719476735
+    uses     { clock.deadline }
+{
+    let t: map<u64, Count> = [];
+    let key: u64 = 0;
+    let i = 0;
+    let n = len(cs);
+    while i < n
+        invariant i <= n, n == len(cs), k >= 1, n < 4294967294,
+                  len(t) <= i, all q in keys(t) :: t[q].n <= i,
+                  mask <= 68719476735, key <= mask
+        decreases n - i
+    {
+        key = (key * 4 + cs[i].c) & mask;
+        if i + 1 >= k { add(t, key, i) };
+        i = i + 1
+    };
+    t
+}
+
+fn put_reversed(out: &mut list<Byte>, ds: list<Byte>) -> bool
+    requires len(out) <= 1000,
+             len(ds) <= 1000
+    ensures  len(out) == old(len(out)) + len(ds)
+    uses     { clock.deadline }
+{
+    let i = len(ds);
+    while i > 0
+        invariant i <= len(ds),
+                  len(ds) <= 1000,
+                  old(len(out)) <= 1000,
+                  len(out) == old(len(out)) + (len(ds) - i)
+        decreases i
+    {
+        i = i - 1;
+        put_byte(out, ds[i].b)
+    };
+    true
+}
+
+fn put_frame(out: &mut list<Byte>, key: u64, k: u32) -> bool
+    requires len(out) <= 1000,
+             k <= 18
+    ensures  len(out) == old(len(out)) + k
+    uses     { clock.deadline }
+{
+    let ls: list<Byte> = [];
+    let x = key;
+    let i = 0;
+    while i < k
+        invariant i <= k, k <= 18, len(ls) == i
+        decreases k - i
+    {
+        ls = append(ls, Byte { b: letter(Two(x % 4)) });
+        x = x / 4;
+        i = i + 1
+    };
+    put_reversed(out, ls)
+}
+
+// The most frequent first, as a percentage to three places. The largest is
+// taken out each time, so equal counts come out in the order first seen.
+fn frequencies(cs: list<Code>, counts: map<u64, Count>, k: u32) -> bool
+    requires k >= 1,
+             k <= 18, len(cs) < 4294967294
+    uses     { io.write, clock.deadline }
+{
+    let t = counts;
+    let total: u64 = if len(cs) >= k { len(cs) - k + 1 } else { 1 };
+    let ks = keys(t);
+    let left = len(ks);
+    while left > 0
+        invariant total >= 1, total <= 4294967296, k >= 1, k <= 18,
+                  ks == keys(t), left <= len(ks)
+        decreases left
+    {
+        let best = 0;
+        let i = 0;
+        while i < len(ks)
+            invariant i <= len(ks), best < len(ks), ks == keys(t)
+            decreases len(ks) - i
+        {
+            if t[ks[i]].n > t[ks[best]].n { best = i };
+            i = i + 1
+        };
+        let n: u64 = t[ks[best]].n;
+        if n > 0 {
+            let milli = (200000 * n + total) / (2 * total);
+            let line: list<Byte> = [];
+            put_frame(line, ks[best], k);
+            put_byte(line, 32);
+            put_number(line, milli / 1000, 1);
+            put_byte(line, 46);
+            put_number(line, milli % 1000, 3);
+            put_byte(line, 10);
+            write(line, 0, len(line));
+            t[ks[best]].n = 0
+        };
+        left = left - 1
+    };
+    write([Byte { b: 10 }], 0, 1);
+    true
+}
+
+// How often one frame occurs: the first `k` letters of `q`.
+fn occurrences(cs: list<Code>, q: list<Code>, k: u32, mask: u64) -> u32
+    requires k >= 1,
+             k <= len(q), len(cs) < 4294967294,
+             mask <= 68719476735
+    uses     { clock.deadline }
+{
+    let t = frames(cs, k, mask);
+    let key: u64 = 0;
+    let i = 0;
+    while i < k
+        invariant i <= k, k <= len(q), mask <= 68719476735, key <= mask
+        decreases k - i
+    {
+        key = (key * 4 + q[i].c) & mask;
+        i = i + 1
+    };
+    if has(t, key) { t[key].n } else { 0 }
+}
+
+fn put_count(n: u32, q: list<Code>, k: u32) -> bool
+    requires k <= 18, k <= len(q)
+    uses     { io.write, clock.deadline }
+{
+    let line: list<Byte> = [];
+    put_number(line, n, 1);
+    put_byte(line, 9);
+    let i = 0;
+    while i < k
+        invariant i <= k, k <= 18, k <= len(q), len(line) <= 21 + i
+        decreases k - i
+    {
+        put_byte(line, letter(q[i].c));
+        i = i + 1
+    };
+    put_byte(line, 10);
+    write(line, 0, len(line));
+    true
+}
+
+fn main() -> u8
+    uses { io.read, io.write, clock.deadline }
+{
+    let input = read_all();
+    let xs = input.bytes;
+    let cs = encode(xs, third(xs));
+    // GGTATTTTAATTTATAGT
+    let q = [Code { c: 3 }, Code { c: 3 }, Code { c: 2 }, Code { c: 0 },
+             Code { c: 2 }, Code { c: 2 }, Code { c: 2 }, Code { c: 2 },
+             Code { c: 0 }, Code { c: 0 }, Code { c: 2 }, Code { c: 2 },
+             Code { c: 2 }, Code { c: 0 }, Code { c: 2 }, Code { c: 0 },
+             Code { c: 3 }, Code { c: 2 }];
+    if input.whole && len(cs) < 4294967294 {
+        together {
+            n18 = occurrences(cs, q, 18, 68719476735),
+            n12 = occurrences(cs, q, 12, 16777215),
+            n6 = occurrences(cs, q, 6, 4095),
+            n4 = occurrences(cs, q, 4, 255),
+            n3 = occurrences(cs, q, 3, 63),
+            twos = frames(cs, 2, 15),
+            ones = frames(cs, 1, 3),
+        }
+        frequencies(cs, ones, 1);
+        frequencies(cs, twos, 2);
+        put_count(n3, q, 3);
+        put_count(n4, q, 4);
+        put_count(n6, q, 6);
+        put_count(n12, q, 12);
+        put_count(n18, q, 18);
+        0
+    } else { 1 }
+}
