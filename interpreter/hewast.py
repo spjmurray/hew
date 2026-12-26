@@ -17,7 +17,7 @@ KEYWORDS = {
     "requires", "ensures", "uses", "fails", "budget", "lemmas", "where",
     "when", "all", "any", "one", "the", "count", "in", "true", "false",
     "return", "invariant", "decreases", "assume", "because", "refutes", "with",
-    "within",
+    "within", "together",
 }
 
 TOKEN = re.compile(r"""
@@ -324,6 +324,18 @@ class Within:
     ms: Any
     body: Any
     els: Any
+    line: int = 0
+
+
+@dataclass
+class Task:
+    """One line of a `together`: a call that runs beside the others, and
+    what stands for it if it runs out of memory. The line is a `Let` of
+    this, and `names` is all that the same `together` binds. So a program
+    reads as if they ran one after another, and gets the same answers."""
+    call: Any
+    els: Any
+    names: tuple
     line: int = 0
 
 
@@ -651,10 +663,37 @@ class Parser:
         line = self.expect("{").line
         stmts = []
         while not self.at("}"):
-            stmts.append(self.stmt())
+            if self.at("together"):
+                stmts += self.together()
+            else:
+                stmts.append(self.stmt())
             self.accept(";")
         self.expect("}")
         return Block(stmts, line)
+
+    def together(self):
+        line, lets = self.next().line, []
+        self.expect("{")
+        while not self.at("}"):
+            name = self.next()
+            self.expect("=")
+            call = self.expr()
+            els = self.block() if self.accept("else") else None
+            lets.append(Let(name.text, Task(call, els, (), line), None,
+                            name.line))
+            if not self.accept(","):
+                break
+        self.expect("}")
+        if not lets:
+            raise ParseError(f"{self.file}:{line}: a `together` with nothing "
+                             f"in it")
+        names = tuple(s.name for s in lets)
+        for s in lets:
+            if names.count(s.name) > 1:
+                raise ParseError(f"{self.file}:{s.line}: two tasks of one "
+                                 f"`together` are both {s.name!r}")
+            s.value.names = names
+        return lets
 
     def stmt(self):
         if self.at("while"):

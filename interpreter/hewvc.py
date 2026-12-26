@@ -16,6 +16,7 @@ is a signature for that rule:
 | `T { .. }`, `T(x)`, a variant | T's `where` | nothing | the value |
 | `p.f = v` | the `where` of every type on the path | `p` | nothing |
 | `while` | its invariant; a measure if it goes round | what its body writes | the invariant, and the guard false |
+| a task | nothing | nothing | its answer, or its `else` |
 | `within` | nothing | what its body writes, if it fires | either arm |
 
 A `fact` is transparent: its contract is its body, proved well defined
@@ -48,7 +49,7 @@ from hewcache import Sight
 from hewnum import Bits, Integers, NeedsBits, limits
 from hewast import (Lit, Name, Bin, Un, Call, FieldGet, Index, RecordLit,
                     Quant, Let, Try, Raise, Match, If, Block, While, Assign,
-                    Return, Within, Range)
+                    Return, Within, Task, Range)
 
 RLIMIT = 2_000_000
 SMOKE_RLIMIT = 200_000
@@ -1244,6 +1245,18 @@ class Engine:
             (no, self.branch(n.body, st.know(no), want)),
             (fired, self.branch(n.els, self.havoc([n.body], st.know(fired)),
                                 want))], st)
+
+    def x_Task(self, n, st, want):
+        """It writes nothing, so it is a call, or its `else` if it may not
+           have ended. Those beside it are gone through in turn."""
+        if n.els is None:
+            return self.run(n.call, st, want)
+        out = self.fresh("task!exhausted", self.z3.BoolSort(self.ctx))
+        no = self.z3.Not(out)
+        ran = self.branch(n.call, st.know(no), want)
+        want = ran[0].ty if ran else want
+        return self.join([(no, ran), (out, self.branch(
+            n.els, st.know(out), want))], st)
 
     # ── calls
     def x_Call(self, n, st, want):

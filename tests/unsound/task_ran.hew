@@ -1,0 +1,12 @@
+// A task may run out of memory, and its `else` stands for it. What it promises was
+// so on that path too.
+fn seven(n: u32) -> u32
+    ensures result == 7
+{ 7 }
+
+fn lies(n: u32) -> u32
+    ensures result == 7
+{
+    together { a = seven(n) else { 3 } }
+    a
+}

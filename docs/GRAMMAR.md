@@ -43,7 +43,7 @@ discharged_by     effect   else      ensures   fact      fails
 fn       if       in       invariant lemmas    let       linear
 match    mut      one      raise     refutes   requires  return
 the      true     false    type      uses      when      where
-while    with     within
+together while    with     within
 ```
 
 ### Operators, loosest to tightest
@@ -113,7 +113,9 @@ Three things the grammar states and the checker enforces:
 ## Statements and expressions
 
 ```ebnf
-block       = "{" { stmt [ ";" ] } "}"
+block       = "{" { ( stmt | together ) [ ";" ] } "}"
+together    = "together" "{" task { "," task } [ "," ] "}"
+task        = name "=" expr [ "else" block ]
 stmt        = "let" name "=" expr [ "else" arms ]
             | "return" expr                (* only as the last thing done *)
             | "raise" raise-tail

@@ -150,7 +150,8 @@ trusted kernel. Unaddressed.
 | execution model (coroutines, EDF, admission) | **designed**, fork cost measured |
 | an arena for a whole compiled program, with a limit | **implemented**, by `-DHEW_ARENA`; the limit ends the program |
 | `make_room`: ask for memory, and be told if there is none | **implemented** |
-| tasks that share one pool, each with a deadline, where whoever asks for too much ends | **implemented** in the runtime, by `-DHEW_TASKS`; no way to say it in hew |
+| tasks that share one pool, each with a deadline, where whoever asks for too much ends | **implemented** |
+| `together`: calls run at once, that only read | **implemented**, on threads |
 | turning requests away, memory in the row of what allocates | **designed** |
 | fork at trust boundaries | **designed**, cost measured |
 | `refutes`, `lemma`, `assume` | **designed**, Z3-modelled only |
@@ -603,8 +604,8 @@ goes back. Nothing in the request can catch that, as with an inherited deadline.
 It is a 503 on one request, not a SIGKILL on the process. Every request has a
 deadline, or those that never finish end up with the pool.
 
-The runtime has this, by `-DHEW_TASKS`, and a whole program is one task
-until hew can say otherwise. `HEW_MEMORY_MB` is the pool, and is claimed at the start: under overcommit
+A program that says `together` (§11) is built this way, and any other by `-DHEW_TASKS`, as
+one task. `HEW_MEMORY_MB` is the pool, and is claimed at the start: under overcommit
 memory is a promise until touched. If it is not said, it is what the machine or the
 container has, and is not claimed.
 
@@ -692,6 +693,28 @@ for async-signal-safe calls before `exec`, which forces pre-forking the
 boundary workers at startup — when RSS is small and fork costs 103 µs.
 
 ## 11. Concurrency
+
+### `together`
+
+**Implemented.** `together { a = f(x), b = g(y) else { 0 } }` runs calls at once and waits for
+all of them. It is less than channels, and needs none of what they need proved:
+
+- **A task only reads.** It is a call of a function that takes no `&mut`, uses nothing but
+  `clock.deadline`, raises nothing and holds nothing linear. All of that is in its signature, so
+  nothing else is looked at. No two can touch the same thing where either writes it.
+- **It means what it would if they ran in turn**, which is how the interpreter runs them and
+  the prover reads them. No proof rule was added but that a task with an `else` may be that instead.
+- **Nothing waits for anything but its own tasks to end**, so there is no deadlock to rule out. Whoever begins
+  them runs them too, so tasks may begin tasks however few threads there are.
+- **`else` is for running out of memory or stack, never for the deadline**: that was given to whoever began
+  it. Without one, running out goes up. A task has ended when its `else` runs, and
+  its memory has gone back, so nothing carries on past a limit.
+
+What they are given goes by address, as nobody can write it until they end. Answers are copied out, so that what
+a task used goes with it. There are as many threads as processors, or as the container's `cpu.max`.
+A program is a set of trees of tasks and not a server: nothing here accepts a request.
+
+### Channels
 
 **Designed; Z3-modelled; not implemented.**
 

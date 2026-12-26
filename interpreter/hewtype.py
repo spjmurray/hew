@@ -579,7 +579,7 @@ class TypeChecker:
     def infer_(self, n, env, r):
         from hewast import (Lit, Name, Bin, Un, Call, FieldGet, Index,
                             RecordLit, Quant, Let, Try, Raise, Match, If,
-                            Block, While, Assign, Return, Within)
+                            Block, While, Assign, Return, Within, Task)
         if n is None:
             return None
         ln = getattr(n, "line", r.line) or r.line
@@ -702,6 +702,18 @@ class TypeChecker:
                 self.err(ln, f"{r.where()}: a `within` body has type {a} and "
                              f"its `else` has {b}; both are the value of the "
                              f"expression and must agree")
+            return a
+
+        if isinstance(n, Task):
+            a = self.infer(n.call, env, r)
+            prev, self.expected = self.expected, a
+            b = self.infer(n.els, env, r) if n.els is not None else a
+            self.expected = prev
+            if a is not None and b is not None \
+                    and not assignable(b, a, self.c.types):
+                self.err(ln, f"{r.where()}: a task has type {a} and its "
+                             f"`else` has {b}; both are the value of the "
+                             f"name and must agree")
             return a
 
         if isinstance(n, While):

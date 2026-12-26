@@ -1,0 +1,12 @@
+// What a task requires is owed where it begins, though another beside it, or
+// an `else`, would have made it so.
+fn below(x: u32) -> u32
+    requires x > 0
+    ensures  result < x
+{ x - 1 }
+
+fn lies(x: u32) -> u32
+{
+    together { a = below(x) else { 0 }, b = below(x) }
+    if x > a { b } else { 0 }
+}

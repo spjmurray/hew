@@ -33,6 +33,100 @@ from hewrun import Interrupted                                          # noqa: 
 
 VERBOSE = "-v" in sys.argv
 
+# Calls run at once, each with its own memory, by `together`.
+TOGETHER = """
+type Tree = | Leaf(u32) | Fork(Tree, Tree)
+type Out = { got: list<u32>, ran: u32 }
+fn fill(n: u32) -> list<u32>
+    ensures len(result) == n
+    uses    { clock.deadline }
+{
+    let xs: list<u32> = [];
+    let i = 0;
+    while i < n
+        invariant i <= n, len(xs) == i
+        decreases n - i
+    { xs = append(xs, i); i = i + 1; }
+    xs
+}
+fn spin(n: u32) -> u32
+    uses { clock.deadline }
+{
+    let i = 0; let h = 1;
+    while i < n
+        invariant i <= n
+        decreases n - i
+    { h = scatter(7, h, 4294967295); i = i + 1; }
+    h
+}
+// Tasks that begin tasks, more of them than there are threads.
+fn grow(d: u8) -> Tree
+    decreases d
+    uses      { clock.deadline }
+{
+    if d == 0 { Leaf(1) } else {
+        together { l = grow(d - 1), r = grow(d - 1) }
+        Fork(l, r)
+    }
+}
+fn weigh(t: Tree, room: u8) -> u32
+    decreases room
+    uses      { clock.deadline }
+{
+    match t {
+        Leaf(n) => n % 1000,
+        Fork(l, r) => if room == 0 { 0 } else {
+            (weigh(l, room - 1) % 65536 + weigh(r, room - 1) % 65536) % 65536 } }
+}
+// What each step uses goes when it ends, and its answer comes out.
+fn step(o: Out, n: u32) -> Out
+    requires len(o.got) <= 100
+    ensures  len(result.got) <= 100
+    uses     { clock.deadline }
+{
+    let scratch = fill(n);
+    let got = o.got;
+    if len(got) < 100 { got = append(got, len(scratch) % 100) };
+    Out { got: got, ran: o.ran % 1000000 + 1 }
+}
+fn steps(k: u32, n: u32) -> Out
+    uses { clock.deadline }
+{
+    let none: list<u32> = [];
+    let o = Out { got: none, ran: 0 };
+    let i = 0;
+    while i < k
+        invariant i <= k, len(o.got) <= 100
+        decreases k - i
+    {
+        together { next = step(o, n) }
+        o = next;
+        i = i + 1;
+    }
+    o
+}
+fn go(what: u8, n: u32) -> u32
+    uses { clock.deadline }
+{
+    if what == 0 {
+        // The first asks for too much, and the other does not suffer for it.
+        together { a = fill(n) else { [] }, b = fill(10) }
+        len(a) % 1000000 + len(b)
+    } else { if what == 1 {
+        together { a = fill(n), b = fill(10) }
+        len(a) % 1000000 + len(b)
+    } else { if what == 2 {
+        together { a = spin(n) else { 7 }, b = spin(5) else { 7 } }
+        a % 2 + b % 2
+    } else { if what == 3 {
+        weigh(grow(if n < 5 { 3 } else { 10 }), 20)
+    } else {
+        let o = steps(n, 50000);
+        o.ran % 1000000 + len(o.got) % 1000
+    } } } }
+}
+"""
+
 # Memory that is asked for, and may not be there.
 ROOM = """
 type Num = { v: u32 }
@@ -804,6 +898,49 @@ for label, frag, src in [
     errs = Checker(parse(src, "<x>"), "<x>").check()
     case(f"rejected: {label}", any(frag in e for e in errs), f"{errs}")
 
+# A `together`: it can make no odds which task runs first.
+TASKS = """effect io { put(n: u32) -> u32 }
+linear type Tok = { n: u32 } discharged_by drop_tok
+fn drop_tok(t: Tok) -> u32 uses { } { t.n }
+fn sq(n: u32) -> u32 uses { } { n % 7 }
+fn wr(n: &mut u32) -> u32 uses { } { n = 3; n }
+fn pr(n: u32) -> u32 uses { io.put } { io.put(n) }
+fn bad(n: u32) -> u32 uses { } fails { Odd when n % 2 == 1 } { if n % 2 == 1 { raise Odd } else { n } }
+fn mk(n: u32) -> Tok uses { } { Tok { n: n } }
+"""
+for _what, _body, _frag in (
+        ("two, and an else", "{ together { a = sq(n), b = sq(3) else { 2 } } a + b }",
+         None),
+        ("one that writes", "{ let k = n; together { a = wr(k), b = sq(k) } a + b }",
+         "writes what it is lent"),
+        ("one with an effect", "{ together { a = pr(n), b = pr(2) } a + b }",
+         "which task would do so first"),
+        ("one that can fail", "{ together { a = bad(2) } a }", "can fail with"),
+        ("one that gives what must be discharged",
+         "{ together { a = mk(2) } drop_tok(a) }", "has to be discharged"),
+        ("a builtin", "{ let xs = [n]; together { a = len(xs) } a }",
+         "is a call of a function"),
+        ("no call", "{ together { a = n + 1 } a }", "is a call of a function"),
+        ("one that is given another's answer",
+         "{ together { a = sq(n), b = sq(a) } b }", "another task's answer"),
+        ("an argument that writes",
+         "{ let k = n; together { a = sq(k), b = sq(wr(k)) } a + b }",
+         "writes to a name"),
+        ("an else that writes", "{ let k = n; together { a = sq(k) "
+         "else { k = 5; 1 }, b = sq(k) } a + b }", "writes to a name"),
+        ("an else of another type",
+         "{ together { a = sq(n) else { true } } a }", "must agree"),
+        ("two of one name", "{ together { a = sq(n), a = sq(3) } a }",
+         "are both 'a'"),
+        ("none", "{ together { } n }", "nothing in it")):
+    try:
+        _e = Checker(parse(TASKS + "fn f(n: u32) -> u32 uses { io.put } " + _body,
+                           "<x>"), "<x>").check()
+    except ParseError as _x:
+        _e = [str(_x)]
+    case(f"together: {_what}", any(_frag in x for x in _e) if _frag else not _e,
+         f"{_e}")
+
 # Being told there is room is worth one append and not two, and nobody is
 # promised it.
 for _src, _ok in (
@@ -1018,7 +1155,8 @@ ast_nodes = {n for n in vars(hewast).values()
                                     "FailVariant", "Tok", "UseDecl")}
 refused = {n.__name__ for n in ast_nodes if not issubclass(n, SPEC_ALLOWED)}
 case("every node type is either allowed in a specification or refused",
-     refused == {"Assign", "While", "Raise", "Try", "Within"}, f"{sorted(refused)}")
+     refused == {"Assign", "While", "Raise", "Try", "Within", "Task"},
+     f"{sorted(refused)}")
 
 # and the region enumeration refuses to run if a clause it does not
 # classify could hold code — which is what stopped `decreases` becoming a
@@ -2250,6 +2388,7 @@ fn other(n: u32) -> u32
         "element_bounds": lambda: [[Record("Cell", {"v": 0})], 4294967295],
         "hash_known": lambda: [5], "map_keys": lambda: [7],
         "lowest_bounds": lambda: [255],
+        "task_ran": lambda: [1], "task_needs": lambda: [0],
     }
     _dir = os.path.join(ROOT, "tests", "unsound")
     # These are not the prover's to refuse: the checker does, before it.
@@ -2268,7 +2407,9 @@ fn other(n: u32) -> u32
                         encoding="utf-8").read(), _n)
         _c = Checker(_d, _n)
         case(f"{_n}: is well formed", _c.check() == [], f"{_c.errors}")
-        _r = call(Interp(_d, _n), "lies", _args())
+        _i = Interp(_d, _n)
+        _i.room = _n != "task_ran"
+        _r = call(_i, "lies", _args())
         case(f"{_n}: traps when run", _r[0] == "error", f"{_r}")
         for _how in ((Integers, Bits), (Bits,)):
             _o = [(o.kind, o.result.kind)
@@ -3363,6 +3504,35 @@ with tempfile.TemporaryDirectory() as _t:
             case(f"{_way} of {_mb} MB: no block is in another, and all come back",
                  _a.returncode == 0 and "whole again yes" in _a.stdout,
                  _a.stdout + _a.stderr[-300:])
+    # `together`: a task that runs out has its `else` and spoils no other, whoever
+    # began it has the deadline, tasks may begin tasks, and steps keep nothing.
+    _k = os.path.join(_t, "together.hew")
+    with open(_k, "w") as _f:
+        _f.write(TOGETHER)
+    for _s in ("address,undefined", "thread"):
+        hewc.build(_k, "go", _b + "_tasks",
+                   ["-g", "-O1", "-fsanitize=" + _s, "-fno-sanitize-recover=all"])
+        for _mb, _ms, _x, _n, _want in (
+                ("5", "60000", "0", "4000000", "go(0, 4000000) = 10"),
+                ("5", "60000", "0", "100", "go(0, 100) = 110"),
+                ("5", "60000", "1", "4000000", "runtime error: out of memory"),
+                ("5", "60", "2", "4294967295", "runtime error: interrupted: "
+                 "the deadline passed at a back-edge"),
+                ("20", "60000", "3", "10", "go(3, 10) = 1024"),
+                ("4", "60000", "4", "100", "go(4, 100) = 200")):
+            _a = subprocess.run(
+                ["setarch", "-R", _b + "_tasks", _x, _n], capture_output=True,
+                text=True, env={**os.environ, "HEW_MEMORY_MB": _mb,
+                                "HEW_DEADLINE_MS": _ms})
+            case(f"together, by the {_s} sanitizer: {_x} {_n}",
+                 (_a.stdout + _a.stderr).strip() == _want,
+                 _a.stdout + _a.stderr[-600:])
+    for _x, _n, _want in (("0", "100", 110), ("3", "3", 8)):
+        _a = subprocess.run([sys.executable, os.path.join(
+            ROOT, "interpreter", "hew.py"), "run", _k, "go", _x, _n],
+            capture_output=True, text=True)
+        case(f"together, interpreted: {_x} {_n}",
+             f"go({_x}, {_n}) = {_want}" in _a.stdout, _a.stdout + _a.stderr)
     # A server with too little memory: requests run out, and the rest are right.
     for _s in ("address,undefined", "thread"):
         subprocess.run([sys.executable, os.path.join(

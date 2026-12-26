@@ -305,11 +305,29 @@ let a = match shp {
 ```
 
 **`within`** opens a budget in milliseconds; the `else` arm runs if it is
-exhausted. It is the only interruption an author may catch.
+exhausted. It is the only deadline an author may catch.
 
 ```hew
 let guarded = within 50 { slow(n) } else { 0 };
 ```
+
+**`together`** runs calls at the same time, and goes on when all have ended:
+
+```hew
+together {
+    low = slow(n),
+    high = slow(n / 2) else { 0 },
+}
+```
+
+Each is a task, with memory of its own that goes when it ends. If one runs out of memory it
+ends and its `else` stands for it; with no `else`, whoever began it runs out too. The others
+go on either way. No `else` catches the deadline of whoever began it.
+
+A task is a call of a function, and may only read what it is given: it cannot write what it is lent,
+use anything but `clock.deadline`, or fail. So it makes no odds which runs first,
+and the program means what it would if they ran in turn. What one answers is not there for the others.
+Lists are not copied going in, and are coming out: keep answers small beside the work.
 
 **Recursion** owes a measure exactly as a loop does:
 

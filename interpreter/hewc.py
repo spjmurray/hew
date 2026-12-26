@@ -37,7 +37,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hewast import (Assign, Bin, Block, Call, FieldGet, FnDecl,     # noqa: E402
+from hewast import (Assign, Bin, Block, Call, FieldGet, FnDecl, Task,     # noqa: E402
                     If, Index, Let, Lit, Match, Name, RecordLit, Return,
                     Un, While, at)
 from hewcore import id_of, with_cores                                        # noqa: E402
@@ -377,6 +377,7 @@ class Emitter:
         self.structs, self.struct_c = {}, []
         self.held, self.late, self.nest, self.deep = {}, [], 0, False
         self.libs, self.shown = [], set()
+        self.tasks = []                  # the C of each line of a `together`
         self.fn_c, self.done, self.protos = [], {}, []
         self.wants = {}
         self.steers = set()
@@ -950,6 +951,11 @@ static inline void {name}_free({name} *a) {{
                 if self.taken_out(s, then):
                     self.outs.add(id(s))
             for i, s in enumerate(n.stmts):
+                if isinstance(s, Let) and isinstance(s.value, Task):
+                    if s.name == s.value.names[0]:
+                        self.together(n.stmts[i:i + len(s.value.names)])
+                    v = None
+                    continue
                 v = self.stmt(s, want and i == len(n.stmts) - 1)
             if want and v is None:
                 self.refuse("a block with no value where one is needed")
@@ -1113,6 +1119,15 @@ static inline void {name}_free({name} *a) {{
         v = self.expr(s)
         return v
 
+    def empty(self, ty):
+        self.ctype(ty)
+        v = Val(self.fresh(ty), ty, True)
+        if self.is_map(self.norm(ty)):
+            self.map_empty(v)
+        else:
+            self.emit(f"{v.c}.len = 0;")
+        return v
+
     def let(self, s):
         if s.handler is not None:
             self.refuse("an error handler")
@@ -1121,12 +1136,7 @@ static inline void {name}_free({name} *a) {{
         if isinstance(s.value, Call) and s.ty is not None \
                 and isinstance(s.value.fn, Name) \
                 and s.value.fn.id == "__list" and not s.value.args:
-            self.ctype(ty)
-            v = Val(self.fresh(ty), ty, True)
-            if self.is_map(self.norm(ty)):
-                self.map_empty(v)
-            else:
-                self.emit(f"{v.c}.len = 0;")
+            v = self.empty(ty)
         else:
             v = self.expr(s.value)
             if id(s) in self.outs:
@@ -1143,6 +1153,63 @@ static inline void {name}_free({name} *a) {{
         local = self.env[s.name] = Local(c, ty, True)
         local.let = s
         return Val(c, ty)
+
+    def together(self, lets):
+        """All that they are given, then all of them at once, then their
+           answers in turn. Lists go by address: nobody writes until they
+           have ended. An answer is copied, as its memory was the task's."""
+        self.deep = True
+        self.passes += 2                 # a task may run on this very stack
+        begun, ts = [], self.n
+        self.n += 1
+        for i, s in enumerate(lets):
+            call = s.value.call
+            fn = self.fns[call.fn.id]
+            cname, args, ret = self.passing(fn, call, False)
+            k = f"hew_task{len(self.tasks)}"
+            params, keeps = self.tc.fn_sig[fn.name][0], self.owning(ret)
+            held = "".join(f" {'const ' if self.owning(p) else ''}"
+                           f"{self.ctype(p)} {'*' if self.owning(p) else ''}"
+                           f"a{j};" for j, p in enumerate(params))
+            self.tasks.append(k)
+            self.fn_c.append(
+                f"struct {k} {{{held} {self.ctype(ret)} r; }};\n"
+                f"static void {k}_run(void *v) {{\n    struct {k} *t = v;\n"
+                f"    t->r = {cname}("
+                + ", ".join(f"t->a{j}" for j in range(len(params))) + ");\n}")
+            v = f"task{ts}_{i}"
+            self.emit(f"struct {k} {v} = {{0}};")
+            for j, a in enumerate(args):
+                self.emit(f"{v}.a{j} = {a};")
+            begun.append((s, v, ret, f"{{ .f = {k}_run, .a = &{v}, "
+                                     f".keeps = {int(keeps)} }}"))
+        cs = f"calls{ts}"
+        self.emit(f"struct hew_call {cs}[] = {{ "
+                  + ", ".join(b[3] for b in begun) + " };")
+        self.emit(f"hew_together({cs}, {len(begun)});")
+        for i, (s, v, ret, _) in enumerate(begun):
+            c = self.fresh(ret, "v_" + s.name)
+            def answer():
+                self.own(c, Val(f"{v}.r", ret), ret)
+                if self.owning(ret):
+                    self.emit(f"hew_let_go(&{cs}[{i}]);")
+            if s.value.els is None:
+                self.emit(f"if ({cs}[{i}].why) hew_die({cs}[{i}].why);")
+                answer()
+            else:
+                self.emit(f"if ({cs}[{i}].why) {{")
+                last = s.value.els.stmts[-1:]
+                if last and isinstance(last[0], Call) and not last[0].args \
+                        and isinstance(last[0].fn, Name) \
+                        and last[0].fn.id == "__list":
+                    self.block(Block(s.value.els.stmts[:-1]), False)
+                    self.own(c, self.empty(ret), ret)
+                else:
+                    self.own(c, self.block(s.value.els, True), ret)
+                self.emit("} else {")
+                answer()
+                self.emit("}")
+            self.env[s.name] = Local(c, ret, True)
 
     # `let i = 0` gives `i` no width of its own. It takes the width of
     # what is later assigned to it, found by compiling the function again
@@ -1609,12 +1676,14 @@ static inline void {name}_free({name} *a) {{
             return Val(self.scatter(vs[0].c, vs[1], vs[2].c), U32)
         self.refuse(f"a call to `{name}`")
 
-    def call_fn(self, fn, n):
+    def passing(self, fn, n, take=True):
+        """What C calls `fn`, what it is passed, and what it gives. It may
+           keep what nobody else wants, if `take`."""
         params, ret = self.tc.fn_sig[fn.name]
         vs = self.exprs(n.args, {i for i, p in enumerate(params)
                                  if isinstance(p, Ref) and p.mut})
         cname = self.function(fn, frozenset(
-            i for i in self.takes(fn) if vs[i].temp))
+            i for i in self.takes(fn) if take and vs[i].temp))
         if fn.body is not None and not self.checker.recursive(fn.name):
             self.callees.add(cname)
         args = []
@@ -1627,6 +1696,10 @@ static inline void {name}_free({name} *a) {{
                     and self.norm(v.ty) != self.norm(p):
                 self.refuse(f"lending a {v.ty} as a {p}")
             args.append(f"&{v.c}" if byref else v.c)
+        return cname, args, ret
+
+    def call_fn(self, fn, n):
+        cname, args, ret = self.passing(fn, n)
         t = self.fresh(ret)
         call = f"{cname}({', '.join(args)})"
         if self.owning(ret):
@@ -1986,9 +2059,11 @@ RUNTIME = r"""
 
 // With HEW_TASKS each thread has a task of its own, and so its own of all this.
 #ifdef HEW_TASKS
+#undef HEW_ARENA
 #define HEW_ARENA
 #define HEW_OWN static __thread
 #include <pthread.h>
+#include <sched.h>
 #include <setjmp.h>
 #include <time.h>
 HEW_OWN jmp_buf *hew_edge;
@@ -2061,11 +2136,14 @@ static inline uint64_t hew_stir(uint64_t seed, uint64_t h, uint64_t x) {
 // The hash of a map that has been given awkward keys. Nothing a program can do
 // shows which it is, and whoever chooses the keys cannot know.
 static uint64_t hew_seed(void) {
-    static uint64_t seed;
-    while (!seed)
-        if (getrandom(&seed, sizeof seed, 0) != sizeof seed)
+    static _Atomic uint64_t seed;
+    uint64_t s = atomic_load_explicit(&seed, memory_order_relaxed), none = 0;
+    if (__builtin_expect(s != 0, 1)) return s;
+    while (!s)
+        if (getrandom(&s, sizeof s, 0) != sizeof s)
             hew_die("cannot choose a hash");
-    return seed;
+    // Whichever task is first has said what it is.
+    return atomic_compare_exchange_strong(&seed, &none, s) ? s : none;
 }
 static void hew_alarm(int s) { (void)s; atomic_store(&hew_stop, 1); }
 #ifdef HEW_TASKS
@@ -2758,6 +2836,88 @@ __attribute__((unused, noinline)) static const char *hew_task(
     hew_jobs = jobs; hew_njobs = njobs; hew_maxjobs = maxjobs; hew_jobsize = jobsize;
     return why;
 }
+
+// A `together`: some calls, each a task. Whoever began it runs them too, and only
+// its own, so that one inside another always has somebody to run it.
+struct hew_call { void (*f)(void *); void *a; bool keeps; uint32_t kept, last;
+                  const char *why; };
+struct hew_group { struct hew_group *next; struct hew_call *of; int n, begun, done;
+                   int64_t due; };
+static struct hew_group *hew_groups;     // those with some not begun
+static pthread_mutex_t hew_work = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t hew_begun = PTHREAD_COND_INITIALIZER,
+                      hew_ended = PTHREAD_COND_INITIALIZER;
+// One of them, with the lock held before and after but not while it runs.
+static void hew_begin(struct hew_group *g) {
+    struct hew_call *c = &g->of[g->begun++];
+    int64_t due = g->due;
+    if (g->begun == g->n) {
+        struct hew_group **at = &hew_groups;
+        while (*at != g) at = &(*at)->next;
+        *at = g->next;
+    }
+    pthread_mutex_unlock(&hew_work);
+    c->why = hew_task(c->f, c->a, due, c->keeps ? &c->kept : 0);
+    pthread_mutex_lock(&hew_work);
+    if (++g->done == g->n) pthread_cond_broadcast(&hew_ended);
+}
+static void *hew_worker(void *a) {
+    hew_stack();
+    hew_watch();
+    pthread_mutex_lock(&hew_work);
+    for (;;) {
+        while (!hew_groups) pthread_cond_wait(&hew_begun, &hew_work);
+        hew_begin(hew_groups);
+    }
+    return a;
+}
+// As many as there are processors to run them, less this one. A container's
+// share is what counts, not the machine: over it, all of them are stopped.
+static void hew_hire(void) {
+    cpu_set_t set;
+    long n = sched_getaffinity(0, sizeof set, &set) ? 1 : CPU_COUNT(&set);
+    FILE *f = fopen("/sys/fs/cgroup/cpu.max", "r");
+    long most, each;
+    if (f && fscanf(f, "%ld %ld", &most, &each) == 2 && each > 0
+        && (most + each - 1) / each < n) n = (most + each - 1) / each;
+    if (f) fclose(f);
+    pthread_t t;
+    while (--n > 0 && !pthread_create(&t, 0, hew_worker, 0)) pthread_detach(t);
+}
+__attribute__((unused, noinline)) static void hew_together(
+        struct hew_call *of, int n) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, hew_hire);
+    struct hew_group g = { .of = of, .n = n, .due = atomic_load(&hew_due) };
+    pthread_mutex_lock(&hew_work);
+    g.next = hew_groups;
+    hew_groups = &g;
+    pthread_cond_broadcast(&hew_begun);
+    while (g.begun < n) hew_begin(&g);
+    while (g.done < n) pthread_cond_wait(&hew_ended, &hew_work);
+    pthread_mutex_unlock(&hew_work);
+    // What answers are in is this task's now, whatever comes next.
+    bool out = false;
+    for (int i = 0; i < n; i++) {
+        out |= of[i].why != 0;
+        if (!of[i].kept) continue;
+        uint32_t last = of[i].kept;
+        while (hew_pool.runs[last].down) last = hew_pool.runs[last].down;
+        hew_pool.runs[last].down = hew_runs;
+        if (hew_runs) hew_pool.runs[hew_runs].up = last;
+        hew_runs = of[i].kept;
+        of[i].last = last;
+    }
+    // The deadline was this task's as well, and no `else` may have it.
+    if (out && g.due && hew_now_ns() >= g.due) hew_interrupted();
+}
+// Its answer has been copied.
+__attribute__((unused)) static void hew_let_go(struct hew_call *c) {
+    for (uint32_t i = c->kept, last = c->last, down; i; i = i == last ? 0 : down) {
+        down = hew_pool.runs[i].down;
+        hew_give_run(hew_pool.base + (size_t)(i - 1) * HEW_CHUNK);
+    }
+}
 #endif
 """
 
@@ -2943,6 +3103,7 @@ def emit(decls, checker, path, entry):
     main_c = em.main(entry)
     return "\n".join(["// Generated by hewc from "
                       + os.path.basename(path) + ". Do not edit.",
+                      "#define HEW_TASKS" if em.tasks else "",
                       "#define _GNU_SOURCE" + RUNTIME + DEEP if em.deep
                       else RUNTIME, *map(library, em.libs),
                       "\n".join(em.struct_c),

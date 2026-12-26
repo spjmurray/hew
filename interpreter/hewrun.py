@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Optional
 from hewast import *
-from hewast import Assign, While, Within, UseDecl
+from hewast import Assign, While, Within, Task, UseDecl
 from hewtype import (INTS, MAP_OPS, MAPS, MOST_KEYS, SIGNED, Named, Prim, TypeChecker,
                      underlying)
 from hewborrow import BorrowChecker
@@ -595,6 +595,43 @@ class Checker:
                 self.check_match(n, fn.name)
             if isinstance(n, Let) and n.handler is not None:
                 self.check_handler(n, fn)
+            if isinstance(n, Task):
+                self.check_task(n)
+
+    def check_task(self, n):
+        """That it makes no odds which runs first. So a task is a call, whose
+           signature says all that it can do: read what it is given."""
+        call = n.call
+        fn = self.fns.get(call.fn.id) if isinstance(call, Call) \
+            and isinstance(call.fn, Name) else None
+        if fn is None:
+            return self.err(n.line, "a line of a `together` is a call of a "
+                            "function, `name = f(x)`, and nothing else")
+        why = None
+        params, ret = self.tc.fn_sig[fn.name]
+        if any(p.ty.name.startswith("&mut") for p in fn.params):
+            why = "writes what it is lent, which another task may be reading"
+        elif set(fn.uses) - {"clock.deadline"}:
+            why = f"uses {sorted(set(fn.uses) - {'clock.deadline'})}, and " \
+                  f"which task would do so first is not known"
+        elif fn.fails:
+            why = f"can fail with {sorted(f.name for f in fn.fails)}, and " \
+                  f"there is nobody to handle that. Return what went wrong"
+        elif any(self.tc.linear_reachable(t) for t in (*params, ret)):
+            why = "takes or gives something that has to be discharged"
+        if why:
+            self.err(n.line, f"{fn.name} cannot be a task: it {why}")
+        own = {x.name for x in walk(n.els) if isinstance(x, Let)}
+        for part, what in ((call, "what a task is given"),
+                           (n.els, "a task's `else`")):
+            if Interp.writes(self, part) - (own if part is n.els else set()):
+                self.err(n.line, f"{what} writes to a name, and the other "
+                                 f"tasks may have begun. Do it before or after")
+            for x in walk(part):
+                if isinstance(x, Name) and x.id in set(n.names) - own:
+                    self.err(n.line, f"{x.id} is another task's answer, or "
+                                     f"this one's, and there is none until "
+                                     f"all of them end")
 
     def check_handler(self, node, fn):
         arms = {a[0] for a in node.handler}
@@ -915,6 +952,7 @@ SPEC_REFUSED = {
               "by construction",
     "Raise":  "{w} raises. A specification is total",
     "Try":    "{w} uses `?`. A specification cannot fail",
+    "Task":   "{w} runs tasks. A specification is checked, not run",
     "Within": "{w} opens a `within` budget. A specification is timeless: "
               "it is checked, not run",
 }
@@ -1100,6 +1138,10 @@ class Interp:
     grace_ms = 100           # the unwind's own budget
     max_depth = 0            # set from the host's own limit at init
     within_elapsed = 0       # how many scoped budgets ran out
+
+    # Memory does not run out here. Without this every task that has an `else`
+    # does, for whoever wants to see what happens then.
+    room = True
 
     @staticmethod
     def now():
@@ -1571,6 +1613,10 @@ class Interp:
             return self.do_while(n, env)
         if isinstance(n, Within):
             return self.do_within(n, env)
+        if isinstance(n, Task):
+            # One after another.
+            return self.eval(n.call if self.room or n.els is None else n.els,
+                             env)
         raise HewError(f"unhandled node {type(n).__name__}")
 
     def do_while(self, n, env):
