@@ -14,9 +14,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Optional
 from hewast import *
-from hewast import Assign, While, Within, Task, UseDecl
-from hewtype import (INTS, MAP_OPS, MAPS, MOST_KEYS, SIGNED, Named, Prim, TypeChecker,
-                     underlying)
+from hewast import Assign, While, Within, Task, Hold, UseDecl
+from hewtype import (App, INTS, MAP_OPS, MAPS, MOST_KEYS, SIGNED, Named, Prim, Ref,
+                     TypeChecker, holds, strip, underlying)
 from hewborrow import BorrowChecker
 
 
@@ -72,6 +72,16 @@ class Record:
     def __repr__(self):
         inner = ", ".join(f"{k}: {v!r}" for k, v in self.fields.items())
         return f"{self.ty} {{{inner}}}"
+
+
+@dataclass(eq=False)
+class Held:
+    """What a standing task keeps, and how to begin it again. `owned` is what
+    the frame that began it owns, for as long as it does."""
+    value: Record
+    by: str
+    args: list
+    owned: list
 
 
 @dataclass
@@ -405,6 +415,7 @@ class Checker:
         self.check_returns()
         for fn in self.fns.values():
             self.check_fn(fn)
+        self.check_kept()
         self.check_regions()
         self.check_cycles()
         self.check_interruptibility()
@@ -597,6 +608,121 @@ class Checker:
                 self.check_handler(n, fn)
             if isinstance(n, Task):
                 self.check_task(n)
+            if isinstance(n, Hold):
+                self.check_hold(n, fn, declared)
+            if isinstance(n, While) and any(each(n.body, Hold)):
+                self.err(n.line, f"a loop in {fn.name} begins a standing task "
+                                 f"each time round, and all of them last "
+                                 f"until {fn.name} returns")
+            if isinstance(n, Call):
+                self.check_ask(n, fn, declared)
+
+    def check_hold(self, n, fn, declared):
+        """A standing task begins as a call, and begins again as the same one
+           if it fails. So the call is all that it was given."""
+        call = n.call
+        by = self.fns.get(call.fn.id) if isinstance(call, Call) \
+            and isinstance(call.fn, Name) else None
+        if by is None:
+            return self.err(n.line, "a line of a `hold` is a call of a "
+                            "function, `name = f(x)`, and nothing else")
+        why = None
+        params, _ = self.tc.fn_sig[by.name]
+        if any(isinstance(p, Ref) and p.mut for p in params):
+            why = "writes what it is lent, and may be called again"
+        elif by.fails:
+            why = f"can fail with {sorted(f.name for f in by.fails)}, and " \
+                  f"there would be nobody to handle that"
+        elif any(self.tc.linear_reachable(p) for p in params):
+            why = "takes something that has to be discharged, and may be " \
+                  "called again"
+        if why:
+            self.err(n.line, f"{by.name} cannot begin what is held: it {why}")
+
+    def check_ask(self, n, fn, declared):
+        """A call that is lent what a standing task keeps. One at a time has
+           it, so it waits for that, and says so."""
+        found = [self.tc.found.get(id(a)) for a in n.args]
+        by = self.fns.get(n.fn.id) if isinstance(n.fn, Name) else None
+        params, ret = self.tc.fn_sig[by.name] if by else ((), None)
+        kept = [i for i, (t, p) in enumerate(zip(found, params))
+                if holds(t) and isinstance(p, Ref)]
+        if not kept:
+            return
+        why = None
+        if len(kept) > 1:
+            why = "is lent two things that are held, and could wait for one " \
+                  "with the other"
+        elif any(isinstance(p, Ref) and p.mut and i not in kept
+                 for i, p in enumerate(params)):
+            why = "is lent something of whoever asks as well, which has " \
+                  "other memory. Return it"
+        elif by.fails:
+            why = f"can fail with {sorted(f.name for f in by.fails)}. " \
+                  f"Return what went wrong"
+        elif any(self.tc.linear_reachable(t) for i, t in
+                 enumerate((*params, ret)) if i not in kept):
+            why = "takes or gives something that has to be discharged"
+        if why:
+            self.err(n.line, f"{fn.name} cannot ask {by.name}: it {why}")
+        if "held.ask" not in declared:
+            self.err(n.line, f"{fn.name} asks for what is held, and may wait "
+                             f"for it, without `uses {{ held.ask }}`")
+
+    def check_kept(self):
+        """Where a `held` may be, and that nobody waits in a circle. Whoever
+           is lent a T has it until they return. If they are given a held U,
+           they may wait for that meanwhile. So no T may lead back to a T,
+           and signatures say all of it."""
+        tc, waits = self.tc, {}
+        kept = {t.args[0] for t in tc.found.values() if holds(t)}
+
+        def inside(t, top=True):
+            t = strip(t)
+            if holds(t):
+                return not top or holds(strip(t.args[0]))
+            return isinstance(t, App) and any(inside(a, False)
+                                              for a in t.args)
+        for (owner, f), t in sorted(tc.field_ty.items()):
+            if holds(strip(t)) or inside(t):
+                self.err(self.types[owner].line,
+                         f"{owner}.{f} is held by a task, and a record may "
+                         f"outlive that. Pass it as a parameter")
+        for vn, ts in sorted(tc.variant_payload.items()):
+            if any(holds(strip(t)) or inside(t) for t in ts):
+                self.err(self.types[self.variant_owner[vn]].line,
+                         f"{vn} is given what is held by a task, and may "
+                         f"outlive that. Pass it as a parameter")
+        for name, fn in sorted(self.fns.items()):
+            params, ret = tc.fn_sig[name]
+            if ret is not None and (holds(strip(ret)) or inside(ret)):
+                self.err(fn.line, f"{name} returns what is held, which ends "
+                                  f"when the function that began it returns")
+            if any(inside(p) or isinstance(p, Ref) and holds(p.inner)
+                   for p in params):
+                self.err(fn.line, f"{name} takes what is held inside "
+                                  f"something else. Pass it as a parameter")
+            asks = [strip(p).args[0] for p in params if holds(strip(p))]
+            # What begins a T is called again with the T still to be had.
+            for t in {p.inner for p in params if isinstance(p, Ref)} | {ret}:
+                if t in kept:
+                    for u in asks:
+                        waits.setdefault(t, {}).setdefault(u, name)
+        for t in sorted(waits, key=str):
+            seen, todo = {}, [(t, ())]
+            while todo:
+                at, way = todo.pop()
+                for u, by in waits.get(at, {}).items():
+                    if u == t:
+                        self.err(self.fns[by].line,
+                                 f"{' and '.join(sorted({*way, by}))} could "
+                                 f"wait in a circle: whoever has a {t} could "
+                                 f"be waiting for a {t}")
+                        todo = []
+                        break
+                    if u not in seen:
+                        seen[u] = True
+                        todo.append((u, (*way, by)))
 
     def check_task(self, n):
         """That it makes no odds which runs first. So a task is a call, whose
@@ -611,7 +737,7 @@ class Checker:
         params, ret = self.tc.fn_sig[fn.name]
         if any(p.ty.name.startswith("&mut") for p in fn.params):
             why = "writes what it is lent, which another task may be reading"
-        elif set(fn.uses) - {"clock.deadline"}:
+        elif set(fn.uses) - {"clock.deadline"} and "held.ask" not in fn.uses:
             why = f"uses {sorted(set(fn.uses) - {'clock.deadline'})}, and " \
                   f"which task would do so first is not known"
         elif fn.fails:
@@ -953,6 +1079,7 @@ SPEC_REFUSED = {
     "Raise":  "{w} raises. A specification is total",
     "Try":    "{w} uses `?`. A specification cannot fail",
     "Task":   "{w} runs tasks. A specification is checked, not run",
+    "Hold":   "{w} begins a standing task. A specification is checked, not run",
     "Within": "{w} opens a `within` budget. A specification is timeless: "
               "it is checked, not run",
 }
@@ -1142,6 +1269,7 @@ class Interp:
     # Memory does not run out here. Without this every task that has an `else`
     # does, for whoever wants to see what happens then.
     room = True
+    ask_ms = 10000           # how long one call may have what is held
 
     @staticmethod
     def now():
@@ -1161,6 +1289,7 @@ class Interp:
         self.host = {}
         self.measures = []
         self.frames = []
+        self.standing = []       # what each of them holds
         # Derived from the host's limit, not a guess: a hew call
         # costs about a dozen interpreter frames, so bound at a
         # fifteenth of it and the runtime always declines before
@@ -1325,19 +1454,58 @@ class Interp:
                                    f"not satisfy its own `ensures`: {show(e)}")
             return result
 
+        if any(isinstance(a, Held) and p.ty.name.startswith("&")
+               for p, a in zip(fn.params, args)):
+            return self.ask(fn, name, args, line)
         env = {}
         owned = []
         self.frames.append(owned)
+        self.standing.append([])
         try:
             result = self._body(fn, name, args, env, owned, line)
         finally:
             self.frames.pop()
+            self.standing.pop()
         # What a call hands back is the caller's to account for, as what it
         # made itself is.
         if self.in_spec == 0 and self.frames:
             self.frames[-1] += [(path, v) for path, v in linear_within(
                 result, f"{name}()", self.types) if not v.moved]
         return result
+
+    def hold(self, n, env):
+        """Begin a standing task. What it keeps is the frame's to discharge."""
+        args = [self.eval(a, env) for a in n.call.args]
+        name = n.call.fn.id
+        v = self.call(name, [own(a, self.types) for a in args], n.line)
+        h = Held(v, name, args, self.frames[-1])
+        self.standing[-1].append(h)
+        return h
+
+    def ask(self, fn, name, args, line):
+        """A call, lent what is held. It has a time of its own, as whoever
+           asks must not leave it half done for the next. One that takes too
+           long has it begun again, and whoever asked is told no more."""
+        i = next(i for i, (p, a) in enumerate(zip(fn.params, args))
+                 if isinstance(a, Held) and p.ty.name.startswith("&"))
+        h, lent = args[i], list(args)
+        lent[i] = h.value
+        outer, self.deadline = self.deadline, self.now() + self.ask_ms / 1000
+        try:
+            result = self._invoke(fn, name, lent, line)
+            h.value = lent[i]
+            return result
+        except Interrupted:
+            self.discharge_live([(name, h.value)], "Interrupted", fn)
+            self.deadline = None
+            h.value = self.call(h.by, [own(a, self.types) for a in h.args],
+                                line)
+            for x in linear_within(h.value, h.by, self.types):
+                h.owned.append(x)
+            raise HewError(f"{at(self.file, line)}: {name} had what is held "
+                           f"for too long, and it was begun again") from None
+        finally:
+            self.deadline = outer
 
     def _body(self, fn, name, args, env, owned, line=0):
         # Only snapshot when the contract actually names the entry
@@ -1458,6 +1626,10 @@ class Interp:
             if frame is not None:
                 self.measures.pop()
 
+        if self.in_spec == 0:
+            for h in reversed(self.standing[-1]):
+                self.discharge_live(list(linear_within(
+                    h.value, h.by, self.types)), "ended", fn)
         for pname, v in owned:
             if v.moved:
                 continue
@@ -1621,6 +1793,8 @@ class Interp:
             return self.do_while(n, env)
         if isinstance(n, Within):
             return self.do_within(n, env)
+        if isinstance(n, Hold):
+            return self.hold(n, env)
         if isinstance(n, Task):
             # One after another.
             return self.eval(n.call if self.room or n.els is None else n.els,

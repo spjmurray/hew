@@ -169,6 +169,133 @@ fn go(how: u8) -> u32
 }
 """
 
+# A log and a connection, each held; and a bank that many tasks share.
+HELD_TWO = """
+use io { Byte, write }
+type Log = { lines: u32, last: u8 } where lines <= 1000
+fn open_log(first: u8) -> Log uses { io.write }
+{ write([Byte { b: 79 }, Byte { b: 10 }], 0, 2); Log { lines: 0, last: first } }
+fn record(l: &mut Log, what: u8) -> u32
+    ensures result <= 1000
+    uses { io.write }
+{
+    write([Byte { b: 65 + what % 26 }, Byte { b: 10 }], 0, 2);
+    if l.lines < 1000 { l.lines = l.lines + 1 };
+    l.last = what;
+    l.lines
+}
+fn slow(l: &mut Log, n: u32) -> u32
+    uses { clock.deadline }
+{
+    l.lines = 999;
+    let i = 0;
+    while i < n
+        invariant i <= n
+        decreases n - i
+    { i = i + 1; }
+    i
+}
+linear type Conn = { id: u8, used: u32 } discharged_by close
+fn close(c: Conn) -> bool uses { io.write } { write([Byte { b: 67 }, Byte { b: c.id }, Byte { b: 10 }], 0, 3); true }
+fn dial(id: u8) -> Conn uses { io.write } { write([Byte { b: 68 }, Byte { b: id }, Byte { b: 10 }], 0, 3); Conn { id: id, used: 0 } }
+fn query(c: &mut Conn, log: held<Log>, n: u8) -> u32
+    uses { io.write, held.ask }
+{
+    record(log, n);
+    c.used = c.used % 1000 + 1;
+    c.used
+}
+fn request(db: held<Conn>, log: held<Log>, n: u8) -> u32
+    uses { io.write, held.ask }
+{ query(db, log, n) % 1000 + record(log, 25) }
+fn go(how: u8, n: u32) -> u32
+    uses { io.write, held.ask, clock.deadline }
+{
+    hold { log = open_log(1), db = dial(49), }
+    let a = request(db, log, 0);
+    let b = request(db, log, 1);
+    if how == 1 { slow(log, n); };
+    a % 1000 + b % 1000
+}
+"""
+HELD_BANK = """
+// Two accounts that always add up to 1000, whoever dies in the middle.
+type Bank = { a: u32, b: u32, moves: u32, seen: list<u32> }
+fn bank(a: u32) -> Bank
+    requires a <= 1000
+    uses { }
+{ let none: list<u32> = []; Bank { a: a, b: 1000 - a, moves: 0, seen: none } }
+fn fill(n: u32) -> list<u32>
+    ensures len(result) == n
+    uses { clock.deadline }
+{
+    let xs: list<u32> = [];
+    let i = 0;
+    while i < n
+        invariant i <= n, len(xs) == i
+        decreases n - i
+    { xs = append(xs, i); i = i + 1; }
+    xs
+}
+fn spin(n: u32) -> u32
+    uses { clock.deadline }
+{
+    let i = 0; let h = 1;
+    while i < n
+        invariant i <= n
+        decreases n - i
+    { h = scatter(7, h, 4294967295); i = i + 1; }
+    h
+}
+// One out, some work, and one in.
+fn move(k: &mut Bank, n: u32, work: u32, wait: u32) -> list<u32>
+    requires n <= 10
+    uses { clock.deadline }
+{
+    let some = if n < k.a { n } else { k.a };
+    k.a = k.a - some;
+    let scratch = fill(work);
+    let w = spin(wait);
+    if k.b <= 1000 { k.b = k.b + some };
+    k.moves = k.moves % 1000000 + 1;
+    if len(k.seen) < 500 { k.seen = append(k.seen, len(scratch) % 100 + w % 2) };
+    let left = k.a;
+    k.a = if k.b <= 1000 { 1000 - k.b } else { 0 };
+    let back = k.seen;
+    append_one(back, left)
+}
+fn append_one(xs: list<u32>, x: u32) -> list<u32> uses { } { if len(xs) < 1000 { append(xs, x) } else { xs } }
+fn total(k: &Bank) -> u32 uses { } { (k.a % 100000 + k.b % 100000) % 100000 }
+fn moves(k: &Bank) -> u32 ensures result < 2000000 uses { } { k.moves % 2000000 }
+fn single(k: held<Bank>, i: u32, work: u32, wait: u32) -> u32
+    uses { held.ask, clock.deadline }
+{
+    let seen = move(k, i % 10, work, wait);
+    if total(k) == 1000 { len(seen) % 1000 } else { 1000000 }
+}
+// 2 to the `d` of them at once, and one in eight wants too much.
+fn many(k: held<Bank>, d: u8, i: u32, work: u32, wait: u32) -> u32
+    decreases d
+    uses { held.ask, clock.deadline }
+{
+    if d == 0 { single(k, i, if i % 8 == 3 { work } else { 10 }, wait) } else {
+        together {
+            l = many(k, d - 1, i % 1000000 * 2, work, wait) else { 1000 },
+            r = many(k, d - 1, i % 1000000 * 2 + 1, work, wait) else { 1000 },
+        }
+        if l >= 1000000 || r >= 1000000 { 1000000 } else { (l + r) % 1000000 }
+    }
+}
+fn go(d: u8, work: u32, wait: u32) -> u32
+    requires d <= 12
+    uses { held.ask, clock.deadline }
+{
+    hold { k = bank(400) }
+    let x = many(k, d, 1, work, wait);
+    if x == 1000000 || total(k) != 1000 { 0 } else { moves(k) + 1 }
+}
+"""
+
 # Calls run at once, each with its own memory, by `together`.
 TOGETHER = """
 type Tree = | Leaf(u32) | Fork(Tree, Tree)
@@ -1034,6 +1161,96 @@ for label, frag, src in [
     errs = Checker(parse(src, "<x>"), "<x>").check()
     case(f"rejected: {label}", any(frag in e for e in errs), f"{errs}")
 
+# What is held, by a `hold`: who may have it, and what may be known of it.
+import hewvc                                                       # noqa: E402
+HELD = """type A = { n: u32 } where n <= 100
+type B = { n: u32 }
+linear type T = { n: u32 } discharged_by end
+fn end(t: T) -> bool uses { } { true }
+fn a0(n: u32) -> A uses { } { A { n: n % 100 } }
+fn b0(n: u32) -> B uses { } { B { n: n } }
+fn t0(n: u32) -> T uses { } { T { n: n } }
+fn num(n: u32) -> u32 uses { } { n }
+fn odd(n: u32) -> B uses { } fails { Odd when n % 2 == 1 } { if n % 2 == 1 { raise Odd } else { B { n: n } } }
+fn add(a: &mut A, k: u32) -> u32 ensures a.n == k % 100, result <= 100 uses { } { a.n = k % 100; a.n }
+fn look(a: &A) -> u32 ensures result == a.n uses { } { a.n }
+fn need(a: &mut A) -> u32 requires a.n == 5 uses { } { 1 }
+fn two(a: &mut A, b: &mut B) -> u32 uses { } { a.n + b.n % 7 }
+fn give(a: &mut A, x: &mut u32) -> u32 uses { } { x = 1; a.n }
+fn may(a: &mut A) -> u32 uses { } fails { Odd when true } { raise Odd }
+fn tget(t: &mut T) -> u32 uses { } { t.n }
+"""
+_H = "hold { a = a0(n), b = b0(n) } "
+
+
+def _held(body, row="uses { held.ask }"):
+    return f"fn go(n: u32) -> u32 {row} {{ {body} }}"
+
+
+for _what, _src, _frag in (
+        ("asked", _held(_H + "add(a, 3) + look(a)"), None),
+        ("asked, and discharged at the end",
+         _held("hold { t = t0(n) } tget(t)"), None),
+        ("asked by tasks", _held("hold { a = a0(n) } together { x = by(a, 1), "
+         "y = by(a, 2) } x + y") + " fn by(a: held<A>, k: u32) -> u32 "
+         "ensures result <= 100 uses { held.ask } { add(a, k) }", None),
+        ("asked and not said so", _held(_H + "add(a, 3)", "uses { }"),
+         "without `uses { held.ask }`"),
+        ("begun by no call", _held("hold { a = n + 1 } n"), "is a call of a"),
+        ("no record", _held("hold { a = num(n) } n"), "keeps a record"),
+        ("begun by what can fail", _held("hold { a = odd(n) } n"),
+         "nobody to handle that"),
+        ("two at once", _held(_H + "two(a, b)"), "wait for one with the other"),
+        ("lent beside the asker's own",
+         _held(_H + "let x = n; give(a, x)"), "other memory"),
+        ("asked what can fail", _held(_H + "may(a)"), "Return what went wrong"),
+        ("read by nobody's leave", _held(_H + "a.n"), "is not a record"),
+        ("written by nobody's leave", _held(_H + "a.n = 3; 1"),
+         "is not a record"),
+        ("given away", "fn eat(a: A) -> u32 uses { } { a.n } "
+         + _held(_H + "eat(a)"), "expected A"),
+        ("returned", "fn r(n: u32) -> held<A> uses { } { hold { a = a0(n) } a }",
+         "returns what is held"),
+        ("in a record", "type Z = { a: held<A> }", "may outlive that"),
+        ("in a list", "fn z(xs: list<held<A>>) -> u32 uses { } { 1 }",
+         "inside something else"),
+        ("begun in a loop", _held("let i = 0; while i < 3 invariant i <= 3 "
+         "decreases 3 - i { hold { a = a0(i) } i = i + 1 } 1",
+         "uses { held.ask, clock.deadline }"), "each time round"),
+        ("waited for in a circle", "fn ab(a: &mut A, b: held<B>) -> u32 uses "
+         "{ held.ask } { bb(b) } fn ba(b: &mut B, a: held<A>) -> u32 uses { "
+         "held.ask } { add(a, 1) } fn bb(b: &mut B) -> u32 uses { } { 1 } "
+         + _held(_H + "ab(a, b) % 9 + ba(b, a) % 9"), "wait in a circle"),
+        ("waited for by its own beginning", "fn b1(b: held<A>) -> B uses { "
+         "held.ask } { B { n: add(b, 1) } } fn ab(a: &mut A, b: held<B>) -> "
+         "u32 uses { held.ask } { bb(b) } fn bb(b: &mut B) -> u32 uses { } "
+         "{ 1 } " + _held("hold { a = a0(n) } hold { b = b1(a) } ab(a, b)"),
+         "wait in a circle"),
+        ("in a contract", "fn c(a: held<A>) -> u32 requires a.n > 1 uses { } "
+         "{ 1 }", "is not a record")):
+    try:
+        _e = Checker(parse(HELD + _src, "<x>"), "<x>").check()
+    except ParseError as _x:
+        _e = [str(_x)]
+    case(f"held: {_what}", any(_frag in x for x in _e) if _frag else not _e,
+         f"{_e}")
+for _what, _src, _ok in (
+        ("a call's promise of its answer",
+         _held(_H + "let x = add(a, 3); x", "ensures result <= 100 uses { held.ask }"), True),
+        ("what its type says", _held(_H + "let x = look(a); x",
+         "ensures result <= 100 uses { held.ask }"), True),
+        ("that nobody asked between", _held(
+            _H + "add(a, 3); look(a)", "ensures result == 3 uses { held.ask }"), False),
+        ("that it is as it began", "fn bl(b: &B) -> u32 ensures result == b.n "
+         "uses { } { b.n } " + _held("hold { b = b0(5) } bl(b)",
+                                     "ensures result == 5 uses { held.ask }"), False),
+        ("what a call needs of it", _held(_H + "add(a, 5); need(a)"), False)):
+    _c = Checker(parse(HELD + _src, "<x>"), "<x>")
+    assert _c.check() == [], _c.errors
+    _ks = {o.result.kind for o in hewvc.verify(_c, {"go"})}
+    case(f"held, and proved: {_what}: {_ok}",
+         _ks == {"PROVED"} if _ok else "REFUTED" in _ks, f"{_ks}")
+
 # Lent part of what a deadline may discharge, a function could break a `where`
 # that the discharge was proved on, and mend it too late.
 LENT_PART = """linear type T = { xs: list<u32>, at: u32 } discharged_by done
@@ -1337,7 +1554,8 @@ ast_nodes = {n for n in vars(hewast).values()
                                     "FailVariant", "Tok", "UseDecl")}
 refused = {n.__name__ for n in ast_nodes if not issubclass(n, SPEC_ALLOWED)}
 case("every node type is either allowed in a specification or refused",
-     refused == {"Assign", "While", "Raise", "Try", "Within", "Task"},
+     refused == {"Assign", "While", "Raise", "Try", "Within", "Task",
+                 "Hold"},
      f"{sorted(refused)}")
 
 # and the region enumeration refuses to run if a clause it does not
@@ -2571,6 +2789,7 @@ fn other(n: u32) -> u32
         "hash_known": lambda: [5], "map_keys": lambda: [7],
         "lowest_bounds": lambda: [255],
         "task_ran": lambda: [1], "task_needs": lambda: [0],
+        "held_between": lambda: [3],
     }
     _dir = os.path.join(ROOT, "tests", "unsound")
     # These are not the prover's to refuse: the checker does, before it.
@@ -3742,6 +3961,36 @@ with tempfile.TemporaryDirectory() as _t:
                 case(f"ends early, {_how or 'as it is'}: {_x}",
                      _a.stdout == _want and _why in _a.stderr
                      and _a.returncode == 1, _a.stdout + _a.stderr[-600:])
+    # What is held: asked in turn, begun again if a call on it fails, and whole
+    # whoever dies in the middle. Its discharge runs at the end, and only then.
+    _k = os.path.join(_t, "held.hew")
+    with open(_k, "w") as _f:
+        _f.write(HELD_TWO)
+    _said = "O\nD1\nA\nZ\nB\nZ\n"
+    case("held, interpreted", _ended(_k, (0, 5), 60000) == _said + "C1\n",
+         _ended(_k, (0, 5), 60000))
+    with open(_k + "2.hew", "w") as _f:
+        _f.write(HELD_BANK)
+    for _s in ("address,undefined", "thread"):
+        _fl = ["-g", "-O1", "-fsanitize=" + _s, "-fno-sanitize-recover=all"]
+        hewc.build(_k, "go", _b + "_held", _fl + ["-DHEW_ASK_MS=200"])
+        hewc.build(_k + "2.hew", "go", _b + "_bank", _fl)
+        for _x, _n, _want in (("0", "5", _said + "C1\ngo(0, 5) = 9\n"),
+                              ("1", "4000000000", _said + "O\nC1\n")):
+            _a = subprocess.run(["setarch", "-R", _b + "_held", _x, _n],
+                                capture_output=True, text=True)
+            case(f"held, by the {_s} sanitizer: {_x}", _a.stdout == _want and (
+                _x == "0" or "it was begun again" in _a.stderr),
+                 _a.stdout + _a.stderr[-600:])
+        for _x, _ok in ((("8", "10", "0"), lambda s: s.endswith(" = 257\n")),
+                        (("7", "40000000", "0"), lambda s: "go(" in s
+                         and not s.endswith(" = 0\n"))):
+            _a = subprocess.run(["setarch", "-R", _b + "_bank", *_x], text=True,
+                                capture_output=True,
+                                env={**os.environ, "HEW_MEMORY_MB": "8"})
+            case(f"a bank that many share, by the {_s} sanitizer: {_x}",
+                 _a.returncode == 0 and _ok(_a.stdout),
+                 _a.stdout + _a.stderr[-600:])
     # `together`: a task that runs out has its `else` and spoils no other, whoever
     # began it has the deadline, tasks may begin tasks, and steps keep nothing.
     _k = os.path.join(_t, "together.hew")

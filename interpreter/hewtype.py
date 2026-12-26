@@ -78,7 +78,8 @@ SIGNED = {"i8": 8, "i16": 16, "i32": 32, "i64": 64}
 UNSIGNED = {"u8": 8, "u16": 16, "u32": 32, "u64": 64}
 INTS = {**SIGNED, **UNSIGNED}
 PRIMS = set(INTS) | {"bool", "string"}
-CONTAINERS = {"list": 1, "set": 1, "tuple": None, "map": 2, "ordered": 2}
+CONTAINERS = {"list": 1, "set": 1, "tuple": None, "map": 2, "ordered": 2,
+              "held": 1}
 # Values by key. An `ordered` can also be asked about the order of its keys.
 MAPS = ("map", "ordered")
 MOST_KEYS = 4294967294              # that one ever has
@@ -230,6 +231,11 @@ def assignable(src, dst, types) -> bool:
     if isinstance(src, Ref) and isinstance(dst, Ref):
         return src.inner == dst.inner and (src.mut or not dst.mut)
 
+    # What a standing task keeps, lent for one call. Whoever has it has only
+    # the right to ask, so there is nothing else to do with one.
+    if holds(src) and isinstance(dst, Ref):
+        return src.args[0] == dst.inner
+
     # lending something you own. hew has no `&x` operator, so the borrow
     # is implicit at the call site — which is what the runtime already
     # does: a borrowed parameter never enters the frame's owned set.
@@ -252,6 +258,10 @@ def assignable(src, dst, types) -> bool:
     if (s2, d2) != (src, dst):
         return assignable(s2, d2, types)
     return False
+
+
+def holds(t):
+    return isinstance(t, App) and t.name == "held"
 
 
 def unalias(t, types, depth=0):
@@ -580,7 +590,8 @@ class TypeChecker:
     def infer_(self, n, env, r):
         from hewast import (Lit, Name, Bin, Un, Call, FieldGet, Index,
                             RecordLit, Quant, Let, Try, Raise, Match, If,
-                            Block, While, Assign, Return, Within, Task)
+                            Block, While, Assign, Return, Within, Task,
+                            Hold)
         if n is None:
             return None
         ln = getattr(n, "line", r.line) or r.line
@@ -704,6 +715,15 @@ class TypeChecker:
                              f"its `else` has {b}; both are the value of the "
                              f"expression and must agree")
             return a
+
+        if isinstance(n, Hold):
+            a = self.infer(n.call, env, r)
+            d = self.c.types.get(a.name) if isinstance(a, Named) else None
+            if a is not None and (d is None or d.kind != "record"):
+                self.err(ln, f"{r.where()}: a `hold` keeps a record, and is "
+                             f"given a {a}")
+                return None
+            return App("held", (a,)) if a is not None else None
 
         if isinstance(n, Task):
             a = self.infer(n.call, env, r)
@@ -1175,6 +1195,8 @@ class TypeChecker:
         seen = seen if seen is not None else set()
         out = set()
         t = underlying(strip(t) if t is not None else None, self.c.types)
+        if holds(t):
+            return out                  # it is its task's to discharge
         if isinstance(t, App):
             for a in t.args:
                 out |= self.linear_reachable(a, seen)

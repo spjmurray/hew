@@ -152,6 +152,7 @@ trusted kernel. Unaddressed.
 | `make_room`: ask for memory, and be told if there is none | **implemented** |
 | tasks that share one pool, each with a deadline, where whoever asks for too much ends | **implemented** |
 | `together`: calls run at once, that only read | **implemented**, on threads |
+| `hold`: what outlives a request, asked by one at a time | **implemented** |
 | turning requests away, memory in the row of what allocates | **designed** |
 | fork at trust boundaries | **designed**, cost measured |
 | `refutes`, `lemma`, `assume` | **designed**, Z3-modelled only |
@@ -724,6 +725,28 @@ all of them. It is less than channels, and needs none of what they need proved:
 What they are given goes by address, as nobody can write it until they end. Answers are copied out, so that what
 a task used goes with it. There are as many threads as processors, or as the container's `cpu.max`.
 A program is a set of trees of tasks and not a server: nothing here accepts a request.
+
+### `hold`
+
+**Implemented.** `hold { db = dial(a) }` keeps what `dial` returns until the function that says it returns. A
+`held<Conn>` is the right to ask: lend it where a `&mut Conn` is wanted, and that call has it alone. This is for what
+outlives a request, as a connection does, and one that a request dies holding is why (`rigs/threads/server.c`).
+
+- **It has memory of its own and no thread.** Whoever asks runs the call with that memory, so nobody is woken: 120 ns
+  a question, and 0.9 µs with four tasks asking for the same one all the time.
+- **It ends by its own time**, 10 s, and not the asker's. An asker that is late leaves the queue, but not a call that
+  has begun, so it can be late by one call.
+- **If a call on it fails, it is discharged and begun again**, and the asker ends. What it had learned is lost.
+  Half of a transfer never shows: 256 tasks on one bank, one in eight out of memory part way, and it always adds up.
+- **One proof rule**: what is held is any value of its type at each question, and nobody is told how the call left it.
+  What a call promises of its answer is known.
+- **No deadlock, by signature.** Whoever is lent a T, or begins one, and is given a `held<U>` may wait for a U while
+  they have the T. A circle of those is refused. One call is lent one held thing.
+- It goes to parameters and tasks, and not into a record, a list or an answer, as it ends with the function.
+- A task that says `held.ask` may have the effects of what it asks. Which is first is then not known, and the row says so.
+
+Not done: several questions with nobody between, as a transaction needs if it is not one call; one that does not wait, as
+telemetry needs; an asker that waits without its thread.
 
 ### Channels
 
@@ -2406,6 +2429,7 @@ Kept so the same ground is not retaken.
 | `defer` for resource cleanup | Must be remembered at each site — the class of mistake the language exists to delete | `discharged_by` on the type: linearity already implies exactly one consumer |
 | Reading the clock at a safepoint | 70× the loop it guards | A relaxed load of a flag written by a timer thread |
 | `async`/`await` keywords | The effect row already says which functions can suspend; a second colour is a second spelling | Lowering driven by the row |
+| A thread for each held thing, or finishing its call by the asker's deadline | Waking one costs more than most calls. Late askers would leave it half done, or have it begun again each time | The asker runs the call, with the held memory and time |
 | Unbounded channels | Converts overload into latency that every client times out on anyway | Bounded, depth in the type |
 | FIFO scheduling | Deadlines are in the type system and descend with the call; ignoring them wastes information already present | Earliest-deadline-first plus admission control |
 | A linter, or any warning tier | Go's answer to a permissive language is an ecosystem of linters telling you how to use it — `errcheck` for the errors it let you drop, `lostcancel` for the `defer cancel()` it let you forget. gofmt is the counter-example and the proof: the one convention Go made non-negotiable and first-party is the one nobody argues about. A warning is ignored by a human and suppressed by a machine, so it never had teeth | Principle 7. Checkable conventions are compile-time rules; the rest are advice and are deleted |

@@ -1,0 +1,31 @@
+// What is held is as whoever asked last left it, and that need not be whoever
+// is asking now. What one call promised of it is gone by the next.
+type Seat = { by: u32 }
+
+fn empty_seat() -> Seat
+    uses { }
+{ Seat { by: 0 } }
+
+fn sit(s: &mut Seat, who: u32) -> u32
+    ensures s.by == who
+    uses    { }
+{ s.by = who; who }
+
+fn who_sits(s: &Seat) -> u32
+    ensures result == s.by
+    uses    { }
+{ s.by }
+
+fn other(s: held<Seat>) -> u32
+    uses { held.ask }
+{ sit(s, 9) }
+
+fn lies(me: u32) -> u32
+    ensures result == me
+    uses    { held.ask }
+{
+    hold { s = empty_seat() }
+    sit(s, me);
+    other(s);
+    who_sits(s)
+}

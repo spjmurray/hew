@@ -35,7 +35,8 @@ and both rules reject it.
 """
 from __future__ import annotations
 from hewast import (Name, FieldGet, Index, Call, RecordLit, Block, If, Let,
-                    Match, While, Assign, Raise, Return, Try, Within, Task, Bin,
+                    Match, While, Assign, Raise, Return, Try, Within, Task,
+                    Hold, Bin,
                     Un, Quant, Lit)
 import hewtype as T
 
@@ -246,6 +247,8 @@ class BorrowChecker:
             return self.join([a, b])
         if isinstance(n, Match):
             return self.walk_match(n, state, take)
+        if isinstance(n, Hold):
+            return self.walk(n.call, state, True)
         if isinstance(n, Task):
             a = self.walk(n.call, dict(state), take)
             return a if n.els is None else \

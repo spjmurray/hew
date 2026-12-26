@@ -328,6 +328,17 @@ class Within:
 
 
 @dataclass
+class Hold:
+    """One line of a `hold`: a call whose answer is kept, by a task that
+    nobody waits for, until the function that began it returns. The line is
+    a `Let` of this. What it binds is a `held<T>`: whoever is given that may
+    lend it to a function that takes a `&mut T`, and has it to themselves
+    until the function returns."""
+    call: Any
+    line: int = 0
+
+
+@dataclass
 class Task:
     """One line of a `together`: a call that runs beside the others, and
     what stands for it if it runs out of memory. The line is a `Let` of
@@ -665,11 +676,28 @@ class Parser:
         while not self.at("}"):
             if self.at("together"):
                 stmts += self.together()
+            elif self.peek().text == "hold" and self.peek(1).text == "{":
+                stmts += self.hold()
             else:
                 stmts.append(self.stmt())
             self.accept(";")
         self.expect("}")
         return Block(stmts, line)
+
+    def hold(self):
+        line, lets = self.next().line, []
+        self.expect("{")
+        while not self.at("}"):
+            name = self.next()
+            self.expect("=")
+            lets.append(Let(name.text, Hold(self.expr(), name.line), None,
+                            name.line))
+            if not self.accept(","):
+                break
+        self.expect("}")
+        if not lets:
+            raise ParseError(f"{self.file}:{line}: a `hold` with nothing in it")
+        return lets
 
     def together(self):
         line, lets = self.next().line, []

@@ -329,6 +329,28 @@ use anything but `clock.deadline`, or fail. So it makes no odds which runs first
 and the program means what it would if they ran in turn. What one answers is not there for the others.
 Lists are not copied going in, and are coming out: keep answers small beside the work.
 
+**`hold`** begins a task that keeps something, for others to ask, until this function returns:
+
+```hew
+hold { log = open_log(1), db = dial(49) }
+```
+
+Each line is a call that returns a record. `log` is then a `held<Log>`: it can be given to other functions and to
+tasks, and lent to one that takes a `&mut Log` or a `&Log`. That is a question. One at a time is answered, whoever
+asks waits, and says so with `uses { held.ask }`:
+
+```hew
+fn request(db: held<Conn>, log: held<Log>, n: u8) -> u32
+    uses { io.write, held.ask }
+{ query(db, log, n) % 1000 + record(log, 25) }
+```
+
+- Another may ask between your two questions. So nothing is known of what is held but what its type says: put what is
+  always so in its `where`, and do in one call what has to be done as one.
+- A call on it ends by a time of its own and not by the asker's, so that a late asker leaves nothing half done. If it
+  does fail, what is held is discharged and begun again, by the same call, and only the asker ends.
+- Whoever has one thing that is held may ask for another, and never in a circle.
+
 **Recursion** owes a measure exactly as a loop does:
 
 ```hew

@@ -17,6 +17,7 @@ is a signature for that rule:
 | `p.f = v` | the `where` of every type on the path | `p` | nothing |
 | `while` | its invariant; a measure if it goes round | what its body writes | the invariant, and the guard false |
 | a task | nothing | nothing | its answer, or its `else` |
+| a call on what is held | its `requires`, of any such value | what else it is lent | its `ensures` |
 | `within` | nothing | what its body writes, if it fires | either arm |
 
 A `fact` is transparent: its contract is its body, proved well defined
@@ -49,7 +50,7 @@ from hewcache import Sight
 from hewnum import Bits, Integers, NeedsBits, limits
 from hewast import (Lit, Name, Bin, Un, Call, FieldGet, Index, RecordLit,
                     Quant, Let, Try, Raise, Match, If, Block, While, Assign,
-                    Return, Within, Task, Range)
+                    Return, Within, Task, Hold, Range)
 
 RLIMIT = 2_000_000
 SMOKE_RLIMIT = 200_000
@@ -896,7 +897,7 @@ class Engine:
                which may owe something, so what was promised of it has to
                be known by now."""
             for p, _, node in lent:
-                if base_path(node)[0] is not None:
+                if node is not None and base_path(node)[0] is not None:
                     st = self.write(node, after[p], st, line)
             return st
 
@@ -1246,6 +1247,13 @@ class Engine:
             (fired, self.branch(n.els, self.havoc([n.body], st.know(fired)),
                                 want))], st)
 
+    def x_Hold(self, n, st, want):
+        """Nothing is known of what is held but its type: others may ask
+           between one look and the next. So the handle says nothing."""
+        v, st = self.run(n.call, st)
+        ty = T.App("held", (T.strip(v.ty),))
+        return Val(self.fresh("held", self.e.sort(ty)), ty), st
+
     def x_Task(self, n, st, want):
         """It writes nothing, so it is a call, or its `else` if it may not
            have ended. Those beside it are gone through in turn."""
@@ -1297,10 +1305,17 @@ class Engine:
         if fn is None:
             raise Unmodelled(f"undeclared {name}")
         k = self.contract(fn)
-        args, st = self.args(n.args, [t for _, t in k.params], st)
+        nodes = list(n.args)
+        args, st = self.args(nodes, [t for _, t in k.params], st)
+        for i, (_, t) in enumerate(k.params):
+            if T.holds(args[i].ty) and isinstance(t, T.Ref):
+                # As whoever asked last left it, which is any way its type
+                # allows, and nobody is told how this call leaves it.
+                args[i], st = self.unknown("kept", t, st)
+                nodes[i] = None
         if fn.is_fact:
             return self.unfold(fn, k, args, st, n.line)
-        return self.invoke(k, args, n.args, st, n.line)
+        return self.invoke(k, args, nodes, st, n.line)
 
     def args(self, nodes, tys, st):
         out = []
