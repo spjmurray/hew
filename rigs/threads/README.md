@@ -98,7 +98,7 @@ and what it showed:
     .venv/bin/python rigs/threads/serve.py DIR
     HEW_MEMORY_MB=100 DIR/serve 2 0 6 0 0 10
 
-Not done: any way to accept requests in hew.
+`serve` accepts requests in hew itself now: DESIGN §11.
 
 ## A server, and what outlives a request
 
