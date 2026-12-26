@@ -296,6 +296,55 @@ fn go(d: u8, work: u32, wait: u32) -> u32
 }
 """
 
+# A call with a time of its own, and one that is dropped if nobody can take it.
+WITHIN = """
+type Tel = { seen: u32, sum: u32 }
+fn tel() -> Tel uses { } { Tel { seen: 0, sum: 0 } }
+fn spin(n: u32) -> u32 uses { clock.deadline }
+{
+    let i = 0; let h = 1;
+    while i < n invariant i <= n decreases n - i { h = scatter(i, h, 1048575) + i % 2; i = i + 1; }
+    h % 1000
+}
+fn spun(n: u32) -> u32 ensures result < 1000 uses { clock.deadline } { spin(n) % 1000 }
+fn tally(t: &mut Tel, k: u32, work: u32) -> u32 ensures result == 1 uses { clock.deadline }
+{ t.seen = t.seen % 1000000 + 1; t.sum = (t.sum % 1000000) + k % 1000 + spun(work) % 1; 1 }
+fn seen(t: &Tel) -> u32 uses { } { t.seen }
+fn fill(n: u32, work: u32) -> list<u32> ensures len(result) == n uses { clock.deadline }
+{
+    let xs: list<u32> = []; let i = 0;
+    while i < n invariant i <= n, len(xs) == i decreases n - i { xs = append(xs, i + spun(work) % 1); i = i + 1; }
+    xs
+}
+// Its own time, and an answer with memory.
+fn list_or(n: u32, work: u32, ms: u32) -> u32 uses { clock.deadline }
+{
+    let xs: list<u32> = within ms { fill(n, work) } else { [] };
+    let ys = within ms { fill(n, work) } else { fill(3, 0) };
+    len(xs) % 1000 * 1000 + len(ys) % 1000
+}
+fn note(t: held<Tel>, n: u32, work: u32) -> u32 ensures result <= n uses { clock.deadline, held.ask }
+{
+    let got = 0; let i = 0;
+    while i < n invariant i <= n, got <= i decreases n - i
+    {
+        got = got + within 0 { tally(t, i, work) } else { 0 };
+        i = i + 1;
+    }
+    got
+}
+// Every one is counted or dropped, and those that asked know which.
+fn go(how: u8, n: u32, work: u32, ms: u32) -> u32 requires n <= 1000000 uses { clock.deadline, held.ask }
+{
+    if how == 0 { list_or(n, work, ms) } else {
+        hold { t = tel() }
+        together { a = note(t, n, work), b = note(t, n, work), c = note(t, n, work), d = note(t, n, work) }
+        let every = a + b + c + d;
+        if seen(t) != every { 0 } else { if how == 1 { every } else { if every < 4 * n { 2 } else { 1 } } }
+    }
+}
+"""
+
 # A transaction is a function that has the connection, and a linear value that it
 # cannot return without ending. No form of its own is needed.
 HELD_TX = """
@@ -4038,10 +4087,55 @@ with tempfile.TemporaryDirectory() as _t:
         _f.write(HELD_BANK)
     with open(_k + "3.hew", "w") as _f:
         _f.write(HELD_TX)
+    with open(_k + "4.hew", "w") as _f:
+        _f.write(WITHIN)
+    for _x, _want in (((0, 50, 0, 60000), 50050), ((0, 5, 100000000, 20), 3),
+                      ((1, 9, 0, 0), 36)):
+        _a = Interp(hewmod.program(_k + "4.hew")[0], "<w>").call("go", list(_x))
+        case(f"within, interpreted: {_x}", _a == _want, f"{_a}")
+    for _what, _in, _frag in (
+            ("a call", "within 5 { f(n) } else { 0 }", None),
+            ("a call for nothing", "within 5 { f(n) } else { 0 } n", None),
+            ("two calls", "within 5 { let a = f(n); f(a) } else { 0 }",
+             "more than one call"),
+            ("a call in what it is given", "within 5 { f(f(n)) } else { 0 }",
+             "that is part of what it has the time for"),
+            ("what it may write", "let t = T { n: 0 }; "
+             "within 5 { g(t) } else { 0 }", "left half written")):
+        with open(_k + "5.hew", "w") as _f:
+            _f.write("type T = { n: u32 } fn f(n: u32) -> u32 uses { } { n } "
+                     "fn g(t: &mut T) -> u32 uses { } { t.n = 1; 1 } "
+                     "fn go(n: u32) -> u32 uses { clock.deadline } { "
+                     + _in + " }")
+        try:
+            hewc.build(_k + "5.hew", "go", _b + "_w5", ["-O1"])
+            _a = subprocess.run([_b + "_w5", "3"], capture_output=True,
+                                text=True).stdout
+        except hewc.Refused as _x:
+            _a = str(_x)
+        case(f"within, compiled: {_what}", (_frag or "go(3) = 3") in _a, _a)
     for _s in ("address,undefined", "thread"):
         _fl = ["-g", "-O1", "-fsanitize=" + _s, "-fno-sanitize-recover=all"]
         hewc.build(_k, "go", _b + "_held", _fl + ["-DHEW_ASK_MS=200"])
         hewc.build(_k + "2.hew", "go", _b + "_bank", _fl)
+        hewc.build(_k + "4.hew", "go", _b + "_within", _fl)
+        for _x, _want in (("0 50 0 60000", 50050), ("0 50 1000000000 20", 3),
+                          ("1 0 0 0", 0), ("2 200 200000 0", 2)):
+            _a = subprocess.run(["setarch", "-R", _b + "_within", *_x.split()],
+                                capture_output=True, text=True)
+            case(f"within, by the {_s} sanitizer: {_x}",
+                 _a.stdout.endswith(f" = {_want}\n"),
+                 _a.stdout + _a.stderr[-600:])
+        for _env, _x, _want in (
+                ({"HEW_DEADLINE_MS": "50"}, "0 50 1000000000 60000",
+                 "the deadline passed"),
+                ({"HEW_MEMORY_MB": "2"}, "0 1000000 0 60000", "out of memory")):
+            _a = subprocess.run(["setarch", "-R", _b + "_within", *_x.split()],
+                                capture_output=True, text=True,
+                                env={**os.environ, **_env})
+            case(f"within, not its own to catch, by the {_s} sanitizer: {_want}",
+                 _want in _a.stderr and not _a.stdout,
+                 _a.stdout + _a.stderr[-600:])
         # Begun, lost with its connection, dialled again, and nothing moved.
         hewc.build(_k + "3.hew", "go", _b + "_tx", _fl + ["-DHEW_ASK_MS=200"])
         for _n, _want in (("0", "D B K L B R L C 100010"),

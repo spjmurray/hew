@@ -37,7 +37,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hewast import (Assign, Bin, Block, Call, FieldGet, FnDecl, Hold, Task,     # noqa: E402
+from hewast import (Assign, Bin, Block, Call, FieldGet, FnDecl, Hold, Task, Within,     # noqa: E402
                     If, Index, Let, Lit, Match, Name, RecordLit, Return,
                     Un, While, at)
 from hewcore import id_of, with_cores                                        # noqa: E402
@@ -898,6 +898,8 @@ static inline void {name}_free({name} *a) {{
             return self.block(n, True)
         if isinstance(n, If):
             return self.if_(n, True)
+        if isinstance(n, Within):
+            return self.within(n, True)
         if isinstance(n, Match):
             return self.match(n, True)
         if isinstance(n, Return):
@@ -1159,6 +1161,8 @@ static inline void {name}_free({name} *a) {{
             return self.while_(s)
         if isinstance(s, If):
             return self.if_(s, want)
+        if isinstance(s, Within):
+            return self.within(s, want)
         if isinstance(s, Match):
             return self.match(s, want)
         if isinstance(s, Block):
@@ -1204,7 +1208,7 @@ static inline void {name}_free({name} *a) {{
         t = f"{k}_{self.n}"
         self.n += 1
         self.stands.append(t)
-        self.standing_vars.append(f"    struct {k} {t};")
+        self.standing_vars.append(f"    struct {k} {t} = {{0}};")
         self.emit(f"{t} = (struct {k}){{ {', '.join(sets) or '0'} }};")
         self.emit(f"hew_hold_up(&{t}.s, {k}_run, &{t}, &{t}.v);")
         ty = App("held", (self.norm(ret),))
@@ -1212,7 +1216,7 @@ static inline void {name}_free({name} *a) {{
         self.emit(f"{h} = &{t}.s;")
         self.env[s.name] = Local(h, ty, True)
 
-    def ask(self, fn, cname, args, ret, held):
+    def ask(self, fn, cname, args, ret, held, out=None):
         """A call, lent what is held: with that one's memory, and one at a
            time. An answer that has memory is copied before the next."""
         self.deep = True
@@ -1234,7 +1238,7 @@ static inline void {name}_free({name} *a) {{
                       f"{'*' if ptr else ''}a{j};"
             sets.append(f".a{j} = {a}")
             give.append(f"t->a{j}")
-        out = self.fresh(ret)
+        out = out or self.fresh(ret)
         self.fn_c.append(
             f"struct {k} {{ struct hew_stand *s; {c} r, *to;{fields} }};\n"
             f"static void {k}_run(void *v) {{\n    struct {k} *t = v;\n"
@@ -1279,12 +1283,98 @@ static inline void {name}_free({name} *a) {{
         local.let = s
         return Val(c, ty)
 
+    def task(self, fn, call, v):
+        """`v`, a call that runs with memory of its own. It writes nothing of
+           whoever makes it, so what it is given goes by address."""
+        self.deep = True
+        self.passes += 2                 # it may run on this very stack
+        cname, args, ret = self.passing(fn, call, False)
+        k = f"hew_task{len(self.tasks)}"
+        self.tasks.append(k)
+        params, keeps = self.tc.fn_sig[fn.name][0], self.owning(ret)
+        fields, held = "", self.lent_held
+        for j, p in enumerate(params):
+            if held and j == held[0]:
+                fields += f" hew_standing a{j};"
+                args[j] = held[1]
+            else:
+                fields += f" {'const ' if self.owning(p) else ''}" \
+                          f"{self.ctype(p)} {'*' if self.owning(p) else ''}a{j};"
+        given = [f"t->a{j}" for j in range(len(params))]
+        if held:
+            _, does = self.capture(lambda: self.ask(
+                fn, cname, given, ret, (held[0], given[held[0]]), "t->r"))
+        else:
+            does = [f"t->r = {cname}({', '.join(given)});"]
+        self.fn_c.append(
+            f"struct {k} {{{fields} {self.ctype(ret)} r; }};\n"
+            f"static void {k}_run(void *v) {{\n    struct {k} *t = v;\n"
+            + "".join(f"    {x}\n" for x in does) + "}")
+        self.emit(f"struct {k} {v} = {{0}};")
+        for j, a in enumerate(args):
+            self.emit(f"{v}.a{j} = {a};")
+        return ret, f"{{ .f = {k}_run, .a = &{v}, .keeps = {int(keeps)} }}"
+
+    def instead(self, c, els, ret):
+        """What an `else` gives, where a task gave nothing."""
+        last = els.stmts[-1:]
+        if last and isinstance(last[0], Call) and not last[0].args \
+                and isinstance(last[0].fn, Name) \
+                and last[0].fn.id == "__list":
+            self.block(Block(els.stmts[:-1]), False)
+            self.own(c, self.empty(ret), ret)
+        else:
+            self.own(c, self.block(els, True), ret)
+
+    def within(self, n, want):
+        """A call with a time of its own. It is cut off wherever it is, so it
+           has its own memory and writes nothing of ours: a value that was
+           half way through being changed is one that nobody may see."""
+        calls = n.body.stmts
+        fn = self.fns.get(calls[0].fn.id) if len(calls) == 1 \
+            and isinstance(calls[0], Call) \
+            and isinstance(calls[0].fn, Name) else None
+        if fn is None:
+            self.refuse("a `within` of more than one call of a function. Make "
+                        "what is in it a function")
+        call, (params, ret) = calls[0], self.tc.fn_sig[fn.name]
+        if any(isinstance(x, Call) for a in call.args for x in walk(a)):
+            self.refuse(f"a call among what {fn.name} is given in a `within`: "
+                        f"that is part of what it has the time for. Make it "
+                        f"part of a function")
+        for p, a in zip(params, call.args):
+            if isinstance(p, Ref) and p.mut and not (
+                    isinstance(a, Name) and a.id in self.env
+                    and holds(self.norm(self.env[a.id].ty))):
+                self.refuse(f"a `within` that lends {fn.name} what it may "
+                            f"write: it would be left half written. Return it")
+        if any(self.tc.linear_reachable(t) for t in (*params, ret)
+               if not isinstance(t, Ref)):
+            self.refuse(f"a `within` whose {fn.name} takes or gives something "
+                        f"that has to be discharged")
+        ms = self.expr(n.ms)
+        v = f"task{self.n}"
+        self.n += 1
+        ret, init = self.task(fn, call, v)
+        dst = self.fresh(ret) if want else None
+        self.emit(f"struct hew_call {v}_call = {init};")
+        self.emit(f"if (hew_within(&{v}_call, {ms.c})) {{")
+        if want:
+            self.own(dst, Val(f"{v}.r", ret), ret)
+        if self.owning(ret):
+            self.emit(f"hew_let_go(&{v}_call);")
+        self.emit("} else {")
+        if want:
+            self.instead(dst, n.els, ret)
+        else:
+            self.block(n.els, False)
+        self.emit("}")
+        return Val(dst, ret, True) if want else None
+
     def together(self, lets):
         """All that they are given, then all of them at once, then their
            answers in turn. Lists go by address: nobody writes until they
            have ended. An answer is copied, as its memory was the task's."""
-        self.deep = True
-        self.passes += 2                 # a task may run on this very stack
         begun, ts = [], self.n
         self.n += 1
         for i, s in enumerate(lets):
@@ -1295,27 +1385,9 @@ static inline void {name}_free({name} *a) {{
             if far:
                 self.refuse(f"{fn.name} as a task: it uses {sorted(far)}, "
                             f"which only one thread may")
-            cname, args, ret = self.passing(fn, call, False)
-            if self.lent_held:
-                self.refuse(f"a task that is only a question. Ask {fn.name} "
-                            f"from a function, and make that the task")
-            k = f"hew_task{len(self.tasks)}"
-            params, keeps = self.tc.fn_sig[fn.name][0], self.owning(ret)
-            held = "".join(f" {'const ' if self.owning(p) else ''}"
-                           f"{self.ctype(p)} {'*' if self.owning(p) else ''}"
-                           f"a{j};" for j, p in enumerate(params))
-            self.tasks.append(k)
-            self.fn_c.append(
-                f"struct {k} {{{held} {self.ctype(ret)} r; }};\n"
-                f"static void {k}_run(void *v) {{\n    struct {k} *t = v;\n"
-                f"    t->r = {cname}("
-                + ", ".join(f"t->a{j}" for j in range(len(params))) + ");\n}")
             v = f"task{ts}_{i}"
-            self.emit(f"struct {k} {v} = {{0}};")
-            for j, a in enumerate(args):
-                self.emit(f"{v}.a{j} = {a};")
-            begun.append((s, v, ret, f"{{ .f = {k}_run, .a = &{v}, "
-                                     f".keeps = {int(keeps)} }}"))
+            ret, init = self.task(fn, call, v)
+            begun.append((s, v, ret, init))
         cs = f"calls{ts}"
         self.emit(f"struct hew_call {cs}[] = {{ "
                   + ", ".join(b[3] for b in begun) + " };")
@@ -1331,14 +1403,7 @@ static inline void {name}_free({name} *a) {{
                 answer()
             else:
                 self.emit(f"if ({cs}[{i}].why) {{")
-                last = s.value.els.stmts[-1:]
-                if last and isinstance(last[0], Call) and not last[0].args \
-                        and isinstance(last[0].fn, Name) \
-                        and last[0].fn.id == "__list":
-                    self.block(Block(s.value.els.stmts[:-1]), False)
-                    self.own(c, self.empty(ret), ret)
-                else:
-                    self.own(c, self.block(s.value.els, True), ret)
+                self.instead(c, s.value.els, ret)
                 self.emit("} else {")
                 answer()
                 self.emit("}")
@@ -2040,8 +2105,9 @@ static inline void {name}_free({name} *a) {{
                                 f"{params[0]} that it discharges")
                 self.emit(f"hew_gone((struct hew_held *)&{self.env[p].c}.h);")
             for h in reversed(self.stands):
-                self.emit(f"hew_gone(&{h}.s.h);")
-                self.emit(f"hew_let_down(&{h}.s.h);")
+                # It may be in a branch that was not taken.
+                self.emit(f"if ({h}.s.v) {{ hew_gone(&{h}.s.h); "
+                          f"hew_let_down(&{h}.s.h); }}")
             if not self.again:
                 break
         # More stack than this and what it calls can use before the next
@@ -3203,8 +3269,6 @@ __attribute__((unused, noinline)) static void hew_ask_of(
     if (s->down) why = s->down = hew_inside(s, s->begin, s->self, HEW_ASK_MS);
     if (!why && (why = hew_inside(s, f, a, HEW_ASK_MS))) {
         s->down = hew_inside(s, s->begin, s->self, HEW_ASK_MS);
-        if (!strncmp(why, "interrupted", 11))
-            why = "had what is held for too long, and it was begun again";
     } else if (!why && take) {
         // There may be no room for it here, and the next must not wait on that.
         jmp_buf edge, *outer = hew_edge, *grace = hew_grace;
@@ -3218,6 +3282,9 @@ __attribute__((unused, noinline)) static void hew_ask_of(
         hew_inside(s, drop, a, HEW_ASK_MS);
     }
     hew_not_busy(s);
+    // It was the time of what is held, and not of whoever asked.
+    if (why && !strncmp(why, "interrupted", 11))
+        why = "had what is held for too long, and it was begun again";
     if (why) hew_die(why);
 }
 #endif
@@ -3310,6 +3377,29 @@ static void hew_hire(void) {
     pthread_t t;
     while (--n > 0 && !pthread_create(&t, 0, hew_worker, 0)) pthread_detach(t);
 }
+// What the answer is in is this task's now.
+static void hew_take_in(struct hew_call *c) {
+    if (!c->kept) return;
+    uint32_t last = c->kept;
+    while (hew_pool.runs[last].down) last = hew_pool.runs[last].down;
+    hew_pool.runs[last].down = hew_runs;
+    if (hew_runs) hew_pool.runs[hew_runs].up = last;
+    hew_runs = c->kept;
+    c->last = last;
+}
+// Run `c` here, for so long. False if that was too long: only its own time, and
+// nothing else that went wrong, is for whoever asked to answer for.
+__attribute__((unused, noinline)) static bool hew_within(
+        struct hew_call *c, int64_t ms) {
+    int64_t until = atomic_load(&hew_due);
+    hew_watch();
+    c->why = hew_task(c->f, c->a, hew_now_ns() + ms * 1000000,
+                      c->keeps ? &c->kept : 0);
+    if (!c->why) { hew_take_in(c); return true; }
+    if (strncmp(c->why, "interrupted", 11) || (until && hew_now_ns() >= until))
+        hew_die(c->why);
+    return false;
+}
 __attribute__((unused, noinline)) static void hew_together(
         struct hew_call *of, int n) {
     static pthread_once_t once = PTHREAD_ONCE_INIT;
@@ -3326,13 +3416,7 @@ __attribute__((unused, noinline)) static void hew_together(
     bool out = false;
     for (int i = 0; i < n; i++) {
         out |= of[i].why != 0;
-        if (!of[i].kept) continue;
-        uint32_t last = of[i].kept;
-        while (hew_pool.runs[last].down) last = hew_pool.runs[last].down;
-        hew_pool.runs[last].down = hew_runs;
-        if (hew_runs) hew_pool.runs[hew_runs].up = last;
-        hew_runs = of[i].kept;
-        of[i].last = last;
+        hew_take_in(&of[i]);
     }
     // The deadline was this task's as well, and no `else` may have it.
     if (out && g.due && hew_now_ns() >= g.due) hew_interrupted();

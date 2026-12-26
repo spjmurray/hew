@@ -157,7 +157,7 @@ trusted kernel. Unaddressed.
 | fork at trust boundaries | **designed**, cost measured |
 | `refutes`, `lemma`, `assume` | **designed**, Z3-modelled only |
 | codegen: integers, `bool`, records, sums, `match`, types that contain themselves, lists, loops, recursion, `fn` and `fact` | **implemented** — `hewc.py`, through C; see §12o |
-| codegen: a record inside itself with no sum between, comparing sums, or records of more than integers, strings, sets, tuples, `linear`, effects, `fails`, `within`, quantifiers in code, a program's own host functions | **missing** — refused by name |
+| codegen: a record inside itself with no sum between, comparing sums, or records of more than integers, strings, sets, tuples, `linear`, effects, `fails`, a `within` of more than one call that writes nothing of its caller's, quantifiers in code, a program's own host functions | **missing** — refused by name |
 | `<` on records of integers: the first field that differs, as declared | **implemented** — §12r |
 | `scatter`: a hash a proof knows only to be a function and in range | **implemented** — §12q |
 | `map` and `ordered`: a hash and a tree, and the author picks | **implemented** — §12r. They run the proved code in `core/` |
@@ -608,6 +608,15 @@ also reach, so it belongs in the row: opening one without
 `uses { clock.deadline }` is a static error, and a `within` in
 specification position is too — a specification is timeless.
 
+**Compiled, it holds one call that writes nothing of its caller's**, and runs as a
+task on the same thread, with memory of its own (§11). A deadline can fall while a
+value is half changed, or has been moved to be changed in place, and the `else`
+would have seen it with its `where` broken. The interpreter allows more.
+
+`within 0 { tally(t, 1) } else { .. }` asks what is held if nobody else is asking,
+and otherwise does not wait. A question that has begun has a time of its own (§11),
+so it is either answered or never asked.
+
 ## 10. Memory and failure
 
 **Running out is not fatal to a server: some requests end, and the rest are served.**
@@ -748,7 +757,7 @@ outlives a request, as a connection does, and one that a request dies holding is
 - **A transaction is a function** that is lent the connection, with a linear value from `begin` that only `commit` and
   `rollback` end. None can span two questions, as an ask may not take or give what has to be discharged.
 
-Not done: one that does not wait, as telemetry needs; an asker that waits without its thread.
+`within` is how long to wait for one: `within 0` does not. Not done: an asker that waits without its thread.
 
 ### Channels
 
@@ -2431,6 +2440,7 @@ Kept so the same ground is not retaken.
 | `defer` for resource cleanup | Must be remembered at each site — the class of mistake the language exists to delete | `discharged_by` on the type: linearity already implies exactly one consumer |
 | Reading the clock at a safepoint | 70× the loop it guards | A relaxed load of a flag written by a timer thread |
 | `async`/`await` keywords | The effect row already says which functions can suspend; a second colour is a second spelling | Lowering driven by the row |
+| A `within` that writes what its caller has, compiled | Cut off part way, a value is in pieces, and putting it back means a copy of all it might write | One call, that returns what it made |
 | `with db { .. }`, to keep what is held for several questions | A function that is lent it does that, has a contract, and cannot be cut off by its asker's deadline | Write the function |
 | A thread for each held thing, or finishing its call by the asker's deadline | Waking one costs more than most calls. Late askers would leave it half done, or have it begun again each time | The asker runs the call, with the held memory and time |
 | Unbounded channels | Converts overload into latency that every client times out on anyway | Bounded, depth in the type |

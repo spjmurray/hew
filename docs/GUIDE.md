@@ -311,6 +311,9 @@ exhausted. It is the only deadline an author may catch.
 let guarded = within 50 { slow(n) } else { 0 };
 ```
 
+To be compiled it is one call, which returns what it makes and is lent nothing to write. With `hold`, below, it says how
+long to wait: `within 0 { tally(t, 1) } else { 0 }` is dropped if somebody else is being answered.
+
 **`together`** runs calls at the same time, and goes on when all have ended:
 
 ```hew
