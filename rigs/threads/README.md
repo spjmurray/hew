@@ -51,6 +51,23 @@ which is what DESIGN §10 has for a request.
 By hand: `hewc.py` does not know that a round's trees die with it, and here somebody
 told it.
 
+## A task that runs out, beside others that do not
+
+`task.c` runs hew's own C as tasks, each with 5 MB, thread by thread. One in three
+wants more than it has and does not ask first. On four threads, 2,400 tasks: 800
+ran out, 1,600 finished with the right answer, and none was taken for the other. The
+address and thread sanitizers find nothing in 240.
+
+Starting and ending a task that does nothing takes **11 ns** when its thread keeps the
+block for the next one: what the last one had is forgotten, not freed. Turbo was on for this.
+
+It was made by making the arena, the work list and the stack's limit a thread's own, and by
+having what ends a program end the task. Not done: a deadline for each task, as the
+flag that a timer sets is still the process's; handing an answer that holds memory to who
+asked; and any way to say this in hew.
+
+    .venv/bin/python rigs/threads/task.py DIR && DIR/task 4 600
+
 ## Messages
 
 A prime sieve, 4,000 primes: a task for each, passing about 8 million messages through
