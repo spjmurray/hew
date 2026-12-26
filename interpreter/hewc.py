@@ -538,7 +538,7 @@ class Emitter:
                    f"if (b->len) memcpy(a->at, b->at, b->len * sizeof({e}));"
             self.struct_c.append(f"""\
 typedef struct {{ {e} *at; uint32_t len, cap; }} {name};   // {t}
-static void {name}_{free(t)}({name} *a) {{ {each} free(a->at); }}
+static void {name}_{free(t)}({name} *a) {{ {each} hew_put(a->at, (size_t)a->cap * sizeof({e})); }}
 static void {name}_room({name} *a, uint32_t n) {{
     if (n <= a->cap) return;
     a->at = hew_grow(a->at, &a->cap, n, sizeof({e}), {int(deep)});
@@ -2034,14 +2034,95 @@ __attribute__((unused)) static uint32_t hew_next(uint32_t n) {
     if (n == UINT32_MAX) hew_die("a list is full");
     return n + 1;
 }
+// Memory is `malloc`'s. With HEW_ARENA it is all cut from one block, of
+// HEW_MEMORY_MB, and what is freed is kept by size to be used again. A program is
+// one request, so this is that much of DESIGN 10: a limit, and running out ends
+// the request. The block is not touched until it is used, where 10 wants it to be.
+#ifdef HEW_ARENA
+#include <sys/mman.h>
+static char *hew_at, *hew_end;
+static struct hew_spare { struct hew_spare *next; } *hew_spares[256];
+__attribute__((noinline, cold)) static void hew_arena(void) {
+    const char *e = getenv("HEW_MEMORY_MB");
+    long mb = e ? atol(e) : 4096;
+    if (mb <= 0 || mb > 1l << 24) hew_die("HEW_MEMORY_MB is not a size");
+    hew_at = mmap(0, (size_t)mb << 20, PROT_READ | PROT_WRITE,
+                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (hew_at == MAP_FAILED) hew_die("out of memory");
+    hew_end = hew_at + ((size_t)mb << 20);
+}
+// Four sizes to each doubling, in sixteens. The same size is always the same
+// class, so nothing need be written beside a block to say how big it is.
+static inline uint32_t hew_class(size_t size, size_t *full) {
+    if (size <= 128) {
+        uint32_t c = size ? (uint32_t)((size - 1) >> 4) : 0;
+        *full = ((size_t)c + 1) << 4;
+        return c;
+    }
+    uint32_t top = 63 - (uint32_t)__builtin_clzll(size - 1), low = top - 2;
+    size_t q = (size - 1) >> low;
+    *full = (q + 1) << low;
+    return (top - 7) * 4 + (uint32_t)(q - 4) + 8;
+}
+__attribute__((unused)) static inline void *hew_get(size_t size) {
+    size_t full;
+    uint32_t c = hew_class(size, &full);
+    struct hew_spare *s = hew_spares[c];
+    if (s) { hew_spares[c] = s->next; return s; }
+    if (__builtin_expect(!hew_at, 0)) hew_arena();
+    if ((size_t)(hew_end - hew_at) < full) hew_die("out of memory");
+    void *p = hew_at;
+    hew_at += full;
+    return p;
+}
+__attribute__((unused)) static inline void hew_put(void *p, size_t size) {
+    size_t full;
+    if (!p) return;
+    uint32_t c = hew_class(size, &full);
+    if ((char *)p + full == hew_at) { hew_at = p; return; }
+    struct hew_spare *s = p;
+    s->next = hew_spares[c];
+    hew_spares[c] = s;
+}
+__attribute__((unused)) static void *hew_regrow(void *p, size_t was, size_t size) {
+    size_t had, full;
+    if (!p) return hew_get(size);
+    if (hew_class(was, &had) == hew_class(size, &full)) return p;
+    if ((char *)p + had == hew_at) {
+        if ((size_t)(hew_end - (char *)p) < full) hew_die("out of memory");
+        hew_at = (char *)p + full;
+        return p;
+    }
+    void *q = hew_get(size);
+    memcpy(q, p, was);
+    hew_put(p, was);
+    return q;
+}
+#else
+__attribute__((unused)) static inline void *hew_get(size_t size) {
+    void *p = malloc(size);
+    if (!p) hew_die("out of memory");
+    return p;
+}
+__attribute__((unused)) static inline void hew_put(void *p, size_t size) {
+    (void)size;
+    free(p);
+}
+__attribute__((unused)) static inline void *hew_regrow(
+        void *p, size_t was, size_t size) {
+    (void)was;
+    p = realloc(p, size);
+    if (!p) hew_die("out of memory");
+    return p;
+}
+#endif
 // A slot that will hold a list starts as an empty one, which is all zeroes.
 __attribute__((unused)) static void *hew_grow(
         void *p, uint32_t *cap, uint32_t n, size_t size, int zero) {
     uint64_t want = (uint64_t)*cap * 2;
     if (want < n) want = n;
     if (want > UINT32_MAX) want = UINT32_MAX;
-    p = realloc(p, want * size);
-    if (!p) hew_die("out of memory");
+    p = hew_regrow(p, *cap * size, want * size);
     if (zero) memset((char *)p + *cap * size, 0, (want - *cap) * size);
     *cap = (uint32_t)want;
     return p;
@@ -2069,8 +2150,7 @@ DEEP = r"""
     static uint32_t T##_left; \
     __attribute__((noinline, cold)) static void T##_more(void) { \
         T##_left = (1u << 20) / sizeof *T##_block; \
-        T##_block = malloc(T##_left * sizeof *T##_block); \
-        if (!T##_block) hew_die("out of memory"); \
+        T##_block = hew_get(T##_left * sizeof *T##_block); \
     } \
     static inline T T##_take(void) { \
         union T##_slot *s = T##_spare; \
@@ -2087,22 +2167,17 @@ DEEP = r"""
 #define HEW_NODE_FREE(T, a) T##_give(a)
 #else
 #define HEW_POOL_OF(T)
-static inline void *hew_node(size_t size) {
-    void *p = malloc(size);
-    if (!p) hew_die("out of memory");
-    return p;
-}
-#define HEW_NODE(T) hew_node(sizeof(struct T##_node))
-#define HEW_NODE_FREE(T, a) free(a)
+#define HEW_NODE(T) hew_get(sizeof(struct T##_node))
+#define HEW_NODE_FREE(T, a) hew_put(a, sizeof(struct T##_node))
 #endif
 typedef void hew_do(void *, const void *);
 static struct hew_job { hew_do *f; void *a; const void *b; } *hew_jobs;
 static size_t hew_njobs, hew_maxjobs;
 
 __attribute__((noinline, cold)) static void hew_more_jobs(void) {
+    size_t was = hew_maxjobs * sizeof *hew_jobs;
     hew_maxjobs = hew_maxjobs ? hew_maxjobs * 2 : 64;
-    hew_jobs = realloc(hew_jobs, hew_maxjobs * sizeof *hew_jobs);
-    if (!hew_jobs) hew_die("out of memory");
+    hew_jobs = hew_regrow(hew_jobs, was, hew_maxjobs * sizeof *hew_jobs);
 }
 __attribute__((unused)) static inline void hew_later(
         hew_do *f, void *a, const void *b) {

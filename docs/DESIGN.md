@@ -148,7 +148,8 @@ trusted kernel. Unaddressed.
 | `within` — a scoped budget that can only tighten | **implemented** |
 | sessions, levels, deadlock | **designed**, Z3-modelled only |
 | execution model (coroutines, EDF, admission) | **designed**, fork cost measured |
-| arenas, `Exhausted`, failable alloc | **designed** |
+| an arena for a whole compiled program, with a limit | **implemented**, by `-DHEW_ARENA`; the limit ends the program |
+| arenas for a request, `Exhausted`, failable alloc | **designed** |
 | fork at trust boundaries | **designed**, cost measured |
 | `refutes`, `lemma`, `assume` | **designed**, Z3-modelled only |
 | codegen: integers, `bool`, records, sums, `match`, types that contain themselves, lists, loops, recursion, `fn` and `fact` | **implemented** — `hewc.py`, through C; see §12o |
@@ -1825,6 +1826,12 @@ checked at run time, as are the widths.
   §10's memory might save. Printing does
   descend, and stops with an error when the stack runs out. A record that
   reaches itself through a list alone has no node to be, and is refused.
+- **Memory is `malloc`'s, or with `-DHEW_ARENA` one block's**, of
+  `HEW_MEMORY_MB` (4096 if not said). What is freed is kept by size and used
+  again. Running out is an error and an exit status, as a deadline is: a
+  compiled program is one request, and there is nobody else to tell. The
+  block is reserved and not touched, where §10 wants it touched. Input and
+  lists come from it too, so the limit is on everything a program holds.
 - **Every back-edge still polls** (law 12): one relaxed load, set by a timer
   from `HEW_DEADLINE_MS`. An interruption ends the process, because nothing
   the backend accepts could catch it.

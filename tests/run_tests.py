@@ -3156,6 +3156,21 @@ with tempfile.TemporaryDirectory() as _t:
     case("binary-trees: with a pool, the same bytes",
          _pool.stdout == _c.stdout and _pool.returncode == 0,
          str(_pool.stderr)[-300:])
+    # All of its memory from one block, with a limit.
+    hewc.build(_p, "main", _b + "_arena", ["-DHEW_ARENA",
+                                           "-fsanitize=address,undefined"])
+    for _mb, _want in (("1", (_c.stdout, 0, b"")),
+                       ("0", (b"", 1, b"HEW_MEMORY_MB is not a size"))):
+        _a = subprocess.run([_b + "_arena"], input=b"10\n", capture_output=True,
+                            env={**os.environ, "HEW_MEMORY_MB": _mb})
+        case(f"binary-trees: in an arena of {_mb} MB",
+             (_a.stdout, _a.returncode) == _want[:2] and _want[2] in _a.stderr,
+             str(_a.returncode) + str(_a.stderr)[-300:])
+    _a = subprocess.run([_b + "_arena"], input=b"16\n", capture_output=True,
+                        env={**os.environ, "HEW_MEMORY_MB": "1"})
+    case("binary-trees: more than its arena holds is refused",
+         _a.returncode == 1 and b"out of memory" in _a.stderr,
+         str(_a.returncode) + str(_a.stderr)[-300:])
     _c = subprocess.run([_b], input=b"0\n", capture_output=True)
     _i = subprocess.run([sys.executable, os.path.join(
         ROOT, "interpreter", "hew.py"), "run", _p, "main"], input=b"0\n",
