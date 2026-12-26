@@ -1,0 +1,38 @@
+// Take the room first. `reserve` is the only call that may run out, and changes
+// nothing if it does. It is trusted here, and nothing proves that the appends
+// after it have room.
+//
+//     python3 interpreter/hewprove.py rigs/memory/reserve.hew
+
+type Num = { v: u32 }
+type Solver = { val: list<Num>, cs: list<Num>, ws: list<Num> }
+
+// Takes the room or changes nothing. The only call that may run out.
+fn reserve(xs: &mut list<Num>, more: u32) -> bool
+    ensures len(xs) == old(len(xs))
+    uses    { }
+    fails   { Exhausted when true }
+
+fn learn(s: &mut Solver, x: Num) -> bool
+    ensures len(s.val) == old(len(s.val)),
+            result ==> len(s.cs) == old(len(s.cs)) + 1 && len(s.ws) == old(len(s.ws)) + 1
+    uses    { }
+{
+    if len(s.cs) < 1000 && len(s.ws) < 1000 {
+        let n = len(s.cs);
+        let m = len(s.ws);
+        s.cs = append(s.cs, x);
+        s.ws = append(s.ws, x);
+        true
+    } else { false }
+}
+
+fn step(s: &mut Solver, x: Num) -> u32
+    requires len(s.val) >= 1
+    uses     { }
+{
+    let a = reserve(s.cs, 1) else { Exhausted => false };
+    let b = reserve(s.ws, 1) else { Exhausted => false };
+    if a && b { learn(s, x) } else { false };
+    s.val[0].v
+}

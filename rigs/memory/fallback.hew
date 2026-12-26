@@ -1,0 +1,107 @@
+// After memory runs out half way through a step, what is still known? Each `_`
+// function reads `s.val[0]` afterwards, which needs the solver still to have it.
+// `within` stands for a memory budget: the prover has the same rule for it.
+//
+//     python3 interpreter/hewprove.py rigs/memory/fallback.hew
+
+type Num = { v: u32 }
+type Solver = { val: list<Num>, cs: list<Num> }
+
+// An allocation that may fail, and leaves things as they were if it does.
+fn try_append(xs: &mut list<Num>, x: Num) -> bool
+    requires len(xs) < 4294967295
+    ensures len(xs) == old(len(xs)) + 1
+    uses    { }
+    fails   { Exhausted when true }
+
+// What is left of the budget. Anyone may ask, and nothing is known of it.
+fn left() -> u32 uses { clock.deadline }
+
+fn learn(s: &mut Solver, x: Num) -> bool
+    ensures len(s.val) == old(len(s.val))
+    uses    { }
+{
+    if len(s.cs) < 1000 { s.cs = append(s.cs, x); true } else { false }
+}
+
+fn learn_or_fail(s: &mut Solver, x: Num) -> bool
+    requires len(s.cs) < 1000
+    ensures len(s.val) == old(len(s.val))
+    uses    { }
+    fails   { Exhausted when true }
+{
+    try_append(s.cs, x)
+}
+
+fn learned(cs: list<Num>, x: Num) -> list<Num>
+    uses { }
+{
+    if len(cs) < 1000 { append(cs, x) } else { cs }
+}
+
+// The same, and its error says what it leaves behind. It cannot say `old`, which
+// a `when` may not use, so the fact it keeps has to be named here.
+fn learn_or_say(s: &mut Solver, x: Num) -> bool
+    requires len(s.cs) < 1000, len(s.val) >= 1
+    ensures len(s.val) == old(len(s.val))
+    uses    { }
+    fails   { Exhausted when len(s.val) >= 1 }
+{
+    try_append(s.cs, x) else { Exhausted => raise Exhausted }
+}
+
+// 1. A budget about a step that writes the solver.
+fn budget_writes(s: &mut Solver, x: Num) -> u32
+    requires len(s.val) >= 1
+    uses     { clock.deadline }
+{
+    within 5 { learn(s, x) } else { false };
+    s.val[0].v
+}
+
+// 2. An error from the step, caught by who called it.
+fn error_from_call(s: &mut Solver, x: Num) -> u32
+    requires len(s.val) >= 1, len(s.cs) < 1000
+    uses     { }
+{
+    learn_or_fail(s, x) else { Exhausted => false };
+    s.val[0].v
+}
+
+// 2b. The same, where the error says what it leaves behind.
+fn error_that_says(s: &mut Solver, x: Num) -> u32
+    requires len(s.val) >= 1, len(s.cs) < 1000
+    uses     { }
+{
+    learn_or_say(s, x) else { Exhausted => false };
+    s.val[0].v
+}
+
+// 3. An error caught at the allocation.
+fn error_at_site(s: &mut Solver, x: Num) -> u32
+    requires len(s.val) >= 1, len(s.cs) < 1000
+    uses     { }
+{
+    try_append(s.cs, x) else { Exhausted => false };
+    s.val[0].v
+}
+
+// 4. A budget that writes nothing outside itself, and its result put in after.
+fn budget_aside(s: &mut Solver, x: Num) -> u32
+    requires len(s.val) >= 1
+    uses     { clock.deadline }
+{
+    let was = s.cs;
+    let cs = within 5 { learned(was, x) } else { was };
+    s.cs = cs;
+    s.val[0].v
+}
+
+// 5. Ask what is left, and do not begin.
+fn ask_first(s: &mut Solver, x: Num) -> u32
+    requires len(s.val) >= 1
+    uses     { clock.deadline }
+{
+    if left() > 4096 { learn(s, x) } else { false };
+    s.val[0].v
+}
