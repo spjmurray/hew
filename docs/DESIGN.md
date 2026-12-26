@@ -124,7 +124,7 @@ trusted kernel. Unaddressed.
 | `check` passes only when everything is PROVED; no solver, no pass | **implemented** |
 | modules, lockfile, variance law | **implemented** — see §17 |
 | deadline interrupt at `decreases` safepoints | **implemented** — a timeout, not preemption; there is no scheduler to switch to |
-| linear discharge on the failure path | **implemented** |
+| linear discharge on the failure path | **implemented**, interpreted and compiled; compiled, held by a name and not inside another value |
 | must-consume check for linear values | **implemented** |
 | `fact`: total, pure, effect-free declarations | **implemented** |
 | specification position rejects effects, `fn` calls, assignment, `while`, `raise`, partial operators | **implemented**, syntactic |
@@ -372,6 +372,17 @@ Modelling ownership as transferring *into* the callee's frame — rather than
 merely leaving the caller's — also produced the **must-consume check**, which
 had never existed: a function handed a linear value and returning without
 passing it on or discharging it is now rejected.
+
+**A compiled program does the same.** What is linear knows where it is: it is on a list, and every
+move says so. Whoever ends, for want of time, memory or stack, discharges what is on the list, newest first, and
+then its memory goes. The frames are still there, so nothing has to be unwound. It has 100 ms, 64 KB of stack and
+up to 1 MB of memory put by for it, as it may have run out of any of them. One that fails says so and the next has
+its turn, in what time is left. This is what a transaction needs: `rigs/threads/server.c` lost money without it.
+
+**Nobody may be lent part of what could be discharged, if a `where` speaks of that part.** They could break it and
+mend it before they return, which nobody would see, but for a deadline between the two. The discharge was
+proved on the `where`, and would read past the end of a list. A program did, and was proved. Lend the whole value, whose
+`where` holds at every write, or write to the field directly.
 
 **Missing:** a static borrow checker. Moves are detected when they happen.
 

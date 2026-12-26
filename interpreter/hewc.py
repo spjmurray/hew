@@ -379,6 +379,9 @@ class Emitter:
         self.libs, self.shown = [], set()
         self.tasks = []                  # the C of each line of a `together`
         self.fn_c, self.done, self.protos = [], {}, []
+        self.undoes, self.end_c = {}, []  # what discharges each type, and its C
+        self.holding = any(d.linear and not self.released(d)
+                           for d in self.types.values())
         self.wants = {}
         self.steers = set()
         self.find_steers()
@@ -485,7 +488,38 @@ class Emitter:
         finally:
             self.nest = 0
 
+    def owed(self, t):
+        """Is it linear, with a discharge that is the program's own? Then
+           whatever ends early has to find it, wherever it has got to."""
+        t = self.norm(t)
+        d = self.types.get(t.name) if isinstance(t, Named) else None
+        return d is not None and d.linear and not self.released(d)
+
+    def ending(self, t):
+        """What discharges a `t` that somebody had when they ended."""
+        t = self.norm(t)
+        if t not in self.undoes:
+            fn = self.fns[self.types[t.name].discharge]
+            params, ret = self.tc.fn_sig[fn.name]
+            if len(params) != 1 or isinstance(params[0], Ref):
+                self.refuse(f"{t}: {fn.name} does not take it and nothing else")
+            name = self.undoes[t] = f"hew_end{len(self.undoes)}"
+            self.deep = True
+            self.protos.append(f"static void {name}(void *v);")
+            f, c, r = self.function(fn), self.ctype(t), self.ctype(ret)
+            free = f" {r}_free(&r);" if self.owning(ret) else " (void)r;"
+            self.end_c.append(
+                f"static void {name}(void *v) {{\n    {c} *a = v;\n"
+                f"    a->h.ending = true;\n"
+                f'    HEW_DEEP({f}_stack, "{fn.name}");\n'
+                f"    {r} r = {f}({'' if self.owning(t) else '*'}a);{free}\n}}")
+        return self.undoes[t]
+
     def declare(self, t):
+        for p in t.args if isinstance(t, App) else self.parts(t):
+            if self.owed(p):
+                self.refuse(f"{t}, which holds a {p}: that has to be "
+                            f"discharged, and is held by a name only")
         ring = self.ring(t)
         if not self.is_sum(t) and \
                 t in self.inside(t, lambda p: not self.is_sum(p)):
@@ -496,15 +530,13 @@ class Emitter:
             d = self.types[t.name]
             if d.kind == "sum" and not d.linear:
                 return self.box_type(t) if ring else self.sum_type(t)
-            if d.linear and not self.released(d):
-                self.refuse(f"{t}, which is linear and {d.discharge} is not "
-                            f"the host's: a deadline ends the process, and "
-                            f"nothing would call it")
             if d.kind != "record":
                 self.refuse(f"{t}: only plain records and sums are supported")
             fs = [(self.ctype(ft), fn, ft) for fn, ft in self.fields(t)]
             name = self.structs[t] = f"R{len(self.structs)}"
             body = " ".join(f"{c} m_{f};" for c, f, _ in fs) or "char none;"
+            if self.owed(t):
+                body = "struct hew_held h; " + body
             self.struct_c.append(
                 f"typedef struct {{ {body} }} {name};   // {t}")
             if self.owning(t):
@@ -518,7 +550,8 @@ class Emitter:
                     f"static void {name}_{copy(t)}({name} *a, const {name} *b) {{ "
                     + " ".join([f"{c}_{copy(ty[f])}(&a->m_{f}, &b->m_{f});"
                                 for f, c in own]
-                               + [f"a->m_{f} = b->m_{f};" for f in rest]) + " }")
+                               + [f"a->m_{f} = b->m_{f};" for f in rest]
+                               + ["a->h = b->h;"] * self.owed(t)) + " }")
                 if ring:
                     self.struct_c.append(DRAINED.replace("NAME", name))
             show = f'printf("{t} {{");'
@@ -767,6 +800,8 @@ static inline void {name}_free({name} *a) {{
             self.emit(f"{{ {c} s = {dst}; {dst} = {v.c}; {v.c} = s; }}")
         else:
             self.emit(f"{self.ctype(t)}_copy(&{dst}, &{v.c});")
+        if self.owed(t):
+            self.emit(f"hew_moved(&{dst}.h);")
 
     def impure(self, n):
         """May evaluating this write something another operand reads?"""
@@ -829,8 +864,10 @@ static inline void {name}_free({name} *a) {{
         if isinstance(n, FieldGet):
             o = self.expr(n.obj)
             ty = dict(self.fields(self.norm(o.ty)))[n.name]
-            dead = o.temp or (id(n) in self.last and isinstance(n.obj, Name)
-                              and self.env[n.obj.id].movable)
+            # Its discharge may yet want all of it.
+            dead = not self.owed(o.ty) and (
+                o.temp or (id(n) in self.last and isinstance(n.obj, Name)
+                           and self.env[n.obj.id].movable))
             return Val(f"{o.c}.m_{n.name}", ty, place=o.place,
                        temp=dead and self.owning(ty))
         if isinstance(n, Index):
@@ -846,6 +883,8 @@ static inline void {name}_free({name} *a) {{
             t = self.fresh(ty)
             for (f, _), v in zip(n.fields, vs):
                 self.own(f"{t}.m_{f}", v, self.tc.field_ty[(n.ty, f)])
+            if self.owed(ty):
+                self.emit(f'hew_hold(&{t}.h, {self.ending(ty)}, "{n.ty}");')
             return Val(t, ty, True)
         if isinstance(n, Block):
             return self.block(n, True)
@@ -967,8 +1006,8 @@ static inline void {name}_free({name} *a) {{
            see what is in `s.cs` between the two, so it is moved, not copied."""
         if not (isinstance(s, Let) and s.handler is None
                 and isinstance(s.value, FieldGet) and isinstance(then, Assign)
-                and same_place(then.target, s.value)):
-            return False
+                and same_place(then.target, s.value)) or self.holding:
+            return False                # a deadline in `e` could see
         at = s.value
         while isinstance(at, FieldGet):
             at = at.obj
@@ -1705,6 +1744,8 @@ static inline void {name}_free({name} *a) {{
         if self.owning(ret):
             self.emit(f"{self.ctype(ret)}_free(&{t});")
         self.emit(f"{t} = {call};")
+        if self.owed(ret):
+            self.emit(f"hew_newest(&{t}.h);")
         return Val(t, ret, True)
 
     # ── functions
@@ -1846,6 +1887,12 @@ static inline void {name}_free({name} *a) {{
             for i, (p, t) in enumerate(zip(fn.params, params)):
                 c = self.ctype(t)
                 mut = isinstance(t, Ref) and t.mut
+                mine = self.owed(t) and not isinstance(t, Ref) \
+                    and not fn.is_fact
+                if mine:
+                    self.emit("hew_newest((struct hew_held *)&" + (
+                        f"p_{p.name}->h" if self.owning(t) or i in given
+                        else f"p_{p.name}.h") + ");")
                 if mut:
                     sig.append(f"{c} *restrict p_{p.name}")
                     self.env[p.name] = Local(f"(*p_{p.name})", strip(t))
@@ -1880,6 +1927,13 @@ static inline void {name}_free({name} *a) {{
                     or any(v.c == f"(*p_{fn.params[i].name})" for i in given):
                 v.temp = True
             self.own("result", v, ret)
+            if any(d.linear and d.discharge == fn.name
+                   for d in self.types.values()) and self.owed(params[0]):
+                p = fn.params[0].name
+                if self.passed_on(p, fn.body):
+                    self.refuse(f"{fn.name}, which passes on the "
+                                f"{params[0]} that it discharges")
+                self.emit(f"hew_gone((struct hew_held *)&{self.env[p].c}.h);")
             if not self.again:
                 break
         # More stack than this and what it calls can use before the next
@@ -1900,10 +1954,28 @@ static inline void {name}_free({name} *a) {{
         self.__dict__.update(saved)
         return name
 
+    def passed_on(self, name, n):
+        """Is `name` itself given to anyone, and not only read or lent?"""
+        if isinstance(n, Name):
+            return n.id == name
+        if isinstance(n, FieldGet) and isinstance(n.obj, Name):
+            return False
+        if isinstance(n, Call) and isinstance(n.fn, Name) \
+                and n.fn.id in self.tc.fn_sig:
+            return any(self.passed_on(name, a) for a, p in zip(
+                n.args, self.tc.fn_sig[n.fn.id][0])
+                if not (isinstance(p, Ref) and isinstance(a, Name)))
+        if isinstance(n, (list, tuple)):
+            return any(self.passed_on(name, x) for x in n)
+        return any(self.passed_on(name, getattr(n, f)) for f in
+                   getattr(n, "__dataclass_fields__", ())
+                   if f not in ("invariants", "decreases"))
+
     def released(self, d):
         """Being linear is settled before this file runs, so nothing is left
-           of it but the discharge on an exit nobody wrote. Here the only
-           such exit ends the process, and that releases what is the host's."""
+           of it but the discharge on an exit nobody wrote. What is the
+           host's is released by the end of the process, which is the only
+           such exit for it: a task cannot have what has an effect."""
         return d.kind == "record" and standard(self.fns[d.discharge]) in HOST
 
     def host(self, fn):
@@ -1936,6 +2008,9 @@ static inline void {name}_free({name} *a) {{
         self.lets, self.again, self.last = {}, False, set()
         self.callees = set()
         self.ctype(ret)
+        if self.owed(ret):
+            self.refuse(f"{name} as an entry point: it gives a {ret}, and "
+                        f"nobody is left to discharge it")
         self.emit(f"if (argc != {len(params) + 1}) "
                   f"hew_die(\"expected {len(params)} argument(s)\");")
         for i, (p, t) in enumerate(zip(fn.params, params)):
@@ -2052,6 +2127,7 @@ RUNTIME = r"""
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <setjmp.h>
 #include <string.h>
 #include <sys/random.h>
 #include <sys/time.h>
@@ -2064,7 +2140,6 @@ RUNTIME = r"""
 #define HEW_OWN static __thread
 #include <pthread.h>
 #include <sched.h>
-#include <setjmp.h>
 #include <time.h>
 HEW_OWN jmp_buf *hew_edge;
 HEW_OWN const char *hew_why;
@@ -2073,7 +2148,41 @@ HEW_OWN const char *hew_why;
 #endif
 HEW_OWN _Atomic int hew_stop;
 
+#ifdef HEW_HOLDS
+// What has to be discharged, and by what. It is the first thing in the value, so
+// where it is is where the value is, and a move says so. The newest is on top.
+struct hew_held { struct hew_held *up, *down; void (*end)(void *);
+                  const char *name; bool ending; };
+HEW_OWN struct hew_held *hew_top, *hew_floor_of;    // down to, and not with, this
+HEW_OWN jmp_buf *hew_grace;                         // while one is discharged
+HEW_OWN const char *hew_failed;
+__attribute__((unused)) static void hew_gone(struct hew_held *h) {
+    if (h->up) h->up->down = h->down; else hew_top = h->down;
+    if (h->down) h->down->up = h->up;
+}
+__attribute__((unused)) static void hew_moved(struct hew_held *h) {
+    if (h->up) h->up->down = h; else hew_top = h;
+    if (h->down) h->down->up = h;
+}
+static void hew_push(struct hew_held *h) {
+    h->up = 0; h->down = hew_top; hew_moved(h);
+}
+__attribute__((unused)) static void hew_newest(struct hew_held *h) {
+    hew_gone(h); hew_push(h);
+}
+__attribute__((unused)) static void hew_hold(
+        struct hew_held *h, void (*end)(void *), const char *name) {
+    h->end = end; h->name = name; h->ending = false;
+    hew_push(h);
+}
+static void hew_release(void);
+#endif
+
 __attribute__((noreturn, cold)) static void hew_die(const char *why) {
+#ifdef HEW_HOLDS
+    if (hew_top != hew_floor_of) hew_release();
+    if (hew_grace) { hew_failed = why; longjmp(*hew_grace, 1); }
+#endif
 #ifdef HEW_TASKS
     if (hew_edge) { hew_why = why; longjmp(*hew_edge, 1); }
 #endif
@@ -2092,12 +2201,68 @@ static int64_t hew_now_ns(void) {
 __attribute__((cold, noinline)) static void hew_interrupted(void) {
     atomic_store(&hew_stop, 0);
     int64_t due = atomic_load(&hew_due);
+#ifdef HEW_HOLDS
+    // What discharges the next has no more time than this did.
+    if (hew_grace && due && hew_now_ns() >= due) atomic_store(&hew_stop, 1);
+#endif
     if (due && hew_now_ns() >= due)
         hew_die("interrupted: the deadline passed at a back-edge");
 }
 #else
 __attribute__((noreturn, cold)) static void hew_interrupted(void) {
     hew_die("interrupted: the deadline passed at a back-edge");
+}
+#endif
+#ifdef HEW_HOLDS
+// Something ends early, and discharges what it has: with time, stack and memory
+// put by for it, as it may have run out of any of them. One that fails says so, and
+// the next has its turn. The values are where they were, as nothing has returned.
+#define HEW_GRACE_MS 100
+#define HEW_GRACE_STACK (64 * 1024)
+HEW_OWN intptr_t hew_floor;
+#ifdef HEW_TASKS
+static void hew_watch(void);
+#else
+static void hew_alarm(int s);
+#ifdef HEW_ARENA
+static char *hew_end;
+static size_t hew_kept;                 // put by, for this
+#endif
+#endif
+__attribute__((cold, noinline)) static void hew_release(void) {
+    struct hew_held *to = hew_floor_of;
+    jmp_buf *outer = hew_grace;
+    if (!outer) {
+        hew_floor -= HEW_GRACE_STACK;
+#if defined HEW_ARENA && !defined HEW_TASKS
+        hew_end += hew_kept;
+#endif
+#ifdef HEW_TASKS
+        hew_watch();
+        atomic_store(&hew_due, hew_now_ns() + HEW_GRACE_MS * 1000000ll);
+#else
+        struct itimerval t = { {0, 0}, {0, HEW_GRACE_MS * 1000} };
+        signal(SIGALRM, hew_alarm);
+        setitimer(ITIMER_REAL, &t, 0);
+#endif
+        atomic_store(&hew_stop, 0);
+    }
+    while (hew_top != to) {
+        struct hew_held *h = hew_top;
+        hew_gone(h);
+        if (h->ending) continue;
+        struct hew_held *below = hew_top;
+        jmp_buf edge;
+        hew_floor_of = below;
+        hew_grace = &edge;
+        if (!_setjmp(edge)) h->end(h);
+        else fprintf(stderr, "discharging a %s: %s\n", h->name, hew_failed);
+        hew_top = below;
+        if (below) below->up = 0;
+    }
+    hew_floor_of = to;
+    hew_grace = outer;
+    if (!outer) hew_floor += HEW_GRACE_STACK;
 }
 #endif
 static inline int64_t hew_rem(int64_t a, int64_t b) {
@@ -2311,6 +2476,12 @@ static struct {
 } hew_pool = { .lock = PTHREAD_MUTEX_INITIALIZER };
 HEW_OWN uint32_t hew_runs;          // the last one taken, from 1, or 0
 #define HEW_CHUNKS(size) (((size) + HEW_CHUNK - 1) / HEW_CHUNK)
+// Kept back for discharging: whoever does may have ended for want of memory.
+#ifdef HEW_HOLDS
+#define HEW_KEPT (hew_grace ? 0 : hew_pool.n / 16 < 64 ? hew_pool.n / 16 : 64)
+#else
+#define HEW_KEPT 0
+#endif
 
 __attribute__((constructor)) static void hew_claim(void) {
     size_t size;
@@ -2342,7 +2513,7 @@ static char *hew_take(char *p, size_t n) {
     size_t i, k;
     char *got = 0;
     pthread_mutex_lock(&hew_pool.lock);
-    if (n <= hew_pool.left) {
+    if (n + HEW_KEPT <= hew_pool.left) {
         if (p) {
             i = (size_t)(p - hew_pool.base) / HEW_CHUNK;
             k = hew_stretch(i, n, false);
@@ -2417,6 +2588,10 @@ __attribute__((noinline, cold)) static void hew_arena(void) {
     size_t size;
     hew_at = hew_block(&size);
     hew_end = hew_at + size;
+#ifdef HEW_HOLDS
+    hew_kept = size / 16 < 1 << 20 ? size / 16 : 1 << 20;
+    hew_end -= hew_kept;
+#endif
 }
 // One pass of a loop that keeps nothing it allocates. What it takes is above the
 // mark, since it starts with no spares, so all of it goes by going back there.
@@ -2816,6 +2991,11 @@ __attribute__((unused, noinline)) static const char *hew_task(
     size_t njobs = hew_njobs, maxjobs = hew_maxjobs, jobsize = hew_jobsize;
     int64_t until = atomic_load_explicit(&hew_due, memory_order_relaxed);
     jmp_buf edge, *outer = hew_edge;
+#ifdef HEW_HOLDS
+    struct hew_held *top = hew_top, *floor_of = hew_floor_of;
+    jmp_buf *grace = hew_grace;
+    hew_top = hew_floor_of = 0; hew_grace = 0;
+#endif
     if (until && (!due || until < due)) due = until;
     hew_at = hew_end = 0; hew_runs = 0;
     hew_spares = mine;
@@ -2827,6 +3007,9 @@ __attribute__((unused, noinline)) static const char *hew_task(
     const char *why = hew_why;
     hew_why = 0;
     hew_edge = outer;
+#ifdef HEW_HOLDS
+    hew_top = top; hew_floor_of = floor_of; hew_grace = grace;
+#endif
     atomic_store_explicit(&hew_due, until, memory_order_relaxed);
     if (hew_jobs) hew_give(hew_jobs, hew_jobsize / HEW_CHUNK);
     if (kept) *kept = why ? 0 : hew_runs;
@@ -3101,13 +3284,18 @@ def emit(decls, checker, path, entry):
        fuzzer, which has another way to know, may call this."""
     em = Emitter(decls, checker, path)
     main_c = em.main(entry)
-    return "\n".join(["// Generated by hewc from "
+    out = "\n".join(["// Generated by hewc from "
                       + os.path.basename(path) + ". Do not edit.",
                       "#define HEW_TASKS" if em.tasks else "",
+                      "#define HEW_HOLDS" if em.holding else "",
                       "#define _GNU_SOURCE" + RUNTIME + DEEP if em.deep
                       else RUNTIME, *map(library, em.libs),
                       "\n".join(em.struct_c),
-                      "\n".join(em.protos), "", "\n\n".join(em.fn_c), "", main_c, ""])
+                      "\n".join(em.protos), "", "\n\n".join(em.fn_c + em.end_c), "",
+                      main_c, ""])
+    # Whoever is lent a value is not alone in looking at it: what discharges it
+    # does too, from wherever the borrower ended.
+    return re.sub(r"\brestrict\b ?", "", out) if em.holding else out
 
 
 def build(path, entry, out, flags=()):

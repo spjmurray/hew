@@ -33,6 +33,142 @@ from hewrun import Interrupted                                          # noqa: 
 
 VERBOSE = "-v" in sys.argv
 
+# What a program has when it ends early is discharged, newest first.
+ENDS_HOLDING = """
+use io { Byte, write }
+linear type Tx = { id: u8, log: list<Byte> } discharged_by rollback
+fn rollback(t: Tx) -> bool
+    uses { io.write, clock.deadline }
+{
+    write([Byte { b: 82 }, Byte { b: t.id }], 0, 2);
+    write(t.log, 0, len(t.log));
+    write([Byte { b: 10 }], 0, 1);
+    true
+}
+linear type Tag = { id: u8 } discharged_by untag
+fn untag(t: Tag) -> bool uses { io.write } { write([Byte { b: 85 }, Byte { b: t.id }, Byte { b: 10 }], 0, 3); true }
+fn begin(id: u8) -> Tx uses { io.write, clock.deadline } { let l: list<Byte> = []; Tx { id: id, log: l } }
+fn note(t: &mut Tx, b: u8) -> bool
+    uses { }
+{ if len(t.log) < 100 { t.log = append(t.log, Byte { b: b }) }; true }
+fn spin(n: u32) -> u32
+    uses { clock.deadline }
+{
+    let i = 0; let h = 1;
+    while i < n
+        invariant i <= n
+        decreases n - i
+    { h = scatter(7, h, 4294967295); i = i + 1; }
+    h
+}
+fn busy(t: &mut Tx, n: u32) -> u32
+    uses { clock.deadline }
+{ note(t, 98); let k = spin(n); note(t, 99); k }
+fn hog(n: u32) -> u32
+    uses { clock.deadline }
+{
+    let xs: list<u32> = [];
+    let i = 0;
+    while i < n
+        invariant i <= n, len(xs) == i
+        decreases n - i
+    { xs = append(xs, i); i = i + 1; }
+    len(xs)
+}
+fn deep(n: u32, g: Tag) -> u32
+    decreases n
+    uses { io.write, clock.deadline }
+{ if n == 0 { untag(g); 0 } else { let h = Tag { id: g.id }; untag(h); deep(n - 1, g) } }
+fn finish(t: Tx, how: u8, n: u32) -> u32
+    uses { io.write, clock.deadline }
+{
+    let g = Tag { id: 50 };
+    note(t, 97);
+    let k = if how == 0 { 0 } else { if how == 1 { busy(t, n) } else { hog(n) } };
+    let u = t;
+    note(u, 100);
+    let more = Tag { id: 51 };
+    untag(g);
+    let w = if how == 3 { spin(4294967295) } else { 0 };
+    untag(more);
+    rollback(u);
+    k % 7 + w % 2
+}
+fn go(how: u8, n: u32) -> u32
+    uses { io.write, clock.deadline }
+{
+    let a = begin(65);
+    let b = begin(66);
+    let r = if how == 4 { rollback(b); deep(n, Tag { id: 52 }) } else { finish(b_of(b), how, n) };
+    rollback(a);
+    r
+}
+fn b_of(b: Tx) -> Tx uses { io.write, clock.deadline } { b }
+"""
+ENDS_BADLY = """
+use io { Byte, write }
+fn say(a: u8, b: u8) -> bool uses { io.write } { write([Byte { b: a }, Byte { b: b }, Byte { b: 10 }], 0, 3); true }
+// Wants memory to be discharged.
+linear type Big = { id: u8 } discharged_by unbig
+fn unbig(t: Big) -> bool uses { io.write, clock.deadline } { let n = fill(20000); say(66, t.id); n == 20000 }
+// Never ends in time.
+linear type Slow = { id: u8 } discharged_by unslow
+fn unslow(t: Slow) -> bool uses { io.write, clock.deadline }
+{ say(83, t.id); let in = Tag { id: 57 }; let k = spin(4294967295); untag(in); say(115, t.id); k > 0 }
+linear type Tag = { id: u8 } discharged_by untag
+fn untag(t: Tag) -> bool uses { io.write } { say(84, t.id) }
+fn fill(n: u32) -> u32
+    ensures result == n
+    uses { clock.deadline }
+{
+    let xs: list<u32> = [];
+    let i = 0;
+    while i < n
+        invariant i <= n, len(xs) == i
+        decreases n - i
+    { xs = append(xs, i); i = i + 1; }
+    len(xs)
+}
+fn spin(n: u32) -> u32
+    uses { clock.deadline }
+{
+    let i = 0; let h = 1;
+    while i < n
+        invariant i <= n
+        decreases n - i
+    { h = scatter(7, h, 4294967295); i = i + 1; }
+    h
+}
+fn dive(n: u32) -> u32
+    decreases n
+    uses { io.write, clock.deadline }
+{
+    if n == 0 { 0 } else {
+        if n % 1000000 == 0 {
+            let t = Tag { id: 53 };
+            let k = dive(n - 1);
+            untag(t);
+            k
+        } else { let k = dive(n - 1); (k % 1000 + n % 1000) % 1000 }
+    }
+}
+fn go(how: u8) -> u32
+    uses { io.write, clock.deadline }
+{
+    let a = Tag { id: 49 };
+    let b = Big { id: 50 };
+    let c = Tag { id: 51 };
+    let r = if how == 0 { spin(4294967295) } else { if how == 1 { fill(4294967295) } else { if how == 2 { dive(4000000) } else {
+        let s = Slow { id: 52 };
+        let k = spin(4294967295);
+        unslow(s);
+        k
+    } } };
+    untag(c); unbig(b); untag(a);
+    r
+}
+"""
+
 # Calls run at once, each with its own memory, by `together`.
 TOGETHER = """
 type Tree = | Leaf(u32) | Fork(Tree, Tree)
@@ -897,6 +1033,52 @@ for label, frag, src in [
 ]:
     errs = Checker(parse(src, "<x>"), "<x>").check()
     case(f"rejected: {label}", any(frag in e for e in errs), f"{errs}")
+
+# Lent part of what a deadline may discharge, a function could break a `where`
+# that the discharge was proved on, and mend it too late.
+LENT_PART = """linear type T = { xs: list<u32>, at: u32 } discharged_by done
+    where at < len(xs)
+fn done(t: T) -> bool uses { } { t.xs[t.at] >= 0 }
+fn up(n: &mut u32, k: u32) -> bool
+    ensures n == 0
+    uses    { clock.deadline }
+{
+    n = 99;
+    let i = 0;
+    while i < k
+        invariant i <= k
+        decreases k - i
+    { i = i + 1; }
+    n = 0;
+    true
+}
+fn f(xs: list<u32>, k: u32) -> bool
+    requires len(xs) == 1
+    uses { clock.deadline }
+{
+    let t = T { xs: xs, at: 0 };
+    up(t.at, k);
+    done(t)
+}"""
+for _what, _src, _ok in (
+        ("a field that a `where` speaks of", LENT_PART, False),
+        ("the same with no `where`",
+         LENT_PART.replace("\n    where at < len(xs)", "").replace(
+             "t.xs[t.at] >= 0", "len(t.xs) >= 0"), True),
+        ("a number narrower than what it is lent as",
+         LENT_PART.replace("at: u32 }", "at: Low }").replace(
+             "\n    where at < len(xs)", "").replace(
+             "t.xs[t.at] >= 0", "t.at < 5")
+         + "\ntype Low = u32 where this < 5", False)):
+    _e = Checker(parse(_src, "<x>"), "<x>").check()
+    case(f"lending {_what} of what may be discharged",
+         not _e if _ok else any("could break its `where`" in x for x in _e),
+         f"{_e}")
+_i = Interp(parse(LENT_PART, "<x>"), "<x>")
+_i.deadline = _i.now() + .05
+call(_i, "f", [[5], 4000000000])
+case("and it does break", len(_i.discharge_failures) == 1,
+     f"{_i.discharge_failures}")
 
 # A `together`: it can make no odds which task runs first.
 TASKS = """effect io { put(n: u32) -> u32 }
@@ -3511,6 +3693,55 @@ with tempfile.TemporaryDirectory() as _t:
             case(f"{_way} of {_mb} MB: no block is in another, and all come back",
                  _a.returncode == 0 and "whole again yes" in _a.stdout,
                  _a.stdout + _a.stderr[-300:])
+    # Every way to end early, in every build. What the program has is discharged
+    # with time, stack and memory of its own, and the interpreter says the same.
+    def _ended(path, args, ms):
+        _d, _ = hewmod.program(path)
+        _i, _out = Interp(_d, path), []
+        _i.grace_ms = 20000
+
+        def _w(xs, a, b):
+            _out.append(bytes(x.fields["b"] for x in xs[a:b]))
+            return True
+        for _f in _i.fns.values():
+            if _f.name.endswith("write") and _f.body is None:
+                _i.host[_f.name] = _w
+        _i.deadline = _i.now() + ms / 1000
+        call(_i, "go", list(args))
+        return b"".join(_out).decode()
+    for _src, _runs in (
+            (ENDS_HOLDING, (((1, 4000000000), "200", "interrupted"),
+                            ((3, 5), "200", "interrupted"))),
+            (ENDS_BADLY, (((0,), "100", "interrupted"),
+                          ((1,), "60000", "out of memory"),
+                          ((2,), "60000", "out of stack"),
+                          ((3,), "100", "discharging a Slow")))):
+        _k = os.path.join(_t, "ends.hew")
+        with open(_k, "w") as _f:
+            _f.write(_src)
+        # A list is copied for each `append` there, so it is given less to do.
+        _less = os.path.join(_t, "less.hew")
+        with open(_less, "w") as _f:
+            _f.write(_src.replace("20000", "300"))
+        _says = {x: _ended(_less, x, 200) for x, _, _ in _runs
+                 if x in ((1, 4000000000), (3, 5), (0,))}
+        for _how in ([], ["-DHEW_ARENA"], ["-DHEW_TASKS"],
+                     ["-DHEW_TASKS", "-g", "-O1", "-fsanitize=address,undefined",
+                      "-fno-sanitize-recover=all"]):
+            hewc.build(_k, "go", _b + "_ends", _how)
+            for _x, _ms, _why in _runs:
+                if _x == (1,) and not _how:
+                    continue            # all that the machine has
+                _a = subprocess.run(
+                    [_b + "_ends", *map(str, _x)], capture_output=True, text=True,
+                    env={**os.environ, "HEW_MEMORY_MB": "4",
+                         "HEW_DEADLINE_MS": _ms})
+                _want = _says.get(_x, {(1,): "T3\nB2\nT1\n", (3,):
+                                       "S4\nT9\nT3\nT1\n"}.get(
+                                           _x, "T5\nT3\nB2\nT1\n"))
+                case(f"ends early, {_how or 'as it is'}: {_x}",
+                     _a.stdout == _want and _why in _a.stderr
+                     and _a.returncode == 1, _a.stdout + _a.stderr[-600:])
     # `together`: a task that runs out has its `else` and spoils no other, whoever
     # began it has the deadline, tasks may begin tasks, and steps keep nothing.
     _k = os.path.join(_t, "together.hew")

@@ -1246,7 +1246,15 @@ class Interp:
             self.deadline, self.in_grace = outer, was
 
     def _discharge_all(self, owned, why, fn):
+        # The newest first, as it may stand on an older one. What one holds
+        # comes after it, and is its own discharge's to deal with.
+        kin = []
         for name, v in owned:
+            if kin and contains(kin[-1][0][1], v):
+                kin[-1].append((name, v))
+            else:
+                kin.append([(name, v)])
+        for name, v in [x for k in reversed(kin) for x in k]:
             if v.moved or id(v) in self.discharging:
                 continue              # consumed already, or mid-discharge
             t = self.types.get(v.ty)

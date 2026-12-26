@@ -464,6 +464,7 @@ class TypeChecker:
         self.expected = None
         self.fn_sig = {}                # name -> ([param types], ret)
         self.field_ty = {}              # (type, field) -> type
+        self.held = None                # see `given_back`
         self.variant_payload = {}       # variant -> [types]
         self.assign_target = {}         # id(Assign) -> type name written to
         self.build_decl_types()
@@ -1106,8 +1107,65 @@ class TypeChecker:
                          f"argument(s), given {len(n.args)}")
             return ret
         for a, p in zip(n.args, params):
-            self.want(self.infer(a, env, r), p, ln, r, f"{name} argument")
+            got = self.infer(a, env, r)
+            self.want(got, p, ln, r, f"{name} argument")
+            if isinstance(p, Ref) and p.mut and got is not None:
+                self.check_lent(name, a, got, p, env, r, ln)
         return ret
+
+    def given_back(self):
+        """The types that a discharge written in hew may be handed a value
+           of, or of what holds one."""
+        if self.held is None:
+            seen, todo = set(), [
+                Named(d.name) for d in self.c.types.values() if d.linear
+                and getattr(self.c.fns.get(d.discharge), "body", None)
+                is not None]
+            while todo:
+                t = strip(todo.pop())
+                if isinstance(t, App):
+                    todo += t.args
+                if not isinstance(t, Named) or t.name in seen \
+                        or t.name not in self.c.types:
+                    continue
+                seen.add(t.name)
+                d = self.c.types[t.name]
+                if d.kind == "alias":
+                    todo.append(resolve(d.base, self.c.types, "", []))
+                todo += [self.field_ty[(d.name, f.name)] for f in d.fields]
+                todo += [resolve(f.ty, self.c.types, "", [])
+                         for _, payload in d.variants for f in payload]
+            self.held = seen
+        return self.held
+
+    def check_lent(self, name, a, got, p, env, r, ln):
+        """Whoever is lent part of a value may break its `where` and mend it
+           before the end, and nobody can tell, unless a deadline comes
+           between and the discharge is handed it as it is. That was proved
+           on the `where`."""
+        from hewast import FieldGet, Index
+        if not self.given_back():
+            return
+
+        def broken(t, until=None):
+            t = strip(t)
+            while isinstance(t, Named) and t != until \
+                    and t.name in self.c.types:
+                d = self.c.types[t.name]
+                if d.where and d.name in self.given_back():
+                    yield d.name
+                if d.kind != "alias":
+                    return
+                t = resolve(d.base, self.c.types, "", [])
+        lost = list(broken(got, strip(p)))
+        while isinstance(a, (FieldGet, Index)):
+            a = a.obj
+            lost += broken(self.infer(a, env, r))
+        if lost:
+            self.err(ln, f"{r.where()}: {name} is lent part of a {lost[0]}, "
+                         f"and could break its `where` until it returns. A "
+                         f"deadline before then would discharge it so. Lend "
+                         f"the whole {lost[0]}, or write to it here")
 
     def linear_reachable(self, t, seen=None):
         """Every linear type reachable from a type, through fields and
