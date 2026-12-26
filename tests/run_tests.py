@@ -3548,6 +3548,15 @@ with tempfile.TemporaryDirectory() as _t:
                              "1", "2", "20", "900", "10"], text=True,
                             capture_output=True,
                             env={**os.environ, "HEW_MEMORY_MB": "10"})
+        # Requests that die in a transaction, and what holds the connection.
+        _g = subprocess.run(["setarch", "-R", os.path.join(_t, "server"),
+                             "100", "100", "2", "1000", "10", "1", "5000",
+                             "60", "40000", os.path.join(_t, "audit")],
+                            text=True, capture_output=True,
+                            env={**os.environ, "HEW_MEMORY_MB": "16"})
+        case(f"requests that die lose no money and no record, by the {_s} "
+             "sanitizer", _g.returncode == 0
+             and "all as it should be" in _g.stdout, _g.stdout + _g.stderr[-600:])
         case(f"tasks that share too little memory, by the {_s} sanitizer",
              _a.returncode == 0 and "pool back whole" in _a.stdout
              and not re.search(r"served 0%|ran out 0", _a.stdout),

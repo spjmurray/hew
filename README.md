@@ -21,8 +21,8 @@ what it promises, and what the compiler has actually proved.
 **Status: research prototype.** There is an interpreter, a type checker, a
 borrow checker, a verification-condition generator with a Z3 backend, and a
 module system with a lockfile and a signature-variance law. A C backend
-compiles a subset, and only what is proved. Concurrency and per-request memory
-are designed and not built. Nothing here is ready to use for anything.
+compiles a subset, and only what is proved. Calls can run at once, if they only read;
+the rest of concurrency is designed and not built. Nothing here is ready to use for anything.
 
 ## How fast it is
 

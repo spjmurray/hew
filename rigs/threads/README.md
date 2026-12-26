@@ -100,6 +100,33 @@ and what it showed:
 
 Not done: any way to accept requests in hew.
 
+## A server, and what outlives a request
+
+`server.c` accepts on a real socket and gives each request a task, around one hew function that grows a
+list. Tasks that start first and never end hold what requests share: each connection to a pretend
+database, telemetry, and an audit on the disk. A request moves money in a transaction, says so in the
+audit, commits and answers. 26 December 2026, one run of three or four seconds each, 200 requests a second.
+
+| | served, in a hundred | money lost |
+|---|---|---|
+| nothing wrong | 100 | 0 |
+| one in ten stops partway until its deadline | 87 | 0 |
+| the same, and the holder is not told | 87 | **2,826** |
+| memory for about what they hold, 32 MB | 92 | 0 |
+| half that | 50 | 0 |
+| queries of 40 ms, 16 threads | **24** | 0 |
+| the same, 400 threads | 100 | 0 |
+
+- **What holds a connection has to be told when whoever had it ends.** Otherwise the next request to have it
+  commits half of a dead one's transfer.
+- **A request that waits must not keep one of a few threads.** Many threads will do.
+- Telemetry that sends at half the speed it is given dropped 504 of 2,983 and said so, and nobody waited.
+- No commit was without its record on the disk, and every request that died has one.
+- **One that is late just after its commit is told that it was late**, 26 of 596 in the second row. Nothing here can mend
+  that: a request needs a name, so that it can be sent again.
+
+    HEW_MEMORY_MB=200 DIR/server 400 200 3 1000 10 1 0 40 2000 DIR/audit
+
 ## Messages
 
 A prime sieve, 4,000 primes: a task for each, passing about 8 million messages through

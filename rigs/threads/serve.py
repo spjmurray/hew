@@ -1,7 +1,8 @@
-"""Build serve.c. SANITIZER is what gcc's -fsanitize takes.
+"""Build serve.c and server.c. SANITIZER is what gcc's -fsanitize takes.
 
     .venv/bin/python rigs/threads/serve.py DIR [SANITIZER]
     HEW_MEMORY_MB=100 DIR/serve 2 0 6 0 0 10
+    HEW_MEMORY_MB=200 DIR/server 400 200 3 1000 10 1 0 40 2000 DIR/audit
 """
 import os
 import re
@@ -22,6 +23,8 @@ names = [f"-D{n.upper()}=" + re.search(rf"\b(f\d+_{n})\(", c)[1]
          for n in ("grow", "spin")]
 san = sys.argv[2:]
 flags = ["-O1", "-g", "-fsanitize=" + san[0]] if san else ["-O2"]
-subprocess.run(["gcc", *flags, "-w", "-std=gnu11", "-D_GNU_SOURCE", "-DHEW_TASKS",
-                *names, "-pthread", "-I", out, os.path.join(HERE, "serve.c"),
-                "-lm", "-o", os.path.join(out, "serve")], check=True)
+for name in ("serve", "server"):
+    subprocess.run(["gcc", *flags, "-w", "-std=gnu11", "-D_GNU_SOURCE",
+                    "-DHEW_TASKS", *names, "-pthread", "-I", out,
+                    os.path.join(HERE, name + ".c"), "-lm", "-o",
+                    os.path.join(out, name)], check=True)
