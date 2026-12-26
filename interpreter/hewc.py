@@ -1430,7 +1430,8 @@ static inline void {name}_free({name} *a) {{
             call = s.value.call
             fn = self.fns[call.fn.id]
             far = {u for u in fn.uses if u.split(".")[0].split("@")[0]
-                   not in ("clock", "held", "io")}
+                   not in ("clock", "file", "held", "io", "net")
+                   or u.split("@")[0] == "net.serve"}
             if far:
                 self.refuse(f"{fn.name} as a task: it uses {sorted(far)}, "
                             f"which only one thread may")
@@ -2347,6 +2348,7 @@ def same_place(a, b):
 # timer. Building with -DHEW_NO_SAFEPOINT measures what the poll costs.
 RUNTIME = r"""
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -3496,35 +3498,64 @@ __attribute__((unused)) static void hew_let_go(struct hew_call *c) {
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
-// Wait for whoever connected, and not past the deadline.
-static void hew_wait_for(int fd, short what) {
+// Wait for the other end. False if the deadline came first.
+static bool hew_wait(int fd, short what) {
     for (;;) {
         int64_t due = atomic_load(&hew_due), left = due ? due - hew_now_ns() : 0;
-        if (due && left <= 0) hew_die("interrupted: the deadline passed waiting for the other end");
+        if (due && left <= 0) return false;
         struct pollfd p = { .fd = fd, .events = what };
         struct timespec t = {left / 1000000000, left % 1000000000};
-        if (ppoll(&p, 1, due ? &t : 0, 0) > 0) return;
+        if (ppoll(&p, 1, due ? &t : 0, 0) > 0) return true;
     }
 }
-__attribute__((unused)) static uint32_t hew_receive(void *to, uint32_t max) {
-    if (hew_visitor < 0) hew_die("nobody has connected to this");
+__attribute__((noreturn, cold)) static void hew_waited(void) {
+    hew_die("interrupted: the deadline passed waiting for the other end");
+}
+__attribute__((unused)) static uint32_t hew_hear(int fd, void *to, uint32_t max) {
     for (;;) {
-        ssize_t n = recv(hew_visitor, to, max, MSG_DONTWAIT);
+        ssize_t n = recv(fd, to, max, MSG_DONTWAIT);
         if (n >= 0) return (uint32_t)n;
-        if (errno == EAGAIN || errno == EWOULDBLOCK) hew_wait_for(hew_visitor, POLLIN);
+        if (errno == EAGAIN || errno == EWOULDBLOCK) { if (!hew_wait(fd, POLLIN)) hew_waited(); }
         else if (errno != EINTR) return 0;
     }
 }
-__attribute__((unused)) static bool hew_send(const char *from, uint32_t n) {
-    if (hew_visitor < 0) hew_die("nobody has connected to this");
+__attribute__((unused)) static bool hew_tell_all(int fd, const char *from, uint32_t n) {
     HEW_DID();
     while (n) {
-        ssize_t k = send(hew_visitor, from, n, MSG_DONTWAIT | MSG_NOSIGNAL);
+        ssize_t k = send(fd, from, n, MSG_DONTWAIT | MSG_NOSIGNAL);
         if (k >= 0) { from += k; n -= (uint32_t)k; }
-        else if (errno == EAGAIN || errno == EWOULDBLOCK) hew_wait_for(hew_visitor, POLLOUT);
+        else if (errno == EAGAIN || errno == EWOULDBLOCK) { if (!hew_wait(fd, POLLOUT)) hew_waited(); }
         else if (errno != EINTR) return false;
     }
     return true;
+}
+__attribute__((unused)) static uint32_t hew_receive(void *to, uint32_t max) {
+    if (hew_visitor < 0) hew_die("nobody has connected to this");
+    return hew_hear(hew_visitor, to, max);
+}
+__attribute__((unused)) static bool hew_send(const char *from, uint32_t n) {
+    if (hew_visitor < 0) hew_die("nobody has connected to this");
+    return hew_tell_all(hew_visitor, from, n);
+}
+// One more than the descriptor, or 0.
+__attribute__((unused)) static uint32_t hew_dial(uint32_t address, uint16_t port) {
+    struct sockaddr_in at = { .sin_family = AF_INET, .sin_port = htons(port),
+                              .sin_addr.s_addr = htonl(address) };
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0), one = 1, bad = 0;
+    socklen_t l = sizeof bad;
+    HEW_DID();
+    if (fd < 0) return 0;
+    if (connect(fd, (void *)&at, sizeof at)) {
+        bad = errno;
+        if (bad == EINPROGRESS || bad == EINTR) {
+            // Nobody has this yet, so nobody else would close it.
+            if (!hew_wait(fd, POLLOUT)) { close(fd); hew_waited(); }
+            if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &bad, &l)) bad = errno;
+        }
+    }
+    if (bad) { close(fd); return 0; }
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    return (uint32_t)fd + 1;
 }
 // Those who have connected and wait for somebody to serve them. There are two of
 // these: one for requests, and one for those there is no room for, so that saying
@@ -3737,6 +3768,55 @@ HOST = {
         uint32_t to) {
     (void)s;
     return hew_send((const char *)a->at + from, to - from);
+}""",
+    "net.raw_dial": """static uint32_t NAME(uint32_t address, uint16_t port) {
+    return hew_dial(address, port);
+}""",
+    "net.raw_hang_up": """static bool NAME(uint32_t id) {
+    if (id) close((int)id - 1);
+    return true;
+}""",
+    "net.hear": r"""static uint32_t NAME(T0 *restrict c, T1 *restrict a, uint32_t max) {
+    if (!c->m_up) return 0;
+    if (max > 1u << 16) max = 1u << 16;
+    T1_room(a, a->len + max);
+    uint32_t n = hew_hear((int)c->m_id - 1, a->at + a->len, max);
+    a->len += n;
+    c->m_up = n > 0;
+    return n;
+}""",
+    "net.tell": r"""static bool NAME(T0 *restrict c, const T1 *a, uint32_t from,
+        uint32_t to) {
+    if (c->m_up)
+        c->m_up = hew_tell_all((int)c->m_id - 1, (const char *)a->at + from, to - from);
+    return c->m_up;
+}""",
+    "file.raw_open": r"""static uint32_t NAME(const T0 *a) {
+    char path[4096];
+    HEW_DID();
+    if (!a->len || a->len >= sizeof path || memchr(a->at, 0, a->len)) return 0;
+    memcpy(path, a->at, a->len);
+    path[a->len] = 0;
+    return (uint32_t)(open(path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0600) + 1);
+}""",
+    "file.raw_shut": """static bool NAME(uint32_t id) {
+    return !id || !close((int)id - 1);
+}""",
+    "file.add": r"""static bool NAME(T0 *restrict f, const T1 *a, uint32_t from,
+        uint32_t to) {
+    HEW_DID();
+    while (f->m_up && from < to) {
+        ssize_t n = write((int)f->m_id - 1, a->at + from, to - from);
+        if (n > 0) from += (uint32_t)n;
+        else if (n == 0 || errno != EINTR) f->m_up = false;
+    }
+    return f->m_up;
+}""",
+    "file.sync": r"""static bool NAME(T0 *restrict f) {
+    HEW_DID();
+    // One that failed may have dropped what it had, so the next would lie.
+    if (f->m_up && fdatasync((int)f->m_id - 1)) f->m_up = false;
+    return f->m_up;
 }""",
     "io.write": r"""static bool NAME(const T0 *a, uint32_t from, uint32_t to) {
     HEW_DID();

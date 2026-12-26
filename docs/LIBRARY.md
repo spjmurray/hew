@@ -103,6 +103,59 @@ fn next_number(xs: list<Byte>, at: u32) -> Number
     uses { clock.deadline }
 ```
 
+## file
+
+**`File`** — Closed however this ends. `up` is false if it could not be opened, or once something could not be written, as the end of it is then not known.
+
+```
+linear type File = { id: u32, up: bool } discharged_by shut
+```
+
+**`add_to`** — The file at `path`, made if there is none, to be added to.
+
+```
+fn add_to(path: list<Byte>) -> File
+    uses { file.write }
+```
+
+**`add`** **trusted** — Add bytes `from` up to but not including `to`. They may not be on the disk until `sync`.
+
+```
+fn add(f: &mut File, xs: list<Byte>, from: u32, to: u32) -> bool
+    requires from <= to, to <= len(xs)
+    ensures result ==> f.up
+    uses { file.write }
+```
+
+**`sync`** **trusted** — Wait until all that was added is on the disk. False if it cannot be said to be.
+
+```
+fn sync(f: &mut File) -> bool
+    ensures result ==> f.up
+    uses { file.write }
+```
+
+**`shut`**
+
+```
+fn shut(f: File) -> bool
+    uses { file.write }
+```
+
+**`raw_open`** **trusted** — What `add_to` and `shut` are made of. Only this file may call them.
+
+```
+fn raw_open(path: list<Byte>) -> u32
+    uses { file.write }
+```
+
+**`raw_shut`** **trusted**
+
+```
+fn raw_shut(id: u32) -> bool
+    uses { file.write }
+```
+
 ## io
 
 **`Byte`**
@@ -152,6 +205,73 @@ fn send(s: &mut Socket, xs: list<Byte>, from: u32, to: u32) -> bool
     requires from <= to, to <= len(xs)
     ensures s.id == old(s.id)
     uses { net.talk }
+```
+
+**`Connection`** — To somebody else, a database for one, and it is closed however this ends. `up` is false if it was never made, or once the other end has gone.
+
+```
+linear type Connection = { id: u32, up: bool, address: u32, port: u16 } discharged_by hang_up
+```
+
+**`address`** — An address as a number: `address(127, 0, 0, 1)`.
+
+```
+fn address(a: u8, b: u8, c: u8, d: u8) -> u32
+```
+
+**`dial`** — Connect, or give one that is not `up`.
+
+```
+fn dial(address: u32, port: u16) -> Connection
+    ensures result.address == address, result.port == port
+    uses { net.dial }
+```
+
+**`redial`** — Leave, and connect to the same place again.
+
+```
+fn redial(c: &mut Connection) -> bool
+    ensures result == c.up, c.address == old(c.address), c.port == old(c.port)
+    uses { net.dial }
+```
+
+**`hang_up`**
+
+```
+fn hang_up(c: Connection) -> bool
+    uses { net.dial }
+```
+
+**`hear`** **trusted** — As `receive`. 0 if it is not `up`.
+
+```
+fn hear(c: &mut Connection, into: &mut list<Byte>, max: u32) -> u32
+    requires max >= 1, max <= 4294967295 - len(into)
+    ensures result <= max, old(len(into)) <= 4294967295 - result, len(into) == old(len(into)) + result, c.address == old(c.address), c.port == old(c.port)
+    uses { net.dial }
+```
+
+**`tell`** **trusted** — As `send`. False if it is not `up`.
+
+```
+fn tell(c: &mut Connection, xs: list<Byte>, from: u32, to: u32) -> bool
+    requires from <= to, to <= len(xs)
+    ensures c.address == old(c.address), c.port == old(c.port)
+    uses { net.dial }
+```
+
+**`raw_dial`** **trusted** — What `dial` and `hang_up` are made of. Only this file may call them.
+
+```
+fn raw_dial(address: u32, port: u16) -> u32
+    uses { net.dial }
+```
+
+**`raw_hang_up`** **trusted**
+
+```
+fn raw_hang_up(id: u32) -> bool
+    uses { net.dial }
 ```
 
 ## screen

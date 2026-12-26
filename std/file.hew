@@ -1,0 +1,45 @@
+// A file that is only ever added to, as an audit is. Trusted, as `io` is: what
+// has no body here nobody verifies, and its contract is the promise.
+
+use io { Byte }
+
+effect file {
+    write() -> bool
+}
+
+// Closed however this ends. `up` is false if it could not be opened, or once
+// something could not be written, as the end of it is then not known.
+linear type File = { id: u32, up: bool }
+    discharged_by shut
+
+// The file at `path`, made if there is none, to be added to.
+fn add_to(path: list<Byte>) -> File
+    uses { file.write }
+{
+    let id = raw_open(path);
+    File { id: id, up: id > 0 }
+}
+
+// Add bytes `from` up to but not including `to`. They may not be on the disk
+// until `sync`.
+fn add(f: &mut File, xs: list<Byte>, from: u32, to: u32) -> bool
+    requires from <= to,
+             to <= len(xs)
+    ensures  result ==> f.up
+    uses     { file.write }
+
+// Wait until all that was added is on the disk. False if it cannot be said to be.
+fn sync(f: &mut File) -> bool
+    ensures  result ==> f.up
+    uses     { file.write }
+
+fn shut(f: File) -> bool
+    uses { file.write }
+{ raw_shut(f.id) }
+
+// What `add_to` and `shut` are made of. Only this file may call them.
+fn raw_open(path: list<Byte>) -> u32
+    uses { file.write }
+
+fn raw_shut(id: u32) -> bool
+    uses { file.write }

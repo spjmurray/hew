@@ -16,6 +16,7 @@ variants must be constructed by a host driver; see tests/run_tests.py.
 """
 import ast
 import os
+import socket
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -53,8 +54,63 @@ def write(xs, lo, hi):
     return True
 
 
+def up(x, does):
+    """What `does` gives, or 0 and `x` is no longer up."""
+    try:
+        return does(x.fields["id"] - 1) if x.fields["up"] else 0
+    except OSError:
+        x.fields["up"] = False
+        return 0
+
+
+def dial(address, port):
+    try:
+        with socket.create_connection((".".join(
+                str(b) for b in address.to_bytes(4)), port), 10) as s:
+            s.settimeout(None)
+            return s.detach() + 1
+    except OSError:
+        return 0
+
+
+def hear(c, into, most):
+    got = up(c, lambda fd: os.read(fd, min(most, 65536))) or b""
+    into.extend(Record("Byte", {"b": b}) for b in got)
+    c.fields["up"] = bool(got)
+    return len(got)
+
+
+def put(x, xs, lo, hi):
+    left = bytes(b.fields["b"] for b in xs[lo:hi])
+    while left and x.fields["up"]:
+        left = left[up(x, lambda fd: os.write(fd, left)):]
+    return x.fields["up"]
+
+
+def open_(path):
+    try:
+        return os.open(bytes(b.fields["b"] for b in path), os.O_WRONLY
+                       | os.O_APPEND | os.O_CREAT, 0o600) + 1
+    except (OSError, ValueError):
+        return 0
+
+
+def shut(id):
+    if id:
+        os.close(id - 1)
+    return True
+
+
+def sync(f):
+    up(f, os.fdatasync)
+    return f.fields["up"]
+
+
 # What `std/` declares and does not define.
-HOST = {"io.read": read, "io.write": write}
+HOST = {"io.read": read, "io.write": write, "net.raw_dial": dial,
+        "net.raw_hang_up": shut, "net.hear": hear, "net.tell": put,
+        "file.raw_open": open_, "file.raw_shut": shut, "file.add": put,
+        "file.sync": sync}
 
 
 def main(argv):

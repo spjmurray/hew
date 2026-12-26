@@ -16,7 +16,8 @@ from typing import Any, Optional
 from hewast import *
 from hewast import Assign, While, Within, Task, Hold, Serve, UseDecl
 from hewtype import (App, INTS, MAP_OPS, MAPS, MOST_KEYS, SIGNED, Named, Prim, Ref,
-                     TypeChecker, holds, socket, strip, underlying)
+                     SEALED, TypeChecker, holds, of_std, socket, strip,
+                     underlying)
 from hewborrow import BorrowChecker
 
 
@@ -570,7 +571,37 @@ class Checker:
         if fn.body is None:
             return
         rows = {f.name for f in fn.fails}
+        self.check_sealed(fn)
         self.walk_body(fn.body, fn, set(fn.uses), rows)
+
+    def check_sealed(self, fn):
+        """What stands for something the host has is made and changed by the
+           library that it is in, and by nobody else."""
+        if of_std(fn.name, fn.line):
+            return
+
+        def sealed(name):
+            d = self.types.get(name)
+            return SEALED.get(of_std(name, d.line)) if d else None
+        for n in walk(fn.body):
+            if isinstance(n, RecordLit) and sealed(n.ty):
+                self.err(n.line, f"{fn.name} makes up a "
+                                 f"{n.ty.split('$')[-1]}, which only "
+                                 f"{sealed(n.ty)} can: it stands for "
+                                 f"something this program does not have")
+            if isinstance(n, Assign) and isinstance(n.target, FieldGet):
+                t = self.tc.found.get(id(n.target.obj))
+                t = strip(t) if t is not None else None
+                if isinstance(t, Named) and sealed(t.name):
+                    self.err(n.line, f"{fn.name} changes which "
+                                     f"{t.name.split('$')[-1]} this is, and "
+                                     f"it would be another's")
+            if isinstance(n, Call) and isinstance(n.fn, Name) \
+                    and n.fn.id in self.fns:
+                by = of_std(n.fn.id, self.fns[n.fn.id].line)
+                if by and by.split(".")[1].startswith("raw_"):
+                    self.err(n.line, f"{fn.name} calls {n.fn.id}, which is "
+                                     f"the library's own")
 
     def contradicts(self, reqs, when):
         for r in reqs:
@@ -662,7 +693,7 @@ class Checker:
             who = [i for i, a in enumerate(call.args)
                    if isinstance(a, Name) and a.id == "it"]
             far = {u for u in by.uses if u.split(".")[0].split("@")[0]
-                   not in ("clock", "held", "io", "net")
+                   not in ("clock", "file", "held", "io", "net")
                    or u.split("@")[0] == "net.serve"}
             why = None
             if len(who) != 1 or not all(

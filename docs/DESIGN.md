@@ -780,7 +780,16 @@ gives each a task with memory and time of its own. `it` is a `&mut Socket` (`std
 to say. The suite sends a crowd to a bank with 32 MB, where one request in eight asks for 200 MB: each is served or told
 that it is busy, and the money adds up (`tests/run_tests.py`, by both sanitizers). How many a second is not measured.
 
-Not done: TLS, a connection outwards, and an asker or a request that waits without a thread. HTTP is for a library.
+**Outwards** `dial` gives a linear `Connection`, and `std/file.hew` a linear `File` that is only added to. Held, either is
+closed and made again if a request dies with it, which is what makes a database roll back. The suite has one in another
+process, some requests that hang inside a transaction, and connections that drop: the money adds up, nobody is told yes
+that was not, and nothing is committed before its line of the audit is on the disk.
+
+**What the host has, a program cannot make up.** A `Connection` is a number underneath. Only the library that
+it is in may make one, change which it is, or call what takes the number (`SEALED`, in `hewtype.py`).
+
+Not done: TLS, names in place of addresses, many lines of audit to one `sync`, several connections behind one `held`,
+and an asker or a request that waits without a thread. HTTP is for a library.
 
 ### Channels
 

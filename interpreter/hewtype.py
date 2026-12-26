@@ -264,13 +264,25 @@ def assignable(src, dst, types) -> bool:
     return False
 
 
+# What stands for something the host has, and who makes it. A number that a
+# program made up would be somebody else's.
+SEALED = {"net.Socket": "`serve`", "net.Connection": "`dial`",
+          "file.File": "`add_to`"}
+
+
+def of_std(name, line):
+    """`net.dial` for what `std/net.hew` calls that, else None."""
+    f = getattr(line, "file", None)
+    if f and os.path.dirname(os.path.abspath(f)) == STD:
+        return os.path.splitext(os.path.basename(f))[0] + "." \
+            + name.split("$")[-1]
+
+
 def socket(types):
     """What the program calls the `Socket` of `std/net.hew`, by the file that
        it came from, as anyone may call a type that."""
     for name, d in types.items():
-        f = getattr(d.line, "file", None)
-        if name.split("$")[-1] == "Socket" and f and os.path.abspath(f) \
-                == os.path.join(STD, "net.hew"):
+        if of_std(name, d.line) == "net.Socket":
             return name
 
 

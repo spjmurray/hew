@@ -445,6 +445,84 @@ fn rec(s: &mut Socket) -> bool uses { net.serve } { serve 1 { ok(it) } else { ok
 fn go(n: u32) -> u32 uses { %s } { %s 1 }
 """
 
+# A server whose money is in a database somewhere else, and its audit in a file.
+SERVES_DB = """
+use io { Byte }
+use bytes { put_byte, put_number }
+use net { Socket, receive, send, Connection, address, dial, redial, hear, tell }
+use file { File, add_to, add, sync }
+
+linear type Tx = { id: u32 } discharged_by over
+fn over(t: Tx) -> bool uses { } { true }
+
+fn log_at(path: list<Byte>) -> File uses { file.write } { add_to(path) }
+
+// One line of a letter and a number, and one byte back: 89 if it was done.
+fn says(c: &mut Connection, what: u8, n: u32) -> bool
+    uses { net.dial, clock.deadline }
+{
+    let out: list<Byte> = [];
+    put_byte(out, what); put_number(out, n, 1); put_byte(out, 10);
+    let back: list<Byte> = [];
+    tell(c, out, 0, len(out)) && hear(c, back, 1) == 1 && back[0].b == 89
+}
+// If the other end went since the last one, this is when that is found out.
+fn begin(c: &mut Connection, id: u32) -> Tx uses { net.dial, clock.deadline }
+{
+    if !says(c, 66, id) { redial(c); says(c, 66, id); };
+    Tx { id: id }
+}
+fn rollback(c: &mut Connection, t: Tx) -> bool uses { net.dial, clock.deadline } { let id = t.id; over(t); says(c, 82, id) }
+fn commit(c: &mut Connection, t: Tx) -> bool uses { net.dial, clock.deadline } { let id = t.id; over(t); says(c, 67, id) }
+
+fn spin(n: u32) -> u32 ensures result <= 9 uses { clock.deadline }
+{
+    let i = 0; let h = 1;
+    while i < n invariant i <= n decreases n - i { h = scatter(i, h, 1048575) + i % 2; i = i + 1; }
+    h % 10
+}
+fn audit(f: &mut File, id: u32) -> bool uses { file.write, clock.deadline }
+{
+    let out: list<Byte> = [];
+    put_number(out, id, 1); put_byte(out, 10);
+    add(f, out, 0, len(out)) && sync(f)
+}
+// Out of one and into the other, or neither. `hang` is one that never ends.
+fn transfer(c: &mut Connection, log: held<File>, id: u32, hang: bool) -> bool
+    uses { net.dial, file.write, held.ask, clock.deadline }
+{
+    let t = begin(c, id);
+    let out = says(c, 45, id);
+    let w = if hang { spin(4000000000) + spin(4000000000) + spin(4000000000) } else { 0 };
+    let in = out && w < 100 && says(c, 43, id);
+    if in && audit(log, id) { commit(c, t) } else { rollback(c, t); false }
+}
+fn answer(s: &mut Socket, c: u8, n: u32) -> bool uses { net.talk, clock.deadline }
+{
+    let out: list<Byte> = [];
+    put_byte(out, c); put_number(out, n, 1); put_byte(out, 10);
+    send(s, out, 0, len(out))
+}
+fn request(s: &mut Socket, db: held<Connection>, log: held<File>) -> bool
+    uses { net.talk, net.dial, file.write, held.ask, clock.deadline }
+{
+    let xs: list<Byte> = [];
+    if receive(s, xs, 1) == 0 { false } else {
+        let id = s.id;
+        answer(s, if transfer(db, log, id, xs[0].b == 104) { 89 } else { 70 }, id)
+    }
+}
+fn busy(s: &mut Socket) -> bool uses { net.talk, clock.deadline } { let id = s.id; answer(s, 78, id) }
+fn go(port: u16, db_port: u16) -> bool
+    uses { net.serve, net.talk, net.dial, file.write, held.ask, clock.deadline }
+{
+    let path = [Byte { b: 97 }, Byte { b: 46 }, Byte { b: 108 }, Byte { b: 111 }, Byte { b: 103 }];
+    hold { log = log_at(path), db = dial(address(127, 0, 0, 1), db_port) }
+    serve port { request(it, db, log) } else { busy(it) }
+    true
+}
+"""
+
 # A transaction is a function that has the connection, and a linear value that it
 # cannot return without ending. No form of its own is needed.
 HELD_TX = """
@@ -4325,6 +4403,122 @@ with tempfile.TemporaryDirectory() as _t:
                 _p.kill()
                 _p.wait()
     _servers()
+
+    def _database():
+        import re
+        import signal
+        import socket
+        import threading
+        for what, body, frag in (
+                ("`dial`", "let c = dial(1, 2); hang_up(c)", None),
+                ("a made up one", "let c = Connection { id: 5, up: true, "
+                 "address: 1, port: 2 }; hang_up(c)", "makes up a Connection"),
+                ("changing which", "let c = dial(1, 2); c.id = 5; hang_up(c)",
+                 "changes which Connection"),
+                ("the library's own", "raw_hang_up(5)", "library's own"),
+                ("one not hung up", "let c = dial(1, 2); true",
+                 "without consuming")):
+            with open(_k + "8.hew", "w") as f:
+                f.write("use net { Connection, dial, hang_up, raw_hang_up }\n"
+                        "fn go() -> bool uses { net.dial } { " + body + " }")
+            errs = hewmod.program(_k + "8.hew")[1].errors
+            case(f"a connection: {what}", any(frag in x for x in errs) if frag
+                 else not errs, f"{errs}")
+        with open(_k + "9.hew", "w") as f:
+            f.write(SERVES_DB)
+        for san, drop in (("address,undefined", 25), ("thread", 0)):
+            hewc.build(_k + "9.hew", "go", _b + "_db", [
+                "-g", "-O1", "-fsanitize=" + san, "-DHEW_ASK_MS=300",
+                "-fno-sanitize-recover=all"])
+            lock, wrong, done, early = threading.Lock(), [], set(), []
+            count = {"lines": 0, "balance": 0, "undone": 0}
+            log = os.path.join(_t, "a.log")
+            if os.path.exists(log):
+                os.unlink(log)
+
+            def far(c):
+                """What is staged goes with the connection."""
+                tx, staged = None, 0
+                with c, c.makefile("rwb", buffering=0) as f:
+                    for line in f:
+                        op, n = line[:1], int(line[1:])
+                        with lock:
+                            count["lines"] += 1
+                            if drop and count["lines"] % drop == 0:
+                                break       # as if it had been restarted
+                            if op == b"B" and tx is None:
+                                tx, staged = n, 0
+                            elif tx != n:
+                                wrong.append(line)
+                            elif op == b"C":
+                                with open(log) as a:
+                                    if str(n) not in a.read().split():
+                                        early.append(n)
+                                count["balance"] += staged
+                                done.add(n)
+                                tx = None
+                            elif op == b"R":
+                                tx = None
+                            else:
+                                staged += n if op == b"+" else -n
+                        try:
+                            f.write(b"Y")
+                        except OSError:
+                            break
+                count["undone"] += tx is not None
+
+            def accept(door):
+                while True:
+                    try:
+                        c = door.accept()[0]
+                    except OSError:
+                        return
+                    threading.Thread(target=far, args=(c,), daemon=True).start()
+
+            def visit(port, sent, got):
+                with socket.create_connection(("127.0.0.1", port), 30) as s:
+                    s.sendall(sent)
+                    out = b""
+                    while x := s.recv(100):
+                        out += x
+                got.append(out)
+            door = socket.create_server(("127.0.0.1", 0))
+            threading.Thread(target=accept, args=(door,), daemon=True).start()
+            p = subprocess.Popen(
+                ["setarch", "-R", _b + "_db", "0", str(door.getsockname()[1])],
+                cwd=_t, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                text=True, env={**os.environ, "HEW_REQUEST_MS": "20000"})
+            try:
+                port = int(re.search(r":(\d+)$",
+                                     p.stderr.readline().strip())[1])
+                err, got = [], []
+                r = threading.Thread(target=lambda: err.extend(p.stderr))
+                r.start()
+                ts = [threading.Thread(target=visit, args=(
+                    port, b"h" if i % 25 == 7 else b"t", got))
+                    for i in range(100)]
+                for t in ts:
+                    t.start()
+                for t in ts:
+                    t.join()
+                p.send_signal(signal.SIGTERM)
+                out = p.stdout.read()
+                r.join()
+                rc = p.wait(30)
+            finally:
+                p.kill()
+                p.wait()
+                door.close()
+            yes = {int(x[1:]) for x in got if x[:1] == b"Y"}
+            # Four hang with one open: they get no answer, and it is undone.
+            case(f"a database, by way of the {san} sanitizer: the money adds "
+                 f"up", count["balance"] == 0 and yes == done and not wrong
+                 and not early and got.count(b"") == 4
+                 and count["undone"] >= 4 and rc == 0 and "True" in out
+                 and (len(yes) == 96 if not drop else 60 <= len(yes) < 96),
+                 f"{count} {len(yes)} {len(done)} {wrong} {early} "
+                 f"{got.count(b'')} {rc} {out} {err[-3:]}")
+    _database()
     with open(_k + "4.hew", "w") as _f:
         _f.write(WITHIN)
     for _x, _want in (((0, 50, 0, 60000), 50050), ((0, 5, 100000000, 20), 3),

@@ -1,17 +1,18 @@
-// Whoever connects to a `serve`. The whole trusted surface for the network:
+// Whoever connects to a `serve`, and whoever this connects to. The whole trusted surface for the network:
 // these functions have no body, nobody verifies them, and their contracts are
 // the promise. What is sent and received is bytes, and what they mean is the
 // program's to say.
 //
 // `serve` makes the `Socket`, lends it to one request and closes it when that
-// ends. It is the one this request has, so one that a program makes up is that
-// same one, or none.
+// ends. `dial` makes a `Connection`. No program may make up either, or change
+// which it is.
 
 use io { Byte }
 
 effect net {
     serve() -> bool
     talk() -> bool
+    dial() -> bool
 }
 
 // `id` counts them from 1.
@@ -34,3 +35,71 @@ fn send(s: &mut Socket, xs: list<Byte>, from: u32, to: u32) -> bool
              to <= len(xs)
     ensures  s.id == old(s.id)
     uses     { net.talk }
+
+// To somebody else, a database for one, and it is closed however this ends.
+// `up` is false if it was never made, or once the other end has gone.
+linear type Connection = { id: u32, up: bool, address: u32, port: u16 }
+    discharged_by hang_up
+
+// An address as a number: `address(127, 0, 0, 1)`.
+fn address(a: u8, b: u8, c: u8, d: u8) -> u32
+    uses { }
+{
+    let w: u32 = a;
+    let x: u32 = b;
+    let y: u32 = c;
+    let z: u32 = d;
+    w * 16777216 + x * 65536 + y * 256 + z
+}
+
+// Connect, or give one that is not `up`.
+fn dial(address: u32, port: u16) -> Connection
+    ensures  result.address == address, result.port == port
+    uses     { net.dial }
+{
+    let id = raw_dial(address, port);
+    Connection { id: id, up: id > 0, address: address, port: port }
+}
+
+// Leave, and connect to the same place again.
+fn redial(c: &mut Connection) -> bool
+    ensures  result == c.up, c.address == old(c.address), c.port == old(c.port)
+    uses     { net.dial }
+{
+    // Nothing is this one's from here on, if the new one cannot be waited for.
+    let was = c.id;
+    c.id = 0;
+    c.up = false;
+    raw_hang_up(was);
+    c.id = raw_dial(c.address, c.port);
+    c.up = c.id > 0;
+    c.up
+}
+
+fn hang_up(c: Connection) -> bool
+    uses { net.dial }
+{ raw_hang_up(c.id) }
+
+// As `receive`. 0 if it is not `up`.
+fn hear(c: &mut Connection, into: &mut list<Byte>, max: u32) -> u32
+    requires max >= 1,
+             max <= 4294967295 - len(into)
+    ensures  result <= max,
+             old(len(into)) <= 4294967295 - result,
+             len(into) == old(len(into)) + result,
+             c.address == old(c.address), c.port == old(c.port)
+    uses     { net.dial }
+
+// As `send`. False if it is not `up`.
+fn tell(c: &mut Connection, xs: list<Byte>, from: u32, to: u32) -> bool
+    requires from <= to,
+             to <= len(xs)
+    ensures  c.address == old(c.address), c.port == old(c.port)
+    uses     { net.dial }
+
+// What `dial` and `hang_up` are made of. Only this file may call them.
+fn raw_dial(address: u32, port: u16) -> u32
+    uses { net.dial }
+
+fn raw_hang_up(id: u32) -> bool
+    uses { net.dial }
