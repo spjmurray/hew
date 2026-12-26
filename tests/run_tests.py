@@ -345,6 +345,106 @@ fn go(how: u8, n: u32, work: u32, ms: u32) -> u32 requires n <= 1000000 uses { c
 }
 """
 
+# A server, and what one may not be. `%s` is a row and a body.
+SERVES = """
+use io { Byte, write }
+use bytes { put_byte, put_number }
+use net { Socket, receive, send }
+
+// A bank that is asked by a line: three bytes are what is to be done, how many,
+// and how much work it is.
+linear type Bank = { a: u32, b: u32, moves: u32 } discharged_by close
+type Tel = { seen: u32 }
+
+fn say(b: u8) -> bool uses { io.write } { write([Byte { b: b }, Byte { b: 10 }], 0, 2) }
+fn open(a: u32) -> Bank requires a <= 1000 uses { io.write } { say(79); Bank { a: a, b: 1000 - a, moves: 0 } }
+fn close(k: Bank) -> bool uses { io.write } { say(67) }
+fn telemetry() -> Tel uses { } { Tel { seen: 0 } }
+fn tally(t: &mut Tel) -> u32 uses { } { t.seen = t.seen % 1000000 + 1; 1 }
+
+fn fill(n: u32) -> list<u32> uses { clock.deadline }
+{
+    let xs: list<u32> = []; let i = 0;
+    while i < n invariant i <= n, len(xs) == i decreases n - i { xs = append(xs, i); i = i + 1; }
+    xs
+}
+fn spin(n: u32) -> u32 uses { clock.deadline }
+{
+    let i = 0; let h = 1;
+    while i < n invariant i <= n decreases n - i { h = scatter(i, h, 1048575) + i % 2; i = i + 1; }
+    h % 10
+}
+fn move(k: &mut Bank, n: u32) -> u32 requires n <= 10 uses { }
+{
+    let some = if n < k.a { n } else { k.a };
+    k.a = k.a - some;
+    if k.b <= 1000 { k.b = k.b + some };
+    k.moves = k.moves % 1000000 + 1;
+    if k.a < 10 { let b = k.b; k.b = k.a; k.a = b; };
+    k.a
+}
+fn total(k: &Bank) -> u32 ensures result < 10000 uses { } { (k.a % 5000 + k.b % 5000) % 10000 }
+
+fn answer(s: &mut Socket, c: u8, n: u32) -> bool uses { net.talk, clock.deadline }
+{
+    let out: list<Byte> = [];
+    put_byte(out, c);
+    put_number(out, n, 4);
+    put_byte(out, 10);
+    send(s, out, 0, len(out))
+}
+
+// k: move. m: too much memory before anything. l: too long before anything.
+// M: too much memory once it has moved. L: too long then. anything else: total.
+fn request(s: &mut Socket, k: held<Bank>, t: held<Tel>, first: list<u32>) -> bool
+    uses { net.talk, held.ask, clock.deadline }
+{
+    let xs: list<Byte> = [];
+    let more = true; let turns = 0;
+    while more && len(xs) < 2 && turns < 9
+        invariant len(xs) <= 1000 + turns, turns <= 9
+        decreases 9 - turns
+    { turns = turns + 1; more = len(xs) < 1000 && receive(s, xs, 1) > 0; }
+    if len(xs) < 2 { false } else {
+        let what = xs[0].b;
+        let a = if what == 109 { len(fill(50000000)) } else { if what == 108 { spin(4000000000) } else { 0 } };
+        if what == 107 || what == 77 || what == 76 { move(k, xs[1].b % 10); };
+        let b = if what == 77 { len(fill(50000000)) } else { if what == 76 { spin(4000000000) } else { 0 } };
+        let got = within 0 { tally(t) } else { 0 };
+        answer(s, 89, (total(k) + len(first) % 100 + a % 2 + b % 2) % 10000)
+    }
+}
+fn busy(s: &mut Socket) -> bool uses { net.talk, clock.deadline } { answer(s, 78, 0) }
+
+fn go(port: u16) -> u32
+    uses { net.serve, net.talk, held.ask, io.write, clock.deadline }
+{
+    hold { k = open(400), t = telemetry() }
+    let first = fill(7);
+    serve port { request(it, k, t, first) } else { busy(it) }
+    say(69);
+    total(k)
+}
+"""
+SERVE = """use net { Socket, send, receive }
+use io { Byte }
+type A = { n: u32 }
+linear type L = { n: u32 } discharged_by end
+fn end(t: L) -> bool uses { } { true }
+fn a0() -> A uses { } { A { n: 1 } }
+fn add(a: &mut A) -> u32 uses { } { a.n = 2; a.n }
+fn ok(s: &mut Socket) -> bool uses { } { true }
+fn say(s: &mut Socket, n: u32) -> bool uses { net.talk } { true }
+fn low(s: &mut Socket, n: u32) -> bool requires n < 10 uses { } { true }
+fn by(s: Socket) -> bool uses { } { true }
+fn mu(s: &mut Socket, a: &mut A) -> bool uses { } { a.n = 1; true }
+fn bad(s: &mut Socket) -> bool uses { } fails { Odd when true } { raise Odd }
+fn li(s: &mut Socket) -> L uses { } { L { n: 1 } }
+fn num(n: u32) -> u32 uses { } { n }
+fn rec(s: &mut Socket) -> bool uses { net.serve } { serve 1 { ok(it) } else { ok(it) } true }
+fn go(n: u32) -> u32 uses { %s } { %s 1 }
+"""
+
 # A transaction is a function that has the connection, and a linear value that it
 # cannot return without ending. No form of its own is needed.
 HELD_TX = """
@@ -1669,7 +1769,7 @@ ast_nodes = {n for n in vars(hewast).values()
 refused = {n.__name__ for n in ast_nodes if not issubclass(n, SPEC_ALLOWED)}
 case("every node type is either allowed in a specification or refused",
      refused == {"Assign", "While", "Raise", "Try", "Within", "Task",
-                 "Hold"},
+                 "Hold", "Serve"},
      f"{sorted(refused)}")
 
 # and the region enumeration refuses to run if a clause it does not
@@ -4087,6 +4187,144 @@ with tempfile.TemporaryDirectory() as _t:
         _f.write(HELD_BANK)
     with open(_k + "3.hew", "w") as _f:
         _f.write(HELD_TX)
+    def _servers():
+        # A server: what is refused, and then the same visitors to each of them.
+        _all = "net.serve, net.talk, held.ask, clock.deadline"
+        for _what, _in, _row, _frag in (
+                ("as it should be", "serve 80 { say(it, n) } else { ok(it) }",
+                 _all, None),
+                ("not in the row", "serve 80 { ok(it) } else { ok(it) }",
+                 "net.talk", "net.serve"),
+                ("a port that is too big", "serve 70000 { ok(it) } else { ok(it) }",
+                 _all, "overflow"),
+                ("a port that may be", "serve n { ok(it) } else { ok(it) }",
+                 _all, "expected u16"),
+                ("two calls", "serve 80 { ok(it); ok(it) } else { ok(it) }",
+                 _all, "one call"),
+                ("nobody served", "serve 80 { num(n) } else { ok(it) }",
+                 _all, "given `it`"),
+                ("`it` given away", "serve 80 { by(it) } else { ok(it) }",
+                 _all, "given `it`"),
+                ("what all of them write",
+                 "let a = a0(); serve 80 { mu(it, a) } else { ok(it) }",
+                 _all, "Let a `hold` keep it"),
+                ("worked out once", "serve 80 { say(it, num(n)) } else { ok(it) }",
+                 _all, "Bind it before"),
+                ("one that fails", "serve 80 { bad(it) } else { ok(it) }",
+                 _all, "nobody to handle that"),
+                ("one that owes", "serve 80 { li(it) } else { ok(it) }",
+                 _all, "has to be discharged"),
+                ("a server in a server", "serve 80 { rec(it) } else { ok(it) }",
+                 _all, "net.serve"),
+                ("an `it` of its own",
+                 "let it = 1; serve 80 { ok(it) } else { ok(it) }",
+                 _all, "`it` of its own"),
+                ("what a request needs", "serve 80 { low(it, n) } else { ok(it) }",
+                 _all, "call precondition"),
+                ("that, and it is so",
+                 "if n < 10 { serve 80 { low(it, n) } else { ok(it) } };", _all,
+                 None),
+                ("what turning away needs",
+                 "serve 80 { ok(it) } else { low(it, 11) }", _all,
+                 "call precondition"),
+                ("who it is", "serve 80 { one1(it) } else { ok(it) }", _all,
+                 "call precondition"),
+                ("`serve` as a name", "let serve = 3; serve = 4;", _all, None)):
+            with open(_k + "6.hew", "w") as _f:
+                _f.write(SERVE % (_row, _in) + "fn one1(s: &mut Socket) -> bool "
+                         "requires s.id == 1 uses { } { true }")
+            _d, _c = hewmod.program(_k + "6.hew")
+            _a = list(_c.errors) or [
+                o.kind for o in hewvc.verify(_c, {"go"})
+                if o.result.kind != "PROVED"]
+            case(f"serve: {_what}", any(_frag in x for x in _a) if _frag
+                 else not _a, f"{_a}")
+        with open(_k + "7.hew", "w") as _f:
+            _f.write(SERVES)
+        _d = hewmod.program(_k + "7.hew")[0]
+        _i = Interp(_d, "<s>")
+        for _f in _i.fns.values():
+            if hewmod.standard(_f) in ("net.receive", "net.send"):
+                _i.provide(_f.name, getattr(_i, hewmod.standard(_f)[4:]))
+            elif hewmod.standard(_f) == "io.write":
+                _i.provide(_f.name, lambda xs, a, b: True)
+        _i.visit_ms = 300
+        _i.visits = [b"k5", b"t0", b"l0", b"L5", b"t0", b"k"]
+        case("a server, interpreted", _i.call("go", [80]) == 1000 and _i.said == [
+            b"Y1007\n", b"Y1007\n", b"N0000\n", b"", b"Y1007\n", b""],
+             f"{_i.said}")
+
+        import re as _re
+        import signal as _sig
+        import socket as _so
+        import threading as _th
+
+        def _visit(port, sent):
+            with _so.create_connection(("127.0.0.1", port), timeout=30) as s:
+                s.sendall(sent)
+                got = b""
+                while _x := s.recv(100):
+                    got += _x
+            return got
+        for _s in ("address,undefined", "thread"):
+            hewc.build(_k + "7.hew", "go", _b + "_serve", [
+                "-g", "-O1", "-fsanitize=" + _s, "-fno-sanitize-recover=all"])
+            _p = subprocess.Popen(
+                ["setarch", "-R", _b + "_serve", "0"], stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, text=True, env={
+                    **os.environ, "HEW_MEMORY_MB": "32", "HEW_REQUEST_MS": "2000",
+                    "HEW_WORKERS": "40"})
+            try:
+                _port = int(_re.search(r":(\d+)$", _p.stderr.readline().strip())[1])
+                _err = []
+                _r = _th.Thread(target=lambda: _err.extend(_p.stderr))
+                _r.start()
+                # m and l die having done nothing, and M and L once they have.
+                for _q, _want in ((b"k5", b"Y1007\n"), (b"m0", b"N0000\n"),
+                                  (b"l0", b"N0000\n"), (b"M5", b""), (b"L5", b""),
+                                  (b"k", b"N0000\n"), (b"t0", b"Y1007\n")):
+                    _a = _visit(_port, _q)
+                    case(f"a server, by the {_s} sanitizer: {_q}", _a == _want,
+                         f"{_a} {_err}")
+                _got = []
+                _ts = [_th.Thread(target=lambda q=q: _got.append(_visit(_port, q)))
+                       for q in [b"m0" if i % 8 == 0 else b"k%d" % (i % 10)
+                                 for i in range(160)]]
+                for _x in _ts:
+                    _x.start()
+                for _x in _ts:
+                    _x.join()
+                # Some that would have been served may be turned away meanwhile.
+                case(f"a crowd is served, or told that it is not, by the {_s} "
+                     f"sanitizer", len(_got) == 160
+                     and set(_got) == {b"Y1007\n", b"N0000\n"}
+                     and _got.count(b"Y1007\n") >= 80,
+                     f"{len(_got)} {_got.count(b'N0000')} {set(_got)} {_err[-3:]}")
+                # Told to stop with one inside: no more come in, and it is served.
+                with _so.create_connection(("127.0.0.1", _port), timeout=30) as _c:
+                    _visit(_port, b"t0")
+                    _p.send_signal(_sig.SIGTERM)
+                    _shut = False
+                    for _ in range(200):
+                        try:
+                            _so.create_connection(("127.0.0.1", _port), 1).close()
+                            _time.sleep(0.005)
+                        except OSError:
+                            _shut = True
+                            break
+                    _c.sendall(b"t0")
+                    _last = _c.recv(100)
+                _out = _p.stdout.read()
+                _r.join()
+                case(f"told to stop, it ends as any function does, by the {_s} "
+                     f"sanitizer", _shut and _last == b"Y1007\n"
+                     and _p.wait(30) == 0
+                     and _out == "O\nE\nC\ngo(0) = 1000\n",
+                     f"{_shut} {_last} {_out!r} {_err[-3:]}")
+            finally:
+                _p.kill()
+                _p.wait()
+    _servers()
     with open(_k + "4.hew", "w") as _f:
         _f.write(WITHIN)
     for _x, _want in (((0, 50, 0, 60000), 50050), ((0, 5, 100000000, 20), 3),

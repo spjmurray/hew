@@ -101,6 +101,8 @@ def main(argv):
     for d in decls:
         if isinstance(d, FnDecl) and standard(d) in HOST:
             it.provide(d.name, HOST[standard(d)])
+        if isinstance(d, FnDecl) and standard(d) in ("net.receive", "net.send"):
+            it.provide(d.name, getattr(it, standard(d)[4:]))
     try:
         if fn == "main" and not args:
             return it.call(fn, args)

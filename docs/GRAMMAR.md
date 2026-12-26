@@ -113,11 +113,13 @@ Three things the grammar states and the checker enforces:
 ## Statements and expressions
 
 ```ebnf
-block       = "{" { ( stmt | together | hold ) [ ";" ] } "}"
+block       = "{" { ( stmt | together | hold | serve ) [ ";" ] } "}"
 together    = "together" "{" task { "," task } [ "," ] "}"
 task        = name "=" expr [ "else" block ]
 hold        = "hold" "{" name "=" expr { "," name "=" expr } [ "," ] "}"
                                            (* `hold` is a name anywhere else *)
+serve       = "serve" expr block "else" block
+                                           (* and so is `serve` *)
 stmt        = "let" name "=" expr [ "else" arms ]
             | "return" expr                (* only as the last thing done *)
             | "raise" raise-tail

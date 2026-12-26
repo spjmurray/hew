@@ -37,7 +37,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from hewast import (Assign, Bin, Block, Call, FieldGet, FnDecl, Hold, Task, Within,     # noqa: E402
+from hewast import (Assign, Bin, Block, Call, FieldGet, FnDecl, Hold, Serve, Task, Within,     # noqa: E402
                     If, Index, Let, Lit, Match, Name, RecordLit, Return,
                     Un, While, at)
 from hewcore import id_of, with_cores                                        # noqa: E402
@@ -380,6 +380,8 @@ class Emitter:
         self.libs, self.shown = [], set()
         self.tasks = []                  # the C of each line of a `together`
         self.fn_c, self.done, self.protos = [], {}, []
+        self.serves = 0                  # how many `serve`s
+        self.talks = False               # or if anything talks to one
         self.asks = 0                    # and of each ask, and each `hold`
         self.undoes, self.end_c = {}, []  # what discharges each type, and its C
         self.holding = any(d.linear and not self.released(d)
@@ -1163,6 +1165,8 @@ static inline void {name}_free({name} *a) {{
             return self.if_(s, want)
         if isinstance(s, Within):
             return self.within(s, want)
+        if isinstance(s, Serve):
+            return self.serve(s)
         if isinstance(s, Match):
             return self.match(s, want)
         if isinstance(s, Block):
@@ -1242,7 +1246,9 @@ static inline void {name}_free({name} *a) {{
         self.fn_c.append(
             f"struct {k} {{ struct hew_stand *s; {c} r, *to;{fields} }};\n"
             f"static void {k}_run(void *v) {{\n    struct {k} *t = v;\n"
-            f"    t->r = {cname}({', '.join(give)});\n}}" + (
+            + "    HEW_DID();\n" * (params[i].mut
+                                    or bool(set(fn.uses) - {"clock.deadline"}))
+            + f"    t->r = {cname}({', '.join(give)});\n}}" + (
                 f"\nstatic void {k}_take(void *v) {{ struct {k} *t = v; "
                 f"{c}_copy(t->to, &t->r); }}\n"
                 f"static void {k}_drop(void *v) {{ struct {k} *t = v; "
@@ -1370,6 +1376,49 @@ static inline void {name}_free({name} *a) {{
             self.block(n.els, False)
         self.emit("}")
         return Val(dst, ret, True) if want else None
+
+    def serve(self, n):
+        """What they are given is worked out once, before the door opens, and
+           goes by address: this waits, so nobody writes it meanwhile."""
+        self.deep = True
+        self.passes += 2
+        port, runs, ts = self.expr(n.port), [], self.n
+        self.n += 1
+        for i, part in enumerate((n.body, n.els)):
+            call = part.stmts[0]
+            fn = self.fns[call.fn.id]
+            params, ret = self.tc.fn_sig[fn.name]
+            at = next(j for j, a in enumerate(call.args)
+                      if isinstance(a, Name) and a.id == "it")
+            who = self.norm(params[at])
+            outer = self.env
+            self.env = {**outer, "it": Local("it", who)}
+            cname, args, ret = self.passing(fn, call, False)
+            self.env = outer
+            k = f"hew_task{len(self.tasks)}"
+            self.tasks.append(k)
+            fields = "".join(
+                f" {'const ' if self.owning(p) else ''}{self.ctype(p)} "
+                f"{'*' if self.owning(p) else ''}a{j};"
+                for j, p in enumerate(params) if j != at)
+            does = f"{cname}(" + ", ".join(
+                "&it" if j == at else f"t->a{j}"
+                for j in range(len(params))) + ");"
+            if self.owning(ret):
+                does = f"{self.ctype(ret)} r = {does} {self.ctype(ret)}_free(&r);"
+            self.fn_c.append(
+                f"struct {k} {{{fields} char none; }};\n"
+                f"static void {k}_run(void *v) {{\n    struct {k} *t = v;\n"
+                f"    (void)t;\n    {self.ctype(who)} it = "
+                f"{{ .m_id = hew_visit }};\n    {does}\n}}")
+            v = f"serve{ts}_{i}"
+            self.emit(f"struct {k} {v} = {{0}};")
+            for j, a in enumerate(args):
+                if j != at:
+                    self.emit(f"{v}.a{j} = {a};")
+            runs += [f"{k}_run", f"&{v}"]
+        self.serves += 1
+        self.emit(f"hew_serve({port.c}, {', '.join(runs)});")
 
     def together(self, lets):
         """All that they are given, then all of them at once, then their
@@ -2164,6 +2213,7 @@ static inline void {name}_free({name} *a) {{
             + which.replace(".", "_")
         params, ret = self.tc.fn_sig[fn.name]
         lib = which.split(".")[0]
+        self.talks |= lib == "net"
         if lib in LINK and lib not in self.libs:
             self.libs.append(lib)
         c = HOST[which].replace("NAME", name).replace("RET", self.ctype(ret))
@@ -2352,6 +2402,16 @@ __attribute__((unused)) static void hew_hold(
     hew_push(h);
 }
 static void hew_release(void);
+#endif
+#ifdef HEW_SERVES
+// Who connected, if this is serving anyone, and which one. `hew_did` is whether
+// this has yet done anything that somebody else could see.
+HEW_OWN int hew_visitor = -1;
+HEW_OWN uint32_t hew_visit;
+HEW_OWN bool hew_did;
+#define HEW_DID() (hew_did = true)
+#else
+#define HEW_DID() ((void)0)
 #endif
 
 __attribute__((noreturn, cold)) static void hew_die(const char *why) {
@@ -3429,6 +3489,207 @@ __attribute__((unused)) static void hew_let_go(struct hew_call *c) {
     }
 }
 #endif
+
+#ifdef HEW_SERVES
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <sys/socket.h>
+// Wait for whoever connected, and not past the deadline.
+static void hew_wait_for(int fd, short what) {
+    for (;;) {
+        int64_t due = atomic_load(&hew_due), left = due ? due - hew_now_ns() : 0;
+        if (due && left <= 0) hew_die("interrupted: the deadline passed waiting for the other end");
+        struct pollfd p = { .fd = fd, .events = what };
+        struct timespec t = {left / 1000000000, left % 1000000000};
+        if (ppoll(&p, 1, due ? &t : 0, 0) > 0) return;
+    }
+}
+__attribute__((unused)) static uint32_t hew_receive(void *to, uint32_t max) {
+    if (hew_visitor < 0) hew_die("nobody has connected to this");
+    for (;;) {
+        ssize_t n = recv(hew_visitor, to, max, MSG_DONTWAIT);
+        if (n >= 0) return (uint32_t)n;
+        if (errno == EAGAIN || errno == EWOULDBLOCK) hew_wait_for(hew_visitor, POLLIN);
+        else if (errno != EINTR) return 0;
+    }
+}
+__attribute__((unused)) static bool hew_send(const char *from, uint32_t n) {
+    if (hew_visitor < 0) hew_die("nobody has connected to this");
+    HEW_DID();
+    while (n) {
+        ssize_t k = send(hew_visitor, from, n, MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (k >= 0) { from += k; n -= (uint32_t)k; }
+        else if (errno == EAGAIN || errno == EWOULDBLOCK) hew_wait_for(hew_visitor, POLLOUT);
+        else if (errno != EINTR) return false;
+    }
+    return true;
+}
+// Those who have connected and wait for somebody to serve them. There are two of
+// these: one for requests, and one for those there is no room for, so that saying
+// so to somebody slow holds up nobody but the others like them.
+#define HEW_QUEUE 256
+#define HEW_TURN_MS 100
+struct hew_visit { int fd; uint32_t id; int64_t at; };
+struct hew_line { pthread_mutex_t lock; pthread_cond_t some; struct hew_visit of[HEW_QUEUE];
+                  uint32_t in, out; bool ended; };
+struct hew_server { struct hew_line come, turned; int64_t ms; size_t door;
+                    _Atomic bool full;                  // shut, until there is a tenth free
+                    void (*f)(void *), (*no)(void *); void *a, *b; };
+static bool hew_line_up(struct hew_line *l, struct hew_visit v) {
+    pthread_mutex_lock(&l->lock);
+    bool room = l->in - l->out < HEW_QUEUE;
+    if (room) { l->of[l->in++ % HEW_QUEUE] = v; pthread_cond_signal(&l->some); }
+    pthread_mutex_unlock(&l->lock);
+    return room;
+}
+static bool hew_next_visit(struct hew_line *l, struct hew_visit *v) {
+    pthread_mutex_lock(&l->lock);
+    while (l->in == l->out && !l->ended) pthread_cond_wait(&l->some, &l->lock);
+    bool any = l->in != l->out;
+    if (any) *v = l->of[l->out++ % HEW_QUEUE];
+    pthread_mutex_unlock(&l->lock);
+    return any;
+}
+static void hew_shut_line(struct hew_line *l) {
+    pthread_mutex_lock(&l->lock);
+    l->ended = true;
+    pthread_cond_broadcast(&l->some);
+    pthread_mutex_unlock(&l->lock);
+}
+// The other end has said all it will, or is not being listened to. Closing with
+// something unread would throw away what was last sent.
+static void hew_part(int fd) {
+    char some[4096];
+    shutdown(fd, SHUT_WR);
+    for (int i = 0; i < 64 && recv(fd, some, sizeof some, MSG_DONTWAIT) > 0; i++) ;
+    close(fd);
+}
+static void hew_turn_away(struct hew_server *s, struct hew_visit v) {
+    if (!hew_line_up(&s->turned, v)) close(v.fd);
+}
+static const char *hew_receive_one(struct hew_visit v, void (*f)(void *), void *a, int64_t due) {
+    hew_visitor = v.fd; hew_visit = v.id; hew_did = false;
+    const char *why = hew_task(f, a, due, 0);
+    atomic_store(&hew_stop, 0);
+    hew_visitor = -1;
+    return why;
+}
+static void *hew_serving(void *p) {
+    struct hew_server *s = p;
+    struct hew_visit v;
+    hew_stack();
+    hew_watch();
+    while (hew_next_visit(&s->come, &v)) {
+        const char *why = hew_receive_one(v, s->f, s->a, v.at + s->ms * 1000000);
+        if (why && !strcmp(why, "out of memory")) atomic_store(&s->full, true);
+        if (why) fprintf(stderr, "request %u: %s\n", v.id, why);
+        // Nothing was done, so to be told to try again is the truth. If anything
+        // was, nobody knows how much, and it is not said that nothing was.
+        if (why && !hew_did) hew_turn_away(s, v); else hew_part(v.fd);
+    }
+    return 0;
+}
+static void *hew_turning(void *p) {
+    struct hew_server *s = p;
+    struct hew_visit v;
+    hew_stack();
+    hew_watch();
+    while (hew_next_visit(&s->turned, &v)) {
+        const char *why = hew_receive_one(v, s->no, s->b, hew_now_ns() + HEW_TURN_MS * 1000000ll);
+        if (why) fprintf(stderr, "request %u, turned away: %s\n", v.id, why);
+        hew_part(v.fd);
+    }
+    return 0;
+}
+static int hew_told[2];                     // written to when this is to stop
+static void hew_tell(int s) { int e = errno; (void)!write(hew_told[1], &s, 1); errno = e; }
+static int64_t hew_setting(const char *name, int64_t or, int64_t most) {
+    const char *e = getenv(name);
+    int64_t n = e ? atoll(e) : or;
+    if (n < 1 || n > most) { fprintf(stderr, "%s: ", name); hew_die("not a number that it can be"); }
+    return n;
+}
+// Until it is told to stop, a task for each that connects. Then nobody new, and
+// it goes on when those that it has are served.
+__attribute__((noinline)) static void hew_serve(uint16_t port,
+        void (*f)(void *), void *a, void (*no)(void *), void *b) {
+    static pthread_mutex_t only = PTHREAD_MUTEX_INITIALIZER;
+    if (pthread_mutex_trylock(&only)) hew_die("this is already serving");
+    int n = (int)hew_setting("HEW_WORKERS", 400, 10000), one = 1;
+    struct hew_server *s = calloc(1, sizeof *s);
+    pthread_t *t = calloc((size_t)n + 1, sizeof *t);
+    if (!s || !t) hew_die("out of memory");
+    s->ms = hew_setting("HEW_REQUEST_MS", 10000, 1000000000);
+    s->f = f; s->a = a; s->no = no; s->b = b;
+    struct hew_line *ls[] = { &s->come, &s->turned };
+    for (int i = 0; i < 2; i++) {
+        pthread_mutex_init(&ls[i]->lock, 0);
+        pthread_cond_init(&ls[i]->some, 0);
+    }
+    // This machine alone, unless somebody says otherwise.
+    const char *on = getenv("HEW_LISTEN");
+    struct sockaddr_in at = { .sin_family = AF_INET, .sin_port = htons(port) };
+    if (inet_pton(AF_INET, on ? on : "127.0.0.1", &at.sin_addr) != 1)
+        hew_die("HEW_LISTEN is not an address");
+    int door = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    socklen_t l = sizeof at;
+    if (door < 0 || setsockopt(door, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one)
+        || bind(door, (void *)&at, l) || listen(door, 1024)
+        || getsockname(door, (void *)&at, &l) || pipe(hew_told)) {
+        if (door >= 0) close(door);
+        hew_die("cannot listen on that port");
+    }
+    struct sigaction tell = { .sa_handler = hew_tell }, was[2];
+    sigaction(SIGTERM, &tell, &was[0]);
+    sigaction(SIGINT, &tell, &was[1]);
+    pthread_attr_t size;
+    pthread_attr_init(&size);
+    pthread_attr_setstacksize(&size, 1 << 20);
+    int up = 0;
+    if (!pthread_create(&t[0], &size, hew_turning, s))
+        for (up = 1; up <= n && !pthread_create(&t[up], &size, hew_serving, s); up++) ;
+    pthread_attr_destroy(&size);
+    // A tenth of what is left when all that was to be made ready has been.
+    s->door = hew_pool.left / 10;
+    const char *why = up > n ? 0 : "cannot start as many threads as HEW_WORKERS";
+    if (!why) fprintf(stderr, "listening on %s:%u\n", on ? on : "127.0.0.1", ntohs(at.sin_port));
+    for (uint32_t id = 1; !why; ) {
+        int64_t due = atomic_load(&hew_due), left = due ? due - hew_now_ns() : 0;
+        if (due && left <= 0) break;
+        struct pollfd p[2] = { { .fd = door, .events = POLLIN }, { .fd = hew_told[0], .events = POLLIN } };
+        struct timespec wait = {left / 1000000000, left % 1000000000};
+        if (ppoll(p, 2, due ? &wait : 0, 0) <= 0) continue;
+        if (p[1].revents) break;
+        int fd = accept4(door, 0, 0, SOCK_CLOEXEC);
+        if (fd < 0) {
+            // Out of descriptors, and those that have them will give them back.
+            if (errno == EMFILE || errno == ENFILE || errno == ENOBUFS || errno == ENOMEM)
+                nanosleep(&(struct timespec){0, 1000000}, 0);
+            continue;
+        }
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+        struct hew_visit v = { fd, id++, hew_now_ns() };
+        if (atomic_load(&s->full) && hew_pool.left >= s->door) atomic_store(&s->full, false);
+        if (atomic_load(&s->full) || !hew_line_up(&s->come, v)) hew_turn_away(s, v);
+    }
+    close(door);
+    sigaction(SIGTERM, &was[0], 0);         // told twice, it stops at once
+    sigaction(SIGINT, &was[1], 0);
+    hew_shut_line(&s->come);
+    for (int i = 1; i < up; i++) pthread_join(t[i], 0);
+    hew_shut_line(&s->turned);
+    if (up) pthread_join(t[0], 0);
+    close(hew_told[0]); close(hew_told[1]);
+    free(t); free(s);
+    pthread_mutex_unlock(&only);
+    if (why) hew_die(why);
+    HEW_SAFEPOINT();
+    int64_t due = atomic_load(&hew_due);
+    if (due && hew_now_ns() >= due) hew_interrupted();
+}
+#endif
 """
 
 # `free` and `copy` of a type that can contain itself, from `drop` and `dup`,
@@ -3463,7 +3724,22 @@ HOST = {
     a->len += (uint32_t)n;
     return (uint32_t)n;
 }""",
+    "net.receive": r"""static uint32_t NAME(T0 *restrict s, T1 *restrict a, uint32_t max) {
+    (void)s;
+    // As much as is likely to have come: it is not known, and `max` may be all.
+    if (max > 1u << 16) max = 1u << 16;
+    T1_room(a, a->len + max);
+    uint32_t n = hew_receive(a->at + a->len, max);
+    a->len += n;
+    return n;
+}""",
+    "net.send": r"""static bool NAME(T0 *restrict s, const T1 *a, uint32_t from,
+        uint32_t to) {
+    (void)s;
+    return hew_send((const char *)a->at + from, to - from);
+}""",
     "io.write": r"""static bool NAME(const T0 *a, uint32_t from, uint32_t to) {
+    HEW_DID();
     while (from < to) {
         ssize_t n = write(1, a->at + from, to - from);
         if (n < 0 && errno == EINTR && !hew_stop) continue;
@@ -3613,7 +3889,9 @@ def emit(decls, checker, path, entry):
     main_c = em.main(entry)
     out = "\n".join(["// Generated by hewc from "
                       + os.path.basename(path) + ". Do not edit.",
-                      "#define HEW_TASKS" if em.tasks or em.asks else "",
+                      "#define HEW_TASKS" if em.tasks or em.asks or em.talks
+                      else "",
+                      "#define HEW_SERVES" if em.serves or em.talks else "",
                       "#define HEW_HOLDS" if em.holding else "",
                       "#define _GNU_SOURCE" + RUNTIME + DEEP if em.deep
                       else RUNTIME, *map(library, em.libs),

@@ -14,9 +14,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Optional
 from hewast import *
-from hewast import Assign, While, Within, Task, Hold, UseDecl
+from hewast import Assign, While, Within, Task, Hold, Serve, UseDecl
 from hewtype import (App, INTS, MAP_OPS, MAPS, MOST_KEYS, SIGNED, Named, Prim, Ref,
-                     TypeChecker, holds, strip, underlying)
+                     TypeChecker, holds, socket, strip, underlying)
 from hewborrow import BorrowChecker
 
 
@@ -610,6 +610,8 @@ class Checker:
                 self.check_task(n)
             if isinstance(n, Hold):
                 self.check_hold(n, fn, declared)
+            if isinstance(n, Serve):
+                self.check_serve(n, fn, declared)
             if isinstance(n, While) and any(each(n.body, Hold)):
                 self.err(n.line, f"a loop in {fn.name} begins a standing task "
                                  f"each time round, and all of them last "
@@ -638,6 +640,58 @@ class Checker:
                   "called again"
         if why:
             self.err(n.line, f"{by.name} cannot begin what is held: it {why}")
+
+    def check_serve(self, n, fn, declared):
+        """Any number of these run at once, and nobody sees what they answer.
+           So each is a call, whose signature says all that it can do."""
+        if not any(u.split("@")[0] == "net.serve" for u in declared):
+            self.err(n.line, f"{fn.name} has a `serve` without "
+                             f"`uses {{ net.serve }}`")
+        if "it" in {p.name for p in fn.params} | let_names(fn.body):
+            self.err(n.line, f"{fn.name} has an `it` of its own, and a "
+                             f"`serve` calls whoever connected that")
+        for part in (n.body, n.els):
+            call = part.stmts[0] if len(part.stmts) == 1 else None
+            by = self.fns.get(call.fn.id) if isinstance(call, Call) \
+                and isinstance(call.fn, Name) else None
+            if by is None:
+                self.err(n.line, "what a `serve` does is one call of a "
+                                 "function, `f(it, x)`, and nothing else")
+                continue
+            params, ret = self.tc.fn_sig[by.name]
+            who = [i for i, a in enumerate(call.args)
+                   if isinstance(a, Name) and a.id == "it"]
+            far = {u for u in by.uses if u.split(".")[0].split("@")[0]
+                   not in ("clock", "held", "io", "net")
+                   or u.split("@")[0] == "net.serve"}
+            why = None
+            if len(who) != 1 or not all(
+                    isinstance(params[i], Ref) and params[i].mut
+                    for i in who):
+                why = "has to be given `it`, once, as a `&mut Socket`"
+            elif any(isinstance(p, Ref) and p.mut and i not in who
+                     for i, p in enumerate(params)):
+                why = "writes what it is lent, and others are lent it too. " \
+                      "Let a `hold` keep it"
+            elif any(isinstance(p, Ref) and holds(self.tc.found.get(id(a)))
+                     for p, a in zip(params, call.args)):
+                why = "is only a question to what is held. Ask that from a " \
+                      "function"
+            elif any(isinstance(x, Call) or isinstance(x, Name)
+                     and x.id == "it" for i, a in enumerate(call.args)
+                     if i not in who for x in walk(a)):
+                why = "is given something worked out here, which would be " \
+                      "once and not for each. Bind it before the `serve`"
+            elif far:
+                why = f"uses {sorted(far)}, and which would do so first is " \
+                      f"not known"
+            elif by.fails:
+                why = f"can fail with {sorted(f.name for f in by.fails)}, " \
+                      f"and there is nobody to handle that. Say so to `it`"
+            elif any(self.tc.linear_reachable(t) for t in (*params, ret)):
+                why = "takes or gives something that has to be discharged"
+            if why:
+                self.err(n.line, f"{by.name} cannot serve: it {why}")
 
     def check_ask(self, n, fn, declared):
         """A call that is lent what a standing task keeps. One at a time has
@@ -1079,6 +1133,7 @@ SPEC_REFUSED = {
     "Raise":  "{w} raises. A specification is total",
     "Try":    "{w} uses `?`. A specification cannot fail",
     "Task":   "{w} runs tasks. A specification is checked, not run",
+    "Serve":  "{w} serves. A specification is checked, not run",
     "Hold":   "{w} begins a standing task. A specification is checked, not run",
     "Within": "{w} opens a `within` budget. A specification is timeless: "
               "it is checked, not run",
@@ -1270,6 +1325,15 @@ class Interp:
     # does, for whoever wants to see what happens then.
     room = True
     ask_ms = 10000           # how long one call may have what is held
+
+    # Who connects, as the bytes that each sends: this has no network. What is
+    # said to them is in `said`. `did` is whether this one has yet had any
+    # effect that somebody else could see.
+    visits = None
+    said = None
+    heard = b""
+    did = False
+    visit_ms = 10000
 
     @staticmethod
     def now():
@@ -1482,6 +1546,39 @@ class Interp:
         self.standing[-1].append(h)
         return h
 
+    def serve(self, n, env):
+        """One after another, each with a time of its own."""
+        if self.visits is None:
+            raise HewError(f"{at(self.file, n.line)}: only a compiled program "
+                           f"can serve")
+        self.eval(n.port, env)
+        self.said, outer = [], self.deadline
+        for k, sent in enumerate(self.visits, 1):
+            self.said.append(b"")
+            for part, ms in ((n.body, self.visit_ms), (n.els, 100)):
+                self.heard, self.did = sent, False
+                self.deadline = self.now() + ms / 1000
+                try:
+                    self.eval(part, {**env, "it": Record(
+                        socket(self.types), {"id": k})})
+                    break
+                except Interrupted:
+                    if self.did:
+                        break
+                finally:
+                    self.deadline = outer
+
+    def receive(self, _, into, most):
+        got, self.heard = self.heard[:most], self.heard[most:]
+        into.extend(Record(next(t for t in self.types if t.split("$")[-1]
+                                == "Byte"), {"b": b}) for b in got)
+        return len(got)
+
+    def send(self, _, xs, lo, hi):
+        self.did = True
+        self.said[-1] += bytes(x.fields["b"] for x in xs[lo:hi])
+        return True
+
     def ask(self, fn, name, args, line):
         """A call, lent what is held. It has a time of its own, as whoever
            asks must not leave it half done for the next. One that takes too
@@ -1489,6 +1586,9 @@ class Interp:
         i = next(i for i, (p, a) in enumerate(zip(fn.params, args))
                  if isinstance(a, Held) and p.ty.name.startswith("&"))
         h, lent = args[i], list(args)
+        # Who only looked has done nothing that anyone could see.
+        self.did |= fn.params[i].ty.name.startswith("&mut") \
+            or bool(set(fn.uses) - {"clock.deadline"})
         lent[i] = h.value
         outer, self.deadline = self.deadline, self.now() + self.ask_ms / 1000
         try:
@@ -1795,6 +1895,8 @@ class Interp:
             return self.do_within(n, env)
         if isinstance(n, Hold):
             return self.hold(n, env)
+        if isinstance(n, Serve):
+            return self.serve(n, env)
         if isinstance(n, Task):
             # One after another.
             return self.eval(n.call if self.room or n.els is None else n.els,

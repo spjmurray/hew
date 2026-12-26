@@ -20,6 +20,10 @@ A bare `list` is a hole, so the element type is written.
 from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Optional
+import os
+
+STD = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                   "std")
 
 
 # ── the types ───────────────────────────────────────────────────────────
@@ -258,6 +262,16 @@ def assignable(src, dst, types) -> bool:
     if (s2, d2) != (src, dst):
         return assignable(s2, d2, types)
     return False
+
+
+def socket(types):
+    """What the program calls the `Socket` of `std/net.hew`, by the file that
+       it came from, as anyone may call a type that."""
+    for name, d in types.items():
+        f = getattr(d.line, "file", None)
+        if name.split("$")[-1] == "Socket" and f and os.path.abspath(f) \
+                == os.path.join(STD, "net.hew"):
+            return name
 
 
 def holds(t):
@@ -591,7 +605,7 @@ class TypeChecker:
         from hewast import (Lit, Name, Bin, Un, Call, FieldGet, Index,
                             RecordLit, Quant, Let, Try, Raise, Match, If,
                             Block, While, Assign, Return, Within, Task,
-                            Hold)
+                            Hold, Serve)
         if n is None:
             return None
         ln = getattr(n, "line", r.line) or r.line
@@ -724,6 +738,18 @@ class TypeChecker:
                              f"given a {a}")
                 return None
             return App("held", (a,)) if a is not None else None
+
+        if isinstance(n, Serve):
+            self.want(self.infer(n.port, env, r), Prim("u16"), ln, r,
+                      "the port of a `serve`")
+            who = socket(self.c.types)
+            if who is None:
+                self.err(ln, f"{r.where()}: a `serve` gives each request `it`, "
+                             f"a Socket. Say `use net {{ Socket }}`")
+                return None
+            for part in (n.body, n.els):
+                self.infer(part, {**env, "it": Named(who)}, r)
+            return None
 
         if isinstance(n, Task):
             a = self.infer(n.call, env, r)

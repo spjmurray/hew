@@ -328,6 +328,17 @@ class Within:
 
 
 @dataclass
+class Serve:
+    """`serve port { f(it, x) } else { g(it) }`: a task for whoever connects,
+    until the program is told to stop. `it` is who connected. The `else` is
+    for one that there is no room for, and that nothing was done for."""
+    port: Any
+    body: Any
+    els: Any
+    line: int = 0
+
+
+@dataclass
 class Hold:
     """One line of a `hold`: a call whose answer is kept, by a task that
     nobody waits for, until the function that began it returns. The line is
@@ -678,11 +689,23 @@ class Parser:
                 stmts += self.together()
             elif self.peek().text == "hold" and self.peek(1).text == "{":
                 stmts += self.hold()
+            elif self.peek().text == "serve" and (
+                    self.peek(1).kind in ("name", "num")):
+                stmts.append(self.serve())
             else:
                 stmts.append(self.stmt())
             self.accept(";")
         self.expect("}")
         return Block(stmts, line)
+
+    def serve(self):
+        line = self.next().line
+        self.no_record += 1
+        port = self.expr()
+        self.no_record -= 1
+        body = self.block()
+        self.expect("else")
+        return Serve(port, body, self.block(), line)
 
     def hold(self):
         line, lets = self.next().line, []

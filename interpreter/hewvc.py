@@ -50,7 +50,7 @@ from hewcache import Sight
 from hewnum import Bits, Integers, NeedsBits, limits
 from hewast import (Lit, Name, Bin, Un, Call, FieldGet, Index, RecordLit,
                     Quant, Let, Try, Raise, Match, If, Block, While, Assign,
-                    Return, Within, Task, Hold, Range)
+                    Return, Within, Task, Hold, Serve, Range)
 
 RLIMIT = 2_000_000
 SMOKE_RLIMIT = 200_000
@@ -1253,6 +1253,20 @@ class Engine:
         v, st = self.run(n.call, st)
         ty = T.App("held", (T.strip(v.ty),))
         return Val(self.fresh("held", self.e.sort(ty)), ty), st
+
+    def x_Serve(self, n, st, want):
+        """Each is a call that nobody sees the answer of, for any `it`. They
+           write nothing here, so what is known is known after as well."""
+        v, st = self.run(n.port, st, T.Prim("u16"))
+        self.coerce(v, T.Prim("u16"), st, n.line)
+        for part in (n.body, n.els):
+            call = part.stmts[0]
+            k = self.contract(self.c.fns[call.fn.id])
+            ty = next(t for (_, t), a in zip(k.params, call.args)
+                      if isinstance(a, Name) and a.id == "it")
+            who, one = self.unknown("it", T.strip(ty), st)
+            self.branch(part, one.bind("it", who), None)
+        return None, st
 
     def x_Task(self, n, st, want):
         """It writes nothing, so it is a call, or its `else` if it may not

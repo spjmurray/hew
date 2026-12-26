@@ -128,6 +128,32 @@ fn write(xs: list<Byte>, from: u32, to: u32) -> bool
     uses { io.write }
 ```
 
+## net
+
+**`Socket`** — `id` counts them from 1.
+
+```
+type Socket = { id: u32 }
+```
+
+**`receive`** **trusted** — Append what has arrived, up to `max` bytes, and wait if nothing has. 0 means that there will be no more.
+
+```
+fn receive(s: &mut Socket, into: &mut list<Byte>, max: u32) -> u32
+    requires max >= 1, max <= 4294967295 - len(into)
+    ensures result <= max, old(len(into)) <= 4294967295 - result, len(into) == old(len(into)) + result, s.id == old(s.id)
+    uses { net.talk }
+```
+
+**`send`** **trusted** — Send bytes `from` up to but not including `to`. False if they have gone.
+
+```
+fn send(s: &mut Socket, xs: list<Byte>, from: u32, to: u32) -> bool
+    requires from <= to, to <= len(xs)
+    ensures s.id == old(s.id)
+    uses { net.talk }
+```
+
 ## screen
 
 **`Screen`**

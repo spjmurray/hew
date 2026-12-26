@@ -1,0 +1,36 @@
+// Whoever connects to a `serve`. The whole trusted surface for the network:
+// these functions have no body, nobody verifies them, and their contracts are
+// the promise. What is sent and received is bytes, and what they mean is the
+// program's to say.
+//
+// `serve` makes the `Socket`, lends it to one request and closes it when that
+// ends. It is the one this request has, so one that a program makes up is that
+// same one, or none.
+
+use io { Byte }
+
+effect net {
+    serve() -> bool
+    talk() -> bool
+}
+
+// `id` counts them from 1.
+type Socket = { id: u32 }
+
+// Append what has arrived, up to `max` bytes, and wait if nothing has. 0 means
+// that there will be no more.
+fn receive(s: &mut Socket, into: &mut list<Byte>, max: u32) -> u32
+    requires max >= 1,
+             max <= 4294967295 - len(into)
+    ensures  result <= max,
+             old(len(into)) <= 4294967295 - result,
+             len(into) == old(len(into)) + result,
+             s.id == old(s.id)
+    uses     { net.talk }
+
+// Send bytes `from` up to but not including `to`. False if they have gone.
+fn send(s: &mut Socket, xs: list<Byte>, from: u32, to: u32) -> bool
+    requires from <= to,
+             to <= len(xs)
+    ensures  s.id == old(s.id)
+    uses     { net.talk }

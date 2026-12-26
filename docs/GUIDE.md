@@ -366,6 +366,27 @@ fn transfer(c: &mut Conn, n: u32) -> bool
 }
 ```
 
+**`serve`** runs a function for whoever connects, until the program is told to stop:
+
+```hew
+use net { Socket }
+
+fn go(port: u16) -> bool
+    uses { net.serve, net.talk, held.ask, clock.deadline }
+{
+    hold { db = dial(49) }
+    serve port { request(it, db) } else { busy(it) }
+    true
+}
+```
+
+- What comes before it is done first, and only then is the port open. What comes after is done once the last request ends.
+- `it` is who connected, a `&mut Socket`: `receive` and `send` bytes. It is closed when the request ends.
+- Each request has its own memory and 10 s (`HEW_REQUEST_MS`). One that runs out ends alone.
+- The `else` is for one that there is no room for, or that ended before it had done anything, so it can say to try again.
+  One that ends early after that is told nothing.
+- It listens on this machine alone unless `HEW_LISTEN` says otherwise, for example `0.0.0.0`.
+
 **Recursion** owes a measure exactly as a loop does:
 
 ```hew

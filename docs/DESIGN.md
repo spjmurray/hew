@@ -147,7 +147,8 @@ trusted kernel. Unaddressed.
 | dead handler arms (a variant the callee cannot raise) | **implemented** |
 | `within` — a scoped budget that can only tighten | **implemented** |
 | sessions, levels, deadlock | **designed**, Z3-modelled only |
-| execution model (coroutines, EDF, admission) | **designed**, fork cost measured |
+| `serve`: a task for whoever connects, and a way to turn them away | **implemented**, a thread each |
+| execution model (coroutines, EDF, admission by lateness) | **designed**, fork cost measured |
 | an arena for a whole compiled program, with a limit | **implemented**, by `-DHEW_ARENA`; the limit ends the program |
 | `make_room`: ask for memory, and be told if there is none | **implemented** |
 | tasks that share one pool, each with a deadline, where whoever asks for too much ends | **implemented** |
@@ -733,7 +734,6 @@ all of them. It is less than channels, and needs none of what they need proved:
 
 What they are given goes by address, as nobody can write it until they end. Answers are copied out, so that what
 a task used goes with it. There are as many threads as processors, or as the container's `cpu.max`.
-A program is a set of trees of tasks and not a server: nothing here accepts a request.
 
 ### `hold`
 
@@ -758,6 +758,29 @@ outlives a request, as a connection does, and one that a request dies holding is
   `rollback` end. None can span two questions, as an ask may not take or give what has to be discharged.
 
 `within` is how long to wait for one: `within 0` does not. Not done: an asker that waits without its thread.
+
+### `serve`
+
+**Implemented**, in compiled programs. `serve port { request(it, db) } else { busy(it) }` waits for connections, and
+gives each a task with memory and time of its own. `it` is a `&mut Socket` (`std/net.hew`), for bytes in and out.
+
+- **What comes before it is the warm-up**, and has no form of its own: hold a database, load a table, and then serve.
+  If that fails the port was never open. When told to stop (SIGTERM), it lets nobody new in, serves
+  those it has, and goes on to the next line, so what is held is discharged as at the end of any function.
+- **The door is memory.** Once a request has run out, new ones are turned away until a tenth of what the warm-up
+  left is free. They are turned away as well when 256 are waiting.
+- **The `else` is for whom nothing was done**: turned away, or ended early before it sent anything, wrote anything, or
+  asked anything of what is held that could change it. So "try again" is always safe to say. If anything was done, the
+  connection is closed without a word, as nobody knows how much was. The runtime sees which, and not the program.
+- **Turning away has a thread and 100 ms of its own**, so that a slow client holds up no request.
+- **No proof rule was added**: each is a call for any `it`, whose answer nobody sees.
+- All of them run at once, so a request writes nothing that it is lent but `it`. What they share is held.
+
+`HEW_REQUEST_MS` (10,000, from when they connected), `HEW_WORKERS` (400) and `HEW_LISTEN` (127.0.0.1) are the deployment's
+to say. The suite sends a crowd to a bank with 32 MB, where one request in eight asks for 200 MB: each is served or told
+that it is busy, and the money adds up (`tests/run_tests.py`, by both sanitizers). How many a second is not measured.
+
+Not done: TLS, a connection outwards, and an asker or a request that waits without a thread. HTTP is for a library.
 
 ### Channels
 
@@ -2443,6 +2466,8 @@ Kept so the same ground is not retaken.
 | A `within` that writes what its caller has, compiled | Cut off part way, a value is in pieces, and putting it back means a copy of all it might write | One call, that returns what it made |
 | `with db { .. }`, to keep what is held for several questions | A function that is lent it does that, has a contract, and cannot be cut off by its asker's deadline | Write the function |
 | A thread for each held thing, or finishing its call by the asker's deadline | Waking one costs more than most calls. Late askers would leave it half done, or have it begun again each time | The asker runs the call, with the held memory and time |
+| HTTP in the runtime | A large piece of C that nobody proves, facing the internet | Bytes, and a library in hew |
+| An entry point with a hook for warm-up | It is what a function does before its last line | `serve` is a statement |
 | Unbounded channels | Converts overload into latency that every client times out on anyway | Bounded, depth in the type |
 | FIFO scheduling | Deadlines are in the type system and descend with the call; ignoring them wastes information already present | Earliest-deadline-first plus admission control |
 | A linter, or any warning tier | Go's answer to a permissive language is an ecosystem of linters telling you how to use it — `errcheck` for the errors it let you drop, `lostcancel` for the `defer cancel()` it let you forget. gofmt is the counter-example and the proof: the one convention Go made non-negotiable and first-party is the one nobody argues about. A warning is ignored by a human and suppressed by a machine, so it never had teeth | Principle 7. Checkable conventions are compile-time rules; the rest are advice and are deleted |
