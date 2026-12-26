@@ -490,6 +490,9 @@ class BorrowChecker:
                     reach(a) for a, p in zip(
                         x.args, self.c.fns[x.fn.id].params)
                     if p.ty.name.startswith("&mut ")))
+            elif isinstance(x, Call) and isinstance(x.fn, Name) \
+                    and x.fn.id == "make_room" and x.args:
+                yield from filter(None, [reach(x.args[0])])
 
     def exclusive(self, n, callee):
 

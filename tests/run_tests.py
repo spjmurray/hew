@@ -33,6 +33,67 @@ from hewrun import Interrupted                                          # noqa: 
 
 VERBOSE = "-v" in sys.argv
 
+# Memory that is asked for, and may not be there.
+ROOM = """
+type Num = { v: u32 }
+type Row = { at: list<Num>, n: u32 }
+type Tree = | Leaf | Node(Tree, Tree)
+
+// Asks for room `n` at a time, and stops when there is none. How many it holds.
+fn fill(most: u32, n: u32) -> u32
+    requires most <= 4000000, n <= 1000000, n >= 1
+    ensures  result <= most
+    uses     { clock.deadline }
+{
+    let xs: list<Num> = [];
+    let go = true;
+    while go && len(xs) < most
+        invariant len(xs) <= most, most <= 4000000
+        decreases 2 * (most - len(xs)) + (if go { 1 } else { 0 })
+    {
+        if make_room(xs, 1) { xs = append(xs, Num { v: len(xs) }); go = true } else { go = false }
+    };
+    len(xs)
+}
+// What was there is there after, whether or not it moved.
+fn kept(s: &mut Row, more: u32) -> bool
+    requires len(s.at) >= 1, s.at[0].v == 7
+    ensures  len(s.at) == old(len(s.at)), s.at[0].v == 7
+    uses     { }
+{ make_room(s.at, more) }
+
+fn given(xs: list<Num>, more: u32) -> u32
+    uses { }
+{ if make_room(xs, more) { len(xs) } else { len(xs) } }
+
+fn deep(n: u32) -> u32 requires n <= 100 ensures result <= 101 uses { clock.deadline }
+{
+    let rows: list<Row> = [];
+    let i: u32 = 0;
+    make_room(rows, 0);
+    while i < n invariant i <= n, n <= 100, len(rows) == i decreases n - i
+    {
+        let t = Node(Leaf, Leaf);
+        make_room(rows, 3);
+        let r = Row { at: [Num { v: 7 }], n: i };
+        kept(r, i);
+        rows = append(rows, r);
+        i = i + 1
+    };
+    len(rows)
+}
+fn go(most: u32, more: u32) -> u32
+    requires most <= 4000000, more <= 4294967295
+    uses { clock.deadline }
+{
+    let r = Row { at: [Num { v: 7 }], n: 0 };
+    let a = if kept(r, more) { 1 } else { 0 };
+    let b = given(r.at, 5);
+    let c = fill(most, 1);
+    min(c, 100000000) + min(deep(20), 101) * 0 + min(b, 1) * 0 + a * 0
+}
+"""
+
 # Loops that make trees. `last`, `lent` and `listed` keep some of them.
 KEPT = """
 type Tree = | Leaf | Node(Tree, Tree)
@@ -731,12 +792,34 @@ for label, frag, src in [
     ("a `within` without clock.deadline in the row",
      "can reach a back-edge",
      'fn f(n: u32) -> u32 { within 5 { n } else { 0 } }'),
+    ("room made in a value with no name", "that has no name",
+     "fn f(n: u32) -> bool uses { } { make_room([n], 3) }"),
+    ("a specification that asks for memory", "calls make_room",
+     "fn f(xs: &mut list<u32>) -> bool requires make_room(xs, 1) uses { } "
+     "{ true }"),
     ("a `within` in specification position", "A specification is timeless",
      'fn f(n: u32) -> u32 requires within 5 { true } else { false } '
      'uses { clock.deadline } { n }'),
 ]:
     errs = Checker(parse(src, "<x>"), "<x>").check()
     case(f"rejected: {label}", any(frag in e for e in errs), f"{errs}")
+
+# Being told there is room is worth one append and not two, and nobody is
+# promised it.
+for _src, _ok in (
+        ("fn f(xs: list<u32>) -> list<u32> uses { } "
+         "{ if make_room(xs, 1) { append(xs, 1) } else { xs } }", True),
+        ("fn f(xs: list<u32>) -> list<u32> uses { } "
+         "{ if make_room(xs, 1) { append(append(xs, 1), 2) } else { xs } }",
+         False),
+        ("fn f(xs: list<u32>) -> bool ensures result uses { } "
+         "{ make_room(xs, 1) }", False)):
+    _c = Checker(parse(_src, "<x>"), "<x>")
+    _e = _c.check()
+    import hewvc as _vc
+    _r = {o.result.kind for o in _vc.verify(_c)} if not _e else {"static"}
+    case(f"make_room: {'proved' if _ok else 'refuted'}: {_src[27:80]}",
+         (_r <= {"PROVED"}) == _ok and "static" not in _r, f"{_e} {_r}")
 
 # A budget can only tighten. Two ways an author might try to loosen one.
 src = """
@@ -3243,6 +3326,40 @@ with tempfile.TemporaryDirectory() as _t:
     case("binary-trees: more than its arena holds is refused",
          _a.returncode == 1 and b"out of memory" in _a.stderr,
          str(_a.returncode) + str(_a.stderr)[-300:])
+    # Asking for memory, and being told there is none.
+    _k = os.path.join(_t, "room.hew")
+    with open(_k, "w") as _f:
+        _f.write(ROOM)
+    for _flag, _mb, _args, _want in (
+            ([], "5", ("4000000", "4294967295"), 4000000),
+            (["-DHEW_ARENA"], "5", ("500", "9"), 500),
+            (["-DHEW_ARENA"], "5", ("4000000", "4294967295"), 1048576)):
+        hewc.build(_k, "go", _b + "_room", _flag + [
+            "-fsanitize=address,undefined", "-fno-sanitize-recover=all"])
+        _a = subprocess.run([_b + "_room", *_args], capture_output=True,
+                            text=True, env={**os.environ, "HEW_MEMORY_MB": _mb})
+        case(f"make_room: {_flag} {_args} holds {_want}", _a.returncode == 0
+             and _a.stdout.strip() == f"go({', '.join(_args)}) = {_want}",
+             _a.stdout + _a.stderr[-300:])
+    _a = subprocess.run([sys.executable, os.path.join(
+        ROOT, "interpreter", "hew.py"), "run", _k, "go", "500", "9"],
+        capture_output=True, text=True)
+    case("make_room: interpreted, the same", "go(500, 9) = 500" in _a.stdout,
+         _a.stdout + _a.stderr[-300:])
+    with open(os.path.join(_t, "rt.h"), "w") as _f:
+        _f.write("#define _GNU_SOURCE" + hewc.RUNTIME)
+    subprocess.run(["cc", "-O1", "-g", "-w", "-std=gnu11", "-DHEW_ARENA",
+                    "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                    "-I", _t, os.path.join(ROOT, "tests", "c", "arena.c"),
+                    "-o", _b + "_blocks"], check=True)
+    for _mb in ("2", "6", "20"):
+        _a = subprocess.run([_b + "_blocks", _mb, "50000"], text=True,
+                            capture_output=True,
+                            env={**os.environ, "HEW_MEMORY_MB": _mb})
+        case(f"an arena of {_mb} MB: no block is in another, and all come back",
+             _a.returncode == 0 and "whole again yes" in _a.stdout,
+             _a.stdout + _a.stderr[-300:])
+
     # A loop that keeps no tree lets a pass's memory go at once, and one that
     # does keep one must not. The second build is told that none does.
     _k = os.path.join(_t, "kept.hew")

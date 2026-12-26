@@ -650,6 +650,11 @@ class Checker:
 
     def check_call(self, node, name, fn, declared, rows, handled):
         callee = self.fns.get(name)
+        if name == "make_room" and node.args \
+                and not isinstance(root(node.args[0]), Name):
+            self.err(node.line,
+                     f"{fn.name} makes room in a value that has no name, so "
+                     f"nothing could use it. Bind it first")
         if callee is None:
             return
         missing = set(callee.uses) - declared
@@ -1451,6 +1456,10 @@ class Interp:
                     and n.fn.id in self.fns:
                 places = [a for p, a in zip(self.fns[n.fn.id].params, n.args)
                           if p.ty.name.startswith("&mut")]
+            elif isinstance(n, Call) and isinstance(n.fn, Name) \
+                    and n.fn.id == "make_room":
+                # Not to its value, but to where it is kept.
+                places = n.args[:1]
             for t in places:
                 t = root(t)
                 if isinstance(t, Name):
@@ -2213,6 +2222,9 @@ BUILTINS = {
     # specification may call must be defined on every input.
     "shl": lambda a, b: 0 if b < 0 or b >= 32 else (a << b) & 0xFFFFFFFF,
     "append": lambda xs, x: xs + [x],
+    # Here memory is the host's and is not counted, so there is always room
+    # up to the length a list can have. A program may not rely on that.
+    "make_room": lambda xs, n: len(xs) + n < 1 << 32,
     "pair": lambda a, b: (a, b),
     "triple": lambda a, b, c: (a, b, c),
     # `push`, `pop`, `set_at`, `truncate` and `at` were deleted. A list

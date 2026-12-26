@@ -149,7 +149,8 @@ trusted kernel. Unaddressed.
 | sessions, levels, deadlock | **designed**, Z3-modelled only |
 | execution model (coroutines, EDF, admission) | **designed**, fork cost measured |
 | an arena for a whole compiled program, with a limit | **implemented**, by `-DHEW_ARENA`; the limit ends the program |
-| arenas for a request, `Exhausted`, failable alloc | **designed** |
+| `make_room`: ask for memory, and be told if there is none | **implemented** |
+| an arena for each request, memory in the row of what allocates | **designed** |
 | fork at trust boundaries | **designed**, cost measured |
 | `refutes`, `lemma`, `assume` | **designed**, Z3-modelled only |
 | codegen: integers, `bool`, records, sums, `match`, types that contain themselves, lists, loops, recursion, `fn` and `fact` | **implemented** — `hewc.py`, through C; see §12o |
@@ -498,7 +499,7 @@ deleted:
 | | was | is |
 |---|---|---|
 | `clock.deadline` → `Expired` | implied variant, catchable | **not an error** — an uncatchable `Interrupted` |
-| `mem.alloc` → `Exhausted` | implied variant | **written** in `fails`; running out of memory *is* a decision the author handles |
+| `mem.alloc` → `Exhausted` | implied variant | **not an error either**: it ends the request, and nothing in it can catch that. Who means to go on asks first, with `make_room` (§10) |
 
 **The argument for uncatchable is security, not tidiness.** A callee that
 can catch the deadline and continue makes it advisory, and deadlines
@@ -595,9 +596,10 @@ specification position is too — a specification is timeless.
 
 ## 10. Memory and failure
 
-**Designed, not implemented.** A request gets an eagerly reserved arena with
-bump allocation; allocations are charged to it; `mem.alloc` returns `Exhausted`
-rather than aborting. Exhaustion is a 503 on one request, not a SIGKILL on the
+**Implemented for a whole program, by `-DHEW_ARENA`; designed for a request.**
+A request gets an eagerly reserved arena, and what it allocates is charged to it.
+Running out ends the request, as an inherited deadline does, and nothing in the request can catch it.
+Exhaustion is a 503 on one request, not a SIGKILL on the
 process. Under overcommit an arena is a promise until touched, so reservation
 must be eager; the cost is worst-case RSS and lower bin-packing density.
 
@@ -606,11 +608,20 @@ and proved unstateable for real code (§14). What that costs: rejection happens
 partway through a request rather than before it starts, so sustained overload
 spends capacity on doomed requests.
 
-**Graceful degradation as a design question.** At each `Exhausted` site the
-question is whether the work was essential or an optimisation. In CDCL, a
-learned clause is implied by the formula, so discarding it costs speed only —
-the solver degrades to DPLL, still sound and complete. A conventional runtime
-cannot express that branch; allocation failure there is death.
+**Graceful degradation is asking first.** `make_room(xs, n)` makes room in a list
+for `n` more, or changes nothing and says no. The list is the same list either way, so
+there is nothing to prove of what a failure left behind. The prover knows that yes
+means a list can be that long, which is what `append` owes, and nothing of whether
+it will be yes. It is a builtin and not an error in a row, because only who asks has a decision to
+make.
+
+It covers the list and not what is put in it: a clause kept in a list has a list of its own.
+And going on takes memory too. On uuf250-010 with 8 MB, the solver as it is runs
+out; asking before it learns a clause, and forgetting old ones when told
+no, it finishes. With 7 MB both run out, somewhere that did not ask. An earlier draft had each allocation
+raise `Exhausted`, and said that a solver which cannot keep a clause degrades to
+DPLL. This one does not: without the clause it makes the same choice again, and never
+ends. `rigs/memory/` has what was tried.
 
 ### Arenas and fork
 
@@ -768,7 +779,7 @@ absence of the feature H5 wants.** That is a genuine fork, recorded in
 heap-allocate its frame, which is allocation on the suspend path — the
 failure path allocating, as §14 already noted. The mitigation that fits
 principle 1 is to charge that frame to the request's arena, so running
-out is `Exhausted` on one request rather than a crash.
+out ends one request rather than the process.
 
 ## 12. Verification
 
@@ -1826,11 +1837,13 @@ checked at run time, as are the widths.
   §10's memory might save. Printing does
   descend, and stops with an error when the stack runs out. A record that
   reaches itself through a list alone has no node to be, and is refused.
+- **`let was = s.f; s.f = e` moves** what `s.f` held, if `e` does not read `s`.
 - **Memory is `malloc`'s, or with `-DHEW_ARENA` one block's**, of
   `HEW_MEMORY_MB` (4096 if not said). What is freed is kept by size and used
   again. Running out is an error and an exit status, as a deadline is: a
   compiled program is one request, and there is nobody else to tell. The
-  block is reserved and not touched, where §10 wants it touched. Input and
+  block is reserved and not touched, where §10 wants it touched. When it is used up, neighbours
+  that were freed are joined and what is too big is split, before it gives up. Input and
   lists come from it too, so the limit is on everything a program holds.
   **A loop that keeps none of what it makes has it all taken back at once** at
   the end of each pass, and frees no tree. It keeps none if nothing from outside
@@ -2375,7 +2388,8 @@ Kept so the same ground is not retaken.
 | A separate preemption mechanism for recursion | Not needed: the measure is evaluated at every back-edge because termination demands it, so the safepoint is already there. Same trick as the loop, second time it has paid | The `decreases` evaluation at a recursive call |
 | Measure variance as a signature-variance dimension | Rig 11: a singleton SCC's measure is named by nothing outside it, so there is no variance to constrain; a multi-member SCC's measure is an interface between its members and needs the whole component re-verified | A compilation-unit rule: the SCC is the unit of re-verification |
 | A specification timeout raising `Expired` | It is not a program error: the author wrote no back-edge and no `decreases`, and no declared row should have to name it | `SpecBudget`, uncatchable — **since absorbed into `Interrupted`** |
-| Implied error variants (`uses { clock.deadline }` adding `Expired`) | Saved repeating a variant, at the price of a written `fails { }` not being the row. The wrong assumption was not the implication but that interruption is an error variant: it is not decided by the function and has no `when` | `Interrupted` — undeclarable and uncatchable — and `Exhausted` written out |
+| Implied error variants (`uses { clock.deadline }` adding `Expired`) | Saved repeating a variant, at the price of a written `fails { }` not being the row. The wrong assumption was not the implication but that interruption is an error variant: it is not decided by the function and has no `when` | `Interrupted` — undeclarable and uncatchable — and memory asked for with `make_room` |
+| `Exhausted` raised by every allocation, and a `within` for memory | The first is a row in half of all functions for the few that would handle it. The second forgets all that its body wrote, so a step that changes the solver cannot be undone by it | `make_room`, and running out anywhere else ends the request. `rigs/memory/` |
 | A catchable deadline | A callee that catches it and continues makes it advisory; deadlines descend with the call and the scheduler depends on them. Advisory deadlines are a DoS surface | Uncatchable inherited deadline, plus `within` for a budget of your own |
 | `WithTimeout` + `defer cancel()`, Go-style | Two things to get right at every site and a release a call site can skip — the `defer` class of mistake already deleted once. Simon's read: "messy and under used in all fairness" | `within { } else { }`, where the release is leaving the block |
 
@@ -2447,8 +2461,8 @@ adversarial review are closed; what follows is the project, not a defect list.
 11. **Heap frames on the suspend path.** A recursive suspendable function
     must heap-allocate its frame — allocation on the failure path, which
     §14 already flags. The decision is to charge it to the request's
-    arena, so exhaustion is `Exhausted` on one request rather than a
-    crash; forbidding recursion in suspendable functions is statically
+    arena, so exhaustion ends one request rather than the
+    process; forbidding recursion in suspendable functions is statically
     checkable today with the SCC machinery, and was rejected for deleting
     a capability the operator needs rather than one the author wants.
     **Designed; there are no arenas and no channels yet.** The grammar has no

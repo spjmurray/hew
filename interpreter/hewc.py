@@ -372,6 +372,7 @@ class Emitter:
         self.fns = {d.name: d for d in decls if isinstance(d, FnDecl)}
         interp = Interp(decls, path)
         self.written, self.writes = interp.written, interp.writes
+        self.outs = set()                # each `let` that takes what it names
         self.tc = TypeChecker(checker)
         self.structs, self.struct_c = {}, []
         self.held, self.late, self.nest, self.deep = {}, [], 0, False
@@ -542,6 +543,13 @@ static void {name}_{free(t)}({name} *a) {{ {each} hew_put(a->at, (size_t)a->cap 
 static void {name}_room({name} *a, uint32_t n) {{
     if (n <= a->cap) return;
     a->at = hew_grow(a->at, &a->cap, n, sizeof({e}), {int(deep)});
+}}
+__attribute__((unused)) static bool {name}_make_room({name} *a, uint32_t n) {{
+    if ((uint64_t)a->len + n <= a->cap) return true;
+    void *p = hew_make_room(a->at, &a->cap, a->len, n, sizeof({e}), {int(deep)});
+    if (!p) return false;
+    a->at = p;
+    return true;
 }}
 static inline void {name}_{copy(t)}({name} *a, const {name} *b) {{
     if (a == b) return;
@@ -763,9 +771,9 @@ static inline void {name}_free({name} *a) {{
         """May evaluating this write something another operand reads?"""
         return any(isinstance(x, Assign) or
                    (isinstance(x, Call) and isinstance(x.fn, Name)
-                    and any(p.ty.name.startswith("&mut")
+                    and (x.fn.id == "make_room" or any(p.ty.name.startswith("&mut")
                             for p in getattr(self.fns.get(x.fn.id),
-                                             "params", ())))
+                                             "params", ()))))
                    for x in walk(n))
 
     def exprs(self, ns, lent=()):
@@ -938,12 +946,28 @@ static inline void {name}_free({name} *a) {{
     def block(self, n, want):
         def go():
             v = None
+            for s, then in zip(n.stmts, n.stmts[1:]):
+                if self.taken_out(s, then):
+                    self.outs.add(id(s))
             for i, s in enumerate(n.stmts):
                 v = self.stmt(s, want and i == len(n.stmts) - 1)
             if want and v is None:
                 self.refuse("a block with no value where one is needed")
             return v
         return self.scoped(go)
+
+    def taken_out(self, s, then):
+        """`let was = s.cs; s.cs = e`, where `e` does not read `s`: nobody can
+           see what is in `s.cs` between the two, so it is moved, not copied."""
+        if not (isinstance(s, Let) and s.handler is None
+                and isinstance(s.value, FieldGet) and isinstance(then, Assign)
+                and same_place(then.target, s.value)):
+            return False
+        at = s.value
+        while isinstance(at, FieldGet):
+            at = at.obj
+        return isinstance(at, Name) and at.id != s.name and not any(
+            isinstance(x, Name) and x.id == at.id for x in walk(then.value))
 
     def if_(self, n, want):
         c = self.expr(n.cond)
@@ -1105,6 +1129,8 @@ static inline void {name}_free({name} *a) {{
                 self.emit(f"{v.c}.len = 0;")
         else:
             v = self.expr(s.value)
+            if id(s) in self.outs:
+                v = Val(v.c, v.ty, True)
         if s.ty is not None:
             pass
         elif type(v.ty) is int:
@@ -1557,6 +1583,10 @@ static inline void {name}_free({name} *a) {{
             dst = Val(t, vs[0].ty, True)
             self.push(dst, vs[1])
             return dst
+        if name == "make_room":
+            c, t = self.ctype(self.norm(vs[0].ty)), self.fresh(BOOL)
+            self.emit(f"{t} = {c}_make_room(&{vs[0].c}, {vs[1].c});")
+            return Val(t, BOOL)
         if name in ("min", "max"):
             a, b = vs
             ty = join(self.norm(a.ty), self.norm(b.ty))
@@ -2106,7 +2136,94 @@ static inline uint32_t hew_class(size_t size, size_t *full) {
     *full = (q + 1) << low;
     return (top - 7) * 4 + (uint32_t)(q - 4) + 8;
 }
-__attribute__((unused)) static inline void *hew_get(size_t size) {
+// The block is used up. What was freed is still there, in the wrong sizes.
+static inline size_t hew_full(uint32_t c) {
+    return c < 8 ? ((size_t)c + 1) << 4
+                 : (size_t)((c - 8) % 4 + 5) << ((c - 8) / 4 + 5);
+}
+// Give back `n` bytes, a multiple of 16, as the largest classes that fit.
+static void hew_shred(char *p, size_t n) {
+    while (n) {
+        size_t full;
+        uint32_t c = hew_class(n, &full);
+        if (full > n) full = hew_full(--c);
+        struct hew_spare *s = (struct hew_spare *)p;
+        HEW_SHOW(s, sizeof *s);
+        s->next = hew_spares[c];
+        hew_spares[c] = s;
+        HEW_HIDE(p, full);
+        p += full;
+        n -= full;
+    }
+}
+static void *hew_split(uint32_t c, size_t full) {
+    for (; c < 256; c++) {
+        struct hew_spare *s = hew_spares[c];
+        if (!s) continue;
+        HEW_SHOW(s, sizeof *s);
+        hew_spares[c] = s->next;
+        hew_shred((char *)s + full, hew_full(c) - full);
+        return s;
+    }
+    return 0;
+}
+// A list of spares in order of address, by merging. `next` is all there is.
+static struct hew_spare *hew_sorted(struct hew_spare *s, size_t n) {
+    if (n < 2) {
+        if (s) { HEW_SHOW(s, sizeof *s); s->next = 0; }
+        return s;
+    }
+    struct hew_spare *b = s, *out = 0, **to = &out;
+    for (size_t i = 0; i < n / 2; i++) { HEW_SHOW(b, sizeof *b); b = b->next; }
+    s = hew_sorted(s, n / 2);
+    b = hew_sorted(b, n - n / 2);
+    while (s && b) {
+        struct hew_spare **least = s < b ? &s : &b;
+        *to = *least;
+        to = &(*to)->next;
+        *least = *to;
+    }
+    *to = s ? s : b;
+    return out;
+}
+// Neighbours become one block, class by class into order and then all together.
+__attribute__((noinline, cold)) static void hew_join(void) {
+    struct hew_spare *all = 0;
+    size_t n = 0;
+    // The low bits of an address are free, and say nothing of a size, so the
+    // size goes beside `next`: the least there is has room for both.
+    for (uint32_t c = 0; c < 256; c++)
+        for (struct hew_spare *s = hew_spares[c], *t; s; s = t, n++) {
+            HEW_SHOW(s, 16);
+            t = s->next;
+            ((size_t *)s)[1] = hew_full(c);
+            s->next = all;
+            all = s;
+        }
+    memset(hew_spares, 0, 256 * sizeof *hew_spares);
+    for (struct hew_spare *s = hew_sorted(all, n), *t; s; s = t) {
+        char *p = (char *)s;
+        size_t size = 0;
+        t = s;
+        while (t && (char *)t == p + size) {
+            size += ((size_t *)t)[1];
+            t = t->next;
+        }
+        HEW_HIDE(p, size);
+        if (p + size == hew_at) hew_at = p;
+        else hew_shred(p, size);
+    }
+}
+__attribute__((noinline, cold)) static void *hew_scrape(uint32_t c, size_t full) {
+    void *p = hew_split(c, full);
+    if (p) return p;
+    hew_join();
+    if ((size_t)(hew_end - hew_at) < full) return hew_split(c, full);
+    p = hew_at;
+    hew_at += full;
+    return p;
+}
+static inline void *hew_ask(size_t size) {
     size_t full;
     uint32_t c = hew_class(size, &full);
     struct hew_spare *s = hew_spares[c];
@@ -2116,9 +2233,10 @@ __attribute__((unused)) static inline void *hew_get(size_t size) {
         return s;
     }
     if (__builtin_expect(!hew_at, 0)) hew_arena();
-    if ((size_t)(hew_end - hew_at) < full) hew_die("out of memory");
     void *p = hew_at;
-    hew_at += full;
+    if (__builtin_expect((size_t)(hew_end - hew_at) < full, 0)) {
+        if (!(p = hew_scrape(c, full))) return 0;
+    } else hew_at += full;
     HEW_SHOW(p, size);
     return p;
 }
@@ -2137,20 +2255,28 @@ __attribute__((unused)) static inline void hew_put(void *p, size_t size) {
     hew_spares[c] = s;
     HEW_HIDE(p, full);
 }
-__attribute__((unused)) static void *hew_regrow(void *p, size_t was, size_t size) {
+__attribute__((unused)) static inline void *hew_get(size_t size) {
+    void *p = hew_ask(size);
+    if (__builtin_expect(!p, 0)) hew_die("out of memory");
+    return p;
+}
+__attribute__((unused)) static void *hew_ask_regrow(
+        void *p, size_t was, size_t size) {
     size_t had, full;
-    if (!p) return hew_get(size);
+    if (!p) return hew_ask(size);
     if (hew_class(was, &had) == hew_class(size, &full)) {
         HEW_SHOW(p, size);
         return p;
     }
     if ((char *)p + had == hew_at) {
-        if ((size_t)(hew_end - (char *)p) < full) hew_die("out of memory");
-        hew_at = (char *)p + full;
-        HEW_SHOW(p, size);
-        return p;
+        if ((size_t)(hew_end - (char *)p) >= full) {
+            hew_at = (char *)p + full;
+            HEW_SHOW(p, size);
+            return p;
+        }
     }
-    void *q = hew_get(size);
+    void *q = hew_ask(size);
+    if (!q) return 0;
     memcpy(q, p, was);
     hew_put(p, was);
     return q;
@@ -2167,14 +2293,18 @@ __attribute__((unused)) static inline void hew_put(void *p, size_t size) {
     (void)size;
     free(p);
 }
-__attribute__((unused)) static inline void *hew_regrow(
+__attribute__((unused)) static inline void *hew_ask_regrow(
         void *p, size_t was, size_t size) {
     (void)was;
-    p = realloc(p, size);
+    return realloc(p, size);
+}
+#endif
+__attribute__((unused)) static inline void *hew_regrow(
+        void *p, size_t was, size_t size) {
+    p = hew_ask_regrow(p, was, size);
     if (!p) hew_die("out of memory");
     return p;
 }
-#endif
 // A slot that will hold a list starts as an empty one, which is all zeroes.
 __attribute__((unused)) static void *hew_grow(
         void *p, uint32_t *cap, uint32_t n, size_t size, int zero) {
@@ -2185,6 +2315,23 @@ __attribute__((unused)) static void *hew_grow(
     if (zero) memset((char *)p + *cap * size, 0, (want - *cap) * size);
     *cap = (uint32_t)want;
     return p;
+}
+// `make_room`, for a list without it: where the list is now, or null if it is
+// where it was and there is no more. It asks for as much as growing would, then
+// for no more than it needs.
+__attribute__((unused)) static void *hew_make_room(
+        void *p, uint32_t *cap, uint32_t len, uint32_t more, size_t size,
+        int zero) {
+    uint64_t need = (uint64_t)len + more, want = (uint64_t)*cap * 2;
+    if (need > UINT32_MAX) return 0;
+    if (want < need) want = need;
+    if (want > UINT32_MAX) want = UINT32_MAX;
+    void *q = hew_ask_regrow(p, *cap * size, want * size);
+    if (!q && want > need) q = hew_ask_regrow(p, *cap * size, (want = need) * size);
+    if (!q) return 0;
+    if (zero) memset((char *)q + *cap * size, 0, (want - *cap) * size);
+    *cap = (uint32_t)want;
+    return q;
 }
 """
 

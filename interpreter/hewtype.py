@@ -370,6 +370,8 @@ BUILTIN_SIGS = {
     "shl":      ([U32, N], U32),
     "shr":      ([U32, N], U32),
     "append":   ([App("list", (T,)), T], App("list", (T,))),
+    # Not in SPEC_BUILTINS: its answer is not a function of what it is given.
+    "make_room": ([App("list", (T,)), U32], BOOL),
     # `old(e)` is e's value on entry, so it has e's type.
     "old":      ([T], T),
     "pair":     ([T, U], App("tuple", (T, U))),

@@ -1,6 +1,7 @@
 # How a program finds out that it is out of memory
 
-**Nothing here is implemented.** The question is what DESIGN §10 should say.
+**What came of this is `make_room`**, which is implemented, and DESIGN §10 says so. The rest is how it was
+arrived at. The question was what §10 should say.
 
 - **Errors**, which is what it says now: an allocation may raise `Exhausted`, and
   every function it can come out of says so in `fails`.
@@ -77,16 +78,31 @@ given enough room, and is slower.
 `clock.deadline` and 12 declare nothing, which DESIGN §11 says means there is nothing to
 interrupt. If memory can stop them, law 9 wants it said.
 
-## What is proposed now
+**8. Asking first works, with real memory.** With `make_room` built, uuf250-010 in an arena
+of so many MB, where the solver asks before it learns a clause and forgets old ones
+if told no:
+
+| MB | as it is | asking |
+|---|---|---|
+| 7 | runs out | runs out |
+| 8 | runs out | **finishes** |
+| 9 | finishes | finishes |
+
+At first asking made no difference at any limit. The arena gave up at 12 MB with 5.1 free in the
+wrong sizes, and `reduce` copied every clause before it dropped one. With both mended
+the solver as it is needs 9 MB and not 14.
+
+## What was proposed
 
 The budget is withdrawn, and so is asking what is left, which would show a program what
 its compiler chose to copy. In their place:
 
 - **`reserve(xs, n)`, which may fail**, and changes nothing if it does. Only a
-  function that means to recover says anything of it.
+  function that means to recover says anything of it. Built as `make_room`, which
+  answers yes or no, as the list is the same list either way.
 - **Running out anywhere else ends the request**, and nobody in it can catch that, as with
   a deadline that was inherited.
-- **An effect for memory in the row** of what allocates, as a loop has
+- **An effect for memory in the row**, not built, of what allocates, as a loop has
   `clock.deadline`. That is one word in about half of all functions.
 
 This reverses DESIGN §9 and §14, which have `Exhausted` written out for every
@@ -100,7 +116,8 @@ allocation.
   nobody handled an error or chose where a budget goes.
 - `drop.py` never runs out. It times being ready to, leaves out keeping count, and does
   not time errors. `survive.py` refuses, but counts clauses and not bytes.
-- `reserve` is a stand-in. Nothing proves yet that what follows it has room.
+- `reserve` in `reserve.hew` is a stand-in for `make_room`. Nothing proves that what follows either has the
+  memory, only that the list is not too long.
 - What a longjmp out of half an allocation leaves in the heap was not tested.
 - hewc compiles neither `fails` nor `within` yet. Both would have to be built.
 - Nine programs, by one author, none of them a server.

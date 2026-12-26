@@ -1386,6 +1386,20 @@ class Engine:
             self.below(i, n.term), at(out, i) == at(xs, i))))
         return Val(out, rep)
 
+    def b_make_room(self, n, a, st):
+        """The list is what it was, so nothing is written. Whether there was
+           the memory is nobody's to know, but if there was, a list can be
+           that long."""
+        rep = T.underlying(T.strip(a[0].ty), self.types)
+        size = Val(self.length(self.listy(rep)[1](a[0].term)), T.U32)
+        more = self.coerce(a[1], T.U32, st, n.line)
+        yes = self.fresh("room", self.z3.BoolSort(self.ctx))
+        self.define(self.z3.Implies(yes, self.e.num.compare(
+            operator.le,
+            self.e.num.exact("+", self.exact(size), self.exact(more)),
+            self.e.num.const(limits(32, False)[1]))))
+        return Val(yes, T.BOOL)
+
     def b_pair(self, n, a, st):
         a = [self.coerce(v, concrete(T.strip(v.ty)), st, n.line) for v in a]
         ty = T.App("tuple", tuple(v.ty for v in a))

@@ -908,8 +908,8 @@ fn reduce(s: &mut S, p: &mut Proof) -> bool
     uses    { clock.deadline }
 {
     let cut = cutoff(s);
-    let was = s.cs;
     let empty: list<Clause> = [];
+    let was = s.cs;
     s.cs = empty;
     s.learnts = 0;
     let i = 0;

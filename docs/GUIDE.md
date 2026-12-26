@@ -411,11 +411,27 @@ fn bump(b: &mut Bag, i: u32) -> bool
 }
 ```
 
-The builtins for a list are `len(xs)` and `append(xs, x)`, and that is
-all of them: **nothing removes or truncates**. A bounded collection is
+The builtins for a list are `len(xs)`, `append(xs, x)` and `make_room(xs, n)`,
+and that is all of them: **nothing removes or truncates**. A bounded collection is
 therefore a fixed backing store plus a live count, not a list you
 shorten. The integer builtins are `min`, `max`, `abs`, `popcount`, and
 `shl` and `shr`, which are `u32` only; `&`, `|` and `^` are operators.
+
+**`make_room(xs, n)` asks for the memory** for `n` more, and is `false` if there is
+none. `xs` is the same list either way. Running out anywhere else ends the program, so ask
+where there is something else to do, such as forgetting what can be worked out
+again. Yes also proves that `n` more is not too long for a list:
+
+```hew
+fn remember(seen: &mut list<Cell>, c: Cell) -> bool
+    uses { }
+{
+    if make_room(seen, 1) { seen = append(seen, c); true } else { false }
+}
+```
+
+It is for the list alone. If what you append holds a list, that is asked for
+separately.
 
 `scatter(seed, key, mask)` is a hash: a `u32` no more than `mask`, which is one
 less than the number of rows, a power of two. `key` is anything a `map` can have
