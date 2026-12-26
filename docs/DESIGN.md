@@ -745,8 +745,10 @@ outlives a request, as a connection does, and one that a request dies holding is
 - It goes to parameters and tasks, and not into a record, a list or an answer, as it ends with the function.
 - A task that says `held.ask` may have the effects of what it asks. Which is first is then not known, and the row says so.
 
-Not done: several questions with nobody between, as a transaction needs if it is not one call; one that does not wait, as
-telemetry needs; an asker that waits without its thread.
+- **A transaction is a function** that is lent the connection, with a linear value from `begin` that only `commit` and
+  `rollback` end. None can span two questions, as an ask may not take or give what has to be discharged.
+
+Not done: one that does not wait, as telemetry needs; an asker that waits without its thread.
 
 ### Channels
 
@@ -2429,6 +2431,7 @@ Kept so the same ground is not retaken.
 | `defer` for resource cleanup | Must be remembered at each site — the class of mistake the language exists to delete | `discharged_by` on the type: linearity already implies exactly one consumer |
 | Reading the clock at a safepoint | 70× the loop it guards | A relaxed load of a flag written by a timer thread |
 | `async`/`await` keywords | The effect row already says which functions can suspend; a second colour is a second spelling | Lowering driven by the row |
+| `with db { .. }`, to keep what is held for several questions | A function that is lent it does that, has a contract, and cannot be cut off by its asker's deadline | Write the function |
 | A thread for each held thing, or finishing its call by the asker's deadline | Waking one costs more than most calls. Late askers would leave it half done, or have it begun again each time | The asker runs the call, with the held memory and time |
 | Unbounded channels | Converts overload into latency that every client times out on anyway | Bounded, depth in the type |
 | FIFO scheduling | Deadlines are in the type system and descend with the call; ignoring them wastes information already present | Earliest-deadline-first plus admission control |

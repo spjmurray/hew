@@ -296,6 +296,55 @@ fn go(d: u8, work: u32, wait: u32) -> u32
 }
 """
 
+# A transaction is a function that has the connection, and a linear value that it
+# cannot return without ending. No form of its own is needed.
+HELD_TX = """
+use io { Byte, write }
+// A connection, and a transaction on it that has to be ended one way or the other.
+linear type Conn = { id: u8, a: u32, b: u32 } discharged_by close
+linear type Tx = { a: u32, b: u32 } discharged_by lost
+fn say(b: u8) -> bool uses { io.write } { write([Byte { b: b }, Byte { b: 10 }], 0, 2); true }
+fn close(c: Conn) -> bool uses { io.write } { say(67) }
+fn lost(t: Tx) -> bool uses { io.write } { say(76) }
+fn dial(id: u8) -> Conn uses { io.write } { say(68); Conn { id: id, a: 400, b: 600 } }
+fn begin(c: &mut Conn) -> Tx
+    ensures result.a == c.a, result.b == c.b
+    uses { io.write }
+{ say(66); Tx { a: c.a, b: c.b } }
+fn commit(c: &mut Conn, t: Tx) -> bool uses { io.write } { c.a = t.a; c.b = t.b; say(75); lost(t) }
+fn rollback(c: &mut Conn, t: Tx) -> bool uses { io.write } { say(82); lost(t) }
+fn spin(n: u32) -> u32 uses { clock.deadline }
+{
+    let i = 0; let h = 1;
+    while i < n invariant i <= n decreases n - i { h = scatter(7, h, 4294967295); i = i + 1; }
+    h
+}
+fn transfer(c: &mut Conn, n: u32, work: u32) -> bool
+    uses { io.write, clock.deadline }
+{
+    let t = begin(c);
+    if t.a < n || t.b > 1000 { rollback(c, t); false } else {
+        t.a = t.a - n;
+        let w = spin(work);
+        if n <= 1000 { t.b = t.b + n };
+        commit(c, t);
+        w != 4294967295
+    }
+}
+fn total(c: &Conn) -> u32 uses { } { c.a % 10000 + c.b % 10000 }
+fn request(db: held<Conn>, n: u32, work: u32) -> u32
+    uses { held.ask, io.write, clock.deadline }
+{ if transfer(db, n, work) { 1 } else { 0 } }
+fn go(n: u32, work: u32) -> u32
+    uses { held.ask, io.write, clock.deadline }
+{
+    hold { db = dial(49) }
+    together { x = request(db, n, work) else { 7 } }
+    let y = request(db, 5000, 0);
+    total(db) % 100000 * 100 + x % 10 * 10 + y % 10
+}
+"""
+
 # Calls run at once, each with its own memory, by `together`.
 TOGETHER = """
 type Tree = | Leaf(u32) | Fork(Tree, Tree)
@@ -1250,6 +1299,22 @@ for _what, _src, _ok in (
     _ks = {o.result.kind for o in hewvc.verify(_c, {"go"})}
     case(f"held, and proved: {_what}: {_ok}",
          _ks == {"PROVED"} if _ok else "REFUTED" in _ks, f"{_ks}")
+
+for _what, _was, _now, _frag in (
+        ("ended on every path", "", "", None),
+        ("never committed", "        commit(c, t);\n", "", "without consuming"),
+        ("left open on one path", "{ rollback(c, t); false }", "{ false }",
+         "without consuming"),
+        ("over two questions", "{ if transfer(db, n, work) { 1 } else { 0 } }",
+         "{ let t = begin(db); commit(db, t); 1 }", "has to be discharged")):
+    assert _was in HELD_TX
+    _src = HELD_TX.replace(
+        "use io { Byte, write }", "type Byte = { b: u8 }\nfn write(xs: "
+        "list<Byte>, a: u32, b: u32) -> bool uses { io.write }")
+    _e = Checker(parse(_src.replace(_was, _now) if _was else _src, "<x>"),
+                 "<x>").check()
+    case(f"a transaction, {_what}",
+         any(_frag in x for x in _e) if _frag else not _e, f"{_e}")
 
 # Lent part of what a deadline may discharge, a function could break a `where`
 # that the discharge was proved on, and mend it too late.
@@ -3971,10 +4036,21 @@ with tempfile.TemporaryDirectory() as _t:
          _ended(_k, (0, 5), 60000))
     with open(_k + "2.hew", "w") as _f:
         _f.write(HELD_BANK)
+    with open(_k + "3.hew", "w") as _f:
+        _f.write(HELD_TX)
     for _s in ("address,undefined", "thread"):
         _fl = ["-g", "-O1", "-fsanitize=" + _s, "-fno-sanitize-recover=all"]
         hewc.build(_k, "go", _b + "_held", _fl + ["-DHEW_ASK_MS=200"])
         hewc.build(_k + "2.hew", "go", _b + "_bank", _fl)
+        # Begun, lost with its connection, dialled again, and nothing moved.
+        hewc.build(_k + "3.hew", "go", _b + "_tx", _fl + ["-DHEW_ASK_MS=200"])
+        for _n, _want in (("0", "D B K L B R L C 100010"),
+                          ("4000000000", "D B L C D B R L C 100070")):
+            _a = subprocess.run(["setarch", "-R", _b + "_tx", "10", _n],
+                                capture_output=True, text=True)
+            case(f"a transaction, by the {_s} sanitizer: {_n}",
+                 _a.stdout.replace(f"go(10, {_n}) = ", "").split()
+                 == _want.split(), _a.stdout + _a.stderr[-600:])
         for _x, _n, _want in (("0", "5", _said + "C1\ngo(0, 5) = 9\n"),
                               ("1", "4000000000", _said + "O\nC1\n")):
             _a = subprocess.run(["setarch", "-R", _b + "_held", _x, _n],

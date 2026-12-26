@@ -351,6 +351,18 @@ fn request(db: held<Conn>, log: held<Log>, n: u8) -> u32
   does fail, what is held is discharged and begun again, by the same call, and only the asker ends.
 - Whoever has one thing that is held may ask for another, and never in a circle.
 
+A transaction is one such function. Make what `begin` returns linear, and end it in `commit` and in `rollback`: then no
+path can return with it open. If the function dies, the connection is discharged with it.
+
+```hew
+fn transfer(c: &mut Conn, n: u32) -> bool
+    uses { io.write }
+{
+    let t = begin(c);
+    if t.a < n { rollback(c, t); false } else { t.a = t.a - n; commit(c, t); true }
+}
+```
+
 **Recursion** owes a measure exactly as a loop does:
 
 ```hew
