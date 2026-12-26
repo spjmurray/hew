@@ -2,7 +2,7 @@
 """Law 6, for the third implementation: compiled code means what the
 interpreter means.
 
-    python3 tests/fuzzc.py [N] [SEED] [-v] [--arena]
+    python3 tests/fuzzc.py [N] [SEED] [-v] [--arena | --tasks]
     python3 tests/fuzzc.py N SEED --break      show it can find something
 
 Generates programs that lean on what C gets wrong — copies, nested lists,
@@ -515,7 +515,8 @@ fn go(x: u32, y: u32) -> Out
 """
 
 
-SAN = [*(["-DHEW_ARENA"] if "--arena" in sys.argv else []), "-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
+SAN = [*(["-DHEW_ARENA"] if "--arena" in sys.argv else []),
+       *(["-DHEW_TASKS"] if "--tasks" in sys.argv else []), "-O1", "-g", "-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
 
 
 def one(src, args, tmp):

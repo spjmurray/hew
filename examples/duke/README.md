@@ -170,6 +170,7 @@ unit, by a script that says what it compares:
 | `netcheck.py`, with `PLAYERS`, `SAY=1`, `GONE=500` | several copies of the game over a network, played wildly: that each has the same world at every tick |
 | `tallycheck.py` | what is up between levels, against the released `dobonus` itself |
 | `filmcheck.py` | films, every picture, when it is due and what is heard with it, against the released `ANIMLIB.C` and `playanm` |
+| `fps.py` | how long it takes to work out a frame, one build beside another; not against the original |
 | `framecheck.py`, and with `PLAN=1` or `LEAN=512` | the picture, the floors of the map, and the picture on its side, pixel by pixel |
 | `synthcheck.py` `songcheck.py` `dspcheck.py` `stripcheck.py` | the music, against FluidSynth and floating point |
 

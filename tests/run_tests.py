@@ -3333,7 +3333,9 @@ with tempfile.TemporaryDirectory() as _t:
     for _flag, _mb, _args, _want in (
             ([], "5", ("4000000", "4294967295"), 4000000),
             (["-DHEW_ARENA"], "5", ("500", "9"), 500),
-            (["-DHEW_ARENA"], "5", ("4000000", "4294967295"), 1048576)):
+            (["-DHEW_ARENA"], "5", ("4000000", "4294967295"), 1048576),
+            (["-DHEW_TASKS"], "5", ("500", "9"), 500),
+            (["-DHEW_TASKS"], "5", ("4000000", "4294967295"), 1179648)):
         hewc.build(_k, "go", _b + "_room", _flag + [
             "-fsanitize=address,undefined", "-fno-sanitize-recover=all"])
         _a = subprocess.run([_b + "_room", *_args], capture_output=True,
@@ -3348,17 +3350,31 @@ with tempfile.TemporaryDirectory() as _t:
          _a.stdout + _a.stderr[-300:])
     with open(os.path.join(_t, "rt.h"), "w") as _f:
         _f.write("#define _GNU_SOURCE" + hewc.RUNTIME)
-    subprocess.run(["cc", "-O1", "-g", "-w", "-std=gnu11", "-DHEW_ARENA",
-                    "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-                    "-I", _t, os.path.join(ROOT, "tests", "c", "arena.c"),
-                    "-o", _b + "_blocks"], check=True)
-    for _mb in ("2", "6", "20"):
-        _a = subprocess.run([_b + "_blocks", _mb, "50000"], text=True,
+    for _way in ("-DHEW_ARENA", "-DHEW_TASKS"):
+        subprocess.run(["cc", "-O1", "-g", "-w", "-std=gnu11", _way,
+                        "-fsanitize=address,undefined",
+                        "-fno-sanitize-recover=all", "-I", _t, "-pthread",
+                        os.path.join(ROOT, "tests", "c", "arena.c"),
+                        "-o", _b + "_blocks"], check=True)
+        for _mb in ("2", "6", "20"):
+            _a = subprocess.run([_b + "_blocks", _mb, "50000"], text=True,
+                                capture_output=True,
+                                env={**os.environ, "HEW_MEMORY_MB": _mb})
+            case(f"{_way} of {_mb} MB: no block is in another, and all come back",
+                 _a.returncode == 0 and "whole again yes" in _a.stdout,
+                 _a.stdout + _a.stderr[-300:])
+    # A server with too little memory: requests run out, and the rest are right.
+    for _s in ("address,undefined", "thread"):
+        subprocess.run([sys.executable, os.path.join(
+            ROOT, "rigs", "threads", "serve.py"), _t, _s], check=True)
+        _a = subprocess.run(["setarch", "-R", os.path.join(_t, "serve"), "2",
+                             "1", "2", "20", "900", "10"], text=True,
                             capture_output=True,
-                            env={**os.environ, "HEW_MEMORY_MB": _mb})
-        case(f"an arena of {_mb} MB: no block is in another, and all come back",
-             _a.returncode == 0 and "whole again yes" in _a.stdout,
-             _a.stdout + _a.stderr[-300:])
+                            env={**os.environ, "HEW_MEMORY_MB": "10"})
+        case(f"tasks that share too little memory, by the {_s} sanitizer",
+             _a.returncode == 0 and "pool back whole" in _a.stdout
+             and not re.search(r"served 0%|ran out 0", _a.stdout),
+             _a.stdout + _a.stderr[-600:])
 
     # A loop that keeps no tree lets a pass's memory go at once, and one that
     # does keep one must not. The second build is told that none does.
@@ -3376,7 +3392,8 @@ with tempfile.TemporaryDirectory() as _t:
             hewc.Emitter.keeps_nothing = _keeps
         _a = subprocess.run([_b + "_kept", "5"], capture_output=True, text=True,
                             env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
-        _said.append((_a, open(_b + "_kept.c").read().count("HEW_PASSED(") - 2))
+        _said.append((_a, open(_b + "_kept.c").read().count("HEW_PASSED(")
+                          - hewc.RUNTIME.count("HEW_PASSED(")))
     (_a, _n), (_z, _m) = _said
     case("an arena: a pass's trees go, and a kept one stays",
          _a.stdout.strip() == "go(5) = 2162" and _n == 2,

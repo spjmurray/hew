@@ -1984,15 +1984,47 @@ RUNTIME = r"""
 #include <sys/time.h>
 #include <unistd.h>
 
-static _Atomic int hew_stop;
+// With HEW_TASKS each thread has a task of its own, and so its own of all this.
+#ifdef HEW_TASKS
+#define HEW_ARENA
+#define HEW_OWN static __thread
+#include <pthread.h>
+#include <setjmp.h>
+#include <time.h>
+HEW_OWN jmp_buf *hew_edge;
+HEW_OWN const char *hew_why;
+#else
+#define HEW_OWN static
+#endif
+HEW_OWN _Atomic int hew_stop;
 
 __attribute__((noreturn, cold)) static void hew_die(const char *why) {
+#ifdef HEW_TASKS
+    if (hew_edge) { hew_why = why; longjmp(*hew_edge, 1); }
+#endif
     fprintf(stderr, "runtime error: %s\n", why);
     exit(1);
 }
+#ifdef HEW_TASKS
+// When this task is to end, by the monotonic clock, or 0. The flag only says to
+// look: it may have been meant for the task that this thread had before.
+HEW_OWN _Atomic int64_t hew_due;
+static int64_t hew_now_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1000000000ll + t.tv_nsec;
+}
+__attribute__((cold, noinline)) static void hew_interrupted(void) {
+    atomic_store(&hew_stop, 0);
+    int64_t due = atomic_load(&hew_due);
+    if (due && hew_now_ns() >= due)
+        hew_die("interrupted: the deadline passed at a back-edge");
+}
+#else
 __attribute__((noreturn, cold)) static void hew_interrupted(void) {
     hew_die("interrupted: the deadline passed at a back-edge");
 }
+#endif
 static inline int64_t hew_rem(int64_t a, int64_t b) {
     return b == -1 ? 0 : a % b;
 }
@@ -2036,11 +2068,65 @@ static uint64_t hew_seed(void) {
     return seed;
 }
 static void hew_alarm(int s) { (void)s; atomic_store(&hew_stop, 1); }
+#ifdef HEW_TASKS
+// One thread looks at every other's deadline, each millisecond.
+static struct { pthread_mutex_t lock; int n, room; struct hew_eye {
+    _Atomic int *stop; _Atomic int64_t *due; } *of; } hew_eyes = {
+    .lock = PTHREAD_MUTEX_INITIALIZER };
+static void *hew_watcher(void *a) {
+    for (;;) {
+        nanosleep(&(struct timespec){0, 1000000}, 0);
+        int64_t now = hew_now_ns();
+        pthread_mutex_lock(&hew_eyes.lock);
+        for (int i = 0; i < hew_eyes.n; i++) {
+            int64_t due = atomic_load_explicit(hew_eyes.of[i].due, memory_order_relaxed);
+            if (due && now >= due) atomic_store(hew_eyes.of[i].stop, 1);
+        }
+        pthread_mutex_unlock(&hew_eyes.lock);
+    }
+    return a;
+}
+// A thread that ends is looked at no more.
+static void hew_unwatch(void *a) {
+    pthread_mutex_lock(&hew_eyes.lock);
+    for (int i = 0; i < hew_eyes.n; i++)
+        if (hew_eyes.of[i].stop == a) hew_eyes.of[i] = hew_eyes.of[--hew_eyes.n];
+    pthread_mutex_unlock(&hew_eyes.lock);
+}
+static pthread_key_t hew_ending;
+static void hew_watch_first(void) {
+    pthread_t t;
+    if (pthread_key_create(&hew_ending, hew_unwatch)
+        || pthread_create(&t, 0, hew_watcher, 0) || pthread_detach(t))
+        hew_die("cannot start the thread that watches deadlines");
+}
+static void hew_watch(void) {
+    HEW_OWN bool seen;
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    if (seen) return;
+    seen = true;
+    pthread_once(&once, hew_watch_first);
+    pthread_setspecific(hew_ending, &hew_stop);
+    pthread_mutex_lock(&hew_eyes.lock);
+    if (hew_eyes.n == hew_eyes.room) {
+        hew_eyes.room = hew_eyes.room ? hew_eyes.room * 2 : 16;
+        hew_eyes.of = realloc(hew_eyes.of, (size_t)hew_eyes.room * sizeof *hew_eyes.of);
+        if (!hew_eyes.of) abort();
+    }
+    hew_eyes.of[hew_eyes.n++] = (struct hew_eye){&hew_stop, &hew_due};
+    pthread_mutex_unlock(&hew_eyes.lock);
+}
+#endif
 static void hew_deadline(void) {
     const char *e = getenv("HEW_DEADLINE_MS");
     if (!e) return;
     long ms = atol(e);
     if (ms <= 0) hew_die("HEW_DEADLINE_MS is not a positive number");
+#ifdef HEW_TASKS
+    hew_watch();
+    atomic_store(&hew_due, hew_now_ns() + ms * 1000000ll);
+    return;
+#endif
     struct itimerval t = { {0, 0}, { ms / 1000, ms % 1000 * 1000 } };
     signal(SIGALRM, hew_alarm);
     setitimer(ITIMER_REAL, &t, 0);
@@ -2092,9 +2178,13 @@ __attribute__((unused)) static uint32_t hew_next(uint32_t n) {
 // the request. The block is not touched until it is used, where 10 wants it to be.
 #ifdef HEW_ARENA
 #include <sys/mman.h>
-static char *hew_at, *hew_end;
-static struct hew_spare { struct hew_spare *next; }
-    *hew_first[256], **hew_spares = hew_first;
+HEW_OWN char *hew_at, *hew_end;
+struct hew_spare { struct hew_spare *next; };
+#ifdef HEW_TASKS
+HEW_OWN struct hew_spare *hew_first[256], **hew_spares;
+#else
+static struct hew_spare *hew_first[256], **hew_spares = hew_first;
+#endif
 #ifdef __SANITIZE_ADDRESS__
 #include <sanitizer/asan_interface.h>
 #define HEW_HIDE(p, n) __asan_poison_memory_region(p, n)
@@ -2103,15 +2193,152 @@ static struct hew_spare { struct hew_spare *next; }
 #define HEW_HIDE(p, n) ((void)0)
 #define HEW_SHOW(p, n) ((void)0)
 #endif
-__attribute__((noinline, cold)) static void hew_arena(void) {
+// HEW_MEMORY_MB, or all that the machine or the container has. What is said is
+// claimed now: Linux promises more than there is, and kills who it lets down.
+static char *hew_block(size_t *size) {
     const char *e = getenv("HEW_MEMORY_MB");
-    long mb = e ? atol(e) : 4096;
-    if (mb <= 0 || mb > 1l << 24) hew_die("HEW_MEMORY_MB is not a size");
-    hew_at = mmap(0, (size_t)mb << 20, PROT_READ | PROT_WRITE,
-                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (hew_at == MAP_FAILED) hew_die("out of memory");
-    hew_end = hew_at + ((size_t)mb << 20);
-    HEW_HIDE(hew_at, (size_t)(hew_end - hew_at));
+    long mb = e ? atol(e) : 0;
+    if (e && (mb <= 0 || mb > 1l << 24)) hew_die("HEW_MEMORY_MB is not a size");
+    if (!e) {
+        mb = sysconf(_SC_PHYS_PAGES) / 1024 * sysconf(_SC_PAGESIZE) / 1024;
+        FILE *f = fopen("/sys/fs/cgroup/memory.max", "r");
+        long most;
+        if (f && fscanf(f, "%ld", &most) == 1 && most >> 20 < mb) mb = most >> 20;
+        if (f) fclose(f);
+        if (mb <= 0) mb = 1;
+#ifdef __SANITIZE_ADDRESS__
+        if (mb > 1024) mb = 1024;       // it writes an eighth of this to hide it
+#endif
+    }
+    *size = (size_t)mb << 20;
+    char *p = mmap(0, *size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS
+                   | (e ? MAP_POPULATE : MAP_NORESERVE), -1, 0);
+    if (p == MAP_FAILED) hew_die("out of memory");
+    HEW_HIDE(p, *size);
+    return p;
+}
+#ifdef HEW_TASKS
+// One pool, of chunks. A block of a chunk or more is chunks of its own, and goes
+// back when it is freed. Smaller ones are cut from a chunk, which goes back when the
+// task ends. If there are none, it is the task that asked that goes without.
+#define HEW_CHUNK ((size_t)16 << 10)
+static struct {
+    pthread_mutex_t lock;
+    char *base;
+    size_t n, low;                  // chunks; none below `low` is free
+    _Atomic size_t left;            // read without the lock, to see how scarce
+    uint64_t *used;
+    // What a task has taken, by its first chunk: how many, and the task's others.
+    struct hew_run { uint32_t n, up, down; } *runs;
+} hew_pool = { .lock = PTHREAD_MUTEX_INITIALIZER };
+HEW_OWN uint32_t hew_runs;          // the last one taken, from 1, or 0
+#define HEW_CHUNKS(size) (((size) + HEW_CHUNK - 1) / HEW_CHUNK)
+
+__attribute__((constructor)) static void hew_claim(void) {
+    size_t size;
+    hew_pool.base = hew_block(&size);
+    hew_pool.left = hew_pool.n = size / HEW_CHUNK;
+    hew_pool.used = calloc(hew_pool.n / 64 + 1, 8);
+    hew_pool.runs = calloc(hew_pool.n + 1, sizeof *hew_pool.runs);
+    if (!hew_pool.used || !hew_pool.runs) hew_die("out of memory");
+    hew_spares = hew_first;
+}
+// How many from `i` on are free, up to `n`, or taken.
+static size_t hew_stretch(size_t i, size_t n, bool taken) {
+    size_t k = 0;
+    if (n > hew_pool.n - i) n = hew_pool.n - i;
+    while (k < n) {
+        uint64_t w = hew_pool.used[(i + k) / 64] ^ (taken ? ~0ull : 0);
+        size_t at = (i + k) % 64;
+        w >>= at;
+        if (w) { k += (size_t)__builtin_ctzll(w); break; }
+        k += 64 - at;
+    }
+    return k < n ? k : n;
+}
+static void hew_flip(size_t i, size_t n) {
+    for (; n--; i++) hew_pool.used[i / 64] ^= 1ull << i % 64;
+}
+// `n` chunks: at `p`, or anywhere if it is null.
+static char *hew_take(char *p, size_t n) {
+    size_t i, k;
+    char *got = 0;
+    pthread_mutex_lock(&hew_pool.lock);
+    if (n <= hew_pool.left) {
+        if (p) {
+            i = (size_t)(p - hew_pool.base) / HEW_CHUNK;
+            k = hew_stretch(i, n, false);
+        } else {
+            hew_pool.low += hew_stretch(hew_pool.low, hew_pool.n, true);
+            for (i = hew_pool.low; (k = hew_stretch(i, n, false)) < n; ) {
+                i += k;
+                i += hew_stretch(i, hew_pool.n, true);
+                if (i >= hew_pool.n) break;
+            }
+        }
+        if (k == n) {
+            hew_flip(i, n);
+            hew_pool.left -= n;
+            got = hew_pool.base + i * HEW_CHUNK;
+        }
+    }
+    pthread_mutex_unlock(&hew_pool.lock);
+    return got;
+}
+static void hew_give(void *p, size_t n) {
+    size_t i = (size_t)((char *)p - hew_pool.base) / HEW_CHUNK;
+    HEW_HIDE(p, n * HEW_CHUNK);
+    pthread_mutex_lock(&hew_pool.lock);
+    hew_flip(i, n);
+    hew_pool.left += n;
+    if (i < hew_pool.low) hew_pool.low = i;
+    pthread_mutex_unlock(&hew_pool.lock);
+}
+// The same, and the task remembers it, so that it goes when the task does.
+static char *hew_take_run(size_t n) {
+    char *p = hew_take(0, n);
+    if (!p) return 0;
+    uint32_t i = (uint32_t)((size_t)(p - hew_pool.base) / HEW_CHUNK) + 1;
+    hew_pool.runs[i] = (struct hew_run){(uint32_t)n, 0, hew_runs};
+    if (hew_runs) hew_pool.runs[hew_runs].up = i;
+    hew_runs = i;
+    return p;
+}
+static struct hew_run *hew_run_at(char *p) {
+    return &hew_pool.runs[(size_t)(p - hew_pool.base) / HEW_CHUNK + 1];
+}
+static void hew_give_run(char *p) {
+    struct hew_run r = *hew_run_at(p);
+    if (r.up) hew_pool.runs[r.up].down = r.down; else hew_runs = r.down;
+    if (r.down) hew_pool.runs[r.down].up = r.up;
+    hew_give(p, r.n);
+}
+// Back to how it was: what has been taken since goes.
+typedef struct { char *at, *end; uint32_t runs; } hew_was;
+static inline hew_was hew_here(void) {
+    return (hew_was){hew_at, hew_end, hew_runs};
+}
+static void hew_back(hew_was w) {
+    while (hew_runs != w.runs)
+        hew_give_run(hew_pool.base + (size_t)(hew_runs - 1) * HEW_CHUNK);
+    if (w.at) HEW_HIDE(w.at, (size_t)(w.end - w.at));
+    hew_at = w.at; hew_end = w.end;
+}
+#define HEW_PASS \
+    hew_was hew_mark = hew_here(); \
+    struct hew_spare *hew_mine[256] = {0}, **hew_were = hew_spares; \
+    hew_spares = hew_mine;
+#define HEW_PASSED(...) \
+    __VA_ARGS__ hew_spares = hew_were; \
+    if (hew_runs == hew_mark.runs && hew_end == hew_mark.end) { \
+        HEW_HIDE(hew_mark.at, (size_t)(hew_at - hew_mark.at)); \
+        hew_at = hew_mark.at; \
+    } else hew_back(hew_mark);
+#else
+__attribute__((noinline, cold)) static void hew_arena(void) {
+    size_t size;
+    hew_at = hew_block(&size);
+    hew_end = hew_at + size;
 }
 // One pass of a loop that keeps nothing it allocates. What it takes is above the
 // mark, since it starts with no spares, so all of it goes by going back there.
@@ -2123,6 +2350,7 @@ __attribute__((noinline, cold)) static void hew_arena(void) {
 #define HEW_PASSED(...) \
     __VA_ARGS__ hew_spares = hew_were; \
     HEW_HIDE(hew_mark, (size_t)(hew_at - hew_mark)); hew_at = hew_mark;
+#endif
 // Four sizes to each doubling, in sixteens. The same size is always the same
 // class, so nothing need be written beside a block to say how big it is.
 static inline uint32_t hew_class(size_t size, size_t *full) {
@@ -2214,17 +2442,41 @@ __attribute__((noinline, cold)) static void hew_join(void) {
         else hew_shred(p, size);
     }
 }
+#ifdef HEW_TASKS
+// Another chunk to cut from. What is left of the last one is spare.
+static bool hew_widen(void) {
+    char *p = hew_take_run(1);
+    if (!p) return false;
+    hew_shred(hew_at, (size_t)(hew_end - hew_at));
+    hew_at = p;
+    hew_end = p + HEW_CHUNK;
+    return true;
+}
+#endif
 __attribute__((noinline, cold)) static void *hew_scrape(uint32_t c, size_t full) {
     void *p = hew_split(c, full);
     if (p) return p;
+#ifdef HEW_TASKS
+    if (hew_widen()) goto cut;
+#endif
     hew_join();
     if ((size_t)(hew_end - hew_at) < full) return hew_split(c, full);
+#ifdef HEW_TASKS
+cut:
+#endif
     p = hew_at;
     hew_at += full;
     return p;
 }
 static inline void *hew_ask(size_t size) {
     size_t full;
+#ifdef HEW_TASKS
+    if (size > HEW_CHUNK / 2) {
+        char *p = hew_take_run(HEW_CHUNKS(size));
+        if (p) HEW_SHOW(p, size);
+        return p;
+    }
+#endif
     uint32_t c = hew_class(size, &full);
     struct hew_spare *s = hew_spares[c];
     if (s) {
@@ -2232,7 +2484,9 @@ static inline void *hew_ask(size_t size) {
         hew_spares[c] = s->next;
         return s;
     }
+#ifndef HEW_TASKS
     if (__builtin_expect(!hew_at, 0)) hew_arena();
+#endif
     void *p = hew_at;
     if (__builtin_expect((size_t)(hew_end - hew_at) < full, 0)) {
         if (!(p = hew_scrape(c, full))) return 0;
@@ -2243,6 +2497,9 @@ static inline void *hew_ask(size_t size) {
 __attribute__((unused)) static inline void hew_put(void *p, size_t size) {
     size_t full;
     if (!p) return;
+#ifdef HEW_TASKS
+    if (size > HEW_CHUNK / 2) { hew_give_run(p); return; }
+#endif
     uint32_t c = hew_class(size, &full);
     if ((char *)p + full == hew_at) {
         HEW_HIDE(p, full);
@@ -2264,6 +2521,20 @@ __attribute__((unused)) static void *hew_ask_regrow(
         void *p, size_t was, size_t size) {
     size_t had, full;
     if (!p) return hew_ask(size);
+#ifdef HEW_TASKS
+    // Chunks of its own grow by chunks. One that is to have its own must move:
+    // where it is, it shares.
+    if (size > HEW_CHUNK / 2) {
+        size_t n = HEW_CHUNKS(was), more = HEW_CHUNKS(size) - n;
+        if (was > HEW_CHUNK / 2
+            && (!more || hew_take((char *)p + n * HEW_CHUNK, more))) {
+            hew_run_at(p)->n += (uint32_t)more;
+            HEW_SHOW(p, size);
+            return p;
+        }
+        goto move;
+    }
+#endif
     if (hew_class(was, &had) == hew_class(size, &full)) {
         HEW_SHOW(p, size);
         return p;
@@ -2275,6 +2546,9 @@ __attribute__((unused)) static void *hew_ask_regrow(
             return p;
         }
     }
+#ifdef HEW_TASKS
+move:;
+#endif
     void *q = hew_ask(size);
     if (!q) return 0;
     memcpy(q, p, was);
@@ -2305,20 +2579,37 @@ __attribute__((unused)) static inline void *hew_regrow(
     if (!p) hew_die("out of memory");
     return p;
 }
+// Where there is not twice as much, or others want it too, an eighth more will do.
+// Not just what is needed, or each append from there on copies the list.
+static inline uint64_t hew_eighth(uint32_t cap, uint64_t need) {
+    uint64_t want = (uint64_t)cap + cap / 8;
+    if (want < need) want = need;
+    return want > UINT32_MAX ? UINT32_MAX : want;
+}
+__attribute__((unused)) static inline bool hew_may_double(size_t size) {
+#ifdef HEW_TASKS
+    return size <= HEW_CHUNK || atomic_load_explicit(
+        &hew_pool.left, memory_order_relaxed) >= hew_pool.n / 2;
+#endif
+    (void)size;
+    return true;
+}
 // A slot that will hold a list starts as an empty one, which is all zeroes.
 __attribute__((unused)) static void *hew_grow(
         void *p, uint32_t *cap, uint32_t n, size_t size, int zero) {
     uint64_t want = (uint64_t)*cap * 2;
     if (want < n) want = n;
     if (want > UINT32_MAX) want = UINT32_MAX;
-    p = hew_regrow(p, *cap * size, want * size);
+    void *q = hew_may_double(want * size)
+        ? hew_ask_regrow(p, *cap * size, want * size) : 0;
+    if (!q) q = hew_regrow(p, *cap * size, (want = hew_eighth(*cap, n)) * size);
+    p = q;
     if (zero) memset((char *)p + *cap * size, 0, (want - *cap) * size);
     *cap = (uint32_t)want;
     return p;
 }
 // `make_room`, for a list without it: where the list is now, or null if it is
-// where it was and there is no more. It asks for as much as growing would, then
-// for no more than it needs.
+// where it was and there is no more. It asks for as much as growing would.
 __attribute__((unused)) static void *hew_make_room(
         void *p, uint32_t *cap, uint32_t len, uint32_t more, size_t size,
         int zero) {
@@ -2326,8 +2617,10 @@ __attribute__((unused)) static void *hew_make_room(
     if (need > UINT32_MAX) return 0;
     if (want < need) want = need;
     if (want > UINT32_MAX) want = UINT32_MAX;
-    void *q = hew_ask_regrow(p, *cap * size, want * size);
-    if (!q && want > need) q = hew_ask_regrow(p, *cap * size, (want = need) * size);
+    void *q = hew_may_double(want * size)
+        ? hew_ask_regrow(p, *cap * size, want * size) : 0;
+    if (!q && want > hew_eighth(*cap, need))
+        q = hew_ask_regrow(p, *cap * size, (want = hew_eighth(*cap, need)) * size);
     if (!q) return 0;
     if (zero) memset((char *)q + *cap * size, 0, (want - *cap) * size);
     *cap = (uint32_t)want;
@@ -2380,11 +2673,27 @@ DEEP = r"""
 #define HEW_NODE_FREE(T, a) hew_put(a, sizeof(struct T##_node))
 #endif
 typedef void hew_do(void *, const void *);
-static struct hew_job { hew_do *f; void *a; const void *b; } *hew_jobs;
-static size_t hew_njobs, hew_maxjobs;
+struct hew_job { hew_do *f; void *a; const void *b; };
+HEW_OWN struct hew_job *hew_jobs;
+HEW_OWN size_t hew_njobs, hew_maxjobs;
+#ifdef HEW_TASKS
+HEW_OWN size_t hew_jobsize;
+#endif
 
 __attribute__((noinline, cold)) static void hew_more_jobs(void) {
-    // Not from an arena: it outlives the pass of a loop that made it grow.
+    // Not from an arena: it outlives the pass of a loop that made it grow. A
+    // task's is from the pool, and it gives it back.
+#ifdef HEW_TASKS
+    size_t was = hew_jobsize, size = was ? was * 2 : HEW_CHUNK;
+    void *p = hew_take(0, size / HEW_CHUNK);
+    if (!p) hew_die("out of memory");
+    HEW_SHOW(p, size);
+    if (was) { memcpy(p, hew_jobs, was); hew_give(hew_jobs, was / HEW_CHUNK); }
+    hew_jobs = p;
+    hew_jobsize = size;
+    hew_maxjobs = size / sizeof *hew_jobs;
+    return;
+#endif
     hew_maxjobs = hew_maxjobs ? hew_maxjobs * 2 : 64;
     hew_jobs = realloc(hew_jobs, hew_maxjobs * sizeof *hew_jobs);
     if (!hew_jobs) hew_die("out of memory");
@@ -2402,7 +2711,7 @@ __attribute__((unused)) static inline void hew_finish(size_t from) {
 }
 
 // What does descend checks first that there is stack left to do it in.
-static intptr_t hew_floor;
+HEW_OWN intptr_t hew_floor;
 static void hew_stack(void) {
     pthread_attr_t a;
     void *low;
@@ -2416,6 +2725,40 @@ static void hew_stack(void) {
 #define HEW_DEEP(need, what) do { if (__builtin_expect( \
     (intptr_t)__builtin_frame_address(0) - hew_floor < (intptr_t)(need), 0)) \
     hew_die("out of stack: too deep at " what); } while (0)
+
+#ifdef HEW_TASKS
+// Run `f` as a task, on this thread: with nothing to begin with, and until `due`
+// if that is not 0. Null if it finished, or why it did not. All that it took is
+// given back, or is `kept`'s, if it finished and that is not null.
+__attribute__((unused, noinline)) static const char *hew_task(
+        void (*f)(void *), void *a, int64_t due, uint32_t *kept) {
+    hew_was was = hew_here();
+    struct hew_spare *mine[256] = {0}, **spares = hew_spares;
+    struct hew_job *jobs = hew_jobs;
+    size_t njobs = hew_njobs, maxjobs = hew_maxjobs, jobsize = hew_jobsize;
+    int64_t until = atomic_load_explicit(&hew_due, memory_order_relaxed);
+    jmp_buf edge, *outer = hew_edge;
+    if (until && (!due || until < due)) due = until;
+    hew_at = hew_end = 0; hew_runs = 0;
+    hew_spares = mine;
+    hew_jobs = 0; hew_njobs = hew_maxjobs = hew_jobsize = 0;
+    hew_why = 0;
+    hew_edge = &edge;
+    atomic_store_explicit(&hew_due, due, memory_order_relaxed);
+    if (!_setjmp(edge)) f(a);
+    const char *why = hew_why;
+    hew_why = 0;
+    hew_edge = outer;
+    atomic_store_explicit(&hew_due, until, memory_order_relaxed);
+    if (hew_jobs) hew_give(hew_jobs, hew_jobsize / HEW_CHUNK);
+    if (kept) *kept = why ? 0 : hew_runs;
+    if (!kept || why) hew_back((hew_was){0});
+    hew_at = was.at; hew_end = was.end; hew_runs = was.runs;
+    hew_spares = spares;
+    hew_jobs = jobs; hew_njobs = njobs; hew_maxjobs = maxjobs; hew_jobsize = jobsize;
+    return why;
+}
+#endif
 """
 
 # `free` and `copy` of a type that can contain itself, from `drop` and `dup`,

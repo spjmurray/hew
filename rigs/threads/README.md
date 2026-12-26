@@ -51,22 +51,35 @@ which is what DESIGN §10 has for a request.
 By hand: `hewc.py` does not know that a round's trees die with it, and here somebody
 told it.
 
-## A task that runs out, beside others that do not
+## A server with too little memory
 
-`task.c` runs hew's own C as tasks, each with 5 MB, thread by thread. One in three
-wants more than it has and does not ask first. On four threads, 2,400 tasks: 800
-ran out, 1,600 finished with the right answer, and none was taken for the other. The
-address and thread sanitizers find nothing in 240.
+`serve.c` is hew's own C with real threads and one pool of 100 MB. Requests come at
+random, each a task that grows a list ten times and waits between. Load 1 is
+where what they would hold, on average, is the pool. In a hundred:
 
-Starting and ending a task that does nothing takes **11 ns** when its thread keeps the
-block for the next one: what the last one had is forgotten, not freed. Turbo was on for this.
+| served, in a hundred | load ½ | 1 | 2 | 4 |
+|---|---|---|---|---|
+| ordinary sizes | 100 | 72 | 26 | 9 |
+| ordinary, letting none in after one runs out | 100 | 74 | 32 | 14 |
+| uneven sizes | 99 | 92 | 50 | 10 |
+| uneven, letting none in after one runs out | 99 | 91 | 54 | 25 |
 
-It was made by making the arena, the work list and the stack's limit a thread's own, and by
-having what ends a program end the task. Not done: a deadline for each task, as the
-flag that a timer sets is still the process's; handing an answer that holds memory to who
-asked; and any way to say this in hew.
+"Uneven" is where a few are far larger than the rest. A list that doubles holds
+three times what it had while it is copied, so even load 1 is more than the pool has. What was tried,
+and what it showed:
 
-    .venv/bin/python rigs/threads/task.py DIR && DIR/task 4 600
+- **Blocks that a list has outgrown must go back to the pool, not be kept for the task.** Kept, far fewer
+  were served at every load.
+- **Growing by just what is needed, when there is not twice as much, serves almost nobody** from load 1 up. Each
+  append copies the list.
+- **A door that is always shut below some level turns away more than it saves** at load 1: 48
+  against 61. One that shuts only when a request has run out does not.
+- Requests that never finish are ended by their deadline. The address and thread sanitizers find nothing.
+
+    .venv/bin/python rigs/threads/serve.py DIR
+    HEW_MEMORY_MB=100 DIR/serve 2 0 6 0 0 10
+
+Not done: handing an answer that holds memory to who asked, and any way to say this in hew.
 
 ## Messages
 

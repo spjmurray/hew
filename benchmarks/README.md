@@ -61,6 +61,10 @@ design's constraints buy when applied to Go code. See DESIGN §13.
 
 ## The record
 
+**After any change to the compiler**, `python3 benchmarks/regress.py REV` times ten of
+these as REV built them and as this tree does, in a minute or two, and says which are slower.
+It keeps nothing, and will not start on a busy machine. `examples/duke/fps.py` does the same for a game.
+
 `results.csv` is every figure taken, appended by `record.py` and never
 edited. `python3 benchmarks/record.py --show` prints the newest for each
 benchmark; `--rivals DIR` takes more. Compare within a batch, not across

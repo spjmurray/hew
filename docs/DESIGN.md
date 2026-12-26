@@ -150,7 +150,8 @@ trusted kernel. Unaddressed.
 | execution model (coroutines, EDF, admission) | **designed**, fork cost measured |
 | an arena for a whole compiled program, with a limit | **implemented**, by `-DHEW_ARENA`; the limit ends the program |
 | `make_room`: ask for memory, and be told if there is none | **implemented** |
-| an arena for each request, memory in the row of what allocates | **designed** |
+| tasks that share one pool, each with a deadline, where whoever asks for too much ends | **implemented** in the runtime, by `-DHEW_TASKS`; no way to say it in hew |
+| turning requests away, memory in the row of what allocates | **designed** |
 | fork at trust boundaries | **designed**, cost measured |
 | `refutes`, `lemma`, `assume` | **designed**, Z3-modelled only |
 | codegen: integers, `bool`, records, sums, `match`, types that contain themselves, lists, loops, recursion, `fn` and `fact` | **implemented** — `hewc.py`, through C; see §12o |
@@ -596,12 +597,38 @@ specification position is too — a specification is timeless.
 
 ## 10. Memory and failure
 
-**Implemented for a whole program, by `-DHEW_ARENA`; designed for a request.**
-A request gets an eagerly reserved arena, and what it allocates is charged to it.
-Running out ends the request, as an inherited deadline does, and nothing in the request can catch it.
-Exhaustion is a 503 on one request, not a SIGKILL on the
-process. Under overcommit an arena is a promise until touched, so reservation
-must be eager; the cost is worst-case RSS and lower bin-packing density.
+**Running out is not fatal to a server: some requests end, and the rest are served.**
+Requests share one pool. Whoever asks for more than there is, ends, and all it had
+goes back. Nothing in the request can catch that, as with an inherited deadline.
+It is a 503 on one request, not a SIGKILL on the process. Every request has a
+deadline, or those that never finish end up with the pool.
+
+The runtime has this, by `-DHEW_TASKS`, and a whole program is one task
+until hew can say otherwise. `HEW_MEMORY_MB` is the pool, and is claimed at the start: under overcommit
+memory is a promise until touched. If it is not said, it is what the machine or the
+container has, and is not claimed.
+
+**No request is promised anything.** A share for each was the first design, and it is
+memory that nobody else may use: with a share of the average request, a pool that
+is just full serves a quarter of them, and without shares over nine in ten (simulated).
+The cost is that a small request can end because large ones have the pool.
+
+**What it costs a program that does not need it** is about 4% on `lru` and 3% on the changed
+exchange, nothing on seven others, and binary-trees takes a third of the time
+(`benchmarks/regress.py 5a82de4 --flags=-DHEW_TASKS`). `malloc` is still the default.
+
+**Overload costs most where lists grow.** To double, a list holds what it has and twice that at
+once. So when less than half the pool is free lists grow by an eighth, and
+after a request runs out no more should be let in until a tenth is free. The second is for
+whatever lets requests in, which hew does not have. Measured with real threads and real
+lists in `rigs/threads/serve.c`, where load 1 is what the pool would just hold:
+
+| served, in a hundred | load ½ | 1 | 2 | 4 |
+|---|---|---|---|---|
+| ordinary sizes | 100 | 72 | 26 | 9 |
+| ordinary, letting none in after one runs out | 100 | 74 | 32 | 14 |
+| uneven sizes | 99 | 92 | 50 | 10 |
+| uneven, letting none in after one runs out | 99 | 91 | 54 | 25 |
 
 **There are no static space bounds.** They were mandatory in an earlier draft
 and proved unstateable for real code (§14). What that costs: rejection happens
@@ -1839,7 +1866,7 @@ checked at run time, as are the widths.
   reaches itself through a list alone has no node to be, and is refused.
 - **`let was = s.f; s.f = e` moves** what `s.f` held, if `e` does not read `s`.
 - **Memory is `malloc`'s, or with `-DHEW_ARENA` one block's**, of
-  `HEW_MEMORY_MB` (4096 if not said). What is freed is kept by size and used
+  `HEW_MEMORY_MB` (all there is if not said). What is freed is kept by size and used
   again. Running out is an error and an exit status, as a deadline is: a
   compiled program is one request, and there is nobody else to tell. The
   block is reserved and not touched, where §10 wants it touched. When it is used up, neighbours
@@ -2338,6 +2365,8 @@ Kept so the same ground is not retaken.
 | Mid-body `return` | Second spelling of the tail expression | Deleted; forced the recovery/boundary split |
 | Novel syntax as a feature | Model fluency comes from a corpus hew lacks | Rust-shaped bodies |
 | Transliterating cached state and policing it | Idiomatic hew has no such state to desync | Derived state stays derived |
+| A guaranteed share of memory for each request | Memory that nobody else may use. It served fewer at every load that mattered, and all depended on its size | One pool, where whoever asks for too much ends |
+| Ending the largest request, or the newest, or having the one that asks wait | The largest gained 4 points in a hundred at most, the newest was worse, and those who wait hold what the others wait for | Whoever asks ends |
 | Per-request `fork` | Cost is O(address space): 2.8 ms at 128 MB RSS, against 0.34 µs for an arena reset. A service gets slower to fork as it grows | Coroutines in-process; fork only at trust boundaries |
 | Signal-based async preemption (Go's `SIGURG`) | **Corrected.** Not unnecessary — the flag scheme needs a timer thread, which is an asynchronous preemption source. What is avoided is the signal handler, because the grammar guarantees findable back-edges where Go has only function prologues | A relaxed flag load on the back-edge, 0.9× |
 | `defer` for resource cleanup | Must be remembered at each site — the class of mistake the language exists to delete | `discharged_by` on the type: linearity already implies exactly one consumer |

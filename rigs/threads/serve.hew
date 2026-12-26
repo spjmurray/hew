@@ -1,0 +1,32 @@
+// A request that grows a list, a step at a time, and does not ask for the room.
+fn grow(xs: &mut list<u32>, n: u32) -> bool
+    requires n <= 4294967295 - len(xs)
+    uses { clock.deadline }
+{
+    let i = 0;
+    while i < n
+        invariant i <= n, len(xs) == old(len(xs)) + i
+        decreases n - i
+    { xs = append(xs, i); i = i + 1; }
+    true
+}
+// One that does not end for a very long time, and takes no memory.
+fn spin(n: u32) -> u32
+    uses { clock.deadline }
+{
+    let i = 0;
+    let h = 1;
+    while i < n
+        invariant i <= n
+        decreases n - i
+    { h = scatter(7, h, 4294967295); i = i + 1; }
+    h
+}
+fn go(n: u32) -> u32
+    requires n <= 1000000
+    uses { clock.deadline }
+{
+    let xs: list<u32> = [];
+    let ok = grow(xs, n);
+    if ok { spin(n) } else { 0 }
+}
