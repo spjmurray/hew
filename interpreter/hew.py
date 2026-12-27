@@ -17,6 +17,7 @@ variants must be constructed by a host driver; see tests/run_tests.py.
 import ast
 import os
 import socket
+import stat
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -95,6 +96,33 @@ def open_(path):
         return 0
 
 
+def read_open(path):
+    """The descriptor and size of an ordinary file, or zeroes."""
+    try:
+        # Not to wait for whoever writes to a pipe.
+        fd = os.open(bytes(b.fields["b"] for b in path),
+                     os.O_RDONLY | os.O_NONBLOCK)
+    except (OSError, ValueError):
+        return Record("Opened", {"id": 0, "size": 0})
+    at = os.fstat(fd)
+    if not stat.S_ISREG(at.st_mode):
+        os.close(fd)
+        return Record("Opened", {"id": 0, "size": 0})
+    return Record("Opened", {"id": fd + 1, "size": at.st_size})
+
+
+def read_at(f, at, into, most):
+    got = 0
+    want = min(most, max(0, f.fields["size"] - at))
+    while got < want and f.fields["up"]:
+        more = up(f, lambda fd: os.pread(fd, min(want - got, 1 << 30), at + got))
+        if not more:
+            break
+        into.extend(Record("Byte", {"b": b}) for b in more)
+        got += len(more)
+    return got
+
+
 def shut(id):
     if id:
         os.close(id - 1)
@@ -110,7 +138,8 @@ def sync(f):
 HOST = {"io.read": read, "io.write": write, "net.raw_dial": dial,
         "net.raw_hang_up": shut, "net.hear": hear, "net.tell": put,
         "file.raw_open": open_, "file.raw_shut": shut, "file.add": put,
-        "file.sync": sync}
+        "file.sync": sync, "file.raw_read_open": read_open,
+        "file.raw_read_shut": shut, "file.read_at": read_at}
 
 
 def main(argv):

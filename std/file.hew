@@ -1,10 +1,12 @@
-// A file that is only ever added to, as an audit is. Trusted, as `io` is: what
-// has no body here nobody verifies, and its contract is the promise.
+// Files: one that is only ever added to, as an audit is, and one that is only
+// read, anywhere in it. Trusted, as `io` is: what has no body here nobody
+// verifies, and its contract is the promise.
 
 use io { Byte }
 
 effect file {
     write() -> bool
+    read() -> bool
 }
 
 // Closed however this ends. `up` is false if it could not be opened, or once
@@ -43,3 +45,44 @@ fn raw_open(path: list<Byte>) -> u32
 
 fn raw_shut(id: u32) -> bool
     uses { file.write }
+
+// Closed however this ends. `up` is false if it could not be opened, is not an
+// ordinary file, or once something could not be read. `size` is in bytes, as it
+// was when opened, and 0 if it could not be opened.
+linear type Source = { id: u32, up: bool, size: u64 }
+    discharged_by finish
+
+type Opened = { id: u32, size: u64 }
+
+// The file at `path`, to be read.
+fn read_from(path: list<Byte>) -> Source
+    uses { file.read }
+{
+    let o = raw_read_open(path);
+    Source { id: o.id, up: o.id > 0, size: o.size }
+}
+
+// Append up to `max` bytes, from `at` bytes into the file. It is as many as
+// there are before `size`, unless the file has since been cut short; 0 if there
+// are none, or it is not `up`.
+fn read_at(f: &mut Source, at: u64, into: &mut list<Byte>, max: u32) -> u32
+    requires max >= 1,
+             max <= 4294967295 - len(into)
+    ensures  result <= max,
+             old(len(into)) <= 4294967295 - result,
+             len(into) == old(len(into)) + result,
+             result > 0 ==> f.up,
+             f.id == old(f.id),
+             f.size == old(f.size)
+    uses     { file.read }
+
+fn finish(f: Source) -> bool
+    uses { file.read }
+{ raw_read_shut(f.id) }
+
+// What `read_from` and `finish` are made of. Only this file may call them.
+fn raw_read_open(path: list<Byte>) -> Opened
+    uses { file.read }
+
+fn raw_read_shut(id: u32) -> bool
+    uses { file.read }

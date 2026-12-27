@@ -2935,6 +2935,7 @@ RUNTIME = r"""
 #include <setjmp.h>
 #include <string.h>
 #include <sys/random.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
 
@@ -4577,6 +4578,40 @@ HOST = {
     // One that failed may have dropped what it had, so the next would lie.
     if (f->m_up && fdatasync((int)f->m_id - 1)) f->m_up = false;
     return f->m_up;
+}""",
+    "file.raw_read_open": r"""static RET NAME(const T0 *a) {
+    char path[4096];
+    RET r = {0};
+    struct stat st;
+    if (!a->len || a->len >= sizeof path || memchr(a->at, 0, a->len)) return r;
+    memcpy(path, a->at, a->len);
+    path[a->len] = 0;
+    // Not to wait for whoever writes to a pipe.
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) return r;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode)) { close(fd); return r; }
+    r.m_id = (uint32_t)fd + 1;
+    r.m_size = (uint64_t)st.st_size;
+    return r;
+}""",
+    "file.raw_read_shut": """static bool NAME(uint32_t id) {
+    return !id || !close((int)id - 1);
+}""",
+    "file.read_at": r"""static uint32_t NAME(T0 *restrict f, uint64_t at, T2 *restrict a,
+        uint32_t max) {
+    uint64_t want = at < f->m_size ? f->m_size - at : 0;
+    if (want > max) want = max;
+    uint32_t got = 0;
+    if (!f->m_up || !want) return 0;
+    T2_room(a, a->len + (uint32_t)want);
+    while (got < want) {
+        ssize_t n = pread((int)f->m_id - 1, a->at + a->len, want - got,
+                          (off_t)(at + got));
+        if (n > 0) { a->len += (uint32_t)n; got += (uint32_t)n; }
+        else if (n == 0) break;
+        else if (errno != EINTR) { f->m_up = false; break; }
+    }
+    return got;
 }""",
     "io.write": r"""static bool NAME(const T0 *a, uint32_t from, uint32_t to) {
     HEW_DID();
