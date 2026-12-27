@@ -686,8 +686,12 @@ class Emitter:
                 if flat[f] else f"{c} m_{f};" for c, f, ft in fs) or "char none;"
             if self.owed(t):
                 body = "struct hew_held h; " + body
+            # A map's entry is an 8-byte key and a 4-byte number, and would
+            # be 16. Nothing is lent the key, which is all that may not be.
+            tight = t.name.startswith("Entry@") and any(
+                is_num(ft) and INTS[ft.name] == 64 for _, _, ft in fs)
             self.struct_c.append(
-                f"typedef struct {{ {body} }} {name};   // {t}")
+                f"typedef struct {'__attribute__((packed, aligned(4))) ' * tight}{{ {body} }} {name};   // {t}")
             if self.owning(t):
                 own = [(f, c) for c, f, ft in fs
                        if self.owning(ft) and not flat[f]]

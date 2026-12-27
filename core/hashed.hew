@@ -6,6 +6,10 @@
 // higher number to a lower one, and that every entry can be reached is a plain
 // statement about numbers: nothing of the same row lies between two that link.
 //
+// An entry's `row` is for the proof. No code reads it, only clauses, so that
+// hewcore.py can leave it out of what is compiled: a row is worked out again from
+// the key.
+//
 // The hash is `scatter`, of which a proof knows only that it is a function and in
 // range. It starts as the cheap one, seed 0, and changes when a row passes 16.
 //
@@ -85,7 +89,7 @@ fn push(es: &mut list<Entry>, hs: &mut list<Head>, n: u32, b: u32, key: Id) -> u
     let i = n + 1;
     if i == len(es) { es = append(es, e); true } else {
         es[i].key = e.key;
-        es[i].row = e.row;
+        es[i].row = b;
         es[i].next = e.next;
         true
     };
@@ -93,9 +97,9 @@ fn push(es: &mut list<Entry>, hs: &mut list<Head>, n: u32, b: u32, key: Id) -> u
     i
 }
 
-// Take slot i out of its chain.
-fn cut(es: &mut list<Entry>, hs: &mut list<Head>, n: u32, i: u32) -> bool
-    requires i >= 1, i <= n,
+// Take slot i out of its chain, which is row b.
+fn cut(es: &mut list<Entry>, hs: &mut list<Head>, n: u32, i: u32, b: u32) -> bool
+    requires i >= 1, i <= n, n < len(es), es[i].row == b,
              linked(es, len(hs), n, 0),
              nearest(es, n, 0),
              headed(es, hs, n, 0)
@@ -107,7 +111,6 @@ fn cut(es: &mut list<Entry>, hs: &mut list<Head>, n: u32, i: u32) -> bool
              headed(es, hs, n, i)
     uses     { clock.deadline }
 {
-    let b = es[i].row;
     let c = hs[b].s;
     if c == i { hs[b].s = es[i].next; true } else {
         while es[c].next != i
@@ -126,8 +129,8 @@ fn cut(es: &mut list<Entry>, hs: &mut list<Head>, n: u32, i: u32) -> bool
 }
 
 // The last slot is always at the front of its chain, so it comes off at once.
-fn lop(es: list<Entry>, hs: &mut list<Head>, n: u32, i: u32) -> bool
-    requires i >= 1, i < n,
+fn lop(es: list<Entry>, hs: &mut list<Head>, n: u32, i: u32, b: u32) -> bool
+    requires i >= 1, i < n, n < len(es), es[n].row == b,
              linked(es, len(hs), n, i),
              nearest(es, n, i),
              headed(es, hs, n, i)
@@ -137,7 +140,7 @@ fn lop(es: list<Entry>, hs: &mut list<Head>, n: u32, i: u32) -> bool
              headed(es, hs, n - 1, i)
     uses     { clock.deadline }
 {
-    hs[es[n].row].s = es[n].next;
+    hs[b].s = es[n].next;
     true
 }
 
@@ -181,9 +184,9 @@ fn splice(es: &mut list<Entry>, hs: &mut list<Head>, n: u32, i: u32, b: u32, key
     }
 }
 
-// Drop slot i. The last entry takes its number.
-fn remove(es: &mut list<Entry>, hs: &mut list<Head>, n: u32, i: u32) -> u32
-    requires i >= 1, i <= n,
+// Drop slot i, in row b. The last entry, in row z, takes its number.
+fn remove(es: &mut list<Entry>, hs: &mut list<Head>, n: u32, i: u32, b: u32, z: u32) -> u32
+    requires i >= 1, i <= n, n < len(es), es[i].row == b, es[n].row == z,
              linked(es, len(hs), n, 0),
              nearest(es, n, 0),
              headed(es, hs, n, 0)
@@ -197,12 +200,11 @@ fn remove(es: &mut list<Entry>, hs: &mut list<Head>, n: u32, i: u32) -> u32
              headed(es, hs, result, 0)
     uses     { clock.deadline }
 {
-    cut(es, hs, n, i);
+    cut(es, hs, n, i, b);
     if i < n {
-        let b = es[n].row;
         let key = es[n].key;
-        lop(es, hs, n, i);
-        splice(es, hs, n - 1, i, b, key)
+        lop(es, hs, n, i, z);
+        splice(es, hs, n - 1, i, z, key)
     } else { true };
     n - 1
 }
@@ -361,7 +363,9 @@ fn erase(es: &mut list<Entry>, hs: &mut list<Head>, mode: Mode, n: u32, i: u32) 
              headed(es, hs, result, 0)
     uses     { clock.deadline }
 {
-    remove(es, hs, n, i)
+    let b = row_of(mode.seed, len(hs) - 1, es[i].key);
+    let z = row_of(mode.seed, len(hs) - 1, es[n].key);
+    remove(es, hs, n, i, b, z)
 }
 
 // ── what a `map` stands on

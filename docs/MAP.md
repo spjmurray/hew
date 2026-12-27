@@ -101,10 +101,15 @@ then a plain statement about numbers, with no recursion.
 
 **All of it is proved**, in `core/hashed.hew`: `keep`, `forget` and `keys`, and
 under them growing and changing the hash. `python3 interpreter/hewprove.py
-core/hashed.hew` counts 669 obligations in 10 s. For any key at all: after `keep` it reads as before, unless
+core/hashed.hew` counts 683 obligations in 10 s. For any key at all: after `keep` it reads as before, unless
 it is the one kept; after `forget` it is held as before, unless it is the one
 forgotten; `keys` has it once if it is held and not otherwise. Each says what
 becomes of the number held.
+
+An entry says which row it is in, which every clause leans on and no code reads. So
+`hewcore.py` leaves it out of what is compiled, and an entry with a `u64` key and a
+`u32` value takes 20 bytes with its place in a row, not 24: the exchange's second engine
+went from 103 MB to 95 on a million prices, at the same speed.
 
 It needed one builtin, `scatter`, a hash of which a proof knows only that it is a
 function and in range. Both types also led to a mend in the prover, which took

@@ -4467,6 +4467,37 @@ fn go(a: i32, b: i32) -> Out
 
 _flat()
 
+# ── a map's entry is a key and a number, and not the row that its proof needs
+def _entries():
+    src = """type V = { n: u32 }
+fn go(a: %s) -> u32 uses { clock.deadline }
+{ let m: map<%s, V> = []; let i = 0;
+  while i < 40 invariant i <= 40, len(m) <= i decreases 40 - i
+  { m = keep(m, i, V { n: i }); if i > 9 { m = forget(m, i - 9) }; i = i + 1 };
+  if has(m, a) { m[a].n %% 1000 + 100 * len(m) } else { len(m) } }"""
+    with _tf.TemporaryDirectory() as t:
+        p, b = os.path.join(t, "p.hew"), os.path.join(t, "p")
+        for k, size in (("u64", 12), ("u32", 8)):
+            with open(p, "w") as f:
+                f.write(src % (k, k))
+            c = _hc.compile_c(p, "go")
+            name = re.search(r"\} (R\d+);   // Entry@0", c)[1]
+            c += f"\n_Static_assert(sizeof({name}) == {size}, \"entry\");\n"
+            o = _sp.run(["gcc", "-std=gnu11", "-w", "-O1", "-fsanitize=address,"
+                         "undefined", "-fno-sanitize-recover=all", "-x", "c",
+                         "-", "-o", b, "-lm"], input=c, text=True,
+                        capture_output=True)
+            case(f"a map's entry, for a {k}, is {size} bytes",
+                 o.returncode == 0, o.stderr[:500])
+            it = Interp(_hc.program(p)[0], p)
+            got = [_sp.run([b, str(a)], capture_output=True, text=True).stdout
+                   for a in (0, 5, 35)]
+            case(f"and a map of {k} is as it was", got == [
+                f"go({a}) = {it.call('go', [a])}\n" for a in (0, 5, 35)], got)
+
+
+_entries()
+
 # ── which half to search next is not guessed, and the answer is the same
 import bisect                                                        # noqa: E402
 

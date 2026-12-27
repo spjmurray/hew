@@ -14,8 +14,10 @@ integers instead, and then that is its `Id`.
 from __future__ import annotations
 import os
 
-from hewast import TypeDecl, TypeRef
+from hewast import (Assign, Block, FieldGet, FnDecl, Name, RecordLit, TypeDecl,
+                    TypeRef, While)
 from hewmod import read_module, rename
+from hewrun import walk
 from hewtype import INTS, MAPS, App, Prim, Ref, key_fields, underlying
 
 CORE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -64,6 +66,38 @@ def plain(t, types):
         if isinstance(t, App) else t
 
 
+# What is in an entry for the proof alone.
+EVIDENCE = {"hashed.hew": ("Entry", "row")}
+
+
+def without(decls, record, field):
+    """`decls`, proved, less a field that only clauses read and so less every
+       clause. If any code does read it, that is a fault in core/."""
+    out = []
+    for d in decls:
+        if isinstance(d, TypeDecl) and d.name == record:
+            d.fields = [f for f in d.fields if f.name != field]
+        if isinstance(d, FnDecl):
+            if d.is_fact and any(isinstance(n, FieldGet) and n.name == field
+                                 for n in walk(d.body)):
+                continue
+            d.requires, d.ensures = [], []
+            for n in walk(d.body):
+                if isinstance(n, While):
+                    n.invariants = []
+                elif isinstance(n, RecordLit) and n.ty == record:
+                    n.fields = [f for f in n.fields if f[0] != field]
+                elif isinstance(n, Block):
+                    n.stmts = [s for s in n.stmts if not (
+                        isinstance(s, Assign) and isinstance(s.target, FieldGet)
+                        and s.target.name == field
+                        and isinstance(s.value, Name))]
+            assert not any(isinstance(n, FieldGet) and n.name == field
+                           for n in walk(d.body)), f"{d.name} reads {field}"
+        out.append(d)
+    return out
+
+
 def with_cores(decls, checker, path):
     """The program, with the code its maps run on. Also the ending that the
        names of each map's code have."""
@@ -71,7 +105,10 @@ def with_cores(decls, checker, path):
     ends, more = {}, []
     for t in maps_in(checker):
         end = ends[t] = f"@{len(ends)}"
-        for d in read_module(os.path.join(CORE, FILE[t.name])):
+        mine = read_module(os.path.join(CORE, FILE[t.name]))
+        if FILE[t.name] in EVIDENCE:
+            mine = without(mine, *EVIDENCE[FILE[t.name]])
+        for d in mine:
             if isinstance(d, TypeDecl):
                 own = {"Val": t.args[1], "Id": id_of(t.args[0], checker.types)}
                 if d.name in own:
