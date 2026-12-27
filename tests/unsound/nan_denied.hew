@@ -1,0 +1,8 @@
+// `!(x < y)` is not `x >= y`, and a prover that turned one into the other
+// would say that the last arm is never reached.
+fn lies(n: u64) -> u32
+    ensures result <= 1
+{
+    let x = f64_from_bits(n);
+    if x < 0.5 { 0 } else { if x >= 0.5 { 1 } else { 2 } }
+}

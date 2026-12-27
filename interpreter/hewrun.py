@@ -12,10 +12,13 @@ from __future__ import annotations
 import bisect
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Optional
+
+import hewfloat
 from hewast import *
 from hewast import Assign, While, Within, Task, Hold, Serve, UseDecl
-from hewtype import (App, INTS, MAP_OPS, MAPS, MOST_KEYS, SIGNED, Named, Prim, Ref,
+from hewtype import (App, FLOAT_ARITH, FLOATS, INTS, MAP_OPS, MAPS, MOST_KEYS, SIGNED, Named, Prim, Ref,
                      SEALED, TypeChecker, holds, of_std, socket, strip,
                      underlying)
 from hewborrow import BorrowChecker
@@ -1861,6 +1864,8 @@ class Interp:
             return v
         if isinstance(n, Un):
             v = self.eval(n.e, env)
+            if isinstance(v, float):
+                return hewfloat.negate(v)
             return (not truthy(v)) if n.op == "!" else -v
         if isinstance(n, Bin):
             return self.binop(n, env)
@@ -2330,6 +2335,8 @@ class Interp:
         if op == "==>":
             return (not truthy(self.eval(n.l, env))) or truthy(self.eval(n.r, env))
         a, b = self.operands([n.l, n.r], env)
+        if isinstance(a, float) and op in FLOAT_ARITH:
+            return hewfloat.arith(op, a, b)
         if op == "in":
             if isinstance(b, dict):
                 return a in b
@@ -2593,4 +2600,11 @@ BUILTINS = {
     # record's `where` had no way to learn of it; `append` returns a new
     # list, so there is nothing to re-check. `at` was partial.
     "shr": lambda a, b: 0 if b < 0 or b >= 32 else a >> b,
+    "sqrt": hewfloat.sqrt,
+    "to_bits": hewfloat.to_bits,
+    "f32_from_bits": hewfloat.f32_from_bits,
+    "f64_from_bits": hewfloat.f64_from_bits,
+    **{t: partial(hewfloat.convert, name=t) for t in FLOATS},
+    **{t: partial(hewfloat.to_integer, width=w, signed=t in SIGNED)
+       for t, w in INTS.items()},
 }

@@ -1,0 +1,9 @@
+// What comes of a float is in the range of its type, and nothing says that it
+// is in the list as well.
+type Cell = { v: u32 }
+fn lies(xs: list<Cell>, n: u32) -> u32
+    requires len(xs) == 4
+{
+    let x = f32_from_bits(n);
+    if x >= 0.0f && x < 4.0f { xs[u32(x)].v } else { xs[u32(x)].v }
+}

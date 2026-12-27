@@ -28,6 +28,8 @@ import shutil
 import sys
 import tempfile
 
+from hewfloat import F32, F64
+
 KEEP = 4                           # provers whose proofs are kept
 NAME = re.compile(r"[\w$.]+")
 
@@ -88,7 +90,7 @@ class Sight:
 def text(x, out):
     """Everything about it but where it stands. Two that differ in anything
        else have different texts, and what is not known here has none."""
-    if x is None or type(x) in (bool, int, str, float):
+    if x is None or type(x) in (bool, int, str, F32, F64):
         s = repr(x)
         out.append(f"{type(x).__name__}{len(s)}:{s}")
     elif isinstance(x, (list, tuple)):

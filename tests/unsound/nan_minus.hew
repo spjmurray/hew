@@ -1,0 +1,4 @@
+// Nothing less itself is nothing, but for a NaN and the infinities.
+fn lies(n: u32) -> u32
+    ensures result == 1
+{ let x = f32_from_bits(n); if x - x == 0.0f { 1 } else { 0 } }

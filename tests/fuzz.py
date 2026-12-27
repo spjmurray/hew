@@ -16,12 +16,16 @@ its body does. Proving a falsehood is not.
 `--break` runs it against cores broken on purpose, one law at a time. A
 fuzzer that finds nothing has to show it could have.
 """
+import ctypes
+import multiprocessing
 import os
 import random
 import re
+import signal
 import sys
 from contextlib import contextmanager
 from dataclasses import replace
+from functools import partial
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "interpreter"))
@@ -63,6 +67,8 @@ fn down(n: u32) -> u32 ensures result == 0 decreases n uses { clock.deadline }
 """
 
 
+NOT_IN_ORDER = ["f32_from_bits(2143289344)", "0.0f / 0.0f", "sqrt(-1.5f)",
+                "f32_from_bits(2139095040) * 0.0f", "fb", "-fa"]
 CLAIMS = 3                      # falsehoods offered about each program
 
 
@@ -72,6 +78,7 @@ class Gen:
         self.masks = r.random() < 0.25
         # Of its own, so that a seed still gives the program it did.
         self.maps = random.Random(repr(r.getstate())).random() < 0.35
+        self.floats = random.Random(repr(r.getstate()) + "f").random() < 0.3
         self.asked = {"m": "1", "h": "-1", "c": "(At { k: 1, n: -1 })",
                       "d": "(At { n: 0, k: 1 })"}
 
@@ -149,6 +156,56 @@ class Gen:
         """The same names, bound again in a block that then ends."""
         return (f"if {self.cond()} {{ let t = 0 + {v}; "
                 f"let q = In {{ v: Low({v}) }}; t < 60 }} else {{ true }}")
+
+    def real(self, d=1):
+        """An f32. Those that are in no order are common."""
+        r, e = self.r, self.real
+        if d == 0:
+            return r.choice(["fa", "fb", "fa", "fb", "0.0f", "1.5f", "-2.0f",
+                             "f32(x)", "f32(n)", "f32(fd)",
+                             "f32_from_bits(2143289344)",
+                             "f32_from_bits(2139095040)"])
+        return r.choice([
+            lambda: f"({e(d-1)} {r.choice('+-*/')} {e(d-1)})",
+            lambda: f"sqrt({e(d-1)})", lambda: f"(-{e(d-1)})",
+            lambda: f"(if {self.real_cond()} {{ {e(d-1)} }} else "
+                    f"{{ {e(d-1)} }})", lambda: e(0)])()
+
+    def real_cond(self):
+        """Of one thing and itself as often as not: that is where a float is
+           not a number."""
+        r = self.r
+        a, b = r.choice([("fa", "fa"), ("fa", "fb"), ("fb", "fb"),
+                         ("fd", "fd"), ("fb", "fa"),
+                         (self.real(0), self.real(0))])
+        if (a == "fd") != (b == "fd"):
+            a = b
+        def says(ops):
+            return f"{a} {r.choice(ops)} {b}"
+        every = ["==", "!=", "<", "<=", ">", ">="]
+        return r.choice([lambda: says(every), lambda: says(["==", "<="]),
+                         lambda: f"({a} <= {b} || {b} <= {a})",
+                         lambda: f"(!({a} < {b}) && !({a} >= {b}))"])()
+
+    def floating(self):
+        """A float changed, or asked something."""
+        r = self.r
+        return r.choice([
+            lambda: f"{r.choice(['fa', 'fb'])} = {self.real(2)}",
+            lambda: f"fd = f64({self.real()}) {r.choice('+-*/')} "
+                    f"{r.choice(['fd', '0.1', '0.0'])}",
+            lambda: f"t = if {self.real_cond()} {{ {r.randint(21, 25)} }} else "
+                    f"{{ {r.randint(26, 31)} }}",
+            lambda: f"t = if {self.real_cond()} {{ {r.randint(21, 25)} }} else "
+                    f"{{ {r.randint(26, 31)} }}",
+            *[lambda: f"fa = {r.choice(NOT_IN_ORDER)}; "
+                      f"t = if {self.real_cond()} {{ {r.randint(21, 25)} }} "
+                      f"else {{ {r.randint(26, 31)} }}"] * 4,
+            lambda: f"t = u32({self.real()}) % 32",
+            lambda: f"n = i32({self.real()}) % 32",
+            lambda: f"t = u8({self.real()})", lambda: "t = to_bits(fa) % 32",
+            lambda: f"if {self.real_cond()} {{ {self.stmt(0)}; true }} else "
+                    f"{{ {self.stmt(0)}; true }}"])()
 
     def key(self, m):
         r, e = self.r, self.num
@@ -265,6 +322,8 @@ class Gen:
         ]
         if self.maps:
             opts += [self.mapped] * 20
+        if self.floats:
+            opts += [self.floating] * 20
         if d:
             opts += [
                 lambda: f"if {self.cond()} {self.block(d-1, 'true')} else "
@@ -306,7 +365,10 @@ class Gen:
             "{ let t = 0 + x; let q = In { v: Low(3) }; "
             + ("let m: map<u32, In> = []; let h: ordered<i32, In> = []; "
                "let c: map<At, In> = []; let d: ordered<At, In> = []; "
-               if self.maps else "") + f"{self.body};\n"
+               if self.maps else "")
+            + ("let fa = f32(x) / f32(y); let fb = f32(n); "
+               "let fd = f64(fa) / 3.0; " if self.floats else "")
+            + f"{self.body};\n"
             "  o.t = t; o.q = q; o.n = n;"
             f"  {self.tail} }}\n")
 
@@ -356,11 +418,39 @@ def attempt(decls, args):
 def fuzz(n, seed, verbose=False, numbers=(Integers, Bits),
          first=False):
     """(holes, falsehoods offered). `numbers` is how the prover may render
-       them; each way has to be sound alone."""
+       them; each way has to be sound alone. Each program is made from its
+       own number, so they are shared among the processors."""
+    many = os.cpu_count() or 1
+    if n < 2 * many or multiprocessing.current_process().daemon:
+        return some(range(n), seed, verbose, numbers, first)
+    holes, tried = [], 0
+    # What is broken on purpose is broken in a fork as well.
+    with multiprocessing.get_context("fork").Pool(many, last) as pool:
+        for h, t in pool.imap(partial(
+                several, seed=seed, verbose=verbose, numbers=numbers,
+                first=first), [range(i, min(i + 4, n))
+                               for i in range(0, n, 4)]):
+            holes, tried = holes + h, tried + t
+            if holes and first:
+                break
+    return holes, tried
+
+
+def last():
+    """A worker goes when whoever began it does, however that was."""
+    ctypes.CDLL(None).prctl(1, signal.SIGKILL)
+
+
+def several(which, **how):
+    return some(which, **how)
+
+
+def some(which, seed, verbose, numbers, first):
+    """`fuzz`, for the programs with these numbers."""
     holes, tried = [], 0
     hewvc.RLIMIT, keep = 300_000, hewvc.RLIMIT
     try:
-        for k in range(n):
+        for k in which:
             r = random.Random(f"{seed}/{k}")
             g = Gen(r)
             g.make()
@@ -475,6 +565,19 @@ def breakages():
             return out
         return b_append
 
+    def ordered(orig):
+        def x_Bin(self, n, st, want):
+            if n.op in hewvc.COMPARE:
+                a, s = self.run(n.l, st)
+                b, s = self.run(n.r, s)
+                if self.floating(a, b):
+                    rank = self.z3.Function(f"rank!{a.ty}", a.term.sort(),
+                                            self.z3.IntSort(self.ctx))
+                    return hewvc.Val(hewvc.COMPARE[n.op](
+                        rank(a.term), rank(b.term)), hewvc.T.BOOL), s
+            return orig(self, n, st, want)
+        return x_Bin
+
     @contextmanager
     def leaking(env, names):
         env.update(names)
@@ -502,6 +605,7 @@ def breakages():
              self, name, rep, m, more, there,
              hewvc.operator.ge if first is hewvc.operator.le
              else hewvc.operator.le, *a)),
+        ("4: every float is in order", E, "x_Bin", ordered),
         ("1: a lent field is not handed back", E, "write", no_writeback),
         ("2: a fallback starts from before", E, "havoc", rollback),
         ("1: a condition's writes are lost", E, "x_If", blind_if),

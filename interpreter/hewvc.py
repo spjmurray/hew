@@ -12,6 +12,7 @@ is a signature for that rule:
 | `a + b` | the result fits the width | nothing | the result |
 | `a / b` | `b != 0`, and it fits | nothing | the result |
 | `xs[i]` | `i < len(xs)` | nothing | the element |
+| anything on a float | nothing | nothing | a value of its type |
 | `the x in xs :: P` | exactly one | nothing | that one |
 | `T { .. }`, `T(x)`, a variant | T's `where` | nothing | the value |
 | `p.f = v` | the `where` of every type on the path | `p` | nothing |
@@ -955,7 +956,25 @@ class Engine:
             raise Unmodelled(type(n).__name__)
         return rule(n, st, want)
 
+    # ── floats
+    #
+    # Each operation is a call that promises nothing, so its answer is any
+    # value of its type and no two are known to agree. A NaN is in no order
+    # and not equal to itself, so `x == x` is a question like any other: it
+    # must never become the solver's `==`, which says yes.
+    def floating(self, *vs):
+        return any(T.is_float(T.underlying(T.strip(v.ty), self.types))
+                   for v in vs if v is not None)
+
+    def anything(self, ty, st):
+        """A value of this type, and nothing is known of which."""
+        if self.in_spec:
+            raise Unmodelled("a float in a specification")
+        return self.unknown("float", ty, st)
+
     def x_Lit(self, n, st, want):
+        if isinstance(n.value, float):
+            return self.anything(T.Prim(f"f{n.value.width}"), st)
         if isinstance(n.value, bool):
             return Val(self.z3.BoolVal(n.value, self.ctx), T.BOOL), st
         if isinstance(n.value, int):
@@ -978,9 +997,13 @@ class Engine:
         return self.run(n.e, st, want)
 
     def x_Un(self, n, st, want):
-        v, st = self.run(n.e, st, want if n.op == "-" else None)
+        # The least i8 is -128, and there is no 128.
+        v, st = self.run(n.e, st, want if n.op == "-" and not isinstance(
+            n.e, Lit) else None)
         if n.op == "!":
             return Val(self.z3.Not(v.term), T.BOOL), st
+        if self.floating(v):
+            return self.anything(v.ty, st)
         if v.lit is not None:
             return self.literal(-v.lit), st
         return self.arith("-", self.literal(0), v, st, n.line), st
@@ -1003,6 +1026,11 @@ class Engine:
         b, st = self.run(n.r, st)
         if a is None or b is None:
             raise Unmodelled(f"`{op}` on something with no value")
+        if op != "in" and self.floating(a, b):
+            return self.anything(T.BOOL if op in COMPARE else a.ty, st)
+        if op in ("in", "==", "!=") and any(
+                T.holds_float(v.ty, self.types) for v in (a, b)):
+            raise Unmodelled(f"`{op}` on what holds a float")
         if op == "in":
             rep = T.underlying(T.strip(b.ty), self.types)
             _, _, mem = self.listy(rep)
@@ -1300,6 +1328,17 @@ class Engine:
             return v, replace(st, path=s.path)
         if name in ("__list", "set"):
             return self.collection(name, n, st, want)
+        if name in T.FLOAT_OPS or name in T.BUILTIN_SIGS and T.is_float(
+                T.BUILTIN_SIGS[name][1]):
+            args, st = self.args(n.args, [None] * len(n.args), st)
+            if name in ("f32_from_bits", "f64_from_bits"):
+                self.coerce(args[0], T.BUILTIN_SIGS[name][0][0], st, n.line)
+            wide = T.underlying(T.strip(args[0].ty), self.types)
+            return self.anything(
+                wide if name == "sqrt" else
+                T.Prim("u" + wide.name[1:]) if name == "to_bits" else
+                T.BUILTIN_SIGS[name][1] if name in T.BUILTIN_SIGS else
+                T.Prim(name), st)
         builtin = getattr(self, "b_" + name, None)
         if builtin is not None:
             args, st = self.args(n.args, [None] * len(n.args), st)

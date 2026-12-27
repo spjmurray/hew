@@ -81,7 +81,8 @@ INT_LIT = Prim("intlit")
 SIGNED = {"i8": 8, "i16": 16, "i32": 32, "i64": 64}
 UNSIGNED = {"u8": 8, "u16": 16, "u32": 32, "u64": 64}
 INTS = {**SIGNED, **UNSIGNED}
-PRIMS = set(INTS) | {"bool", "string"}
+FLOATS = {"f32": 32, "f64": 64}
+PRIMS = set(INTS) | set(FLOATS) | {"bool", "string"}
 CONTAINERS = {"list": 1, "set": 1, "tuple": None, "map": 2, "ordered": 2,
               "held": 1}
 # Values by key. An `ordered` can also be asked about the order of its keys.
@@ -95,6 +96,23 @@ U32 = Prim("u32")
 
 def is_int(t) -> bool:
     return isinstance(t, Prim) and (t.name in INTS or t is INT_LIT)
+
+
+def is_float(t) -> bool:
+    return isinstance(t, Prim) and t.name in FLOATS
+
+
+def holds_float(t, types, seen=()):
+    """Is there a float in one of these? Then two of them are not compared
+       for equality: a NaN is not equal to itself."""
+    t = underlying(strip(t), types) if t is not None else None
+    if isinstance(t, App):
+        return any(holds_float(a, types, seen) for a in t.args)
+    d = types.get(t.name) if isinstance(t, Named) else None
+    if d is None or t in seen:
+        return is_float(t)
+    refs = [f.ty for f in d.fields] + [p.ty for _, ps in d.variants for p in ps]
+    return any(holds_float(of_ref(x), types, (*seen, t)) for x in refs)
 
 
 def strip(t):
@@ -413,11 +431,20 @@ BUILTIN_SIGS = {
     "pair":     ([T, U], App("tuple", (T, U))),
     "triple":   ([T, U, V], App("tuple", (T, U, V))),
     "set":      (None, None),        # variadic; handled at the call site
+    "f32_from_bits": ([U32], Prim("f32")),
+    "f64_from_bits": ([Prim("u64")], Prim("f64")),
 }
+
+# Those of a float, of either width. None has a line in SPEC_BUILTINS, so that
+# no specification can ask. A type's name is the conversion to it.
+FLOAT_OPS = ("sqrt", "to_bits", *FLOATS, *INTS)
 
 
 # What is done with a map: what it takes and what it gives, in the terms of the
 # map it is given.
+FLOAT_COMPARE = ("==", "!=", "<", ">", "<=", ">=")
+FLOAT_ARITH = ("+", "-", "*", "/")
+
 MAP_OPS = {
     "has":    ("mk", "bool"),
     "keep":   ("mkv", "m"),
@@ -498,6 +525,7 @@ class TypeChecker:
         # The type a value is expected to have, when one is known — a
         # declared `let`. Only an empty collection literal needs it.
         self.expected = None
+        self.in_clause = False          # of a loop, inside a body
         self.fn_sig = {}                # name -> ([param types], ret)
         self.field_ty = {}              # (type, field) -> type
         self.held = None                # see `given_back`
@@ -611,6 +639,13 @@ class TypeChecker:
         t = self.infer_(n, env, r)
         if n is not None:
             self.found[id(n)] = t
+        if (r.is_spec or self.in_clause) and t is not None \
+                and is_float(underlying(strip(t), self.c.types)):
+            self.err(getattr(n, "line", r.line) or r.line,
+                     f"{r.where()}: a specification reads an {strip(t)}.\n"
+                     f"        A proof knows nothing of a float, so nothing "
+                     f"can be claimed of one. Work it out in a `fn` and claim "
+                     f"something of the integer or the list that comes of it")
         return t
 
     def infer_(self, n, env, r):
@@ -627,6 +662,8 @@ class TypeChecker:
                 return BOOL
             if isinstance(n.value, int):
                 return INT_LIT
+            if isinstance(n.value, float):
+                return Prim(f"f{n.value.width}")
             return STR
 
         if isinstance(n, Name):
@@ -652,8 +689,10 @@ class TypeChecker:
             if n.op == "!":
                 self.want(t, BOOL, ln, r, "`!` operand")
                 return BOOL
+            if t is not None and is_float(underlying(strip(t), self.c.types)):
+                return underlying(strip(t), self.c.types)
             if t is not None and not is_int(strip(t)):
-                self.err(ln, f"{r.where()}: unary `-` wants an integer, "
+                self.err(ln, f"{r.where()}: unary `-` wants a number, "
                              f"not {t}")
             return t
 
@@ -782,6 +821,7 @@ class TypeChecker:
             # regions got the scope wrong in both directions.
             self.want(self.infer(n.cond, env, r), BOOL, ln, r,
                       "`while` condition")
+            was, self.in_clause = self.in_clause, True
             for inv in n.invariants:
                 self.want(self.infer(inv, env, r), BOOL, ln, r,
                           "a loop `invariant`")
@@ -791,6 +831,7 @@ class TypeChecker:
                                                         self.c.types)):
                     self.err(ln, f"{r.where()}: a loop `decreases` has type "
                                  f"{d}; a measure is an integer")
+            self.in_clause = was
             self.infer(n.body, env, r)
             return None
 
@@ -866,6 +907,16 @@ class TypeChecker:
                       f"`{op}` operand")
             return BOOL
         b = strip(self.infer(n.r, env, r))
+        fa, fb = (t is not None and is_float(underlying(t, self.c.types))
+                  for t in (a, b))
+        if (fa or fb) and op != "in":
+            return self.infer_float(op, a, b, r, ln)
+        if op in ("in", "==", "!=") and any(
+                holds_float(t, self.c.types) for t in (a, b)):
+            self.err(ln, f"{r.where()}: `{op}` on {b if op == 'in' else a}, "
+                         f"which holds a float, and a NaN is not equal to "
+                         f"itself. Compare the parts that matter")
+            return BOOL
         if op == "in":
             if b is not None:
                 bb = underlying(b, self.c.types)
@@ -913,6 +964,52 @@ class TypeChecker:
         elif out is INT_LIT:
             n.width, n.signed = 32, False
         return out
+
+    def infer_float(self, op, a, b, r, ln):
+        """Both are one width, and neither is an integer. C would widen, and
+           which width a sum was done in would be nowhere in the source."""
+        if a is None or b is None:
+            return BOOL if op in FLOAT_COMPARE else None
+        x, y = (underlying(t, self.c.types) for t in (a, b))
+        if op not in FLOAT_COMPARE and op not in FLOAT_ARITH:
+            self.err(ln, f"{r.where()}: `{op}` wants integers, not {a}")
+            return None
+        if x != y:
+            f = x if is_float(x) else y
+            self.err(ln, f"{r.where()}: `{op}` on {a} and {b}. Convert one, "
+                         f"as `{f}(x)`; a literal is an f32 if it ends in "
+                         f"`f`, and an f64 if it does not")
+            return None
+        return BOOL if op in FLOAT_COMPARE else x
+
+    def infer_float_op(self, name, args, r, ln):
+        """`sqrt`, `to_bits`, and a number type used to convert to it."""
+        if len(args) != 1:
+            self.err(ln, f"{r.where()}: {name} takes one argument")
+            return None
+        t = underlying(strip(args[0]), self.c.types) \
+            if args[0] is not None else None
+        if t is None:
+            return None if name in ("sqrt", "to_bits") else Prim(name)
+        if name in FLOATS:
+            if t is INT_LIT or t == Prim(name) or not (
+                    is_int(t) or is_float(t)):
+                self.err(ln, f"{r.where()}: {name} converts a typed integer "
+                             f"or a float of the other width, and is given "
+                             f"{args[0]}. A literal is written `3.0"
+                             f"{'f' if name == 'f32' else ''}`")
+            return Prim(name)
+        if not is_float(t):
+            more = "" if name in ("sqrt", "to_bits") else \
+                f". To narrow an integer is a construction: declare " \
+                f"`type T = {name} where ..` and write `T(x)`"
+            self.err(ln, f"{r.where()}: {name} wants a float, not "
+                         f"{args[0]}{more}")
+        if name == "sqrt":
+            return t
+        if name == "to_bits":
+            return Prim("u64") if t == Prim("f64") else U32
+        return Prim(name)
 
     def infer_record(self, n, env, r, ln):
         t = self.c.types.get(n.ty)
@@ -1090,6 +1187,8 @@ class TypeChecker:
             return App("set", (args[0] or INT_LIT,))
         if name in MAP_OPS:
             return self.infer_map_op(name, args, r, ln)
+        if name in FLOAT_OPS:
+            return self.infer_float_op(name, args, r, ln)
         if name in BUILTIN_SIGS:
             sig = BUILTIN_SIGS[name]
             if name in ("len", "empty"):

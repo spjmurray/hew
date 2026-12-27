@@ -2023,8 +2023,18 @@ case("a bounded convergence loop is accepted",
      Checker(parse("fn f(x: u32, k: u32) -> u32 uses { clock.deadline } "
                    "{ let r = x; let n = k; while r > 1 && n > 0 invariant n <= k "
                    "decreases n { r = r / 2; n = n - 1 }; r }", "<w2>"), "<w2>").check() == [])
-case("`0.5` is refused, not silently read as a field access",
-     _parse_fails("fn f() -> u32 { 0.5 }", "hew has no float type"))
+case("`0.5` is an f64, and not a field access",
+     any("returns u32 but its body has type f64" in e for e in Checker(
+         parse("fn f() -> u32 uses { } { 0.5 }", "<f>"), "<f>").check()))
+_c = Checker(parse("fn f(b: bool) -> i8 uses { } { if b { -128 } else { 127 } }",
+                   "<least>"), "<least>")
+case("the least number of a type can be written",
+     _c.check() == [] and {o.result.kind for o in __import__("hewvc").verify(
+         _c, workers=1)} <= {"PROVED"})
+_c = Checker(parse("fn f() -> i8 uses { } { -129 }", "<less>"), "<less>")
+case("and one less than it cannot",
+     _c.check() == [] and "REFUTED" in {o.result.kind for o in __import__(
+         "hewvc").verify(_c, workers=1)})
 case("`x.5` is refused as a field name",
      _parse_fails("fn f(x: u32) -> u32 { x.5 }", "is not a field name"))
 
@@ -2177,7 +2187,7 @@ case("the grammar has productions for the declaration forms",
 case("the grammar's `?` claim is true", _parse_fails(
      "fn f(n: u32) -> u32 { g(n)? }", "`?` was deleted"))
 case("the grammar's float claim is true", _parse_fails(
-     "fn f() -> u32 { 0.5 }", "no float type"))
+     "fn f() -> f32 { 0.5g }", "0.5g is not a number"))
 case("the grammar's clause-order claim is true", _parse_fails(
      "fn f(n: u32) -> u32 uses { } requires n > 0 { n }", "out of order"))
 case("the grammar's record-literal-in-condition claim is true",
@@ -3082,6 +3092,10 @@ fn other(n: u32) -> u32
         "lowest_bounds": lambda: [255],
         "task_ran": lambda: [1], "task_needs": lambda: [0],
         "held_between": lambda: [3],
+        "nan_equal": lambda: [0x7FC00000],
+        "nan_order": lambda: [0x7FC00000, 0], "nan_denied": lambda: [2**64 - 1],
+        "nan_minus": lambda: [0x7F800000],
+        "float_index": lambda: [[Record("Cell", {"v": 0})] * 4, 0x42000000],
     }
     _dir = os.path.join(ROOT, "tests", "unsound")
     # These are not the prover's to refuse: the checker does, before it.
@@ -3109,6 +3123,11 @@ fn other(n: u32) -> u32
                   for o in hewvc.verify(_c, {"lies"}, _how)]
             case(f"{_n}: is refuted, in {_how[0].__name__.lower()}",
                  any(k == "REFUTED" for _, k in _o), f"{_o}")
+
+    print("floats")
+    sys.path.insert(0, os.path.join(ROOT, "tests"))
+    import floats                                                  # noqa: E402
+    floats.check(case)
 
     # A hash is a function and in range, and that is all a proof may have.
     for _says, _src, _want in (

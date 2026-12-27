@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 import re
 
+import hewfloat
+
 # ───────────────────────────────────────────────────────────────── lexer
 
 KEYWORDS = {
@@ -23,7 +25,8 @@ KEYWORDS = {
 TOKEN = re.compile(r"""
     (?P<ws>\s+)
   | (?P<comment>//[^\n]*)
-  | (?P<flt>\d[\d_]*\.\d[\d_]*)
+  | (?P<flt>\d[\d_]*\.\d[\d_]*(?:[eE][-+]?\d+)?f?(?![A-Za-z_0-9]))
+  | (?P<badflt>\d[\d_]*\.\d[A-Za-z_0-9]*)
   | (?P<num>\d[\d_]*)
   | (?P<str>"(?:[^"\\]|\\.)*")
   | (?P<name>[A-Za-z_][A-Za-z_0-9]*)
@@ -930,14 +933,19 @@ class Parser:
         if t.text == "raise":
             return self.raise_expr()
         if t.kind == "flt":
+            self.next()
+            v = hewfloat.literal(t.text)
+            if v is None:
+                raise ParseError(f"{self.file}:{t.line}: {t.text} is past "
+                                 f"the largest an "
+                                 f"{'f32' if t.text[-1] == 'f' else 'f64'} "
+                                 f"has")
+            return Lit(v, t.line)
+        if t.kind == "badflt":
             raise ParseError(
-                f"{self.file}:{t.line}: {t.text} is a decimal literal and "
-                f"hew has no float type.\n"
-                f"        It used to lex as `{t.text.split('.')[0]}` `.` "
-                f"`{t.text.split('.')[1]}` and parse as a field access on an "
-                f"integer, silently.\n"
-                f"        See DESIGN section 16 for what a float type has to "
-                f"settle first")
+                f"{self.file}:{t.line}: {t.text} is not a number. An f32 is "
+                f"written `0.5f` or `1.0e-6f`, and an f64 the same with no "
+                f"`f`")
         if t.kind == "num":
             self.next()
             return Lit(int(t.text.replace("_", "")), t.line)

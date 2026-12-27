@@ -46,12 +46,16 @@ from hewcore import id_of, with_cores                                        # n
 from hewdead import exactly, prune                                                   # noqa: E402
 from hewmod import STD, ModuleError, program, standard                             # noqa: E402
 from hewrun import Interp, root, walk                                   # noqa: E402
-from hewtype import (App, INTS, MAP_OPS, MAPS, Named, Prim, Ref, SIGNED,           # noqa: E402
-                     TypeChecker, holds, key_fields, resolve, strip,
+from hewtype import (App, FLOAT_COMPARE, FLOAT_OPS, FLOATS, INTS, MAP_OPS,           # noqa: E402
+                     MAPS, Named, Prim, Ref, SIGNED, TypeChecker, holds,
+                     is_float, key_fields, resolve, strip,
                      underlying)
 
 U32, BOOL = Prim("u32"), Prim("bool")
-CC = ["cc", "-O3", "-march=native", "-std=gnu11"]
+# A float operation is rounded once, wherever it runs. `-march=native` brings
+# fused multiply-add, which GNU C puts in by itself unless told not to.
+CC = ["cc", "-O3", "-march=native", "-std=gnu11", "-ffp-contract=off",
+      "-fno-math-errno"]
 
 
 class Refused(Exception):
@@ -534,7 +538,7 @@ class Emitter:
         """No less than one of these takes. It holds no storage."""
         t = self.norm(t)
         if isinstance(t, Prim):
-            return 1 if t == BOOL else INTS[t.name] // 8
+            return 1 if t == BOOL else (INTS | FLOATS)[t.name] // 8
         if self.is_sum(t) or not isinstance(t, Named):
             return 8 + sum(map(self.bytes, self.parts(t))) \
                 if isinstance(t, Named) else FLAT + 1
@@ -614,6 +618,8 @@ class Emitter:
         if isinstance(t, Prim):
             if t == BOOL:
                 return "bool"
+            if t.name in FLOATS:
+                return "float" if t.name == "f32" else "double"
             if t.name in INTS:
                 return ("int" if signed(t) else "uint") + f"{INTS[t.name]}_t"
             self.refuse(f"the type {t}")
@@ -902,6 +908,8 @@ static inline void {name}_free({name} *a) {{
         if is_num(t):
             return f'printf("%lld", (long long){c});' if signed(t) else \
                    f'printf("%llu", (unsigned long long){c});'
+        if is_float(t):
+            return f"hew_show_{t.name}({c});"
         if self.is_map(t):
             return self.show_map(c, t)
         return f"{self.ctype(t)}_show(&{c});"
@@ -1019,6 +1027,9 @@ static inline void {name}_free({name} *a) {{
                 return Val(str(n.value).lower(), BOOL)
             if isinstance(n.value, int):
                 return self.lit(n.value)
+            if isinstance(n.value, float):
+                w = n.value.width
+                return Val(n.value.hex() + "f" * (w == 32), Prim(f"f{w}"))
             self.refuse("a string")
         if isinstance(n, Name):
             if n.id in self.env:
@@ -1029,10 +1040,14 @@ static inline void {name}_free({name} *a) {{
                 return self.variant(n.id, [])
             self.refuse(f"the name {n.id}")
         if isinstance(n, Un):
-            if n.op == "-" and isinstance(n.e, Lit):
+            if n.op == "-" and isinstance(n.e, Lit) \
+                    and type(n.e.value) is int:
                 return self.lit(-n.e.value)
             if n.op == "!":
                 return Val(f"(!{self.expr(n.e).c})", BOOL)
+            v = self.expr(n.e)
+            if is_float(self.norm(v.ty)):
+                return Val(f"(-{v.c})", self.norm(v.ty))
             self.refuse("unary `-` on anything but a literal")
         if isinstance(n, Bin):
             return self.binop(n)
@@ -1133,6 +1148,9 @@ static inline void {name}_free({name} *a) {{
             x, y = (a, b) if op in ("<", ">=") else (b, a)
             return Val(("!" if "=" in op else "")
                        + self.before(ta, x.c, y.c), BOOL)
+        if is_float(ta) and ta == tb:
+            return Val(f"({a.c} {op} {b.c})",
+                       BOOL if op in FLOAT_COMPARE else ta)
         if not (is_num(ta) and is_num(tb)):
             self.refuse(f"`{op}` on {ta} and {tb}")
         # C converts a negative operand to unsigned when the other one is.
@@ -2164,6 +2182,20 @@ static inline void {name}_free({name} *a) {{
         vs = self.exprs(n.args)
         if name in MAP_OPS:
             return self.map_op(name, vs)
+        if name in ("f32_from_bits", "f64_from_bits"):
+            return Val(f"hew_{name[:3]}_of({vs[0].c})", Prim(name[:3]))
+        if name in FLOAT_OPS:
+            t = self.norm(vs[0].ty)
+            if name in FLOATS:
+                return Val(f"(({self.ctype(Prim(name))}){vs[0].c})",
+                           Prim(name))
+            if name == "sqrt":
+                return Val(f"__builtin_sqrt{'f' * (t.name == 'f32')}"
+                           f"({vs[0].c})", t)
+            if name == "to_bits":
+                return Val(f"hew_{t.name}_bits({vs[0].c})",
+                           Prim("u" + t.name[1:]))
+            return Val(f"hew_float_{name}({vs[0].c})", Prim(name))
         if name in ("len", "empty") and self.is_map(self.norm(vs[0].ty)):
             c = f"{vs[0].c}.m_n"
             return Val(c, U32) if name == "len" else Val(f"({c} == 0)", BOOL)
@@ -3048,6 +3080,32 @@ __attribute__((cold, noinline)) static void hew_release(void) {
     if (!outer) hew_floor += HEW_GRACE_STACK;
 }
 #endif
+// Towards zero, and held to the ends of the range, with 0 for a NaN. Every f32
+// is an f64, and so is each end, or the power of two just past it.
+#define HEW_FROM_FLOAT(T, type, least, most, past) \
+    __attribute__((unused)) static inline type hew_float_##T(double x) { \
+        return x > (double)(least) ? x < (past) ? (type)x : (most) \
+            : x != x ? 0 : (least); }
+HEW_FROM_FLOAT(i8, int8_t, INT8_MIN, INT8_MAX, 0x1p7)
+HEW_FROM_FLOAT(i16, int16_t, INT16_MIN, INT16_MAX, 0x1p15)
+HEW_FROM_FLOAT(i32, int32_t, INT32_MIN, INT32_MAX, 0x1p31)
+HEW_FROM_FLOAT(i64, int64_t, INT64_MIN, INT64_MAX, 0x1p63)
+HEW_FROM_FLOAT(u8, uint8_t, 0, UINT8_MAX, 0x1p8)
+HEW_FROM_FLOAT(u16, uint16_t, 0, UINT16_MAX, 0x1p16)
+HEW_FROM_FLOAT(u32, uint32_t, 0, UINT32_MAX, 0x1p32)
+HEW_FROM_FLOAT(u64, uint64_t, 0, UINT64_MAX, 0x1p64)
+// Every NaN is one NaN, as only this could tell.
+#define HEW_BITS(T, type, uint, nan) \
+    __attribute__((unused)) static inline uint hew_##T##_bits(type x) { \
+        uint n; memcpy(&n, &x, sizeof n); return x != x ? nan : n; } \
+    __attribute__((unused)) static inline type hew_##T##_of(uint n) { \
+        type x; memcpy(&x, &n, sizeof x); return x; } \
+    __attribute__((unused)) static void hew_show_##T(type x) { \
+        if (x != x) printf("nan"); \
+        else printf(sizeof x == 4 ? "%.9g" : "%.17g", (double)x); }
+HEW_BITS(f32, float, uint32_t, UINT32_C(0x7fc00000))
+HEW_BITS(f64, double, uint64_t, UINT64_C(0x7ff8000000000000))
+
 static inline int64_t hew_rem(int64_t a, int64_t b) {
     return b == -1 ? 0 : a % b;
 }
@@ -4695,7 +4753,7 @@ def build(path, entry, out, flags=()):
             f.write(src)
         return
     links = [x for lib in LINK if library(lib) in src for x in LINK[lib]]
-    r = subprocess.run(CC + list(flags) + ["-x", "c", "-", "-o", out] + links,
+    r = subprocess.run(CC + list(flags) + ["-x", "c", "-", "-o", out, "-lm"] + links,
                        input=src, text=True, capture_output=True)
     if r.returncode:
         raise Refused(f"the C compiler rejected the output, which is a bug "

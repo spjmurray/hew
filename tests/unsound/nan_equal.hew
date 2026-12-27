@@ -1,0 +1,5 @@
+// A NaN is not equal to itself. If a float's `==` were the solver's, this
+// would prove, and so would anything after it. Law 5.
+fn lies(n: u32) -> u32
+    ensures result == 1
+{ let x = f32_from_bits(n); if x == x { 1 } else { 0 } }

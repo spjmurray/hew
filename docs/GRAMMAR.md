@@ -19,21 +19,17 @@ token       = ws | comment | float | int | string | name | keyword | op
 ws          = ( " " | "\t" | "\r" | "\n" )+
 comment     = "//" { any - "\n" }
 int         = digit { digit | "_" }
-float       = int "." int                 (* lexed, then REFUSED: see below *)
+float       = int "." int [ ( "e" | "E" ) [ "+" | "-" ] int ] [ "f" ]
 string      = '"' { any - '"' | "\\" any } '"'
 name        = ( letter | "_" ) { letter | digit | "_" }
 digit       = "0".."9"
 letter      = "A".."Z" | "a".."z"
 ```
 
-A **decimal literal is lexed and then refused.** hew has no float type,
-for reasons in `DESIGN.md` §14: floating-point addition is not
-associative, `NaN` breaks trichotomy so ordinary refinements stop
-holding, and a solver's floating-point theory is far slower than the
-arithmetic hew's obligations are confined to. Recognising the token
-matters because `0.5` previously lexed as `0`, `.`, `5` and parsed as a
-field access on an integer, silently. A sequence the lexer does not model
-must not be reinterpreted as one it does.
+A **float** ends in `f` if it is an `f32`, and is an `f64` if it does not. It has
+digits on both sides of its point, and is refused if it is past the largest of its
+type, or if a letter follows it: `0.5g` is one bad token and not two good ones. A
+sequence the lexer does not model must not be read as one it does.
 
 ### Keywords
 
@@ -140,7 +136,7 @@ postfix     = primary { "." name | "[" expr "]" | "(" [ args ] ")" }
 args        = expr { "," expr }
 
 primary     = quantifier | match-expr | if-expr | within-expr
-            | raise-expr | int | string | "true" | "false"
+            | raise-expr | int | float | string | "true" | "false"
             | "(" expr ")" | block | list-lit | record-lit | name
 quantifier  = ( "all" | "any" | "one" | "the" | "count" )
               name ( "in" quant-src | ":" type-ref ) "::" expr
@@ -163,8 +159,7 @@ rather than by reasoning:
   parentheses, because `if x == Conflict {` otherwise reads `Conflict {`
   as the start of a record. Rust's rule, for Rust's reason.
 
-A field name may not be a number: `x.5` is a parse error, which is the
-other half of refusing `0.5`.
+A field name may not be a number: `x.5` is a parse error, and not a float.
 
 **A range is half-open.** `lo .. hi` is the integers from `lo` up to but
 NOT including `hi`, so `all i in 0 .. len(xs)` covers every element and

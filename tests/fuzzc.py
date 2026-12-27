@@ -14,11 +14,15 @@ undefined-behaviour sanitisers watching.
 The proof is skipped here and nowhere else: a run the interpreter
 completes has met every obligation on that input.
 """
+import ctypes
+import multiprocessing
 import os
 import random
+import signal
 import subprocess
 import sys
 import tempfile
+from functools import partial
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "interpreter"))
@@ -134,6 +138,13 @@ MADE = """let hm: map<u32, Row> = [];
     """
 
 
+REALS = """type Pt = { x: f32, y: f64 }
+type Pts = { at: list<Pt> } where len(at) == 3
+fn nudge(p: &mut Pt, by: f32) -> f32 uses { }
+{ let was = p.x; p.x = p.x + by; p.y = p.y - f64(was); was * by }
+type Out = { f: Pt, fs: list<Pt>, fv: Pts, """
+
+
 class Gen:
     def __init__(self, r):
         self.r, self.k, self.depth = r, 0, 0
@@ -142,6 +153,7 @@ class Gen:
         # A program leans on some of it. All of it at once is thin on each.
         self.on = r.choice(["", "maps", "sums", "trees", "maps", "sums trees",
                             "maps sums"])
+        self.floats = random.Random(repr(r.getstate())).random() < .35
 
     def pick(self, *fs):
         return self.r.choice(fs)()
@@ -292,6 +304,8 @@ class Gen:
                         f"{{ {a()} }} else {{ {a()} }})"]
         if self.on:
             more.append(lambda: f"({self.match(lambda: self.num(0))})")
+        if self.floats:
+            more += [self.real_num] * 6
         return self.pick(
             *more,
             self.lit, lambda: self.r.choice(self.nums),
@@ -320,6 +334,58 @@ class Gen:
             lambda: f"o.ns[{a()} % len(o.ns)]",
             lambda: f"len({self.rowplace()}.cs)",
             lambda: f"(if {self.cond(d - 1)} {{ {a()} }} else {{ {a()} }})")
+
+    def real(self, w=32, d=2):
+        """A float of this width, NaN and the infinities as likely as not."""
+        r, s = self.r, "f" * (w == 32)
+        at = "xy"[w == 64]
+        if d == 0:
+            return r.choice([
+                f"o.f.{at}", f"p.f.{at}", f"o.fs[1].{at}", f"p.fs[0].{at}",
+                f"o.fv.at[2].{at}", "0.0" + s, "0.1" + s, "-3.25" + s,
+                "1.0e-38" + s, "7.0e37" + s, "16777217.0" + s,
+                f"f{w}({self.num(0)})", f"f{w}({self.r.choice(['o.n', 'o.w'])})",
+                f"f{w}(o.f.{'yx'[w == 64]})", f"f{w}_from_bits(o.c)",
+                f"f{w}_from_bits({[2143289344, 9218868437227405312][w == 64]})"])
+        a = lambda: self.real(w, d - 1)                            # noqa: E731
+        return self.pick(
+            *[lambda: f"({a()} {r.choice('+-*/')} {a()})"] * 4,
+            lambda: f"sqrt({a()})", lambda: f"(-{a()})",
+            lambda: f"(if {self.real_cond()} {{ {a()} }} else {{ {a()} }})",
+            lambda: f"nudge({r.choice('op')}.f, {self.real(32, d - 1)})"
+            if w == 32 else f"f64({self.real(32, d - 1)})", a)
+
+    def real_cond(self):
+        w = self.r.choice([32, 64])
+        return f"{self.real(w, 1)} " \
+               f"{self.r.choice(['<', '>', '<=', '>=', '==', '!='])} " \
+               f"{self.real(w, 1)}"
+
+    def real_num(self):
+        """A u32 no more than 60 that a float decides."""
+        r, w = self.r, self.r.choice([32, 64])
+        return self.pick(
+            lambda: f"(u32({self.real(w)}) % 61)",
+            lambda: f"min(u8({self.real(w)}), 60)",
+            lambda: f"(if {self.real_cond()} {{ {self.num(0)} }} else "
+                    f"{{ {self.num(0)} }})",
+            lambda: f"(if i32({self.real(w)}) < {self.signed()} {{ 4 }} else "
+                    f"{{ if i64({self.real(w)}) > 9 {{ 5 }} else {{ 6 }} }})",
+            lambda: f"(to_bits({self.real()}) % 61)")
+
+    def real_stmt(self):
+        r = self.r
+        who = r.choice(["o.f", "p.f", "o.fs[1]", "p.fs[0]", "o.fv.at[2]"])
+        i = self.name()
+        return self.pick(
+            lambda: f"{who}.x = {self.real()};",
+            lambda: f"{who}.y = {self.real(64)};",
+            lambda: f"o.fs = append(o.fs, Pt {{ x: {self.real()}, "
+                    f"y: {self.real(64)} }});",
+            lambda: f"p.fv = o.fv;",
+            lambda: f"let {i} = 0; while {i} < 9 && {self.real_cond()} "
+                    f"invariant true decreases 9 - {i} {{ {who}.x = "
+                    f"{who}.x * 1.5f + {self.real(32, 1)}; {i} = {i} + 1 }};")
 
     def maps(self):
         return self.r.choice(["o.hm", "p.hm"]), self.r.choice(["o.om", "p.om"])
@@ -475,6 +541,8 @@ class Gen:
                 lambda: let(self.trees, self.tree),
                 lambda: f"{self.whole(self.treeplace)} = {self.tree()};",
                 lambda: f"o.ts = append(o.ts, {self.tree()});"]
+        if self.floats:
+            opts += [self.real_stmt] * 10
         if self.depth < 2 and self.on:
             opts += [lambda: self.match(lambda: f"{{ {self.body(2)} o.c = "
                                                 f"{self.num(1)} }}") + ";"] * 2
@@ -525,7 +593,13 @@ fn again(o: &mut Out, p: Out, x: u32, y: u32, d: u32) -> u32
         ends, gives = self.r.choice('op'), "Out"
         if self.r.random() < .35:
             ends, gives = self.num(), "u32"
-        return (MAPS if maps else LIB) + more + f"""
+        lib = MAPS if maps else LIB
+        if self.floats:
+            lib = lib.replace("type Out = { ", REALS)
+            held += ", f: here, fs: [here, Pt { x: -0.0f, y: 1.0 / 3.0 }], " \
+                    "fv: Pts { at: [here, here, here] }"
+            made += "let here = Pt { x: f32(x) / 7.0f, y: 0.1 };\n    "
+        return lib + more + f"""
 fn go(x: u32, y: u32) -> {gives}
     requires x <= 60, y <= 60
     uses {{ clock.deadline }}
@@ -564,7 +638,7 @@ def one(src, args, tmp):
         return "refused", str(e)
     exe = os.path.join(tmp, "a.out")
     b = subprocess.run(["cc", *SAN, "-std=gnu11", "-w", "-x", "c", "-", "-o",
-                        exe], input=csrc, text=True, capture_output=True)
+                        exe, "-lm"], input=csrc, text=True, capture_output=True)
     if b.returncode:
         return "DISAGREE", "does not compile: " + b.stderr[:800]
     try:
@@ -588,13 +662,27 @@ def legal(r, tries=40):
     return src
 
 
-def fuzz(n, seed, verbose=False, first=False):
-    tally, bad, why = {}, [], {}
+def numbered(i, seed):
+    """Program `i` of a seed, and what came of it."""
+    r = random.Random(f"{seed}/{i}")
+    src = legal(r)
     with tempfile.TemporaryDirectory() as tmp:
-        for i in range(n):
-            r = random.Random(f"{seed}/{i}")
-            src = legal(r)
-            verdict, detail = one(src, (r.randint(0, 60), r.randint(0, 60)), tmp)
+        return i, src, *one(src, (r.randint(0, 60), r.randint(0, 60)), tmp)
+
+
+def last():
+    """A worker goes when whoever began it does, however that was."""
+    ctypes.CDLL(None).prctl(1, signal.SIGKILL)
+
+
+def fuzz(n, seed, verbose=False, first=False):
+    """Each program is made from its own number, so they are shared among
+       the processors. What is broken on purpose is broken in a fork too."""
+    tally, bad, why = {}, [], {}
+    with multiprocessing.get_context("fork").Pool(
+            initializer=last) as pool:
+        for i, src, verdict, detail in pool.imap(
+                partial(numbered, seed=seed), range(n)):
             tally[verdict] = tally.get(verdict, 0) + 1
             if verdict == "DISAGREE":
                 bad.append((i, src, detail))

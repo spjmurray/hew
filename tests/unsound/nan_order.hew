@@ -1,0 +1,9 @@
+// A NaN is in no order. Of two numbers one is no more than the other, and of
+// two floats it need not be.
+fn lies(n: u32, m: u32) -> u32
+    ensures result == 1
+{
+    let x = f32_from_bits(n);
+    let y = f32_from_bits(m);
+    if x <= y || y <= x { 1 } else { 0 }
+}

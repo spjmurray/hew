@@ -139,9 +139,38 @@ fn bucket(b: Bag, h: u64) -> u32
 no width of their own, so `let w: list<u8> = [1, 2]` is refused. `append` them to
 an empty list, or bind each as a `u8` first.
 
-**There is no float.** A decimal literal is recognised and
-then refused: floating-point addition is not associative, and `NaN`
-breaks the ordering refinements rely on.
+**Floats are `f32` and `f64`**, and a literal says which: `0.5f` is an f32, and
+`0.5` and `1.0e-6` are f64s. The two do not mix, with each other or with an
+integer: convert, as `f64(x)`.
+
+```hew
+type Body = { x: f32, speed: f32, hits: u32 }
+
+fn step(b: &mut Body, ms: u32) -> u32
+    ensures b.hits == old(b.hits)
+    uses    { }
+{
+    b.x = b.x + b.speed * (f32(ms) * 0.001f);
+    if b.x < 0.0f { b.x = -b.x; b.speed = sqrt(b.speed * b.speed) } else { b.x };
+    u32(b.x)
+}
+```
+
+| | |
+|---|---|
+| `+ - * /`, unary `-`, `sqrt(x)` | on two of one width, giving that width. None owes anything: `x / 0.0` is an infinity |
+| `< <= > >= == !=` | a `bool`. A NaN is in no order, and is not equal to itself |
+| `f32(x)`, `f64(x)` | from the other width, or from an integer |
+| `i32(x)`, `u8(x)`, .. | to an integer: towards zero, held to the ends of the range, 0 for a NaN |
+| `to_bits(x)`, `f32_from_bits(n)`, `f64_from_bits(n)` | its bits, as a `u32` or a `u64` |
+
+**A proof knows nothing of a float**, not even that `x == x`, which is false of a
+NaN. So a specification may not read one, two records that hold one cannot be
+compared, and both arms of `if x < y` are proved. What comes of `u32(x)` is any
+`u32`: before it is an index, ask `if i < len(xs)`. A loop that runs until a float is
+small enough needs a count as well, to be its measure.
+
+`(a + b) + c` is not `a + (b + c)`, so the compiler never reorders one.
 
 A list whose type gives its length, as `type Vec = { at: list<F> } where len(at) == 3`,
 is kept in the record when compiled: a list of a thousand of them is one piece of

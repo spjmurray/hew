@@ -389,3 +389,14 @@ fn count_up(n: u32) -> list<Cell>
     };
     xs
 }
+
+type Body = { x: f32, speed: f32, hits: u32 }
+
+fn step(b: &mut Body, ms: u32) -> u32
+    ensures b.hits == old(b.hits)
+    uses    { }
+{
+    b.x = b.x + b.speed * (f32(ms) * 0.001f);
+    if b.x < 0.0f { b.x = -b.x; b.speed = sqrt(b.speed * b.speed) } else { b.x };
+    u32(b.x)
+}
