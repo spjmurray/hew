@@ -167,6 +167,7 @@ trusted kernel. Unaddressed.
 | `map` and `ordered`: a hash and a tree, and the author picks | **implemented** — §12r. They run the proved code in `core/` |
 | `==` of two maps in compiled code | **missing** — refused by name |
 | `std/io.hew`: bytes in and out; `fn main() -> u8` | **implemented** — two trusted functions, in the interpreter and the backend |
+| `std/vorbis.hew`: Ogg Vorbis I from bytes to samples, proved; mono and stereo | **implemented**; floor 0 and streams side by side are refused. `tests/parts/vorbis.py` |
 
 Fourteen example programs run, including a DPLL SAT solver written in hew.
 294/294 tests pass. Three adversarial reviews (§13) found twenty-six holes

@@ -62,6 +62,7 @@ TABLE = {
     "canvased": (100, 172),
     "elementary": (6, 6),
     "zipped": (192, 71),
+    "vorbis": (6, 11),
     "compiled": (27, 31),
     "floats": (20, 39),
     "checker": (5, 163),
