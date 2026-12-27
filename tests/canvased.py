@@ -37,7 +37,7 @@ def quiet():
 
 # ── what every program here starts with ─────────────────────────────────
 
-NAMES = """use canvas { Canvas, Texture, Form, Mesh, Kept, Corner, Index, Octet, Value,
+NAMES = """use canvas { Canvas, Texture, Form, Mesh, Kept, Corner, Index, Value,
     Factor, Depth, Sides, Stencil, Look, Event, canvas, open, close, program,
     level_bytes, Side, texture, send, grab, mesh, move, remake, clear, draw, show,
     pixels, event, capture, now }
@@ -46,34 +46,15 @@ use bytes { read_all }
 """
 
 PRELUDE = NAMES + """
-fn octets(xs: list<Byte>) -> list<Octet>
-    ensures len(result) == len(xs)
-    uses { clock.deadline }
-{
-    let out: list<Octet> = [];
-    let i: u32 = 0;
-    while i < len(xs)
-        invariant i <= len(xs), len(out) == i
-        decreases len(xs) - i
-    { out = append(out, Octet { b: xs[i].b }); i = i + 1 };
-    out
-}
-
 fn out(c: &mut Canvas) -> bool
     ensures c.kept == old(c.kept), c.width == old(c.width), c.height == old(c.height)
     uses { canvas.canvas, io.write, clock.deadline }
 {
-    let got: list<Octet> = [];
+    let got: list<Byte> = [];
     let w = c.width;
     let h = c.height;
     pixels(c, w, h, got);
-    let bytes: list<Byte> = [];
-    let i: u32 = 0;
-    while i < len(got)
-        invariant i <= len(got), len(bytes) == i
-        decreases len(got) - i
-    { bytes = append(bytes, Byte { b: got[i].b }); i = i + 1 };
-    write(bytes, 0, len(bytes));
+    write(got, 0, len(got));
     true
 }
 
@@ -175,7 +156,7 @@ class Scene:
 fn main() -> u8
     uses {{ canvas.canvas, io.read, io.write, clock.deadline }}
 {{
-    let xs = octets(read_all().bytes);
+    let xs = read_all().bytes;
     if len(xs) == {len(self.data)} {{
         let c = open({self.width}, {self.height}, false);
         let none: list<Value> = [];
@@ -822,7 +803,7 @@ def hostile():
                       len(c.kept.textures) == 0
             decreases 1000 - i
         {{ e = event(c); i = i + 1 }};
-        let got: list<Octet> = [];
+        let got: list<Byte> = [];
         pixels(c, 0, 4, got);
         pixels(c, 4, 0, got);
         clear(c, true, true, true);
@@ -846,7 +827,7 @@ def largest():
         program(c, xs, 0, 1, 2);""")
     # What is left to run is a canvas of 1 by 1, with no shader to compile.
     s.lines[-1] = "clear(c, true, true, true);"
-    s.lines.append("let got: list<Octet> = [];")
+    s.lines.append("let got: list<Byte> = [];")
     s.lines.append("pixels(c, 1, 1, got);")
     s.frames = 0
     return s, lambda f: [("8192 by 8192, and again at 1 by 1", "")]
@@ -866,7 +847,7 @@ TEX = "c.kept.textures[t]"
 CALLS = {
     "open": ("w: u32, h: u32", ["w >= 1", "w <= 8192", "h >= 1", "h <= 8192"],
              "let c = open(w, h, false); close(c)"),
-    "program": ("c: &mut Canvas, xs: list<Octet>, a: u32, b: u32, e: u32",
+    "program": ("c: &mut Canvas, xs: list<Byte>, a: u32, b: u32, e: u32",
                 ["c.kept.programs < 64", "a < b", "b < e", "e <= len(xs)"],
                 "program(c, xs, a, b, e); true"),
     "texture": ("c: &mut Canvas, t: Texture",
@@ -875,7 +856,7 @@ CALLS = {
                  "t.levels <= 14", "t.cube ==> t.width == t.height"],
                 "texture(c, t, true, true); true"),
     "send": ("c: &mut Canvas, t: u32, face: u32, level: u32, across: Side, "
-             "side: Side, xs: list<Octet>, at: u32",
+             "side: Side, xs: list<Byte>, at: u32",
              [f"t < {T}", f"level < {TEX}.levels",
               f"face < (if {TEX}.cube {{ 6 }} else {{ 1 }})",
               f"across == max(shr({TEX}.width, level), 1)",
@@ -902,7 +883,7 @@ CALLS = {
               "p < c.kept.programs", "len(vs) <= 256", "len(vs) % 4 == 0",
               "len(ts) <= 8", f"all t in ts :: t.n < {T}"],
              "draw(c, m, a, b, p, look, vs, ts)"),
-    "pixels": ("c: &mut Canvas, w: u32, h: u32, into: &mut list<Octet>",
+    "pixels": ("c: &mut Canvas, w: u32, h: u32, into: &mut list<Byte>",
                ["w <= c.width", "h <= c.height",
                 "len(into) <= 4294967295 - w * h * 4"],
                "pixels(c, w, h, into)"),
@@ -1134,7 +1115,7 @@ fn strips() -> list<Index>
 fn main() -> u8
     uses {{ canvas.canvas, io.read, clock.deadline }}
 {{
-    let xs = octets(read_all().bytes);
+    let xs = read_all().bytes;
     if len(xs) >= {e} {{
         let c = open({width}, {height}, false);
         program(c, xs, {a}, {b}, {e});

@@ -178,12 +178,6 @@ type Corner = { x: f32, y: f32, z: f32, w: f32, s: f32, t: f32, nx: f32, ny: f32
 type Index = { n: u32 }
 ```
 
-**`Octet`**
-
-```
-type Octet = { b: u8 }
-```
-
 **`Value`**
 
 ```
@@ -245,7 +239,7 @@ fn close(c: Canvas) -> bool
 **`program`** **trusted** — Vertex shader `from .. middle`, fragment shader `middle .. to`. Ends the process if the card refuses them, as `screen` does.
 
 ```
-fn program(c: &mut Canvas, xs: list<Octet>, from: u32, middle: u32, to: u32) -> u32
+fn program(c: &mut Canvas, xs: list<Byte>, from: u32, middle: u32, to: u32) -> u32
     requires c.kept.programs < 64, from < middle, middle < to, to <= len(xs)
     ensures result == old(c.kept.programs), c.kept == Kept { textures: old(c.kept.textures), meshes: old(c.kept.meshes), programs: old(c.kept.programs) + 1 }, c.width == old(c.width), c.height == old(c.height)
     uses { canvas.canvas }
@@ -275,7 +269,7 @@ fn texture(c: &mut Canvas, t: Texture, repeats: bool, smooth: bool) -> u32
 **`send`** **trusted** — One level of one face, from byte `at` of a file: it has to have them all. The first row sent is the one at t = 0.
 
 ```
-fn send(c: &mut Canvas, t: u32, face: u32, level: u32, across: Side, side: Side, xs: list<Octet>, at: u32) -> bool
+fn send(c: &mut Canvas, t: u32, face: u32, level: u32, across: Side, side: Side, xs: list<Byte>, at: u32) -> bool
     requires t < len(c.kept.textures), level < c.kept.textures[t].levels, face < (if c.kept.textures[t].cube { 6 } else { 1 }), across == max(shr(c.kept.textures[t].width, level), 1), side == max(shr(c.kept.textures[t].height, level), 1), at <= len(xs), level_bytes(c.kept.textures[t], side, across) <= len(xs) - at
     ensures c.kept == old(c.kept), c.width == old(c.width), c.height == old(c.height)
     uses { canvas.canvas }
@@ -345,7 +339,7 @@ fn show(c: &mut Canvas) -> bool
 **`pixels`** **trusted** — The top left of the picture, four bytes a pixel, top row first.
 
 ```
-fn pixels(c: &mut Canvas, width: u32, height: u32, into: &mut list<Octet>) -> bool
+fn pixels(c: &mut Canvas, width: u32, height: u32, into: &mut list<Byte>) -> bool
     requires width <= c.width, height <= c.height, len(into) <= 4294967295 - width * height * 4
     ensures c.kept == old(c.kept), c.width == old(c.width), c.height == old(c.height), len(into) == old(len(into)) + width * height * 4
     uses { canvas.canvas }
