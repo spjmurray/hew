@@ -7,8 +7,10 @@
 
 Appends one row per program and implementation to `results.csv`, then
 prints the newest figures. Nothing is recorded for an implementation whose
-output is wrong. Figures are only comparable within one `batch`: a batch is
-one machine, one sitting, with the runs interleaved.
+output is wrong. A rival does not change, so once it is timed only hew need be
+again: what is shown is hew's newest row and the best of each rival's, from the
+same machine and with the same note. Without a fixed clock, which the note should say,
+figures are only comparable within one `batch`, which is one sitting.
 
 Rivals are not in this repository. DIR holds them, built, under the names in
 RIVALS; one that is missing is skipped. `README.md` says where each is from.
@@ -327,10 +329,20 @@ def keep(rows, head, name, size, label, wall, cpu, mb):
 def show(rows):
     for name in dict.fromkeys(r["benchmark"] for r in rows):
         mine = [r for r in rows if r["benchmark"] == name]
-        last = [r for r in mine if r["batch"] == mine[-1]["batch"]]
-        hew = next((float(r["wall_s"]) for r in last
-                    if r["implementation"] == "hew"), None)
-        print(f"\n{name}, size {last[0]['size']}, at {last[0]['commit']}")
+        # A family's note goes on to say who ran out of time.
+        like = lambda r: (r["machine"], r["size"], r["note"].split(";")[0])
+        ours = [r for r in mine if r["implementation"] == "hew"]
+        new = (ours or mine)[-1]
+        last = {}
+        for r in mine:
+            who = r["implementation"]
+            if like(r) == like(new) and (
+                    who.startswith("hew") or who not in last
+                    or float(r["wall_s"]) < float(last[who]["wall_s"])):
+                last[who] = r
+        last = list(last.values())
+        hew = float(new["wall_s"]) if ours else None
+        print(f"\n{name}, size {new['size']}, at {new['commit']}")
         for r in sorted(last, key=lambda r: float(r["wall_s"])):
             rel = f"{float(r['wall_s']) / hew:5.2f}x" if hew else ""
             print(f"  {r['implementation']:39} {float(r['wall_s']):7.3f} s "

@@ -1,15 +1,14 @@
 # How hew does against C, Rust and Go
 
 One task, a matching engine for a stock exchange, written from nothing and then
-changed by somebody else. 25 December 2026. In short:
+changed by somebody else, 25 December 2026, and timed on the 27th. In short:
 
 - **From nothing**: C was quickest to write. hew was level with Rust and Go,
   from a manual, and used the most tokens.
 - **Changing it**: hew was quickest, by a little, once.
 - **Mistakes and resilience**: a draw. Nobody finished with a bug that we found.
-- **Speed**: level with Go when written from nothing and with Rust once changed,
-  with C ahead of all of them. The compiler has improved since: the same hew is
-  now level with C from nothing, and 3% behind it once changed.
+- **Speed**: hew's second is level with the quicker C, and its first between
+  Rust and Go. Once changed it is just behind C and ahead of the rest.
 - **Memory**: level on ordinary trading, and the most of the four with a million
   prices.
 
@@ -57,19 +56,20 @@ The 82 have the first task's hidden tests among them, so none broke what worked.
 ## How they perform
 
 Seconds and peak MB, best of five, i7-1270P, on its fast cores held at 2.2 GHz,
-with hew's compiled at 5a82de4. The first four rows are the engines from nothing, both
-attempts, and the last four are the changed ones.
+with hew's compiled at 9b4016a and no engine edited since it was judged. The
+first four rows are the engines from nothing, both attempts, and the last four
+are the changed ones.
 
 | | 5,000,000 messages | MB | a million prices | MB |
 |---|---|---|---|---|
-| C | 0.73, 0.59 | 14, 13 | 0.36, 0.48 | 70, 77 |
-| Rust | 0.66, 0.71 | 14, 14 | 0.57, 0.46 | 72, 76 |
-| hew | 0.95, 0.76 | 14, 20 | 0.97, 0.49 | 82, 107 |
-| Go | 0.92, 0.82 | 14, 17 | 0.59, 0.44 | 86, 54 |
-| C, changed | 0.64 | 12 | 0.50 | 84 |
+| C | 0.74, 0.60 | 14, 13 | 0.36, 0.48 | 70, 77 |
+| Rust | 0.67, 0.72 | 14, 13 | 0.57, 0.46 | 72, 76 |
+| hew | 0.86, 0.57 | 14, 20 | 0.95, 0.45 | 82, 107 |
+| Go | 0.93, 0.83 | 16, 17 | 0.59, 0.44 | 86, 54 |
+| C, changed | 0.65 | 12 | 0.50 | 84 |
 | Rust, changed | 0.78 | 13 | 0.47 | 76 |
-| hew, changed | 0.73 | 22 | 0.48 | 121 |
-| Go, changed | 0.99 | 19 | 0.52 | 66 |
+| hew, changed | 0.66 | 22 | 0.47 | 121 |
+| Go, changed | 0.98 | 19 | 0.52 | 66 |
 
 hew's first keeps its prices in an `ordered`, and its second in a heap with a
 `map`, since an exchange mostly wants the best price alone. `ordered` was made
@@ -77,9 +77,6 @@ quicker because of this: the first took 0.73 s on a million prices before and 0.
 after, both at full clock.
 [`docs/MAP.md`](../../docs/MAP.md) has `ordered` against the maps of Rust and
 C++.
-
-On 27 December, at bbe6e40, with no engine edited, hew's second took 0.57 s on the
-5,000,000 messages to C's 0.57, and hew's changed one 0.63 to C's 0.61.
 
 `python3 benchmarks/record.py --show` has the timings of record for the 5,000,000
 messages. They leave out memory, which was less than the recorder's own.

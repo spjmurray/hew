@@ -66,10 +66,11 @@ these as REV built them and as this tree does, in a minute or two, and says whic
 It keeps nothing, and will not start on a busy machine. `examples/duke/fps.py` does the same for a game.
 
 `results.csv` is every figure taken, appended by `record.py` and never
-edited. `python3 benchmarks/record.py --show` prints the newest for each
-benchmark; `--rivals DIR` takes more. Compare within a batch, not across
-machines. A laptop slows as it warms, so turn turbo off first and keep to the
-fast cores:
+edited. `python3 benchmarks/record.py --show` prints hew's newest for
+each benchmark beside each rival's best; `--rivals DIR` takes more. Compare one
+machine with itself, turbo off, where a program that has not changed still moves
+by up to 5%, and a short one by 10%. A laptop slows as it warms, so turn turbo
+off first and keep to the fast cores:
 
     echo 1 | sudo tee /sys/devices/system/cpu/intel_pstate/no_turbo
     taskset -c 0-7 python3 benchmarks/record.py --rivals DIR
@@ -312,17 +313,17 @@ pairing.
   Heaps Formally Verified in Why3*, INRIA RR-7780, 2011.
 
 Timed, sorting 4,000,000 numbers of a million values, so nearly all are
-repeated. Whole programs, best of nine, i7-1270P at 2.2 GHz; all four outputs
+repeated. Whole programs, best of five and rivals' best, i7-1270P at 2.2 GHz; all four outputs
 agree:
 
 | | wall |
 |---|---|
-| C, heapsort on bare ints | 0.779 s |
-| C, `qsort` | 0.941 s |
-| hew | 1.304 s |
-| C, heapsort carrying the same evidence | 1.793 s |
+| C, heapsort on bare ints | 0.728 s |
+| C, `qsort` | 0.938 s |
+| hew | 1.286 s |
+| C, heapsort carrying the same evidence | 1.719 s |
 
-hew is 1.4 times `qsort` and 1.7 times the plain C heapsort. The last row is
+hew is 1.4 times `qsort` and 1.8 times the plain C heapsort. The last row is
 the like for like one, but gcc makes its choice of child a conditional move,
 which hew avoids; see "Where the time goes". The C
 sorts are one file, `gcc -O3 -march=native -o DIR/hs_c
@@ -387,12 +388,12 @@ Proofs are from CaDiCaL:
     cadical -q --lrat --no-binary NAME.cnf DIR/NAME.lrat
 
 Timed on 100 proofs of SATLIB's uuf250, 3.0 GB in all: 17,778,519 clauses
-added, none by RAT. Totals, best of three, at d3f9dd3, i7-1270P at 2.2 GHz. All
+added, none by RAT. Totals, best of three, hew at 9b4016a, i7-1270P at 2.2 GHz. All
 three verify all 100:
 
 | | wall | peak |
 |---|---|---|
-| hew | 34.6 s | 111 MB |
+| hew | 35.4 s | 111 MB |
 | `lrat-check`, `-O3 -march=native` | 80.5 s | |
 | `cake_lpr` | 201.3 s | 2,006 MB, a heap it was given |
 

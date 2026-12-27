@@ -26,22 +26,27 @@ one task holds, and serve whoever connects; the rest of concurrency is designed 
 
 ## How fast it is
 
-Single-threaded programs, 25 to 27 December 2026, seconds, less is better. Every hew
+Single-threaded programs, 27 December 2026, seconds, less is better. Every hew
 program here is proved free of overflow and of reads out of bounds, and to end.
 
 | | hew | against |
 |---|---|---|
-| checking 100 SAT proofs | **34.6** | 80.5 `lrat-check`, in C; 201 `cake_lpr`, verified |
-| least-recently-used cache | **0.166** | 0.172 Rust, unsafe; 0.254 Rust, safe; 0.522 Go |
-| fannkuch | 3.73 | **3.61** the same in C |
-| k-nucleotide | 4.94 | **4.57** Rust; 5.29 C |
-| binary-trees | 13.8 | **12.5** the same in C; 12.7 Rust; 22.8 Go, whose collector has threads |
+| checking 100 SAT proofs | **35.4** | 80.5 `lrat-check`, in C; 201 `cake_lpr`, verified |
+| 10,000 digits of pi | **0.55** | 1.06 C, with GMP; 1.88 Go; 2.60 Rust |
+| least-recently-used cache | **0.169** | 0.172 Rust, unsafe; 0.254 Rust, safe; 0.522 Go |
 | matching engine for an exchange | **0.57** | **0.57** C; 0.64 Rust; 0.81 Go |
+| fannkuch | 3.73 | **3.61** the same in C |
+| binary-trees | 13.8 | **12.5** the same in C; 12.7 Rust; 22.7 Go, whose collector has threads |
+| reverse-complement | 0.51 | **0.45** C |
+| k-nucleotide | 5.11 | **4.47** Rust; 5.29 C |
+| heapsort | 1.29 | **0.73** C; 1.72 C that carries the same evidence |
 
 - `cake_lpr` proves more than hew does, down to its machine code, and its authors
   have a faster checker that reads only binary proofs.
 - The best of each language's entries that we raced, which are not always the best
   there are.
+- Two take more memory than the leanest rival: k-nucleotide 369 MB to 126, and
+  reverse-complement 243 to 120.
 - An i7-1270P held at 2.2 GHz, so that it does not slow as it warms. Compare along a
   row, and not with figures from elsewhere.
 - `python3 benchmarks/record.py --show` has all twelve, with threads, pools and
