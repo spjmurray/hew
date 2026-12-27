@@ -2181,6 +2181,23 @@ There is no implicit conversion, though an integer has one. `f64(x)` loses nothi
 and it is written all the same, because which width a sum is done in changes the
 answer.
 
+**The elementary functions are hew's own** (`std/float.hew`), so that no C library
+is among the things an answer depends on. They are made of the operations above
+and nothing else, and are proved total. The f32 ones work in f64 and round once,
+to 0.51 ulp or better. The f64 ones are within 1 ulp for `sin`, `cos`, `exp`,
+`log` and `atan`, and 2 for the rest. An angle of any size is reduced exactly
+(Payne and Hanek's method, in integers). `fmod` is exact, special cases are C99
+Annex F's, and every NaN that comes out is one NaN.
+
+What has been shown and how is not the same for the two widths. `python3
+tests/elementary.py --all` puts all 2^32 arguments of every f32 function of one
+argument through the compiled code, against glibc's `long double` and libquadmath,
+and reports the worst. The rest is sampled: `python3 tests/elementary.py 100`
+draws a hundred million arguments and reports the worst by function, so for the
+f64s and the f32s of two arguments the figures are bounds found and not bounds
+proved. The suite holds the bits of a table of hard cases still, and compares the
+interpreter with the compiled program.
+
 ### §12t. What the host has, only the host may say
 
 `std/screen` keeps what the card was sent in the fields of a `Screen`, and `draw`
