@@ -2205,10 +2205,16 @@ fn spectrum(data: list<Byte>, b: &mut Bits, s: Setup, books: Books, map: Mapping
 type Shape = { quarter: u32, ls: u32, ln: u32, rs: u32, rn: u32 }
 ```
 
+**`slope`** — A step of one slope or the other. A list is chosen here, by its elements: an `if` that gave a list would copy it.
+
+```
+fn slope(t: Table, short: Table, is_short: bool, i: u32) -> f32
+```
+
 **`sample`**
 
 ```
-fn sample(c: list<F>, sh: Shape, left: list<F>, right: list<F>, i: u32) -> f32
+fn sample(c: list<F>, sh: Shape, t: Table, short: Table, ls: bool, rs: bool, i: u32) -> f32
 ```
 
 **`overlap`** — Transform both channels, lap each onto the one before, and append what is finished: from the middle of the last block to the middle of this one.

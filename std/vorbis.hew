@@ -1785,40 +1785,29 @@ fn submap(data: list<Byte>, b: &mut Bits, s: Setup, books: Books, r: Residue, w:
     requires half <= 4096, many >= 1, many <= 2, ch0 <= 1, ch1 <= 1
     uses     { clock.deadline }
 {
-    let spec = w.spec;
-    let cls = w.cls;
-    let inter = w.inter;
-    let empty: list<F> = [];
-    let none: list<U> = [];
-    w.spec = empty;
-    w.cls = none;
-    w.inter = empty;
     if r.kind == 2 {
         if !(skip0 && (many == 1 || skip1)) {
             let size = half * many;
-            wipe(inter, 0, size);
-            residue_vectors(data, b, s, books, r, 1, inter, cls, size, 1, 0, 0, false, false);
+            wipe(w.inter, 0, size);
+            residue_vectors(data, b, s, books, r, 1, w.inter, w.cls, size, 1, 0, 0, false, false);
             let i: u32 = 0;
             while i < half
                 invariant i <= half, half <= 4096, many <= 2, ch0 <= 1, ch1 <= 1
                 decreases half - i
             {
                 let p = i * many;
-                set_f(spec, ch0 * 4096 + i, at_f(inter, p));
-                if many == 2 { set_f(spec, ch1 * 4096 + i, at_f(inter, p + 1)); true };
+                set_f(w.spec, ch0 * 4096 + i, at_f(w.inter, p));
+                if many == 2 { set_f(w.spec, ch1 * 4096 + i, at_f(w.inter, p + 1)); true };
                 i = i + 1
             };
             true
         };
         true
     } else {
-        residue_vectors(data, b, s, books, r, r.kind, spec, cls, half, many, ch0 * 4096,
+        residue_vectors(data, b, s, books, r, r.kind, w.spec, w.cls, half, many, ch0 * 4096,
                         ch1 * 4096, skip0, skip1);
         true
     };
-    w.spec = spec;
-    w.cls = cls;
-    w.inter = inter;
     true
 }
 
@@ -1863,15 +1852,11 @@ fn spectrum(data: list<Byte>, b: &mut Bits, s: Setup, books: Books, map: Mapping
     {
         let sm = plus(map.subs, if ch == 0 { map.mux0 } else { map.mux1 });
         let fl: u32 = if sm < len(s.subs) { s.subs[sm].floor } else { 0 };
-        let ys = w.ys;
-        let none: list<U> = [];
-        w.ys = none;
-        let used = floor_read(data, b, s, books, fl, ys, ch * 256);
+        let used = floor_read(data, b, s, books, fl, w.ys, ch * 256);
         if used && fl < len(s.floors) {
-            floor_heights(s, s.floors[fl], ys, w.set, ch * 256);
+            floor_heights(s, s.floors[fl], w.ys, w.set, ch * 256);
             true
         };
-        w.ys = ys;
         if ch == 0 { used0 = used; true } else { used1 = used; true };
         ch = ch + 1
     };
@@ -1956,7 +1941,15 @@ fn spectrum(data: list<Byte>, b: &mut Bits, s: Setup, books: Books, map: Mapping
 // starting at `ls` and `rs` and `ln` and `rn` long.
 type Shape = { quarter: u32, ls: u32, ln: u32, rs: u32, rn: u32 }
 
-fn sample(c: list<F>, sh: Shape, left: list<F>, right: list<F>, i: u32) -> f32
+// A step of one slope or the other. A list is chosen here, by its elements:
+// an `if` that gave a list would copy it.
+fn slope(t: Table, short: Table, is_short: bool, i: u32) -> f32
+    uses { }
+{
+    if is_short { at_f(short.slope, i) } else { at_f(t.slope, i) }
+}
+
+fn sample(c: list<F>, sh: Shape, t: Table, short: Table, ls: bool, rs: bool, i: u32) -> f32
     uses { }
 {
     let q = sh.quarter;
@@ -1967,11 +1960,11 @@ fn sample(c: list<F>, sh: Shape, left: list<F>, right: list<F>, i: u32) -> f32
     let half = times(q, 2);
     let g = if i < half {
         if i < sh.ls { 0.0f } else {
-            if i - sh.ls < sh.ln { at_f(left, i - sh.ls) } else { 1.0f }
+            if i - sh.ls < sh.ln { slope(t, short, ls, i - sh.ls) } else { 1.0f }
         }
     } else {
         if i < sh.rs { 1.0f } else {
-            if i - sh.rs < sh.rn { at_f(right, less(less(sh.rn, 1), i - sh.rs)) } else { 0.0f }
+            if i - sh.rs < sh.rn { slope(t, short, rs, less(less(sh.rn, 1), i - sh.rs)) } else { 0.0f }
         }
     };
     v * g
@@ -2018,8 +2011,7 @@ fn overlap(t: Table, short: Table, sh: Shape, left_short: bool, right_short: boo
             let v = if i < before * 2 { at_f(w.prev, ch * 4096 + i) } else { 0.0f };
             if i + quarter >= before {
                 let p = i + quarter - before;
-                v = v + sample(w.c, sh, if left_short { short.slope } else { t.slope },
-                               if right_short { short.slope } else { t.slope }, p);
+                v = v + sample(w.c, sh, t, short, left_short, right_short, p);
                 true
             };
             let at = plus(base, i * channels + ch);
@@ -2031,8 +2023,7 @@ fn overlap(t: Table, short: Table, sh: Shape, left_short: bool, right_short: boo
             invariant k <= quarter * 2, quarter <= 2048, ch <= 1
             decreases quarter * 2 - k
         {
-            let v = sample(w.c, sh, if left_short { short.slope } else { t.slope },
-                           if right_short { short.slope } else { t.slope }, quarter * 2 + k);
+            let v = sample(w.c, sh, t, short, left_short, right_short, quarter * 2 + k);
             set_f(w.prev, ch * 4096 + k, v);
             k = k + 1
         };
