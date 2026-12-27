@@ -213,3 +213,103 @@ fn next_number(xs: list<Byte>, at: u32) -> Number
     };
     Number { value: v, end: i, ok: ok }
 }
+
+// The little-endian u64 at `at`. Compiled, it is one load.
+fn le64(xs: list<Byte>, at: u32) -> u64
+    requires inside(at, 8, len(xs))
+    uses     { }
+{
+    let a: u64 = xs[at].b;
+    let b: u64 = xs[at + 1].b;
+    let c: u64 = xs[at + 2].b;
+    let d: u64 = xs[at + 3].b;
+    let e: u64 = xs[at + 4].b;
+    let f: u64 = xs[at + 5].b;
+    let g: u64 = xs[at + 6].b;
+    let h: u64 = xs[at + 7].b;
+    h * 72057594037927936 + g * 281474976710656 + f * 1099511627776
+        + e * 4294967296 + d * 16777216 + c * 65536 + b * 256 + a
+}
+
+// Eight tables of 256, by which a CRC-32 takes eight bytes at a time.
+type Sum = { s: u32 }
+type Crc = { at: list<Sum> } where len(at) == 2048
+
+// Made once and kept: the CRC-32 of zip, gzip and PNG, its polynomial
+// reversed, 0xedb88320.
+fn crc_tables() -> Crc
+    uses { clock.deadline }
+{
+    let t: list<Sum> = [];
+    let i: u32 = 0;
+    while i < 256
+        invariant i <= 256,
+                  len(t) == i
+        decreases 256 - i
+    {
+        let c = i;
+        let k: u32 = 0;
+        while k < 8
+            invariant k <= 8
+            decreases 8 - k
+        {
+            c = if c & 1 == 1 { shr(c, 1) ^ 3988292384 } else { shr(c, 1) };
+            k = k + 1
+        };
+        t = append(t, Sum { s: c });
+        i = i + 1
+    };
+    while len(t) < 2048
+        invariant len(t) >= 256,
+                  len(t) <= 2048
+        decreases 2048 - len(t)
+    {
+        let c = t[len(t) - 256].s;
+        let low = c & 255;
+        t = append(t, Sum { s: shr(c, 8) ^ t[low].s });
+    };
+    Crc { at: t }
+}
+
+// The CRC-32 of bytes `from` up to but not including `to`.
+fn crc32(t: Crc, xs: list<Byte>, from: u32, to: u32) -> u32
+    requires from <= to,
+             to <= len(xs)
+    uses     { clock.deadline }
+{
+    let c: u32 = 4294967295;
+    let i = from;
+    while to - i >= 8
+        invariant i <= to,
+                  to <= len(xs),
+                  len(t.at) == 2048
+        decreases to - i
+    {
+        let x = le32(xs, i) ^ c;
+        let y = le32(xs, i + 4);
+        let a = x & 255;
+        let b = shr(x, 8) & 255;
+        let d = shr(x, 16) & 255;
+        let e = shr(x, 24) & 255;
+        let f = y & 255;
+        let g = shr(y, 8) & 255;
+        let h = shr(y, 16) & 255;
+        let j = shr(y, 24) & 255;
+        c = t.at[1792 + a].s ^ t.at[1536 + b].s ^ t.at[1280 + d].s
+            ^ t.at[1024 + e].s ^ t.at[768 + f].s ^ t.at[512 + g].s
+            ^ t.at[256 + h].s ^ t.at[j].s;
+        i = i + 8
+    };
+    while i < to
+        invariant i <= to,
+                  to <= len(xs),
+                  len(t.at) == 2048
+        decreases to - i
+    {
+        let w: u32 = xs[i].b;
+        let a = (c ^ w) & 255;
+        c = shr(c, 8) ^ t.at[a].s;
+        i = i + 1
+    };
+    c ^ 4294967295
+}
