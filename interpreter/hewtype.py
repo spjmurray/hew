@@ -526,6 +526,7 @@ class TypeChecker:
         # declared `let`. Only an empty collection literal needs it.
         self.expected = None
         self.in_clause = False          # of a loop, inside a body
+        self.made = None                # see `hosts`
         self.fn_sig = {}                # name -> ([param types], ret)
         self.field_ty = {}              # (type, field) -> type
         self.held = None                # see `given_back`
@@ -1019,6 +1020,10 @@ class TypeChecker:
         if t.kind != "record":
             self.err(ln, f"{r.where()}: {n.ty} is not a record type")
             return None
+        if n.ty in self.hosts() and not r.is_spec and not self.in_clause:
+            self.err(ln, f"{r.where()} makes a {n.ty}, and only the host can: "
+                         f"{self.hosts()[n.ty]} hands them out, and what it "
+                         f"promises of one is true of no other")
         given = {}
         for fname, fval in n.fields:
             want = self.field_ty.get((n.ty, fname))
@@ -1120,6 +1125,7 @@ class TypeChecker:
         from hewast import Name as _N, FieldGet, Index
         val = self.infer(n.value, env, r)
         t = n.target
+        self.keep_off(t, "writes to", env, r, ln)
         if isinstance(t, _N):
             if t.id not in env:
                 self.err(ln, f"{r.where()}: assignment to {t.id!r}, which is "
@@ -1268,7 +1274,35 @@ class TypeChecker:
             self.want(got, p, ln, r, f"{name} argument")
             if isinstance(p, Ref) and p.mut and got is not None:
                 self.check_lent(name, a, got, p, env, r, ln)
+                self.keep_off(a, f"lends {name}", env, r, ln)
         return ret
+
+    def hosts(self):
+        """The linear types whose values only the host makes, and what makes
+           each. Its promises speak of their fields, so a program that could
+           write one could say that a thousand corners were sent. Law 4."""
+        if self.made is None:
+            self.made = {}
+            for f in self.c.fns.values():
+                if f.body is None and f.ret is not None:
+                    t = strip(self.fn_sig[f.name][1])
+                    d = self.c.types.get(t.name) \
+                        if isinstance(t, Named) else None
+                    if d is not None and d.linear:
+                        self.made.setdefault(d.name, f.name)
+        return self.made
+
+    def keep_off(self, place, does, env, r, ln):
+        """No part of what the host keeps is anybody else's to write."""
+        from hewast import FieldGet, Index
+        while isinstance(place, (FieldGet, Index)):
+            place = place.obj
+            t = strip(self.infer(place, env, r))
+            if isinstance(t, Named) and t.name in self.hosts():
+                self.err(ln, f"{r.where()} {does} part of a {t.name}. It says "
+                             f"what the host has, so only a function with no "
+                             f"body may change it")
+                return
 
     def given_back(self):
         """The types that a discharge written in hew may be handed a value

@@ -150,6 +150,7 @@ trusted kernel. Unaddressed.
 | `serve`: a task for whoever connects, and a way to turn them away | **implemented**, a thread each |
 | execution model (coroutines, EDF, admission by lateness) | **designed**, fork cost measured |
 | an arena for a whole compiled program, with a limit | **implemented**, by `-DHEW_ARENA`; the limit ends the program |
+| what a body-less `fn` makes and is linear, only a body-less `fn` may write or make | **implemented** — §12t |
 | `make_room`: ask for memory, and be told if there is none | **implemented** |
 | `f32` and `f64`: every operation rounded once, the same bits interpreted and compiled, and nothing of them in a proof | **implemented** — §12s |
 | tasks that share one pool, each with a deadline, where whoever asks for too much ends | **implemented** |
@@ -2179,6 +2180,21 @@ does fewer, and shows that C built to hurry is caught.
 There is no implicit conversion, though an integer has one. `f64(x)` loses nothing,
 and it is written all the same, because which width a sum is done in changes the
 answer.
+
+### §12t. What the host has, only the host may say
+
+`std/screen` keeps what the card was sent in the fields of a `Screen`, and `draw`
+owes that it stays inside them. A program could write `s.corners = 99`, and then
+owed nothing: the contract was sound and what it spoke of was not. Law 4, as
+nobody owed that the field was so.
+
+So a linear type that some function with no body returns is the host's. A
+function with a body may read one, hold it, lend it whole and give it back, and
+may not make one, write a field of it at any depth, or lend part of it by `&mut`.
+A type whose maker has a body is unchanged. Nothing in the corpus had done this.
+
+`sketches/canvas.hew` is built on it: what would replace `std/screen` for a game
+in colour. Designed, not implemented.
 
 ## 13. Evidence
 

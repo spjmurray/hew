@@ -2045,8 +2045,21 @@ case("`x.5` is refused as a field name",
 # half of a specification, verification conditions, and two compromises
 # the reviews forced.
 
+_HOSTS = ("type In = { k: u32 }\n"
+          "linear type Card = { n: u32, kept: In } discharged_by close\n"
+          "fn open() -> Card\nfn close(c: Card) -> bool\n")
 print("types")
 for label, frag, src in [
+    ("a field that only the host may write", "only a function with no body",
+     _HOSTS + "fn f() -> bool { let c = open(); c.n = 9; close(c) }"),
+    ("the same, further in", "only a function with no body",
+     _HOSTS + "fn f() -> bool { let c = open(); c.kept.k = 9; close(c) }"),
+    ("lending part of what the host keeps", "only a function with no body",
+     _HOSTS + "fn g(i: &mut In) -> bool { i.k = 9; true }\n"
+     "fn f() -> bool { let c = open(); g(c.kept); close(c) }"),
+    ("making what only the host makes", "only the host can",
+     _HOSTS + "fn f() -> bool "
+     "{ close(Card { n: 1, kept: In { k: 1 } }) }"),
     ("a bare `list` is a hole", "needs its element type written",
      'fn f(xs: list) -> u32 { len(xs) }'),
     ("a missing return type", "declares no return type",
