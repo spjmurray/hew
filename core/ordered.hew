@@ -39,6 +39,8 @@ fact rising(at: list<Item>, n: u32) -> bool
     n <= len(at) && (all j in 0 .. n :: all i in 0 .. j :: at[i].k < at[j].k)
 }
 
+// Both searches halve what is left the same number of times whatever the key, so
+// that the processor has nothing to guess: it would be wrong half the time.
 fn block_of(dir: list<Dir>, nd: u32, key: Id) -> u32
     requires nd >= 1,
              climbing(dir, nd)
@@ -48,16 +50,17 @@ fn block_of(dir: list<Dir>, nd: u32, key: Id) -> u32
     uses     { clock.deadline }
 {
     let lo = 0;
-    let hi = nd;
-    while hi - lo > 1
-        invariant lo < hi, hi <= nd,
+    let left = nd;
+    while left > 1
+        invariant left >= 1, left <= nd, lo <= nd - left,
                   climbing(dir, nd),
                   lo != 0 ==> dir[lo].lo <= key,
-                  all e in hi .. nd :: dir[e].lo > key
-        decreases hi - lo
+                  all e in lo + left .. nd :: dir[e].lo > key
+        decreases left
     {
-        let m = lo + (hi - lo) / 2;
-        if dir[m].lo <= key { lo = m; true } else { hi = m; true }
+        let half = left / 2;
+        lo = if dir[lo + half].lo <= key { lo + half } else { lo };
+        left = left - half
     };
     lo
 }
@@ -71,16 +74,17 @@ fn rank(at: list<Item>, n: u32, key: Id) -> u32
     uses     { clock.deadline }
 {
     let lo = 0;
-    let hi = n;
-    while lo < hi
-        invariant lo <= hi, hi <= n,
+    let left = n;
+    while left > 0
+        invariant left <= n, lo <= n - left,
                   rising(at, n),
                   all i in 0 .. lo :: at[i].k < key,
-                  all i in hi .. n :: at[i].k >= key
-        decreases hi - lo
+                  all i in lo + left .. n :: at[i].k >= key
+        decreases left
     {
-        let m = lo + (hi - lo) / 2;
-        if at[m].k < key { lo = m + 1; true } else { hi = m; true }
+        let half = left - left / 2;
+        lo = if at[lo + half - 1].k < key { lo + half } else { lo };
+        left = left / 2
     };
     lo
 }

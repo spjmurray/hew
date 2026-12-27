@@ -152,7 +152,7 @@ has no recursion in it, where a B-tree's does.
 **All of it is proved**, in `core/ordered.hew`: `keep`, `forget`, `keys`,
 lowest, highest and the neighbours, and under them splitting, joining and
 reusing blocks. `python3 interpreter/hewprove.py core/ordered.hew` counts
-1,427 obligations.
+1,438 obligations.
 
 **Where its time goes**, at 3,000,000 scattered `u32` keys, by timers around each
 step: half is searching inside a block, which is waiting for memory, and under a

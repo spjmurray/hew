@@ -183,6 +183,16 @@ What to look at first, and why it is believed:
   - It was not page faults, system calls (1,730 to that C's 2,258), the
     back-edge poll, steered branches, or that C's batches and prefetching,
     which gain it nothing. hew guesses more branches right than it does.
+- **`ordered`**, which the exchange's first engine keeps its prices in: 58% of a
+  million prices was two binary searches, and 30 million wrong guesses at which
+  half to look in, to the quicker C's 6. A search that halves what is left is
+  now compiled with no branch, and `core/ordered.hew` has both of its searches
+  halve the same number of times whatever the key: 0.97 s to 0.84, and 0.85 to
+  0.71 on ordinary trading. Without the second part the first is a loss.
+  With no guess nothing is fetched early, which costs more than it saves past a
+  few million items, so while the halves are over 1 KB the middle of each is
+  fetched: no slower than before from 28 items to 29 million, and up to 39%
+  quicker.
 - **Memory**: a file is read whole into a list that doubles, so the peak is
   above the input's size.
 

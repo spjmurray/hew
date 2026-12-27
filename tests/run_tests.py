@@ -4258,6 +4258,82 @@ fn go(n: u32, seed: u64) -> u32 requires n >= 1, n <= 1000
 
 _strides()
 
+
+# ── which half to search next is not guessed, and the answer is the same
+import bisect                                                        # noqa: E402
+
+
+def _halves():
+    src = """type C = { v: %s }
+fn made(n: u32, by: u32) -> list<C> requires n <= 5000, by <= 9
+    ensures len(result) == n uses { clock.deadline }
+{ let xs: list<C> = [];
+  while len(xs) < n invariant len(xs) <= n decreases n - len(xs)
+  { xs = append(xs, C { v: len(xs) / 2 * by }) }; xs }
+fn below(xs: list<C>, x: %s) -> u32 ensures result <= len(xs)
+    uses { clock.deadline }
+{ let lo = 0; let left = len(xs);
+  while left > 0 invariant left <= len(xs), lo <= len(xs) - left
+      decreases left
+  { let half = %s; lo = if %s; left = left / 2 }; lo }
+fn go(n: u32, by: u32) -> u32 requires n <= 5000, by <= 9
+    uses { clock.deadline }
+{ let xs = made(n, by); let x: u32 = 0; let h: u32 = 0;
+  while x < 200 invariant x <= 200 decreases 200 - x
+  { h = (h %% 65521 * 31 + below(xs, x * 113) %% 5001) %% 65521; x = x + 1 };
+  h }"""
+    rest = "left - left / 2"
+    for label, ty, half, pick, want in (
+            ("below", "u32", rest,
+             "xs[lo + half - 1].v < x { lo + half } else { lo }", 1),
+            ("the other way up", "u32", rest,
+             "xs[lo + half - 1].v >= x { lo } else { half + lo }", 1),
+            ("in 64 bits", "u64", rest,
+             "x > xs[half + lo - 1].v { lo + half } else { lo }", 1),
+            ("not by halves", "u32", "left - left / 3",
+             "xs[lo + half - 1].v < x { lo + half } else { lo }", 0),
+            ("not where it looked", "u32", rest,
+             "xs[lo].v < x { lo + half } else { lo }", 0),
+            ("two looks", "u32", rest,
+             "xs[lo + half - 1].v < x && xs[lo].v < x { lo + half } "
+             "else { lo }", 0),
+            ("another start", "u32", rest,
+             "xs[lo + half - 1].v < x { left - half } else { lo }", 0)):
+        with _tf.TemporaryDirectory() as t:
+            p = os.path.join(t, "p.hew")
+            with open(p, "w") as f:
+                f.write(src % (ty, ty, half, pick))
+            d, c = _hewc.program(p)
+            got = len(_hewc.Emitter(d, c, p).halves)
+            case(f"halves: {label}", got == want, str(got))
+            if not want:
+                continue
+            case(f"halves: {label}, proved", not [
+                o for o in hewvc.verify(c) if o.result.kind != "PROVED"])
+            _sp.run(_hewc.CC + ["-x", "c", "-", "-o", os.path.join(t, "p")],
+                    check=True, text=True, input=_hewc.emit(d, c, p, "go"))
+            wrong = ""
+            for n in (0, 1, 2, 3, 4, 7, 8, 9, 255, 256, 257, 5000):
+                for by in (0, 1, 9):
+                    out = _sp.run([os.path.join(t, "p"), str(n), str(by)],
+                                  capture_output=True, text=True)
+                    xs, say = [k // 2 * by for k in range(n)], 0
+                    for x in range(200):
+                        say = (say % 65521 * 31 + bisect.bisect_left(
+                            xs, x * 113) % 5001) % 65521
+                    if n in (3, 8) and Interp(d, p).call("go", [n, by]) != say:
+                        wrong += f"{n} {by}: interpreted, not {say}; "
+                    if out.stdout != f"go({n}, {by}) = {say}\n":
+                        wrong += f"{n} {by}: {out.stdout}{out.stderr} not {say}; "
+            case(f"halves, compiled: {label}", not wrong, wrong)
+    p = os.path.join(ROOT, "benchmarks/exchange/entries/hew-1/engine.hew")
+    d, c = _hewc.program(p)
+    got = len(_hewc.Emitter(d, c, p).halves)
+    case("halves: an ordered map's two searches", got == 2, str(got))
+
+
+_halves()
+
 # ── `return` is the last thing a function does, or is refused
 for _label, _want, _body in (
         ("mid-block", False, "if n == 0 { return 1 }; 2"),

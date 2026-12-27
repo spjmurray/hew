@@ -389,9 +389,10 @@ class Emitter:
             isinstance(n, Hold) for f in self.fns.values()
             for n in walk(f.body))
         self.wants = {}
-        self.steers, self.strides = set(), {}
+        self.steers, self.strides, self.halves = set(), {}, {}
         self.find_steers()
         self.find_strides()
+        self.find_halves()
         self.line = 0
 
     def refuse(self, why):
@@ -1030,6 +1031,8 @@ static inline void {name}_free({name} *a) {{
     def if_(self, n, want):
         if want and id(n) in self.strides:
             return self.stride(*self.strides[id(n)])
+        if want and id(n) in self.halves:
+            return self.halve(*self.halves[id(n)])
         c = self.expr(n.cond)
         if want and n.els is None:
             self.refuse("the value of an `if` with no `else`")
@@ -1068,6 +1071,20 @@ static inline void {name}_free({name} *a) {{
                   f"({c.c})) * {d};")
         if guards:
             self.emit("}" * len(guards))
+        return Val(dst, ty, True)
+
+    def halve(self, near, half, test, look, other):
+        """`near + half` if the test holds, and otherwise `near`, with no
+           branch. `other` is for the test the other way up."""
+        at, by = self.expr(near), self.expr(half)
+        ty = concrete(self.norm(at.ty))
+        dst = self.fresh(ty)
+        o, k = self.expr(look.obj), self.expr(look.key)
+        self.emit(f"HEW_HALVES({o.c}.at, {k.c}, {by.c});")
+        c = self.expr(test)
+        self.emit(f"{dst} = {at.c} + ({self.ctype(ty)})({'!' if other else ''}"
+                  f"({c.c})) * {by.c};")
+        self.emit(f"HEW_CHOSEN({dst});")
         return Val(dst, ty, True)
 
     def settle(self, arms):
@@ -2221,6 +2238,61 @@ static inline void {name}_free({name} *a) {{
             if start in seen:           # it goes round again
                 self.strides[n] = how
 
+    # In a search that halves what is left, which half is a coin toss each time.
+    # So neither is guessed, and while they are far apart the middle of each
+    # is fetched before it is known which is wanted.
+    def find_halves(self):
+        def only(n):
+            while isinstance(n, Block) and len(n.stmts) == 1:
+                n = n.stmts[0]
+            return n
+
+        def two(n, op):
+            return isinstance(n, Bin) and n.op == op
+
+        def halved(n):
+            """`left / 2`, or the rest of it, `left - left / 2`."""
+            if two(n, "-") and isinstance(n.l, Name) and two(n.r, "/") \
+                    and isinstance(n.r.l, Name) and n.l.id == n.r.l.id:
+                n = n.r
+            return two(n, "/") and isinstance(n.l, Name) \
+                and isinstance(n.r, Lit) and n.r.value == 2
+
+        for fn in self.fns.values():
+            if fn.body is None:
+                continue
+            for loop in (n for n in walk(fn.body) if isinstance(n, While)):
+                inside = list(walk(loop.body))
+                gives = [(n.name if isinstance(n, Let) else n.target.id,
+                          n.value) for n in inside if isinstance(n, Let)
+                         or isinstance(n, Assign) and isinstance(n.target, Name)]
+                for to, n in gives:
+                    if not isinstance(n, If) or n.els is None:
+                        continue
+                    a, b = only(n.then), only(n.els)
+                    for near, far, other in ((b, a, False), (a, b, True)):
+                        if not (isinstance(near, Name) and near.id == to
+                                and two(far, "+") and isinstance(far.l, Name)
+                                and isinstance(far.r, Name)
+                                and to in (far.l.id, far.r.id)):
+                            continue
+                        half = far.r if far.l.id == to else far.l
+                        was = [v for x, v in gives if x == half.id]
+                        test = list(walk(n.cond))
+                        looks = [x for x in test if isinstance(x, Index)]
+                        if len(was) != 1 or not halved(was[0]) \
+                                or len(looks) != 1 or any(
+                                    isinstance(x, (Call, If)) for x in test):
+                            continue
+                        xs = looks[0].obj
+                        while isinstance(xs, FieldGet):
+                            xs = xs.obj
+                        used = {x.id for x in walk(looks[0].key)
+                                if isinstance(x, Name)}
+                        if isinstance(xs, Name) and used == {to, half.id}:
+                            self.halves[id(n)] = (near, half, n.cond, looks[0],
+                                                  other)
+
     def one_load(self, fn, params):
         """The value of a function that does no more than put neighbouring
            bytes together as a number: one load, which the C compiler does
@@ -2813,6 +2885,13 @@ __attribute__((unused)) static inline void hew_put64(void *p, uint64_t x) {
 // Start fetching what may not be there: a hint, which cannot fault.
 #define HEW_AHEAD(xs, i) __builtin_prefetch((const void *) \
     ((uintptr_t)(xs) + (i) * sizeof *(xs)))
+// The middles of the two halves either side of xs[i], if they are h items long.
+#define HEW_HALVES(xs, i, h) do { \
+    if ((uint64_t)(h) * sizeof *(xs) > 1024) { \
+        HEW_AHEAD(xs, (uint64_t)(i) + (h) / 2); \
+        HEW_AHEAD(xs, (uint64_t)(i) - (h) + (h) / 2); } } while (0)
+// Opaque, so that what it was chosen by does not become a branch.
+#define HEW_CHOSEN(v) __asm__("" : "+r"(v))
 // Keep a large record in one piece. The C compiler would hold each field of it
 // apart, and put all of them back before every call that is lent the record.
 #ifndef HEW_SPLIT
