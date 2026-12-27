@@ -8,7 +8,7 @@ use fixed { clip, low, high }
 use things { Things, first, after }
 use space { halve }
 use small { I32, U32, Pos, sh, big, lg, signed, slot, mag, with, only }
-use world { whose, heard, sit, playing, World, Book, Way, among, badguy, say, next_height, call, kind_of, shut, flipped, locked,
+use world { whose, heard, sit, playing, World, Book, Way, among, foe, say, next_height, call, kind_of, shut, flipped, locked,
             tagged, floor_at, ceil_at, tag_bits }
 use player { Tick, rise }
 use spawn { spawn }
@@ -783,7 +783,7 @@ fn respawns(w: &mut World, b: Book, tag: i32) -> bool
         left = left - 1;
         let next = after(w.o.stats, i);
         let s = w.o.ss[i];
-        if s.lotag == tag && s.pic == RESPAWN() && !(w.peace && s.hitag >= 0 && badguy(U32(tag_bits(s.hitag)))) {
+        if s.lotag == tag && s.pic == RESPAWN() && !(w.peace && s.hitag >= 0 && foe(w, U32(tag_bits(s.hitag)))) {
             let j = spawn(w, b, i, TRANSPORTERSTAR());
             if j <= 4095 { w.o.ss[j].z = big(lg(w.o.ss[j].z) - 8192) };
             w.o.ss[i].extra = 54

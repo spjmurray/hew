@@ -34,7 +34,7 @@ use space { Grid, High, Far, halve, sector_at }
 use things { Things, Status, first, after, remove, to_sector, to_status }
 use clip { Bulk, pushmove }
 use small { I32, U32, Pos, sh, big, lg, mag, signed, slot, circle, far, grid, with, only }
-use world { lead, sit, whose, turns_to, World, Book, Made, rand, sound, heard, say, badguy, among, sized, tag_bits,
+use world { lead, sit, whose, turns_to, World, Book, Made, rand, sound, heard, say, foe, enlisted, among, sized, tag_bits,
             rule_cell, limit, tagged, sounding, sound_at, how_heard }
 use seen { cansee, Seen, seen }
 use stir { way, apart3, scrap, guts }
@@ -484,7 +484,7 @@ fn wound(w: &mut World, b: Book, i: u32, j: u32) -> bool
     let t = w.o.ss[j];
     if flag(s.stat, 16) && s.hitag == 0 && s.lotag == 0 && s.status == 0 { true } else {
         if (t.pic == FREEZEBLAST() || signed(i) != t.owner) && s.status != 4 {
-            let bad = badguy(s.pic);
+            let bad = foe(w, s.pic);
             if bad { rocked(w, b, i, j) } else { true };
             if bad && (s.x_repeat < 24 || s.pic == SHARK()) && t.pic == SHRINKSPARK() { true } else {
                 counted(w, b, i, j)
@@ -509,7 +509,7 @@ fn rocked(w: &mut World, b: Book, i: u32, j: u32) -> bool
     let t = w.o.ss[j];
     if t.pic == RPG() { w.o.ss[j].extra = sh(lg(t.extra) * 2) };
     if p != DRONE() && p != ROTATEGUN() && p != COMMANDER() && !among(p, GREENSLIME(), GREENSLIME() + 7)
-        && t.pic != FREEZEBLAST() { gib(w, b, j) } else { true };
+        && t.pic != FREEZEBLAST() && enlisted(w, p) == 0 { gib(w, b, j) } else { true };
     let k = slot(t.owner);
     if k <= 4095 && p != ROTATEGUN() && p != DRONE() {
         if w.o.ss[k].pic == APLAYER() && in_hand(w, k) == 2 {
@@ -1065,7 +1065,7 @@ fn list_blown(w: &mut World, b: Book, i: u32, k: Blast, x: u32, q: i64) -> Blast
         let next = after(w.o.stats, j);
         let p = w.o.ss[j].pic;
         if x == 0 || x >= 5 || burns(p) { scenery_blown(w, b, i, j, g.r, q) } else {
-            if w.o.ss[j].extra >= 0 && i != j && hurtable(w.o.ss[j]) && !spared(w, i, j) {
+            if w.o.ss[j].extra >= 0 && i != j && hurtable(w, w.o.ss[j]) && !spared(w, i, j) {
                 g = one_blown(w, b, i, j, g)
             };
             true
@@ -1075,10 +1075,10 @@ fn list_blown(w: &mut World, b: Book, i: u32, k: Blast, x: u32, q: i64) -> Blast
     g
 }
 
-fn hurtable(s: Sprite) -> bool
+fn hurtable(w: World, s: Sprite) -> bool
     uses { }
 {
-    s.pic == TRIPBOMB() || badguy(s.pic) || s.pic == QUEBALL() || s.pic == STRIPEBALL()
+    s.pic == TRIPBOMB() || foe(w, s.pic) || s.pic == QUEBALL() || s.pic == STRIPEBALL()
         || flag(s.stat, 1) || flag(s.stat, 256) || s.pic == DUKELYINGDEAD()
 }
 
@@ -1099,7 +1099,7 @@ fn scenery_blown(w: &mut World, b: Book, i: u32, j: u32, r: i64, q: i64) -> bool
     let s = w.o.ss[i];
     let t = w.o.ss[j];
     if s.pic == SHRINKSPARK() && !flag(t.stat, 1) && !flag(t.stat, 256) || apart3(w, i, j) >= r { false } else {
-        if badguy(t.pic) && !cansee(w.m, t.x, t.y, lg(t.z) + q, t.sector, s.x, s.y, lg(s.z) + q, s.sector) { false }
+        if foe(w, t.pic) && !cansee(w.m, t.x, t.y, lg(t.z) + q, t.sector, s.x, s.y, lg(s.z) + q, s.sector) { false }
         else { hit_thing(w, b, j, i) }
     }
 }

@@ -6407,11 +6407,12 @@ def _grp(files):
             + b"".join(b for _, b in files))
 
 
-def _level(point2=0, wall_x=-512, walls=3, sector=0, start=0, version=7):
+def _level(point2=0, wall_x=-512, walls=3, sector=0, start=0, version=7,
+           around=3):
     """One triangle, with a sprite where E1L6 has one: off the map."""
     return (struct.pack("<iiiihH", version, 64, -64, -8192, 512, start)
             + struct.pack("<H", 1)
-            + struct.pack("<HHiiHHHhb3BHhb3BBxhhh", 0, 3, -9000, 9000, 1, 64,
+            + struct.pack("<HHiiHHHhb3BHhb3BBxhhh", 0, around, -9000, 9000, 1, 64,
                           89, -300, -5, 1, 2, 3, 181, 300, 7, 4, 5, 6, 239,
                           -1, 32767, -1)
             + struct.pack("<H", walls)
@@ -6460,6 +6461,15 @@ with tempfile.TemporaryDirectory() as _t:
          _got == (0, _want) and _want.count("\n") == 271, f"{_got[0]}")
 
     # Files that lie, each about one thing.
+    # The Atomic Edition's E4L1 has three of these, and E3L4 one.
+    _two = _grp([(b"M.MAP", _level(around=2))])
+    with open(_g, "wb") as _f:
+        _f.write(_two)
+    _want = subprocess.run([sys.executable, os.path.join(DUKE, "ref.py"), _g],
+                           capture_output=True, text=True).stdout
+    case("duke: a sector may have two walls and no room between them",
+         _report(_two) == (0, _want) and "S 0 0 0 2 " in _want,
+         f"{_report(_two)}")
     _all = _grp(_whole)
     for _label, _blob, _says in [
             ("not a GRP", b"PWAD" + _all[4:], (1, "")),
@@ -6476,6 +6486,7 @@ with tempfile.TemporaryDirectory() as _t:
             ("more walls than the engine holds", b"M.MAP", _level(walls=8193),
              "E 0 3 0"),
             ("a start in no sector", b"M.MAP", _level(start=1), "E 0 4 1"),
+            ("a sector with one wall", b"M.MAP", _level(around=1), "E 0 5 0"),
             ("a wall leading nowhere", b"M.MAP", _level(point2=3), "E 0 6 2"),
             ("a wall off the grid", b"M.MAP", _level(wall_x=-131073), "E 0 6 0"),
             ("a sprite in no sector", b"M.MAP", _level(sector=1), "E 0 7 0"),
@@ -7124,6 +7135,28 @@ case("duke: whoever is looked through is who one is",
 case("duke: what the others say is only heard on the same side",
      [[_it.call("a_rival", [_o, _ear(0, _r), _k]) for _k in (0, 1, 2, 4294967295)] for _r in (False, True)]
      == [[False] * 4, [False, True, False, False]])
+
+# The later edition's rules have words the shareware's never use, and a word
+# that nothing does ends whatever says it. What reads them and what does them
+# have to agree on how many numbers follow.
+_c = os.path.join(DUKE, "con.hew")
+_a = os.path.join(DUKE, "act.hew")
+_con, _act = Interp(hewc.program(_c)[0], _c), Interp(hewc.program(_a)[0], _a)
+_odd = [_k for _k in range(112) if _k not in (7, 14, 24, 32, 51, 64, 67, 68, 81)     # which are read some other way, or by nobody
+        and (_con.call("asks", [_k]) != _act.call("asked", [_k]) if _con.call("conditional", [_k])
+             else _con.call("operands", [_k]) != _act.call("given_to", [_k]))]
+case("duke: a word of the rules is read as it is done", _odd == [], f"{_odd}")
+_nul = _rec("Name", dict(a=0, b=0, c=0, n=0))
+_numbers = lambda n, v=0: [_rec("Cell", {"n": v}) for _ in range(n)]
+_foes = []
+for _word in (b"1 1975 ", b"2 1975 ", b"0 1975 "):
+    _got = _rec("Con", dict(at=0, end=len(_word) + 7, ptr=1, code=_numbers(1, 98), labels=[], keys=_con.call("KEYS", []),
+                            actors=_numbers(6144, -1), foes=_numbers(6144), quotes=[_nul] * 128, noises=[_nul] * 450, stages=[_nul] * 44,
+                            volumes=[_nul] * 4, skills=[_nul] * 5, songs=[_nul] * 44, theme=_nul, limits=[], actor=-1, state=False,
+                            ifs=0, open=0, fault=0, whence=0))
+    _con.call("ruled", [[_rec("Byte", {"b": _b}) for _b in _word + b"5 enda "], _got, True])
+    _foes.append([(_i, _x.fields["n"]) for _i, _x in enumerate(_got.fields["foes"]) if _x.fields["n"]] + [_got.fields["fault"]])
+case("duke: the rules can make a monster of what the game has none for", _foes == [[(1975, 1), 0], [(1975, 2), 0], [0]], f"{_foes}")
 
 # Several players. Whether those nobody is playing do as the original's is
 # `BOTS=1 worldcheck.py`'s to say, and how the table looks `tallycheck.py`'s.

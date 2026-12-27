@@ -549,6 +549,39 @@ fn all_stop(e: &mut Ears, m: Map, o: Things) -> bool
     true
 }
 
+// `ifnosounds`: that it is the first to be making none of them. The original
+// looks no further than whoever has had each sound the longest.
+fn silent(e: Ears, i: u32) -> bool
+    uses { clock.deadline }
+{
+    let yes = true;
+    let k: u32 = 0;
+    while k < len(e.owners)
+        invariant true
+        decreases len(e.owners) - k
+    {
+        if e.owners[k].by == i && eldest(e, k) { yes = false };
+        k = k + 1
+    };
+    yes
+}
+
+fn eldest(e: Ears, k: u32) -> bool
+    requires k < len(e.owners)
+    uses     { clock.deadline }
+{
+    let yes = true;
+    let m: u32 = 0;
+    while m < k
+        invariant m <= k
+        decreases k - m
+    {
+        if e.owners[m].n == e.owners[k].n { yes = false };
+        m = m + 1
+    };
+    yes
+}
+
 fn making(e: Ears, i: u32, n: u32) -> bool
     uses { clock.deadline }
 {

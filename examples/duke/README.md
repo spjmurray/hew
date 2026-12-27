@@ -186,13 +186,12 @@ says otherwise. That is also the count of what was found, there and in hew.
 - A shot that goes clean off the map is stopped at 131072 either way, which is
   as far as a map can go. The original's flies on. Two runs in 120 with several
   players showed it.
-- Neither the full game nor the Atomic Edition has been tried with its own
-  `GRP`. Their episodes, menus, weapons and monsters, the bosses among them, do
-  what the original's do tick by tick, but with the shareware's, which has their
-  rules and not their maps or pictures; its first six levels stood in for the
-  rest, made-up films for the ones they start and end with, and made-up settings
-  for the ones the later scripts have. What only the later scripts say, the new
-  monsters among it, has not been seen.
+- With the Atomic Edition's own `GRP`, forty of its forty-one maps do what the
+  original's do tick by tick for as long as was tried, which was up to 500 ticks
+  of each, and so does every weapon. E4L1 is played and drawn, but the original
+  as it is built here for comparing never got through it, so nothing says
+  whether the two agree. The full game's `GRP`, from before that edition, has
+  not been tried.
 - The tongue, which nothing in the game puts out.
 
 ## Things that cost time

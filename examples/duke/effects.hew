@@ -3,7 +3,8 @@
 // numbers are the original's.
 
 use pics { APLAYER, BLOODPOOL, BLOODSPLAT1, BOLT1, BULLETHOLE, CRANE, EXPLOSION2, FOOTPRINTS,
-            FOOTPRINTS2, FOOTPRINTS3, FOOTPRINTS4, JIBS6, LASERLINE, LOCATORS, PUKE, RPG,
+            FOOTPRINTS2, FOOTPRINTS3, FOOTPRINTS4, JIBS6, LASERLINE, LOCATORS, NATURALLIGHTNING, PUKE, RPG, SMALLSMOKE, S_THUNDER, S_LIGHTNING_SLAP,
+            S_SHORT_CIRCUIT, S_DUKE_LONGTERM_PAIN,
             SECTOREFFECTOR, SIDEBOLT1, S_EARTHQUAKE, S_SQUISHED, TRIPBOMB }
 use map { Map, Wall, NONE, sector_ok }
 use fixed { Deg, Near, Sines, clip, low, high, sine, cosine, flag, rough_length }
@@ -12,11 +13,11 @@ use space { halve, sector_at, meets }
 use player { rise }
 use small { I32, U32, Pos, sh, sc, uc, big, lg, mag, distance, signed, slot, circle, far, grid,
             with, only }
-use world { minds, sit, playing, spot, viewer, whose, one_in, alone, faces, turns_to, World, Book, Mind, rand, chance, sound, heard, place, put_at, among,
-            badguy, a_switch, shift, part, makeitfall, kind_of, tag_bits, shut, call, floor_at,
+use world { minds, sit, playing, spot, viewer, whose, one_in, alone, faces, turns_to, World, Book, Mind, rand, chance, sound, once, heard, place, put_at, among,
+            foe, a_switch, shift, part, makeitfall, kind_of, tag_bits, shut, call, floor_at,
             ceil_at, hush, sounding }
 use seen { cansee }
-use stir { heeds, way, turning, apart, from_player, guts_flung, quickkill, scrap, carried, rotated, drag }
+use stir { heeds, way, turning, apart, apart3, flash, from_player, guts_flung, quickkill, scrap, carried, rotated, drag }
 use machine { heaved, CEILING, moving, activate, activate_sector, fields, shaded, walls_shaded, wall_lit }
 use spawn { spawn }
 use fire { shoot }
@@ -86,18 +87,20 @@ fn more(w: &mut World, b: Book, i: u32, n: u32, k: i32) -> bool
     requires i <= 4095, n <= 1023
     uses     { clock.deadline }
 {
-    if k == 6 || k == 30 { tram(w, b, i, n) } else {
+    if k == 6 { engine(w, b, i, n) } else {
+    if k == 30 { tram(w, b, i, n) } else {
     if k == 20 { extend(w, b, i, n) } else {
     if k == 24 || k == 34 { belt(w, b, i, n) } else {
     if k == 25 { piston(w, i, n) } else {
-    if k == 28 || k == 29 { wave(w, b, i, n) } else {
+    if k == 28 { storm(w, b, i) } else {
+    if k == 29 { wave(w, b, i, n) } else {
     if k == 31 { drop_floor(w, i, n) } else {
     if k == 32 { drop_ceiling(w, i, n) } else {
     if k == 33 { if w.quake > 0 { if rand(w) % 8 == 0 { scrap(w, b, i) } else { false } } else { false } } else {
     if k == 36 { gun(w, b, i, n) } else {
     if k == 128 { shatter(w, i) } else {
     if k == 130 { blaze(w, b, i, n, 80, 64, 8) } else {
-    if k == 131 { blaze(w, b, i, n, 40, 32, 4) } else { works(w, b, i, n, k) } } } } } } } } } } } }
+    if k == 131 { blaze(w, b, i, n, 40, 32, 4) } else { works(w, b, i, n, k) } } } } } } } } } } } } } }
 }
 
 // ── helpers ───────────────────────────────────────────────────────────
@@ -672,7 +675,7 @@ fn near_wall(w: World, list_: u32, q: u32, r: i64) -> bool
     {
         left = left - 1;
         let s = w.o.ss[i];
-        if if list_ == 1 { s.extra > 0 && badguy(s.pic) } else { s.owner >= 0 } {
+        if if list_ == 1 { s.extra > 0 && foe(w, s.pic) } else { s.owner >= 0 } {
             if meets(far(s.x), far(s.y), far(a.x), far(a.y), far(c.x), far(c.y), r) == 1 { yes = true }
         };
         i = after(w.o.stats, i)
@@ -1004,7 +1007,7 @@ fn run_over(w: &mut World, b: Book, i: u32, n: u32, bits: u32, by: u32) -> bool
         left = left - 1;
         let next = after(w.o.sects, j);
         let s = w.o.ss[j];
-        if s.status == 1 && badguy(s.pic) && s.extra >= 0 {
+        if s.status == 1 && foe(w, s.pic) && s.extra >= 0 {
             if sector_at(w.m, s.sector, far(s.x), far(s.y)) == n {
                 guts_flung(w, b, j, JIBS6(), bits);
                 heard(w, S_SQUISHED(), by);
@@ -1025,9 +1028,159 @@ fn train(w: &mut World, b: Book, i: u32, n: u32) -> bool
     let at = if o <= 4095 { o } else { locator(w, h.d, h.a) };
     w.o.ss[i].owner = signed(at);
     if at > 4095 { false } else {
-        let to = if apart(w, at, i) < 1024 { next_stop(w, i) } else { at };
+        let there = apart(w, at, i) < 1024;
+        if there && w.o.ss[i].lotag == 6 && flag(tag_bits(w.o.ss[at].hitag), 1) {
+            w.hs[i].h.e = w.m.sectors[n].extra              // slow for this one
+        };
+        let to = if there { next_stop(w, i) } else { at };
         if to > 4095 || w.o.ss[i].x_vel == 0 { true } else { rolling(w, b, i, n, to) }
     }
+}
+
+// What pulls a train: it slows, stands and starts again if the stop says to,
+// and its carriages keep their distance.
+fn engine(w: &mut World, b: Book, i: u32, n: u32) -> bool
+    requires i <= 4095, n <= 1023
+    uses     { clock.deadline }
+{
+    let k = lg(w.m.sectors[n].extra);
+    let t = lg(w.hs[i].h.e) - 1;
+    if t < 0 { w.o.ss[i].x_vel = sh(k) } else {
+        let half = halve(k, 2);
+        let most = k - halve(k, 8);
+        let bit = halve(k, 32);
+        let now = lg(w.o.ss[i].x_vel);
+        let v = if t >= most { now - bit } else { now };
+        let v2 = if t >= half && t < most { 0 } else { v };
+        let off = t < half - halve(k, 8);
+        w.hs[i].h.e = if off { 0 } else { big(t) };
+        w.o.ss[i].x_vel = sh(if off { k } else { if t < half { v2 + bit } else { v2 } })
+    };
+    carriages(w, i);
+    train(w, b, i, n)
+}
+
+fn carriages(w: &mut World, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let j = first(w.o.stats, 3);
+    let left: u32 = 4096;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let s = w.o.ss[i];
+        let t = w.o.ss[j];
+        if t.lotag == 14 && t.hitag == s.hitag && w.hs[j].h.a == w.hs[i].h.a {
+            w.o.ss[j].x_vel = s.x_vel;
+            let d = big(apart3(w, j, i));
+            if w.hs[j].h.f == 0 { w.hs[j].h.f = d };
+            let gap = lg(d) - w.hs[j].h.f;
+            let more_: i64 = if gap > 0 { 1 } else { if gap < 0 { -1 } else { 0 } };
+            w.o.ss[i].x_vel = sh(lg(s.x_vel) + (if t.extra != 0 { 0 - more_ } else { more_ }));
+            w.hs[j].h.e = w.hs[i].h.e
+        };
+        j = after(w.o.stats, j)
+    };
+    true
+}
+
+// A storm, while anybody is near: a flash, the slap of it, and thunder. `a`
+// is whether there is one, `b` how long it lasts and `c` how much has gone.
+fn storm(w: &mut World, b: Book, i: u32) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let h = w.hs[i].h;
+    if h.f > 0 { w.hs[i].h.f = h.f - 1; true } else {
+        if h.a == 0 {
+            if heeds(w, i) > 15500 { false } else {
+                w.hs[i].h.a = 1;
+                w.hs[i].h.b = 64 + big(Pos(rand(w) % 512));
+                w.hs[i].h.c = 0;
+                true
+            }
+        } else {
+            let t = lg(h.c) + 1;
+            let end = lg(h.b);
+            w.hs[i].h.c = big(t);
+            if t > end { w.hs[i].h.a = 0; lights(w, 0) } else {
+            if t == halve(end, 2) { heard(w, S_THUNDER(), i) } else {
+            if t == halve(end, 8) { heard(w, S_LIGHTNING_SLAP(), i) } else {
+            if t == halve(end, 4) { strikes(w, b, i, false) } else {
+            if t > halve(end, 8) && t < halve(end, 4) { flickers(w, i, t % 2 == 1); strikes(w, b, i, t % 2 == 1) }
+            else { true } } } } }
+        }
+    }
+}
+
+// The place lit up, or no longer, for whoever is looking.
+fn lights(w: &mut World, k: i32) -> bool
+    uses { }
+{
+    let v = w.view;
+    let was = sit(w, v);
+    w.me.lamp = k;
+    sit(w, was);
+    true
+}
+
+fn flickers(w: &mut World, i: u32, odd: bool) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let s = w.o.ss[i];
+    let v = w.view;
+    let was = sit(w, v);
+    let sees = cansee(w.m, s.x, s.y, lg(s.z), s.sector, big(w.p.x), big(w.p.y), w.p.z, w.p.sector);
+    sit(w, was);
+    let on = chance(w, 192) && odd;
+    if sees { lights(w, if on { 8 } else { 0 }) } else { false }
+}
+
+// Each of a storm's bolts is seen or not, up to the first that strikes, if
+// any may.
+fn strikes(w: &mut World, b: Book, i: u32, odd: bool) -> bool
+    requires i <= 4095
+    uses     { clock.deadline }
+{
+    let brews = w.hs[i].h.c < big(halve(lg(w.hs[i].h.b), 4));
+    let j = first(w.o.stats, 0);
+    let left: u32 = 4096;
+    while j != NONE() && left > 0
+        invariant j == NONE() || j <= 4095
+        decreases if j != NONE() { left } else { 0 }
+    {
+        left = left - 1;
+        let hit = if w.o.ss[j].pic == NATURALLIGHTNING() && w.o.ss[j].hitag == w.o.ss[i].hitag {
+            if brews && chance(w, 32) && odd { bolted(w, b, i, j) } else {
+                w.o.ss[j].stat = with(w.o.ss[j].stat, 32768);
+                false
+            }
+        } else { false };
+        j = if hit { NONE() } else { after(w.o.stats, j) }
+    };
+    true
+}
+
+fn bolted(w: &mut World, b: Book, i: u32, j: u32) -> bool
+    requires i <= 4095, j <= 4095
+    ensures  result
+    uses     { clock.deadline }
+{
+    w.o.ss[j].stat = only(w.o.ss[j].stat, 32767);
+    spawn(w, b, j, SMALLSMOKE());
+    heeds(w, i);
+    let you = w.you;
+    if you <= 4095 && apart(w, you, j) - 1 < 768 {
+        once(w, Pos(S_DUKE_LONGTERM_PAIN()), you);
+        heard(w, S_SHORT_CIRCUIT(), you);
+        w.o.ss[you].extra = sh(lg(w.o.ss[you].extra) - 8 - rand(w) % 8);
+        flash(w, 16, 0, 0, 32)
+    } else { false };
+    true
 }
 
 fn next_stop(w: &mut World, i: u32) -> u32

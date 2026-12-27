@@ -9,7 +9,7 @@ use space { Grid, Far, High, halve, heights, within_sector }
 use things { Things, first, after }
 use clip { Ends, Corners, extent, ends, lies, edge }
 use small { Pos, I32, U32, big, lg, sh, mag, distance, grid, far, circle, signed }
-use world { World, Book, badguy, rand }
+use world { World, Book, foe, rand }
 use seen { cansee }
 use stir { apart, turning }
 use seen { Seen, seen }
@@ -385,7 +385,7 @@ fn faced(w: World, b: Book, i: u32, turn: i64) -> Ahead
     uses     { clock.deadline }
 {
     let s = w.o.ss[i];
-    let bad = badguy(s.pic);
+    let bad = foe(w, s.pic);
     let up: i64 = if bad { 10752 } else { if s.pic == APLAYER() { 9984 } else { 0 } };
     let h = shot(w, b, ray(b, s.x, s.y, lg(s.z) - up, lg(s.angle) + turn, 0), s.sector);
     let glass = if h.wall < len(w.m.walls) { flag(w.m.walls[h.wall].stat, 16) } else { false };

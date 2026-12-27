@@ -19,7 +19,7 @@ use pics { FIRSTGUNSPRITE, SHOTGUNSPRITE, CHAINGUNSPRITE, RPGSPRITE, HEAVYHBOMB,
 use map { Sprite, NONE }
 use fixed { Deg, clip, high, low, flag, sine, cosine }
 use small { U32, Pos, sh, sc, big, lg, signed, slot, circle, with, only }
-use world { Chair, alone, whose, World, Book, Mind, among, badguy, ruled, rule_cell, limit }
+use world { Chair, alone, whose, World, Book, Mind, among, foe, ruled, rule_cell, limit }
 use space { halve }
 use stir { way }
 use act { through }
@@ -153,7 +153,7 @@ fn lit_by(w: World, v: View, i: u32) -> Sprite
     } else {
     if feet_mark(p) && s.shade == 127 { s } else {
     let always = feet_mark(p) || p == CHAIR3() || among(p, GREENSLIME(), GREENSLIME() + 7);
-    if !always && (flag(s.stat, 16) || badguy(p) && s.extra > 0 || s.status == 10) { s } else {
+    if !always && (flag(s.stat, 16) || foe(w, p) && s.extra > 0 || s.status == 10) { s } else {
         let t = if p == CHAIR3() { turned(s, p, eighth(s.angle, v.angle), 4, 8) } else { s };
         if s.sector >= len(w.m.sectors) { t } else {
             let c = w.m.sectors[s.sector];
@@ -540,7 +540,7 @@ fn casts(w: World, i: u32) -> bool
 {
     let s = w.o.ss[i];
     let p = s.pic;
-    (s.status == 13 || badguy(p) || p == APLAYER() && s.owner >= 0)
+    (s.status == 13 || foe(w, p) || p == APLAYER() && s.owner >= 0)
         && p != EXPLOSION2() && p != HANGLIGHT() && p != DOMELITE() && p != HOTMEAT()
 }
 

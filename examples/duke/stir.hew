@@ -9,7 +9,7 @@ use space { Grid, Far, High, Heights, halve, heights, sector_at }
 use player { Player, Tick, rise, tick }
 use small { I32, U32, Pos, sh, sc, uc, big, lg, mag, distance, distance3, signed, slot, circle, far,
             grid, with }
-use world { minds, nearest_to, alone, lead, World, Book, Made, rand, sound, say, make, place, badguy, put_at }
+use world { minds, nearest_to, alone, lead, World, Book, Made, rand, sound, say, make, place, foe, put_at }
 
 // The way one place is from another.
 fn way(b: Book, dx: i64, dy: i64) -> Deg
@@ -85,7 +85,7 @@ fn guts(w: &mut World, b: Book, i: u32, pic: u32, n: u32, whose: u32) -> bool
     uses     { clock.deadline }
 {
     let s = w.o.ss[i];
-    let bad = badguy(s.pic);
+    let bad = foe(w, s.pic);
     let wide: u32 = if bad && s.x_repeat < 16 { 8 } else { 32 };
     let z = low(lg(s.z) - 2048, floor_under(w.m, s.sector, s.x, s.y) - 2048)
             - (if s.pic == COMMANDER() { 6144 } else { 0 });
@@ -130,7 +130,7 @@ fn guts_flung(w: &mut World, b: Book, i: u32, pic: u32, n: u32) -> bool
     uses     { clock.deadline }
 {
     let s = w.o.ss[i];
-    let wide: u32 = if badguy(s.pic) && s.x_repeat < 16 { 8 } else { 32 };
+    let wide: u32 = if foe(w, s.pic) && s.x_repeat < 16 { 8 } else { 32 };
     let z = low(lg(s.z) - 2048, floor_under(w.m, s.sector, s.x, s.y) - 2048)
             - (if s.pic == COMMANDER() { 6144 } else { 0 });
     let k: u32 = 0;

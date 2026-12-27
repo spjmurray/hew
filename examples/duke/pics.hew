@@ -605,6 +605,8 @@ fact S_DUKE_LAND_HURT() -> u32 { 200 }
 fact S_DUKE_SEARCH2() -> u32 { 207 }
 fact S_DUKE_SEARCH() -> u32 { 209 }
 fact S_DUKE_GET() -> u32 { 210 }
+fact S_LIGHTNING_SLAP() -> u32 { 351 }
+fact S_THUNDER() -> u32 { 352 }
 fact S_DUKE_LONGTERM_PAIN() -> u32 { 211 }
 fact S_MONITOR_ACTIVE() -> u32 { 212 }
 fact S_NITEVISION_ONOFF() -> u32 { 213 }

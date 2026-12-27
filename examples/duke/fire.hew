@@ -11,7 +11,7 @@ use fixed { Turn, Deg, clip, low, high, flag, sine, cosine }
 use space { halve, sector_at }
 use things { Things, Status, first, after, to_sector }
 use small { I32, U32, Pos, sh, big, lg, mag, signed, slot, circle, far, grid, with, only }
-use world { sit, minds, lead, players, alone, faces, World, Book, Made, rand, heard, make, badguy, among, shift, sized, rule_cell,
+use world { sit, minds, lead, players, alone, faces, World, Book, Made, rand, heard, make, foe, among, shift, sized, rule_cell,
             limit, sound_at }
 use seen { cansee }
 use stir { way, apart, apart3, from_player }
@@ -72,7 +72,7 @@ fn aim_in(w: World, b: Book, i: u32, list_: u32, any_one: bool) -> u32
         left = left - 1;
         let t = w.o.ss[j];
         if t.x_repeat > 0 && t.extra >= 0 && flag(t.stat, 1) && flag(t.stat, 256) && !flag(t.stat, 32768)
-            && (any_one || badguy(t.pic)) {
+            && (any_one || foe(w, t.pic)) {
             let d = lined_up(w, b, i, j);
             if d > 512 && d < near { near = d; got = j }
         };
@@ -95,7 +95,7 @@ fn lined_up(w: World, b: Book, i: u32, j: u32) -> i64
     let l = circle(lg(s.angle) - 48);
     let r = circle(lg(s.angle) + 48);
     // nothing small for the shrinker, nor anything frozen for the freezer
-    let alive = badguy(t.pic) || t.pic == APLAYER() || t.pic == SHARK();
+    let alive = foe(w, t.pic) || t.pic == APLAYER() || t.pic == SHARK();
     let small = w.me.weapon == 6 && t.x_repeat < 30 && !among(t.pic, GREENSLIME(), GREENSLIME() + 7);
     let friend = w.rules.kind == 1 && !alone(w) && t.pic == APLAYER() && i != j;
     if mine && alive && (friend || small || w.me.weapon == 9 && t.pal == 1) { 0 } else {
@@ -794,7 +794,7 @@ fn their_rocket(w: &mut World, b: Book, i: u32, g: Gun, v: i64) -> Line
     let s = w.o.ss[i];
     let vz = slope(lg(w.me.old_z) - g.z, v, apart(w, w.you, i));
     let a = Pos(way(b, lg(w.me.old_x) - g.x, lg(w.me.old_y) - g.y));
-    if badguy(s.pic) && s.hitag >= 0 && flag(U32(Pos(s.hitag)), 64) {
+    if foe(w, s.pic) && s.hitag >= 0 && flag(U32(Pos(s.hitag)), 64) {
         let r = rand(w) % 32;
         Line { a: turn_in(lg(s.angle) + r - 16), vz: vz }
     } else { Line { a: a, vz: vz } }

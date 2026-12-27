@@ -22,7 +22,7 @@ use things { Status, first, after, remove, to_sector }
 use clip { Bulk, Hit, Moved, Vect, clipmove, pushmove }
 use player { Player, Wish, Cue, Ground, Fall, Feet, Fast, Seed, Tick, tick, rise, ground, tilted, swim, upright, walk, look, pull }
 use small { I32, U32, Pos, sh, sc, big, lg, mag, signed, slot, circle, far, grid, with, only }
-use world { lead, Afar, alone, aloud, other, spot, sit, whose, faces, turns_to, grip, World, Book, Made, rand, chance, sound, heard, say, badguy,
+use world { lead, Afar, alone, aloud, other, spot, sit, whose, faces, turns_to, grip, World, Book, Made, rand, chance, sound, heard, say, foe,
             sized, tag_bits, kind_of, shut, locked, limit, place, starry, make, shift, gone,
             makeitfall, tagged, once, hush, no_scream, no_jet, hush_all, gravity }
 use stir { way, turning, guts, flash, quickkill, apart3 }
@@ -95,7 +95,7 @@ fn shrug(w: &mut World, b: Book, t: u32) -> bool
     uses     { }
 {
     let s = w.o.ss[t];
-    if badguy(s.pic) && s.x_repeat > 24 && mag(lg(w.o.ss[w.you].z) - s.z) < 21504 {
+    if foe(w, s.pic) && s.x_repeat > 24 && mag(lg(w.o.ss[w.you].z) - s.z) < 21504 {
         let a = way(b, lg(s.x) - w.p.x, lg(s.y) - w.p.y);
         w.p.vx = quick(w.p.vx - cosine(b.sines, a) * 16);
         w.p.vy = quick(w.p.vy - sine(b.sines, a) * 16);
@@ -944,7 +944,7 @@ fn stamped(w: &mut World, b: Book, t: u32) -> bool
         let s = w.o.ss[t];
         if a_woman(s.pic) && s.y_vel != 0 { respawns(w, b, s.y_vel) } else { true };
         if s.pic == APLAYER() { finished_off(w, b, t) } else {
-            if badguy(s.pic) { w.dead = w.dead % 65535 + 1 };
+            if foe(w, s.pic) { w.dead = w.dead % 65535 + 1 };
             remove(w.o, t)
         }
     }

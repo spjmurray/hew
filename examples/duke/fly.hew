@@ -23,7 +23,7 @@ use things { Status, first, after, remove, to_sector, to_status }
 use player { Fast, Tick, tick, rise }
 use small { I32, U32, Pos, sh, sc, uc, big, lg, mag, signed, slot, circle, far, grid, with, only,
             distance }
-use world { one_in, playing, sit, whose, faces, turns_to, World, Book, Mind, Made, rand, chance, sound, heard, badguy, sense,
+use world { one_in, playing, sit, whose, faces, turns_to, World, Book, Mind, Made, rand, chance, sound, heard, foe, sense,
             tag_bits, limit, place, put_at, sized, starry, make, shift, dart, makeitfall, sounding,
             once, hush_all, how_heard, rehum, gravity }
 use machine { shaded }
@@ -70,7 +70,7 @@ fn sees(w: &mut World, i: u32) -> Seeing
     let s = w.o.ss[i];
     let m = w.me;
     let there = w.p.sector;
-    if badguy(s.pic) {
+    if foe(w, s.pic) {
         let px = jitter(w, m.old_x);
         let py = jitter(w, m.old_y);
         if sector_at(w.m, s.sector, far(px), far(py)) == NONE() { Nowhere } else {
@@ -114,7 +114,7 @@ fn sleeps(w: &mut World, i: u32) -> bool
 {
     let x = heeds(w, i);
     if w.o.ss[w.you].extra <= 0 { false } else {
-        let bad = badguy(w.o.ss[i].pic);
+        let bad = foe(w, w.o.ss[i].pic);
         if x >= 30000 { if bad { shade_here(w, i) } else { true } } else {
             let t = sh(lg(w.hs[i].h.sleep) + 1);
             w.hs[i].h.sleep = t;
@@ -422,7 +422,7 @@ fn ends(w: &mut World, b: Book, i: u32, h: i64, from: From) -> bool
         if cool { w.o.ss[i].x_vel = 0; w.o.ss[i].z_vel = 0 };
         let cold = w.o.ss[i].pic == FREEZEBLAST();
         if k <= 4095 {
-            if cold && iced(w.o.ss[k]) { frosts(w, b, i) } else { bites(w, b, i, k); bursts(w, b, i, false, from) }
+            if cold && iced(w, w.o.ss[k]) { frosts(w, b, i) } else { bites(w, b, i, k); bursts(w, b, i, false, from) }
         } else {
             if at < len(w.m.walls) { splats(w, b, i, at, from) } else {
             // out through a crack, which is no kind of thing to hit
@@ -438,10 +438,10 @@ fn ends(w: &mut World, b: Book, i: u32, h: i64, from: From) -> bool
     }
 }
 
-fn iced(s: Sprite) -> bool
+fn iced(w: World, s: Sprite) -> bool
     uses { }
 {
-    s.pal == 1 && (badguy(s.pic) || s.pic == APLAYER())
+    s.pal == 1 && (foe(w, s.pic) || s.pic == APLAYER())
 }
 
 fn slot_wall(v: i64) -> u32

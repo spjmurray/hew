@@ -30,6 +30,7 @@ type Con = {
     labels: list<Label>,
     keys: list<Name>,
     actors: list<Cell>,                   // where each picture's rules start, or -1
+    foes: list<Cell>,                     // and if `useractor` has it a monster, 1, or 2 if it stays put
     quotes: list<Quote>, noises: list<Noise>, stages: list<Stage>,    // eleven an episode
     volumes: list<Quote>, skills: list<Quote>, songs: list<Name>, theme: Name,
     limits: list<Cell>,                   // `gamestartup`'s numbers
@@ -38,7 +39,7 @@ type Con = {
     fault: u32, whence: u32               // 0 for none, and where it was
 }
 where ptr <= len(code), len(code) <= 131072, len(labels) <= 6000, len(keys) == 112,
-      len(actors) == 6144, len(quotes) == 128, len(noises) == 450, len(stages) == 44,
+      len(actors) == 6144, len(foes) == 6144, len(quotes) == 128, len(noises) == 450, len(stages) == 44,
       len(limits) <= 30, len(volumes) == 4, len(skills) == 5, len(songs) == 44, ifs <= 1000000, open >= -1000000, open <= 1000000
 
 fn KEYS() -> list<Name>
@@ -634,11 +635,16 @@ fn ruled(xs: list<Byte>, c: &mut Con, user: bool) -> bool
     c.open = 0;
     back(c, 1);
     let from = c.ptr;
-    if user { number(xs, c, 1); back(c, 1) } else { true };
+    let foe = if user { number(xs, c, 1) } else { 0 };
+    if user { back(c, 1) } else { true };
     let pic = number(xs, c, 1);
     back(c, 1);
     c.actor = Int(clip(Pos(from), 131072));
-    if pic >= 0 && pic < 6144 { c.actors[Bits(pic)].n = c.actor; true } else { faulty(c, 11) };
+    if pic >= 0 && pic < 6144 {
+        c.actors[Bits(pic)].n = c.actor;
+        if user { c.foes[Bits(pic)].n = foe };
+        true
+    } else { faulty(c, 11) };
     let i: u32 = 0;
     let more = true;
     while i < 3 && more
@@ -1044,6 +1050,13 @@ fn blank_con(at: u32, end: u32) -> Con
     {
         actors = append(actors, Cell { n: -1 })
     };
+    let foes: list<Cell> = [];
+    while len(foes) < 6144
+        invariant len(foes) <= 6144
+        decreases 6144 - len(foes)
+    {
+        foes = append(foes, Cell { n: 0 })
+    };
     let quotes: list<Quote> = [];
     while len(quotes) < 128
         invariant len(quotes) <= 128
@@ -1073,7 +1086,7 @@ fn blank_con(at: u32, end: u32) -> Con
     {
         songs = append(songs, zero)
     };
-    Con { at: at, end: end, ptr: 0, code: code, labels: labels, keys: KEYS(), actors: actors,
+    Con { at: at, end: end, ptr: 0, code: code, labels: labels, keys: KEYS(), actors: actors, foes: foes,
           quotes: quotes, noises: noises, stages: stages, volumes: [none, none, none, none], skills: [none, none, none, none, none], songs: songs, theme: zero, limits: limits, actor: -1, state: false,
           ifs: 0, open: 0, fault: 0, whence: 0 }
 }

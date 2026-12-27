@@ -12,8 +12,8 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOTS = [("world", "World"), ("chart", "Chart"), ("load", "Backdrop")]
-# What is as it is found, not as it was: the sounds, which all stop.
-LEFT = {"World": ["ears", "noise"]}
+# What is as it is found, not as it was: the sounds, which all stop, and what the rules say.
+LEFT = {"World": ["ears", "noise", "foes"]}
 WHOLE = {"i32", "u32", "i64", "bool"}
 
 

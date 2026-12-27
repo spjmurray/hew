@@ -47,7 +47,7 @@ type Sprite = {
 
 fact sector_ok(s: Sector, walls: u32) -> bool
 {
-    s.walls >= 3 && inside(s.wall, s.walls, walls)
+    s.walls >= 2 && inside(s.wall, s.walls, walls)
 }
 
 fact link_ok(link: u32, n: u32) -> bool { link == NONE() || link < n }

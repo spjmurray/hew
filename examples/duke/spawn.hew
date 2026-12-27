@@ -51,7 +51,7 @@ use things { Things, Status, first, after, remove, to_sector, to_status }
 use small { with, only, Pos, I32, U32, signed, slot, sh, sc, uc, big, lg, far, circle, distance, mag
             }
 use world { lead, whose, tone_of, alone, heard, tag_bits, faces, World, Book, Head, Mind, Made, Corner2, make, sized, gone,
-            place, drop_litter, badguy, a_switch, among, rule_cell, ruled, limit, rand, chance,
+            place, drop_litter, foe, enlisted, a_switch, among, rule_cell, ruled, limit, rand, chance,
             makeitfall, sense, shift, next_height, floor_at, ceil_at, tagged, call }
 
 // `from` made it, or NONE if it was in the map.
@@ -605,6 +605,24 @@ fn monster(w: &mut World, b: Book, i: u32, j: u32) -> bool
 
 // ── everything else ───────────────────────────────────────────────────
 
+// A monster that only the rules know of.
+fn recruited(w: &mut World, b: Book, i: u32, j: u32, kind: i32) -> bool
+    requires i <= 4095, j == NONE() || j <= 4095
+    uses     { clock.deadline }
+{
+    makeitfall(w, b, i);
+    if kind >= 2 { w.hs[i].h.keep = sh(Pos(w.o.ss[i].sector)) };
+    killable(w);
+    w.o.ss[i].clip = 80;
+    if j <= 4095 {
+        if w.o.ss[j].pic == RESPAWN() {
+            w.o.ss[i].pal = w.o.ss[j].pal;
+            w.hs[i].h.turn = sh(Pos(w.o.ss[j].pal))
+        };
+        to(w, i, Status(1))
+    } else { to(w, i, Status(2)) }
+}
+
 // Fall back on the game's rules, if it has any for this.
 fn by_rule(w: &mut World, b: Book, i: u32, j: u32) -> bool
     requires i <= 4095, j == NONE() || j <= 4095
@@ -614,12 +632,17 @@ fn by_rule(w: &mut World, b: Book, i: u32, j: u32) -> bool
     if !ruled(b, s.pic) { false } else {
         if j == NONE() && s.lotag > w.skill { gone(w, i) } else {
             if s.x_repeat == 0 || s.y_repeat == 0 { sized(w, i, 1, 1) } else { true };
-            w.o.ss[i].clip = 40;
-            w.o.ss[i].owner = signed(i);
-            to(w, i, Status(1));
-            w.hs[i].h.sleep = 0;
-            if j <= 4095 { w.o.ss[i].angle = w.o.ss[j].angle };
-            true
+            let kind = enlisted(w, s.pic) % 4;
+            if kind != 0 && w.peace { gone(w, i) } else {
+                if kind != 0 { recruited(w, b, i, j, kind) } else {
+                    w.o.ss[i].clip = 40;
+                    w.o.ss[i].owner = signed(i);
+                    to(w, i, Status(1))
+                };
+                w.hs[i].h.sleep = 0;
+                if j <= 4095 { w.o.ss[i].angle = w.o.ss[j].angle };
+                true
+            }
         }
     }
 }
@@ -1111,7 +1134,7 @@ fn beam(w: &mut World, b: Book, i: u32, j: u32) -> bool
         } else {
             if f.status == 4 { sized(w, i, 8, 8) } else {
                 sized(w, i, 48, 64);
-                if f.status == 10 || badguy(f.pic) { lower(w, i, -8192) } else { true }
+                if f.status == 10 || foe(w, f.pic) { lower(w, i, -8192) } else { true }
             }
         };
         w.o.ss[i].shade = -127;

@@ -23,7 +23,7 @@ use con { Cell, Stage }
 use player { Player }
 
 // What does not change while it is played.
-type Book = { atlas: Atlas, sines: Sines, arcs: Arcs, code: list<Cell>, rules: list<Cell>,
+type Book = { atlas: Atlas, sines: Sines, arcs: Arcs, code: list<Cell>, rules: list<Cell>, foes: list<Cell>,
               limits: list<Cell>, stages: list<Stage>, atomic: bool }
     where len(rules) == 6144, len(stages) == 44, len(limits) == 30
 
@@ -129,6 +129,7 @@ type Chair = { p: Player, you: u32, me: Me, arms: list<Arm>, under: i64, dead: u
 type World = {
     full: bool,                                 // all of the game, not the shareware
     atomic: bool,                               // and the later edition of it
+    foes: list<Cell>,                           // which pictures the rules make monsters, as in `Con`
     beams: i32,                                 // how trip bombs' are seen: the rules' last number
     m: Map, o: Things, hs: list<Head>,
     p: Player, you: u32,
@@ -542,7 +543,8 @@ fn sound_at(w: &mut World, n: i64, by: u32, x: i32, y: i32, z: i32) -> bool
         if by > 4095 { plain(w.ears, w.m, w.o, U32(n)); rehum(w) } else {
             let l = listener(w);
             let s = w.o.ss[by];
-            placed_sound(w.ears, w.m, w.o, l, U32(n), by, x, y, z, badguy(s.pic) && s.extra <= 0);
+            let dying = foe(w, s.pic) && s.extra <= 0;
+            placed_sound(w.ears, w.m, w.o, l, U32(n), by, x, y, z, dying);
             rehum(w)
         }
     }
@@ -775,6 +777,20 @@ fn badguy(pic: u32) -> bool
         || pic >= GREENSLIME() && pic <= GREENSLIME() + 7 || pic == RAT() || pic == ROTATEGUN()
 }
 
+// What the rules say of it: 0, or 1 for a monster and 2 for one that stays put.
+fn enlisted(w: World, pic: u32) -> i32
+    uses { }
+{
+    if pic < len(w.foes) { w.foes[pic].n } else { 0 }
+}
+
+// A monster, whether the game or its rules say so.
+fn foe(w: World, pic: u32) -> bool
+    uses { }
+{
+    badguy(pic) || enlisted(w, pic) != 0
+}
+
 fn among(pic: u32, from: u32, to: u32) -> bool
     uses { }
 {
@@ -870,14 +886,14 @@ fn stood_on(w: &mut World, b: Book, i: u32, n: u32) -> bool
         let u = w.o.ss[n];
         let s = w.o.ss[i];
         if flag(u.stat, 16) || flag(u.stat, 32) { false } else {
-            if badguy(u.pic) && u.pal != 1 {
+            if foe(w, u.pic) && u.pal != 1 {
                 if s.status != 4 {
                     w.hs[i].h.looks = -4;
                     w.o.ss[i].x_vel = -256;
                     shift(w, b, i)
                 } else { true }
             } else {
-                if u.pic == APLAYER() && badguy(s.pic) {
+                if u.pic == APLAYER() && foe(w, s.pic) {
                     w.hs[i].h.looks = -4;
                     w.o.ss[i].x_vel = -256;
                     shift(w, b, i)
@@ -933,12 +949,13 @@ fn numbered(h: Hit) -> i64
     }
 }
 
-fn wide_of(s: Sprite, bad: bool) -> i64
+fn wide_of(w: World, s: Sprite, bad: bool) -> i64
     ensures result >= 0, result <= 1024
     uses    { }
 {
     if bad {
-        if s.x_repeat > 60 { 1024 } else { if s.pic == LIZMAN() { 292 } else { 192 } }
+        if s.x_repeat > 60 { 1024 } else { if s.pic == LIZMAN() { 292 } else {
+            if enlisted(w, s.pic) % 4 != 0 { Pos(s.clip % 256) * 4 } else { 192 } } }
     } else {
         if s.status == 4 { 8 } else { Pos(s.clip % 256) * 4 }
     }
@@ -975,7 +992,7 @@ fn go_by(w: &mut World, b: Book, i: u32, dx: i64, dy: i64, dz: i64, k: Stops) ->
     uses     { clock.deadline }
 {
     let s = w.o.ss[i];
-    let bad = badguy(s.pic);
+    let bad = foe(w, s.pic);
     if s.sector >= len(w.m.sectors) { 0 } else {
     if s.status == 5 || bad && s.x_repeat < 4 {
         let x = big(lg(s.x) + dx);
@@ -993,7 +1010,7 @@ fn gone_on(w: &mut World, b: Book, i: u32, dx: i64, dy: i64, dz: i64, k: Stops) 
     uses     { clock.deadline }
 {
         let s = w.o.ss[i];
-        let bad = badguy(s.pic);
+        let bad = foe(w, s.pic);
         let r = pushed(w, b, i, dx, dy, bad, k);
         if bad && barred(w, i, r.sector) { turned_back(w, i, r.sector) } else {
             let hit = numbered(r.hit);
@@ -1013,7 +1030,7 @@ fn pushed(w: World, b: Book, i: u32, dx: i64, dy: i64, bad: bool, k: Stops) -> M
     let z = big(lg(s.z) - clip(tall, 65536) * Pos(s.y_repeat % 256) * 2);
     clipmove(w.m, w.o, b.atlas, b.sines, grid(s.x), grid(s.y), High(z), s.sector,
              Vect(dx * 8192), Vect(dy * 8192),
-             Bulk { wide: wide_of(s, bad), head: 1024, foot: 1024, walls: k.walls, things: k.things })
+             Bulk { wide: wide_of(w, s, bad), head: 1024, foot: 1024, walls: k.walls, things: k.things })
 }
 
 // Somewhere it may not go.

@@ -3,7 +3,7 @@
 // full game has is in `fixtures`.
 
 use pics { APLAYER, ARMJIB1, BLOOD, BLOODPOOL, BLOODSPLAT1, BLOODSPLAT2, BLOODSPLAT3,
-            BLOODSPLAT4, BOLT1, BOUNCEMINE, BOX, BURNING, BURNING2, CAMERA1, CANWITHSOMETHING,
+            BLOODSPLAT4, BOLT1, BOUNCEMINE, BOX, DOORSHOCK, BURNING, BURNING2, CAMERA1, CANWITHSOMETHING,
             CANWITHSOMETHING2, CANWITHSOMETHING3, CANWITHSOMETHING4, CEILINGSTEAM, CONE, CRACK1,
             CRACK4, CRANE, DUKECAR, DUKEGUN, DUKELEG, DUKETORSO, EXPLODINGBARREL, EXPLOSION2,
             EXPLOSION2BOT, FECES, FIREBARREL, FIREEXT, FIRELASER, FIREVASE, FLOORFLAME,
@@ -30,7 +30,7 @@ use clip { Bulk, Hit, Vect, clipmove }
 use player { tick, rise }
 use machine { operate, activate, masters, fields, busy }
 use small { flipped, I32, U32, Pos, sh, sc, uc, big, lg, mag, signed, slot, circle, far, grid, with, only }
-use world { lead_kills, had, has_had, one_in, minds, sit, whose, spot, viewer, faces, turns_to, World, Book, Mind, Made, rand, chance, heard, badguy, among, sense,
+use world { lead_kills, had, has_had, one_in, minds, sit, whose, spot, viewer, faces, turns_to, World, Book, Mind, Made, rand, chance, heard, foe, among, sense,
             sized, tag_bits, kind_of, limit, floor_at, place, starry, make, shift, go, drop_litter,
             makeitfall, numbered, sounding, once, gravity }
 use seen { cansee }
@@ -552,7 +552,7 @@ fn acts_so(w: &mut World, b: Book, i: u32) -> bool
     requires i <= 4095
     uses     { clock.deadline }
 {
-    if w.o.ss[i].status >= 1024 || badguy(w.o.ss[i].pic) && put_away(w, i) { true } else {
+    if w.o.ss[i].status >= 1024 || foe(w, w.o.ss[i].pic) && put_away(w, i) { true } else {
         let x = heeds(w, i);
         act(w, b, i, x)
     }
@@ -1218,12 +1218,25 @@ fn stands2(w: &mut World, b: Book, i: u32, n: u32) -> bool
     if p == VIEWSCREEN() || p == VIEWSCREEN2() { if s.x_repeat == 0 { remove(w.o, i) } else { screen(w, i) } } else {
     if p >= BOLT1() && p <= BOLT1() + 3 { bolts(w, i, n) } else {
     if p >= SIDEBOLT1() && p <= SIDEBOLT1() + 3 { side_bolt(w, i, n) } else {
+    if p == DOORSHOCK() { spans(w, i, n) } else {
     if p == TRASH() { blows_about(w, b, i) } else {
     if p == WATERDRIP() { drips(w, b, i) } else {
     if p == TOUCHPLATE() { plate(w, b, i, n) } else {
     if p == CANWITHSOMETHING() || p == CANWITHSOMETHING2() || p == CANWITHSOMETHING3() || p == CANWITHSOMETHING4() {
         can(w, b, i)
-    } else { true } } } } } } } }
+    } else { true } } } } } } } } }
+}
+
+// Sparks in a doorway, from the floor to however high the ceiling is by now.
+fn spans(w: &mut World, i: u32, n: u32) -> bool
+    requires i <= 4095, n < len(w.m.sectors)
+    uses     { }
+{
+    let c = w.m.sectors[n];
+    w.o.ss[i].x_repeat = 16;
+    w.o.ss[i].y_repeat = U32((halve(mag(lg(c.ceil_z) - c.floor_z), 512) + 4) % 256);
+    w.o.ss[i].z = c.floor_z;
+    true
 }
 
 fn screen(w: &mut World, i: u32) -> bool

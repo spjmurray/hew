@@ -24,7 +24,7 @@ use things { Things, Status, first, after, remove, to_sector, to_status }
 use clip { Bulk, pushmove }
 use small { I32, U32, Pos, sh, sc, uc, big, lg, mag, distance, signed, slot, circle, far, grid,
             with, only }
-use world { viewer, lead, faces, World, Book, Made, rand, sound, heard, say, make, place, badguy, among, chance,
+use world { viewer, lead, faces, World, Book, Made, rand, sound, heard, say, make, place, foe, among, chance,
             shift, sized, tag_bits, rule_cell }
 use seen { cansee, Seen, seen }
 use stir { way, apart3, scrap, guts }
@@ -296,7 +296,7 @@ fn gun(w: &mut World, b: Book, i: u32) -> Gun
               sector: s.sector, mine: true }
     } else {
         let z = lg(s.z) - waist(b, s) + 1024 - (if s.pic == ROTATEGUN() { 0 } else { 1792 });
-        if s.pic != ROTATEGUN() && badguy(s.pic) && s.pic != COMMANDER() {
+        if s.pic != ROTATEGUN() && foe(w, s.pic) && s.pic != COMMANDER() {
             let a = lg(s.angle);
             Gun { x: lg(s.x) + clip(halve(sine(b.sines, circle(a + 1120)), 128), 128),
                   y: lg(s.y) + clip(halve(sine(b.sines, circle(a + 608)), 128), 128),
