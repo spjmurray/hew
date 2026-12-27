@@ -147,6 +147,21 @@ What to look at first, and why it is believed:
   (`-fno-if-conversion`) slowed the SAT solver by half. On x86 only: a POWER
   core can undo a branch over a single instruction by itself. What the
   processor does is inferred from timings and the instructions, not counted.
+  Which child is less is a coin toss, so there a branch is lost half the time:
+  in C, twice as slow as a conditional move while the heap is in cache, and
+  faster once it is not. Fetching two levels on beats both, at every size
+  tried and for items of 8 to 64 bytes, so that is what `hewc.py` does where
+  one choice between neighbours leads to the next: 1.47 s to 1.30, and a third
+  off at 100,000.
+- **exchange**: hew's took 0.76 s here and the quicker C 0.57. Changing one
+  thing at a time in the C that `hewc.py` makes, each on its own:
+  printing eight digits at a time and not one, as that C does, saves 0.07;
+  then reading a `le32` as one load and not four, 0.02 (gcc will not join
+  them, in any of a dozen ways of writing it); then one flat table for the
+  ids, 0.02 to 0.04. All three: 0.63. The rest is not placed. It is not page
+  faults, the back-edge poll, steered branches, or that C's batches and
+  prefetching, which gain it nothing. Three other tables for the ids were no
+  better than `map`, and keeping a value beside its key saved 0.007.
 - **Memory**: a file is read whole into a list that doubles, so the peak is
   above the input's size.
 
@@ -282,14 +297,14 @@ agree:
 
 | | wall |
 |---|---|
-| C, heapsort on bare ints | 0.728 s |
-| C, `qsort` | 0.938 s |
-| hew | 1.405 s |
-| C, heapsort carrying the same evidence | 1.719 s |
+| C, heapsort on bare ints | 0.779 s |
+| C, `qsort` | 0.941 s |
+| hew | 1.304 s |
+| C, heapsort carrying the same evidence | 1.793 s |
 
-hew is 1.5 times `qsort` and 1.9 times the plain C heapsort. The last row is
-the like for like one. hew was 5% behind it on a Xeon and is 18% ahead here,
-and why is not established; see "Where the time goes". The C
+hew is 1.4 times `qsort` and 1.7 times the plain C heapsort. The last row is
+the like for like one, but gcc makes its choice of child a conditional move,
+which hew avoids; see "Where the time goes". The C
 sorts are one file, `gcc -O3 -march=native -o DIR/hs_c
 benchmarks/vacid/heapsort.c`.
 

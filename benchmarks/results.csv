@@ -180,3 +180,7 @@ batch,commit,machine,benchmark,size,implementation,wall_s,cpu_s,peak_mb,runs,not
 2026-12-25T22:30Z,5a82de4,"12th Gen Intel(R) Core(TM) i7-1270P, 16 cores",satlib-uuf250,20,hew,129.4370,129.3977,,3,"turbo off, fast cores; first 20 by name; 3 over 10 s"
 2026-12-25T22:30Z,5a82de4,"12th Gen Intel(R) Core(TM) i7-1270P, 16 cores",satlib-uuf250,20,"hew, checking its own proofs",138.8393,138.8092,60,3,"turbo off, fast cores; first 20 by name; 4 over 10 s"
 2026-12-25T22:30Z,5a82de4,"12th Gen Intel(R) Core(TM) i7-1270P, 16 cores",satlib-uuf250,20,MiniSat,116.0899,116.0469,,3,"turbo off, fast cores; first 20 by name; 1 over 10 s"
+2026-12-27T07:47Z,00003f0,"12th Gen Intel(R) Core(TM) i7-1270P, 16 cores",heapsort,4000000,hew,1.3037,1.3030,93,9,"turbo off, fast cores"
+2026-12-27T07:47Z,00003f0,"12th Gen Intel(R) Core(TM) i7-1270P, 16 cores",heapsort,4000000,"C, qsort",0.9409,0.9403,,9,"turbo off, fast cores"
+2026-12-27T07:47Z,00003f0,"12th Gen Intel(R) Core(TM) i7-1270P, 16 cores",heapsort,4000000,"C, heapsort",0.7788,0.7781,,9,"turbo off, fast cores"
+2026-12-27T07:47Z,00003f0,"12th Gen Intel(R) Core(TM) i7-1270P, 16 cores",heapsort,4000000,"C, heapsort, our transliteration",1.7925,1.7917,93,9,"turbo off, fast cores"
