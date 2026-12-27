@@ -165,8 +165,13 @@ What to look at first, and why it is believed:
     stored by one instruction: a loop that appends the low bytes of a number is
     compiled as that where the list has room. An exchange that prints through
     `std/bytes` went from 1.06 to 0.76.
-  - The ids, 0.02 to 0.04, by one flat table. Three other tables were no better
-    than `map`, and keeping a value beside its key saved 0.007.
+  - The ids, 0.03 at most. The book ends with 308,000 orders, and they and
+    their `map` come to about 18 MB, which is all the last level of cache.
+    A `map` with its value in the entry and the row worked out from the key, so
+    16 bytes and not 20, saves 0.02. Seven flat tables, half to seven eighths
+    full, did no better than 0.03 and some were worse. So was a `map` with half
+    the rows. Finding each id twice, for `has` and then `keep`, costs nothing
+    that shows: the second time it is in cache.
   - The rest is not placed. It is not page faults, system calls (1,730 to that
     C's 2,258), the back-edge poll, steered branches, or that C's batches and
     prefetching, which gain it nothing.
