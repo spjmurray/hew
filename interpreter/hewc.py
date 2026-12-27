@@ -1512,7 +1512,66 @@ static inline void {name}_free({name} *a) {{
             self.lets[id(s)] = ty
             self.again = True
 
+    def one_store(self, n):
+        """A loop that appends the low bytes of a number, lowest first: all of
+           them at once, where the list has room for eight already. The loop
+           is still there, for when it has not, and finds nothing to do."""
+        def name(x):
+            v = self.env.get(x.id) if isinstance(x, Name) else None
+            t = self.norm(v.ty) if v else None
+            return x.id if t and is_num(t) and not signed(t) else None
+
+        def less(x, op, v):
+            """The name, in `name op v`."""
+            return name(x.l) if isinstance(x, Bin) and x.op == op and \
+                isinstance(x.r, Lit) and x.r.value == v else None
+
+        left = less(n.cond, ">", 0)
+        if left is None or not isinstance(n.body, Block) \
+                or len(n.body.stmts) != 3 \
+                or not all(isinstance(x, Assign) for x in n.body.stmts):
+            return
+        put, *rest = n.body.stmts
+        did = {name(x.target): x.value for x in rest}
+        rest = [x for x in did if x not in (left, None)]
+        if len(rest) != 1 or left not in did or \
+                less(did[left], "-", 1) != left or \
+                less(did[rest[0]], "/", 256) != rest[0]:
+            return
+        v, xs = put.value, put.target
+        if not (isinstance(v, Call) and isinstance(v.fn, Name)
+                and v.fn.id == "append" and same_place(xs, v.args[0])):
+            return
+        while isinstance(xs, FieldGet):
+            xs = xs.obj
+        e = v.args[1]
+        if isinstance(e, RecordLit) and len(e.fields) == 1:
+            e = e.fields[0][1]
+        if isinstance(e, Call) and isinstance(e.fn, Name) \
+                and e.fn.id in self.types and len(e.args) == 1:
+            e = e.args[0]
+        if not isinstance(xs, Name) or less(e, "%", 256) != rest[0]:
+            return
+        to = self.expr(put.target)
+        if not self.one_byte(self.norm(to.ty).args[0]):
+            return
+        i, x = self.env[left].c, self.env[rest[0]].c
+        self.emit(f"if ({i} <= 8 && {to.c}.cap - {to.c}.len >= 8) {{")
+        self.emit(f"hew_put64({to.c}.at + {to.c}.len, {x}); "
+                  f"{to.c}.len += {i};")
+        self.emit(f"{x} = {i} == 8 ? 0 : (uint64_t){x} >> 8 * {i}; "
+                  f"{i} = 0; }}")
+
+    def one_byte(self, t):
+        """Is it a byte, or a record of one and no more?"""
+        t = self.norm(t)
+        d = self.types.get(t.name) if isinstance(t, Named) else None
+        fs = self.fields(t) if d is not None and not d.linear \
+            and d.kind == "record" else ()
+        return (fs[0][1] if len(fs) == 1 else t) == Prim("u8")
+
     def while_(self, n):
+        self.one_store(n)
         c, side = self.capture(lambda: self.expr(n.cond))
         poll = "" if self.quiet else "HEW_SAFEPOINT(); "
         self.emit(poll)
@@ -2162,6 +2221,91 @@ static inline void {name}_free({name} *a) {{
             if start in seen:           # it goes round again
                 self.strides[n] = how
 
+    def one_load(self, fn, params):
+        """The value of a function that does no more than put neighbouring
+           bytes together as a number: one load, which the C compiler does
+           not see for itself. Each byte is proved to be there."""
+        got = self.gathered(fn, ())
+        if got is None or signed(self.norm(self.tc.fn_sig[fn.name][1])):
+            return None
+        xs, at, sums = got
+        first, n = min(sums), len(sums)
+        worth = [sums.get(first + i) for i in range(n)]
+        if n not in (2, 4, 8):
+            return None
+        for end, order in (("le", worth), ("be", worth[::-1])):
+            if order == [256 ** i for i in range(n)]:
+                return Val(f"hew_{end}{8 * n}({self.env[xs].c}.at + "
+                           f"{self.env[at].c} + {first})", Prim(f"u{8 * n}"))
+        return None
+
+    def gathered(self, fn, within):
+        """A list and a place in it, both parameters, and what the byte at
+           each distance on is multiplied by in what `fn` adds up."""
+        if fn.body is None or fn.fails or fn.name in within:
+            return None
+        kinds = {p.name: self.norm(strip(t)) for p, t in
+                 zip(fn.params, self.tc.fn_sig[fn.name][0])}
+        used = set()
+
+        def place(n):
+            k = 0
+            if isinstance(n, Bin) and n.op == "+" and isinstance(n.r, Lit):
+                n, k = n.l, n.r.value
+            if isinstance(n, Name) and n.id in kinds and type(k) is int \
+                    and is_num(kinds[n.id]) and not signed(kinds[n.id]):
+                return n.id, k
+            return None
+
+        def byte(n):
+            """`xs[at + 3].b`, or `xs[at + 3]`, where that is one byte."""
+            n = n.obj if isinstance(n, FieldGet) else n
+            if not (isinstance(n, Index) and isinstance(n.obj, Name)):
+                return None
+            t, at = kinds.get(n.obj.id), place(n.key)
+            if at is None or not isinstance(t, App) or t.name != "list" \
+                    or not self.one_byte(t.args[0]):
+                return None
+            used.add((n.obj.id, at[0]))
+            return {at[1]: 1}
+
+        def go(n, env):
+            if isinstance(n, Block):
+                env = dict(env)
+                for s in n.stmts[:-1]:
+                    if not isinstance(s, Let) or s.handler or s.name in kinds:
+                        return None
+                    env[s.name] = go(s.value, env)
+                    if env[s.name] is None:
+                        return None
+                return go(n.stmts[-1], env) if n.stmts else None
+            if isinstance(n, Name):
+                return env.get(n.id)
+            if isinstance(n, Bin) and n.op == "+":
+                a, b = go(n.l, env), go(n.r, env)
+                return None if a is None or b is None or a.keys() & b.keys() \
+                    else {**a, **b}
+            if isinstance(n, Bin) and n.op == "*":
+                for a, b in ((n.l, n.r), (n.r, n.l)):
+                    if isinstance(b, Lit) and type(b.value) is int:
+                        a = go(a, env)
+                        return a and {k: v * b.value for k, v in a.items()}
+                return None
+            if isinstance(n, Call) and isinstance(n.fn, Name) \
+                    and n.fn.id in self.fns and len(n.args) == 2 \
+                    and isinstance(n.args[0], Name):
+                f = self.fns[n.fn.id]
+                got, at = self.gathered(f, (*within, fn.name)), place(n.args[1])
+                if got is None or at is None or n.args[0].id not in kinds \
+                        or [p.name for p in f.params] != list(got[:2]):
+                    return None
+                used.add((n.args[0].id, at[0]))
+                return {k + at[1]: v for k, v in got[2].items()}
+            return byte(n)
+
+        sums = go(fn.body, {})
+        return (*used.pop(), sums) if sums and len(used) == 1 else None
+
     def takes(self, fn):
         """The parameters that `fn` would copy, so would sooner be given.
            Missing one costs a copy, and naming one too many costs only code."""
@@ -2274,7 +2418,7 @@ static inline void {name}_free({name} *a) {{
                 self.deep = declared = True
                 self.emit("HEW_SAFEPOINT();")
                 self.emit(f'HEW_DEEP({name}_stack, "{fn.name}");')
-            v = self.block(fn.body, True)
+            v = self.one_load(fn, params) or self.block(fn.body, True)
             self.vars.append(("result", self.norm(ret)))
             # A local is dead once returned, so it is moved, not copied.
             if any(v.c == c for c, _ in self.vars) \
@@ -2646,6 +2790,24 @@ static inline int64_t hew_rem(int64_t a, int64_t b) {
 #else
 #define HEW_BRANCH() __asm__ volatile("")
 #endif
+// Bytes together as a number, whichever way round this machine has them.
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#define HEW_LE(n, x) (x)
+#define HEW_BE(n, x) __builtin_bswap##n(x)
+#else
+#define HEW_LE(n, x) __builtin_bswap##n(x)
+#define HEW_BE(n, x) (x)
+#endif
+#define HEW_LOAD(n) \
+    __attribute__((unused)) static inline uint##n##_t hew_le##n(const void *p) \
+    { uint##n##_t x; memcpy(&x, p, sizeof x); return HEW_LE(n, x); } \
+    __attribute__((unused)) static inline uint##n##_t hew_be##n(const void *p) \
+    { uint##n##_t x; memcpy(&x, p, sizeof x); return HEW_BE(n, x); }
+HEW_LOAD(16) HEW_LOAD(32) HEW_LOAD(64)
+__attribute__((unused)) static inline void hew_put64(void *p, uint64_t x) {
+    x = HEW_LE(64, x);
+    memcpy(p, &x, sizeof x);
+}
 // Start fetching what may not be there: a hint, which cannot fault.
 #define HEW_AHEAD(xs, i) __builtin_prefetch((const void *) \
     ((uintptr_t)(xs) + (i) * sizeof *(xs)))

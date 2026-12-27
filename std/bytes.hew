@@ -6,6 +6,7 @@ use io { Byte, read }
 type Input = { bytes: list<Byte>, whole: bool }
 type Digit = u8 where this <= 9
 type Octet = u8 where this <= 255
+type Eight = u32 where this <= 99999999
 
 // All of standard input. `whole` is false if there was more than a list can
 // hold, which is about 4 GB: the bytes are then only the first of it.
@@ -96,6 +97,67 @@ fn put_le32(out: &mut list<Byte>, v: u32) -> bool
     true
 }
 
+// Append the low `n` bytes of `v`, lowest first. Compiled, it is one store.
+fn put_low(out: &mut list<Byte>, v: u64, n: u32) -> bool
+    requires n <= 8,
+             len(out) <= 4294967295 - n
+    ensures  len(out) == old(len(out)) + n
+    uses     { clock.deadline }
+{
+    let rest = v;
+    let left = n;
+    while left > 0
+        invariant left <= n,
+                  n <= 8,
+                  old(len(out)) <= 4294967295 - n,
+                  len(out) == old(len(out)) + (n - left)
+        decreases left
+    {
+        out = append(out, Byte { b: Octet(rest % 256) });
+        rest = rest / 256;
+        left = left - 1
+    };
+    true
+}
+
+// The eight digits of `v` as text, the first in the lowest byte. Four pairs of
+// digits, each in 16 bits, are split at once: 103 / 1024 is near enough a tenth
+// for anything under 100. What is taken away is never more than there is, but
+// that is not proved, so it is asked.
+fn eight_digits(v: u32) -> u64
+    requires v <= 99999999
+    uses     { }
+{
+    let a: u64 = v / 10000;
+    let b: u64 = v % 10000;
+    let pairs = a / 100 + a % 100 * 65536 + b / 100 * 4294967296 + b % 100 * 281474976710656;
+    let tens = pairs * 103 / 1024 & 4222189076152335;
+    let ones = if tens * 10 <= pairs { pairs - tens * 10 } else { 0 };
+    tens + (ones & 4222189076152335) * 256 + 3472328296227680304
+}
+
+// Append `n`, of eight digits at most, in `width` or as few as it takes. It is
+// moved up until its first digit is the first of eight, which has no loop and
+// nothing to guess.
+fn put_short(out: &mut list<Byte>, n: u32, width: u32) -> bool
+    requires n <= 99999999,
+             width <= 8,
+             len(out) <= 4294967287
+    ensures  len(out) >= old(len(out)),
+             len(out) <= old(len(out)) + 8,
+             n <= 9999 && width <= 4 ==> len(out) <= old(len(out)) + 4
+    uses     { clock.deadline }
+{
+    let four = n <= 9999 && width <= 4;
+    let a = if four { n * 10000 } else { n };
+    let c: u32 = if four { 4 } else { 8 };
+    let two = a <= 999999 && width + 2 <= c;
+    let b = if two { a * 100 } else { a };
+    let d = if two { c - 2 } else { c };
+    let last = b <= 9999999 && width + 1 <= d && d >= 2;
+    put_low(out, eight_digits(if last { b * 10 } else { b }), if last { d - 1 } else { d })
+}
+
 // Append a number in decimal, with zeros in front to make at least `width`
 // digits. A width of 0 or 1 is a plain number.
 fn put_number(out: &mut list<Byte>, n: u64, width: u32) -> bool
@@ -105,23 +167,16 @@ fn put_number(out: &mut list<Byte>, n: u64, width: u32) -> bool
              len(out) <= old(len(out)) + 20
     uses     { clock.deadline }
 {
-    let p: u64 = 10000000000000000000;
-    let left = 20;
-    while left > 0
-        invariant left <= 20,
-                  p >= 1,
-                  old(len(out)) <= 4294967275,
-                  len(out) >= old(len(out)),
-                  len(out) <= old(len(out)) + (20 - left)
-        decreases left
-    {
-        if p <= n || left <= width || left == 1 {
-            out = append(out, Byte { b: Digit(n / p % 10) + 48 })
+    if n <= 99999999 && width <= 8 { put_short(out, Eight(n), width) } else {
+        let high = n / 100000000;
+        if high <= 99999999 && width <= 16 {
+            put_short(out, Eight(high), if width > 8 { width - 8 } else { 0 })
+        } else {
+            put_short(out, Eight(high / 100000000), if width > 16 { width - 16 } else { 0 });
+            put_low(out, eight_digits(Eight(high % 100000000)), 8)
         };
-        p = max(p / 10, 1);
-        left = left - 1
-    };
-    true
+        put_low(out, eight_digits(Eight(n % 100000000)), 8)
+    }
 }
 
 type Number = { value: u64, end: u32, ok: bool }

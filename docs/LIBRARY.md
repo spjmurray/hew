@@ -26,6 +26,12 @@ type Digit = u8 where this <= 9
 type Octet = u8 where this <= 255
 ```
 
+**`Eight`**
+
+```
+type Eight = u32 where this <= 99999999
+```
+
 **`read_all`** — All of standard input. `whole` is false if there was more than a list can hold, which is about 4 GB: the bytes are then only the first of it.
 
 ```
@@ -77,6 +83,31 @@ fn put_bytes(out: &mut list<Byte>, xs: list<u8>) -> bool
 fn put_le32(out: &mut list<Byte>, v: u32) -> bool
     requires len(out) <= 4294967291
     ensures len(out) == old(len(out)) + 4
+```
+
+**`put_low`** — Append the low `n` bytes of `v`, lowest first. Compiled, it is one store.
+
+```
+fn put_low(out: &mut list<Byte>, v: u64, n: u32) -> bool
+    requires n <= 8, len(out) <= 4294967295 - n
+    ensures len(out) == old(len(out)) + n
+    uses { clock.deadline }
+```
+
+**`eight_digits`** — The eight digits of `v` as text, the first in the lowest byte. Four pairs of digits, each in 16 bits, are split at once: 103 / 1024 is near enough a tenth for anything under 100. What is taken away is never more than there is, but that is not proved, so it is asked.
+
+```
+fn eight_digits(v: u32) -> u64
+    requires v <= 99999999
+```
+
+**`put_short`** — Append `n`, of eight digits at most, in `width` or as few as it takes. It is moved up until its first digit is the first of eight, which has no loop and nothing to guess.
+
+```
+fn put_short(out: &mut list<Byte>, n: u32, width: u32) -> bool
+    requires n <= 99999999, width <= 8, len(out) <= 4294967287
+    ensures len(out) >= old(len(out)), len(out) <= old(len(out)) + 8, n <= 9999 && width <= 4 ==> len(out) <= old(len(out)) + 4
+    uses { clock.deadline }
 ```
 
 **`put_number`** — Append a number in decimal, with zeros in front to make at least `width` digits. A width of 0 or 1 is a plain number.

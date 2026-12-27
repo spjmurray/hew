@@ -153,15 +153,23 @@ What to look at first, and why it is believed:
   tried and for items of 8 to 64 bytes, so that is what `hewc.py` does where
   one choice between neighbours leads to the next: 1.47 s to 1.30, and a third
   off at 100,000.
-- **exchange**: hew's took 0.76 s here and the quicker C 0.57. Changing one
-  thing at a time in the C that `hewc.py` makes, each on its own:
-  printing eight digits at a time and not one, as that C does, saves 0.07;
-  then reading a `le32` as one load and not four, 0.02 (gcc will not join
-  them, in any of a dozen ways of writing it); then one flat table for the
-  ids, 0.02 to 0.04. All three: 0.63. The rest is not placed. It is not page
-  faults, the back-edge poll, steered branches, or that C's batches and
-  prefetching, which gain it nothing. Three other tables for the ids were no
-  better than `map`, and keeping a value beside its key saved 0.007.
+- **exchange**: hew's took 0.76 s and the quicker C 0.57. Changing one thing at
+  a time in the C that `hewc.py` makes found this much:
+  - Four loads for each `le32`, and eight for an id. gcc will not join them, in
+    any of a dozen ways of writing it, so `hewc.py` does: a function that only
+    puts neighbouring bytes together is one load. 0.76 to 0.73, and the same
+    for the changed one.
+  - Numbers printed a digit at a time, into its own buffer. Eight at a time and
+    stored at once, it would be 0.70. The entry stays as it was written, so
+    that is not in its figure. It is in `put_number`, whose digits are now
+    stored by one instruction: a loop that appends the low bytes of a number is
+    compiled as that where the list has room. An exchange that prints through
+    `std/bytes` went from 1.06 to 0.76.
+  - The ids, 0.02 to 0.04, by one flat table. Three other tables were no better
+    than `map`, and keeping a value beside its key saved 0.007.
+  - The rest is not placed. It is not page faults, system calls (1,730 to that
+    C's 2,258), the back-edge poll, steered branches, or that C's batches and
+    prefetching, which gain it nothing.
 - **Memory**: a file is read whole into a list that doubles, so the peak is
   above the input's size.
 

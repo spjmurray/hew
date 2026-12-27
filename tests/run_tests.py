@@ -4002,6 +4002,172 @@ for _use, _n in (("xs[k].v", 1), ("k", 0)):
     case(f"a choice returned to a caller is steered: {_use}", _got == _n,
          str(_got))
 
+# ── neighbouring bytes put together are one load, the low bytes of a number
+# appended are one store, and neither changes an answer
+def _together():
+    rec, one = "type B = { b: u8 }\n", "xs[at + %d].b"
+    head = """fn get(xs: list<%s>, at: u32) -> u64
+    requires at <= len(xs), len(xs) - at >= 9 uses { } { %s }
+"""
+    le = "let a: u64 = xs[at].b; let b: u64 = xs[at + 1].b; "
+    for label, elem, body, want in (
+            ("two", "B", le + "b * 256 + a", "hew_le16("),
+            ("the other way round", "B", le + "a * 256 + b",
+             "hew_be16("),
+            ("bare bytes, from 3 on", "u8", "let a: u64 = xs[at + 3]; "
+             "let b: u64 = xs[at + 4]; a + 256 * b", "at + p_at + 3)"),
+            ("eight, by way of four", "B",
+             "let a: u64 = four(xs, at + 1); let b: u64 = four(xs, at + 5); "
+             "b * 4294967296 + a", "hew_le64("),
+            ("a gap", "B", "let a: u32 = xs[at].b; "
+             "let b: u32 = xs[at + 2].b; b * 256 + a", None),
+            ("three", "B", le + "let c: u64 = xs[at + 2].b; "
+             "c * 65536 + b * 256 + a", None),
+            ("a wrong weight", "B", le + "b * 255 + a", None),
+            ("one twice", "B", le + "b * 256 + a + a", None),
+            ("something added", "B", le + "b * 256 + a + 1", None)):
+        src = rec + head % (elem, body)
+        if "four" in body:
+            src += """fn four(xs: list<B>, at: u32) -> u32
+    requires at <= len(xs), len(xs) - at >= 4 uses { }
+{ let a: u32 = xs[at].b; let b: u32 = xs[at + 1].b;
+  let c: u32 = xs[at + 2].b; let d: u32 = xs[at + 3].b;
+  d * 16777216 + c * 65536 + b * 256 + a }
+"""
+        src += """fn go(seed: u32, at: u32) -> u64
+    requires at <= 11 uses { clock.deadline }
+{ let xs: list<%s> = [];
+  while len(xs) < 20 invariant len(xs) <= 20 decreases 20 - len(xs)
+  { xs = append(xs, %s) }; get(xs, at) }
+type Oct = u8 where this <= 255
+""" % (elem, "B { b: %s }" % _oct if elem == "B" else _oct)
+        _both(f"bytes together: {label}", src, want,
+              [(n, at) for n in (1, 2, 3) for at in (0, 1, 7, 11)])
+    loop = """use io { Byte }
+use bytes { put_byte }
+type Oct = u8 where this <= 255
+fn low(out: &mut list<Byte>, v: %s, n: u32) -> bool
+    requires n <= 12, len(out) <= 100
+    ensures len(out) <= old(len(out)) + 13 uses { clock.deadline }
+{ let rest = v; let left = n;
+  while left > 0
+    invariant left <= n, n <= 12, old(len(out)) <= 100,
+              len(out) == old(len(out)) + (n - left) decreases left
+  { out = append(out, Byte { b: Oct(%s) }); %s };
+  put_byte(out, Oct(rest %% 256)); true }
+fn go(v: u64, n: u32) -> list<Byte> requires n <= 12 uses { clock.deadline }
+{ let out: list<Byte> = []; low(out, %s, n); low(out, %s, 12 - n);
+  low(out, 5, n); out }
+"""
+    down, wide = "rest = rest / 256; left = left - 1", ("v", "v")
+    some = "type Half = u32 where this <= 4294967295\n"
+    half = ("Half(v % 4294967296)",) * 2
+    for label, parts, want in (
+            ("eight at most", ("u64", "rest % 256", down, *wide),
+             "hew_put64("),
+            ("counted first", ("u64", "rest % 256",
+                               "left = left - 1; rest = rest / 256", *wide),
+             "hew_put64("),
+            ("from a u32", ("u32", "rest % 256", down, *half), "hew_put64("),
+            ("not the low byte", ("u64", "rest % 255", down, *wide), None),
+            ("not a byte down", ("u64", "rest % 256",
+                                 "rest = rest / 128; left = left - 1", *wide),
+             None)):
+        _both(f"bytes appended: {label}", loop % parts + some, want,
+              [(v, n) for v in (0, 1, 255, 0x1122334455667788, 2 ** 64 - 1)
+               for n in (0, 1, 7, 8, 9, 12)])
+
+
+_oct = "Oct(scatter(seed, len(xs), 255))"
+
+
+def _both(label, src, want, args):
+    """Proved, with `want` in its C or neither idiom at all, and the same
+       compiled as interpreted."""
+    with _tf.TemporaryDirectory() as t:
+        p, b = os.path.join(t, "p.hew"), os.path.join(t, "p")
+        with open(p, "w") as f:
+            f.write(src)
+        c = _hc.compile_c(p, "go")
+        code = c[c.index("static uint64_t f") if "static uint64_t f" in c
+                 else c.index("static bool f"):]
+        case(label, want in code if want else
+             "= hew_le" not in code and "= hew_be" not in code
+             and "hew_put64(" not in code, "")
+        _sp.run(_hc.CC + ["-x", "c", "-", "-o", b, "-lm"], input=c, text=True,
+                check=True)
+        it, bad = Interp(_hc.program(p)[0], p), []
+        for a in args:
+            out = _sp.run([b, *map(str, a)], capture_output=True, text=True)
+            say = it.call("go", list(a))
+            if isinstance(say, list):
+                got = [int(x) for x in re.findall(r"b: (\d+)", out.stdout)]
+                say = [x.fields["b"] for x in say]
+            else:
+                got = int(out.stdout.split("=")[1]) if out.stdout else None
+            if got != say:
+                bad.append((a, got, say, out.stderr))
+        case(f"{label}: compiled as interpreted", not bad, str(bad[:2]))
+
+
+_together()
+
+
+def _numbers():
+    """std's `put_number`, with Python's."""
+    with _tf.TemporaryDirectory() as t:
+        p, b = os.path.join(t, "p.hew"), os.path.join(t, "p")
+        with open(p, "w") as f:
+            f.write("""use io { Byte }
+use bytes { put_number, put_byte }
+fn go(ns: list<u64>, width: u32) -> list<Byte>
+    requires len(ns) <= 1000, width <= 20 uses { clock.deadline }
+{ let out: list<Byte> = []; let i = 0;
+  while i < len(ns)
+    invariant i <= len(ns), len(ns) <= 1000, width <= 20, len(out) <= i * 21
+    decreases len(ns) - i
+  { put_number(out, ns[i], width); put_byte(out, 32); i = i + 1 }; out }
+""")
+        _hc.build(p, "go", b)
+        near = sorted({n for d in range(20) for k in (1, 2, 9)
+                       for n in (k * 10 ** d - 1, k * 10 ** d, k * 10 ** d + 1)
+                       if n < 2 ** 64} | {2 ** 64 - 1, 12345678901234567890}
+                      | {7 ** k for k in range(22)})
+        it = Interp(_hc.program(p)[0], p)
+        for w in range(21):
+            want = "".join(f"{n:0{w}d} " for n in near)
+            o = _sp.run([b, str(near), str(w)],
+                        capture_output=True, text=True)
+            got = "".join(chr(int(x)) for x in
+                          re.findall(r"b: (\d+)", o.stdout))
+            case(f"put_number, {w} wide, compiled", got == want,
+                 got[:200] + o.stderr)
+            if w in (0, 9, 20):         # which is slow, so a few
+                few = near[w % 7::7]
+                say = "".join(chr(x.fields["b"]) for x in
+                              it.call("go", [few, w]))
+                case(f"put_number, {w} wide, interpreted",
+                     say == "".join(f"{n:0{w}d} " for n in few), say[:200])
+
+        # Its digits are not in its contract, and there are few enough to try.
+        with open(p, "w") as f:
+            f.write("""use bytes { eight_digits }
+fn go(n: u32) -> u32 requires n <= 100000000 uses { clock.deadline }
+{ let v = 0; let wrong = 0;
+  while v < n invariant v <= n, n <= 100000000, wrong <= v decreases n - v
+  { let x = eight_digits(v); let y: u64 = 0; let r = v; let k = 0;
+    while k < 8 invariant k <= 8, r <= 99999999 decreases 8 - k
+    { y = y % 72057594037927936 * 256 + (48 + r % 10); r = r / 10; k = k + 1 };
+    if x != y { wrong = wrong + 1 }; v = v + 1 }; wrong }
+""")
+        _hc.build(p, "go", b)
+        o = _sp.run([b, "100000000"], capture_output=True, text=True).stdout
+        case("eight_digits is right for all hundred million",
+             o == "go(100000000) = 0\n", o)
+
+
+_numbers()
+
 # ── a choice between neighbours that leads to the next is fetched for, and
 # is no branch
 def _strides():
