@@ -36,7 +36,7 @@ an audit.
 
 ## What is known to be wrong or missing
 
-- The fuzzers do not write `hold`, `within` or `serve`. Those rest on the tests in `tests/run_tests.py`.
+- The fuzzers do not write `hold`, `within` or `serve`. Those rest on the tests in `tests/parts/servers.py`.
 - `let a: list<u32> = [5, 5]` is refused: the list is typed before the name is looked at.
 - `fails` and strings are not compiled.
 - The interpreter runs a `serve` only for visitors that a test gives it. It is there to check the compiler against.
@@ -47,7 +47,7 @@ an audit.
     .venv/bin/python benchmarks/regress.py HEAD      # early, on a quiet machine
     .venv/bin/python tests/fuzz.py 40 SEED
     .venv/bin/python tests/fuzzc.py 12 SEED --tasks
-    .venv/bin/python tests/run_tests.py              # about 13 minutes, with nothing beside it
+    .venv/bin/python tests/run_tests.py              # about 9 minutes on a busy machine; in parts, with a bar
 
 `docs/LIBRARY.md` is generated: run `tools/library.py` after any change to `std/`. In the runtime in `hewc.py`, look for
-a `hew_` name before taking it. Names in the tests are global, so put a new test in a function.
+a `hew_` name before taking it. Names in a part of the tests are global to it, so put a new test in a function.
