@@ -897,6 +897,11 @@ hypothesis.
    `python3 interpreter/hew.py run FILE FN ARGS…` to execute one
    function — proving says it meets its contract, running says what it
    does.
+   With `-DHEW_MEMORY` after OUT, the program says when it ends what it held
+   when it held the most, by the line that asked: how much was asked for, how
+   much was ever written to, and in how many blocks. A list asks for twice as
+   much as it needs to grow, but only what is touched costs anything. Not yet
+   for a program with tasks. For time, `perf` does: a function is `f12_name`.
 4. `python3 interpreter/hewprove.py FILE` when you want the detail.
    `check` runs the prover too and prints `proved` or the obligations
    that are not; `hewprove` lists every obligation with its verdict and

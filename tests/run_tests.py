@@ -4285,6 +4285,51 @@ fn go(n: u32) -> u32 requires n <= 50000000 uses { clock.deadline }
 
 _replaced()
 
+# ── what a program held when it held the most, by the line that asked for it
+def _held():
+    src = """use io { Byte, read }
+fn made(n: u32) -> list<Byte> requires n <= 50000000
+    ensures len(result) == n uses { clock.deadline }
+{ let xs: list<Byte> = [];
+  while len(xs) < n invariant len(xs) <= n decreases n - len(xs)
+  { xs = append(xs, Byte { b: 7 }) }; xs }
+fn main() -> u8 uses { io.read, clock.deadline }
+{ let small = made(1000000);
+  let in: list<Byte> = [];
+  read(in, 30000000);
+  let big = made(20000000);
+  let n = len(big);
+  big = made(5);
+  if len(small) + len(big) + n + len(in) == 21000008 { 0 } else { 1 } }"""
+    with _tf.TemporaryDirectory() as t:
+        p, b = os.path.join(t, "p.hew"), os.path.join(t, "p")
+        with open(p, "w") as f:
+            f.write(src.replace("let in:", "let got:").replace("read(in", "read(got")
+                    .replace("len(in)", "len(got)"))
+        _hc.build(p, "main", b, ["-DHEW_MEMORY"])
+        o = _sp.run([b], input=b"abc", capture_output=True)
+        said = o.stderr.decode()
+        rows = {(w[-2], w[-1]): (float(w[0]), float(w[1]), int(w[2])) for w in
+                (x.split() for x in said.splitlines()[2:])}
+        case("memory by line: the program is not changed by it",
+             (o.returncode, o.stdout) == (0, b""), str(o))
+        # The small, the large, and the one about to take the large one's place.
+        lists = rows.get(("p.hew:6", "made"), (0, 0, 0))
+        case("memory by line: what was held at the peak, and what was touched",
+             lists[2] == 3 and 19 < lists[0] < 21 and 31 < lists[1] < 34, said)
+        case("memory by line: a read is by who called it, and room is not use",
+             not any(w == "read" for _, w in rows) and "of 6" in said.split("\n")[0],
+             said)
+        c = _hc.compile_c(p, "main")
+        plain = [_sp.run(_hc.CC + ["-S", "-x", "c", "-", "-o", "-"], text=True,
+                         input=x, capture_output=True).stdout
+                 for x in (c, re.sub(r"\n *HEW_FOR\(\"[^\n]*", "", c))]
+        case("memory by line: nothing is left of it in an ordinary build",
+             "HEW_FOR(\"" in c and plain[0] == plain[1] != "", "")
+
+
+_held()
+
 # ── which half to search next is not guessed, and the answer is the same
 import bisect                                                        # noqa: E402
 

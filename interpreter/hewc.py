@@ -7,7 +7,9 @@
 `fn main() -> u8` prints nothing but what it writes, and its result is the
 exit status. Any other entry point prints its result.
 
-If OUT ends in `.c` the C is written and not compiled.
+If OUT ends in `.c` the C is written and not compiled. Anything after OUT is
+for the C compiler, and starts with -D. `-DHEW_MEMORY` is a program that says
+on standard error, when it ends, what it held when it held the most, by line.
 
 Only a program whose every obligation is PROVED is compiled, and that is
 why no check is emitted: each contract, bound, overflow and measure was
@@ -365,7 +367,7 @@ class Val:
 class Emitter:
     def __init__(self, decls, checker, path):
         decls, checker, self.ends = with_cores(decls, checker, path)
-        self.path, self.quiet = path, False
+        self.path, self.quiet, self.in_fn = path, False, "main"
         self.types = checker.types
         self.checker = checker
         self.fns = {d.name: d for d in decls if isinstance(d, FnDecl)}
@@ -767,7 +769,16 @@ static inline void {name}_free({name} *a) {{
 
     # ── emission
     def emit(self, s):
+        if re.search(r"_(room|copy|new)\(", s):
+            self.asks_for_memory()
         self.out.append(s)
+
+    def asks_for_memory(self):
+        """Say which line does, for HEW_MEMORY. What a map runs on does it for
+           whoever wrote the map, so it is their line that is said."""
+        if not self.quiet:
+            f = os.path.basename(getattr(self.line, "file", None) or self.path)
+            self.out.append(f'HEW_FOR("{f}:{int(self.line)} {self.in_fn}");')
 
     def capture(self, f):
         """Run `f`, returning its value and the statements it emitted."""
@@ -1672,6 +1683,7 @@ static inline void {name}_free({name} *a) {{
                           if isinstance(args[i], Val) and args[i].temp)
         cname = self.function(fn, given)
         self.callees.add(cname)
+        self.asks_for_memory()
         args = [a.c if isinstance(a, Val) else a for a in args]
         call = f"{cname}(" + ", ".join(
             f"&{a}" if isinstance(p, Ref) and p.mut or self.owning(p) else a
@@ -2071,6 +2083,8 @@ static inline void {name}_free({name} *a) {{
         call = f"{cname}({', '.join(args)})"
         if self.owning(ret):
             self.emit(f"{self.ctype(ret)}_free(&{t});")
+        if fn.body is None:
+            self.asks_for_memory()
         self.emit(f"{t} = {call};")
         if self.owed(ret):
             self.emit(f"hew_newest(&{t}.h);")
@@ -2441,13 +2455,16 @@ static inline void {name}_free({name} *a) {{
         saved = {k: self.__dict__.get(k) for k in
                  ("out", "vars", "env", "n", "lets", "again", "line", "last",
                   "callees", "quiet", "found", "spots", "passes", "stands",
-                  "standing_vars")}
+                  "standing_vars", "in_fn")}
         # What a map runs on is not in anybody's row, so nothing is said there
         # of a deadline and nothing may come of one. `keys` is, and polls.
-        self.quiet = "@" in fn.name
+        self.quiet, self.in_fn = "@" in fn.name, fn.name
         self.line = fn.line
         if fn.body is None:
-            return self.host(fn)
+            try:
+                return self.host(fn)
+            finally:
+                self.__dict__.update(saved)
         if fn.fails:
             self.refuse(f"{fn.name}, which can fail")
         loops = self.checker.recursive(fn.name)
@@ -3441,6 +3458,123 @@ move:;
     hew_put(p, was);
     return q;
 }
+#elif defined HEW_MEMORY
+#define HEW_PASS
+#define HEW_PASSED(...)
+// What was held when the most was, by the line that asked for it, on standard
+// error at the end. A page that nobody wrote to costs nothing, so what was
+// asked for and what was touched are told apart.
+#include <sys/mman.h>
+#define HEW_LARGE 65536                 // below this, taken as all touched
+#define HEW_SITES 4096
+struct hew_block { struct hew_block *next, **back; size_t size; uint32_t site; }
+    __attribute__((aligned(16)));
+struct hew_site { const char *who; size_t asked, small, touched, blocks; };
+static struct hew_site hew_live[HEW_SITES], hew_then[HEW_SITES];
+static struct hew_block *hew_large;
+static size_t hew_most, hew_moved;
+static uint32_t hew_site_of(const char *who) {
+    uint32_t i = (uint32_t)((uintptr_t)who * 2654435761u >> 7) % HEW_SITES;
+    for (uint32_t n = 0; hew_live[i].who && hew_live[i].who != who; n++) {
+        if (n == HEW_SITES) { fprintf(stderr, "too many lines ask for memory\n"); abort(); }
+        i = (i + 1) % HEW_SITES;
+    }
+    hew_live[i].who = who;
+    return i;
+}
+static size_t hew_resident(struct hew_block *b) {
+    static unsigned char in[65536];
+    size_t page = 4096, n = 0;
+    uintptr_t at = (uintptr_t)b & ~(page - 1);
+    uintptr_t end = (uintptr_t)(b + 1) + b->size;
+    while (at < end) {
+        size_t some = (end - at + page - 1) / page;
+        if (some > sizeof in) some = sizeof in;
+        if (mincore((void *)at, some * page, in)) return b->size;
+        for (size_t i = 0; i < some; i++) n += in[i] & 1;
+        at += some * page;
+    }
+    return n * page < b->size ? n * page : b->size;
+}
+static void hew_look(void) {
+    size_t all = 0;
+    hew_moved = 0;
+    for (uint32_t i = 0; i < HEW_SITES; i++) hew_live[i].touched = hew_live[i].small;
+    for (struct hew_block *b = hew_large; b; b = b->next)
+        hew_live[b->site].touched += hew_resident(b);
+    for (uint32_t i = 0; i < HEW_SITES; i++) all += hew_live[i].touched;
+    if (all > hew_most) { hew_most = all; memcpy(hew_then, hew_live, sizeof hew_then); }
+}
+// Before what is held changes, and not each time: when a 64th of the most has come
+// or gone since the last look.
+static void hew_changes(size_t size) {
+    hew_moved += size;
+    if (hew_moved >= hew_most / 64) hew_look();
+}
+static void hew_comes(struct hew_block *b, size_t size, uint32_t site) {
+    struct hew_site *s = &hew_live[site];
+    b->size = size; b->site = site; b->back = 0;
+    s->asked += size; s->blocks++;
+    if (size < HEW_LARGE) { s->small += size; return; }
+    b->next = hew_large; b->back = &hew_large;
+    if (hew_large) hew_large->back = &b->next;
+    hew_large = b;
+}
+static void hew_goes(struct hew_block *b) {
+    struct hew_site *s = &hew_live[b->site];
+    s->asked -= b->size; s->blocks--;
+    if (!b->back) { s->small -= b->size; return; }
+    *b->back = b->next;
+    if (b->next) b->next->back = b->back;
+}
+static int hew_more(const void *a, const void *b) {
+    size_t x = ((const struct hew_site *)a)->touched;
+    size_t y = ((const struct hew_site *)b)->touched;
+    return (x < y) - (x > y);
+}
+static void hew_say_memory(void) {
+    hew_look();
+    size_t asked = 0, own = 0;
+    for (uint32_t i = 0; i < HEW_SITES; i++) asked += hew_then[i].asked;
+    char line[256];
+    FILE *f = fopen("/proc/self/status", "r");
+    while (f && fgets(line, sizeof line, f)) sscanf(line, "VmHWM: %zu", &own);
+    if (f) fclose(f);
+    fprintf(stderr, "at the peak: %.1f MB touched, of %.1f MB asked for. "
+            "The process, with all it runs on: %.1f MB\n"
+            "touched MB   asked MB     blocks  asked for by\n",
+            hew_most / 1048576.0, asked / 1048576.0, own / 1024.0);
+    qsort(hew_then, HEW_SITES, sizeof *hew_then, hew_more);
+    for (uint32_t i = 0; i < HEW_SITES && hew_then[i].touched * 1000 > hew_most; i++)
+        fprintf(stderr, "%10.1f %10.1f %10zu  %s\n", hew_then[i].touched / 1048576.0,
+                hew_then[i].asked / 1048576.0, hew_then[i].blocks, hew_then[i].who);
+}
+__attribute__((constructor)) static void hew_watch(void) { atexit(hew_say_memory); }
+static const char *hew_for = "the command line";
+#define HEW_FOR(who) (hew_for = (who))
+static void *hew_ask_regrow(void *p, size_t was, size_t size) {
+    (void)was;
+    struct hew_block *b = p ? (struct hew_block *)p - 1 : 0, old;
+    hew_changes(b && b->size > size ? b->size : size);
+    if (b) { old = *b; hew_goes(b); }
+    struct hew_block *c = realloc(b, sizeof *b + size);
+    if (!c) { if (b) hew_comes(b, old.size, old.site); return 0; }
+    hew_comes(c, size, hew_site_of(hew_for));
+    return c + 1;
+}
+__attribute__((unused)) static void *hew_get(size_t size) {
+    void *p = hew_ask_regrow(0, 0, size);
+    if (!p) hew_die("out of memory");
+    return p;
+}
+__attribute__((unused)) static void hew_put(void *p, size_t size) {
+    (void)size;
+    if (!p) return;
+    struct hew_block *b = (struct hew_block *)p - 1;
+    hew_changes(b->size);
+    hew_goes(b);
+    free(b);
+}
 #else
 #define HEW_PASS
 #define HEW_PASSED(...)
@@ -3458,6 +3592,11 @@ __attribute__((unused)) static inline void *hew_ask_regrow(
     (void)was;
     return realloc(p, size);
 }
+#endif
+#ifndef HEW_FOR
+#define HEW_FOR(who) ((void)0)
+#elif defined HEW_TASKS || defined HEW_POOL
+#error "HEW_MEMORY does not know tasks or pools"
 #endif
 __attribute__((unused)) static inline void *hew_regrow(
         void *p, size_t was, size_t size) {
@@ -4393,11 +4532,11 @@ def build(path, entry, out, flags=()):
 
 
 def main(argv):
-    if len(argv) != 4:
+    if len(argv) < 4 or any(not x.startswith("-D") for x in argv[4:]):
         print(__doc__)
         return 2
     try:
-        build(*argv[1:4])
+        build(*argv[1:4], argv[4:])
     except (Refused, ModuleError) as e:
         print(f"error: {e}")
         return 1
