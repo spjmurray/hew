@@ -56,7 +56,7 @@ The 82 have the first task's hidden tests among them, so none broke what worked.
 ## How they perform
 
 Seconds and peak MB, best of five, i7-1270P, on its fast cores held at 2.2 GHz,
-with hew's first compiled at b90011e, its others at 9b4016a, and no engine edited
+with hew's compiled at 22d9f9c, and no engine edited
 since it was judged. The first four rows are the engines from nothing, both attempts, and the last four
 are the changed ones.
 
@@ -64,11 +64,11 @@ are the changed ones.
 |---|---|---|---|---|
 | C | 0.74, 0.60 | 14, 13 | 0.36, 0.48 | 70, 77 |
 | Rust | 0.67, 0.72 | 14, 13 | 0.57, 0.46 | 72, 76 |
-| hew | 0.69, 0.58 | 14, 20 | 0.78, 0.46 | 82, 103 |
+| hew | 0.69, 0.57 | 14, 19 | 0.78, 0.45 | 81, 95 |
 | Go | 0.93, 0.83 | 16, 17 | 0.59, 0.44 | 86, 54 |
 | C, changed | 0.65 | 12 | 0.50 | 84 |
 | Rust, changed | 0.78 | 13 | 0.47 | 76 |
-| hew, changed | 0.66 | 22 | 0.47 | 121 |
+| hew, changed | 0.64 | 21 | 0.46 | 110 |
 | Go, changed | 0.98 | 19 | 0.52 | 66 |
 
 hew's first keeps its prices in an `ordered`, and its second in a heap with a

@@ -231,3 +231,5 @@ batch,commit,machine,benchmark,size,implementation,wall_s,cpu_s,peak_mb,runs,not
 2026-12-27T12:27Z,fee662c,"12th Gen Intel(R) Core(TM) i7-1270P, 16 cores",lru,1000 3000000,hew,0.1608,0.1605,,5,"turbo off, fast cores"
 2026-12-27T12:27Z,fee662c,"12th Gen Intel(R) Core(TM) i7-1270P, 16 cores",reverse-complement,25000000,hew,0.4890,0.4886,122,5,"turbo off, fast cores"
 2026-12-27T12:27Z,fee662c,"12th Gen Intel(R) Core(TM) i7-1270P, 16 cores",k-nucleotide,25000000,hew,5.1560,5.1535,127,5,"turbo off, fast cores"
+2026-12-27T13:14Z,22d9f9c,"12th Gen Intel(R) Core(TM) i7-1270P, 16 cores",exchange,5000000,hew,0.5549,0.5543,,5,"turbo off, fast cores"
+2026-12-27T13:14Z,22d9f9c,"12th Gen Intel(R) Core(TM) i7-1270P, 16 cores",exchange-changed,5000000,hew,0.6380,0.6378,,5,"turbo off, fast cores"

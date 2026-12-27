@@ -34,7 +34,7 @@ program here is proved free of overflow and of reads out of bounds, and to end.
 | checking 100 SAT proofs | **35.4** | 80.5 `lrat-check`, in C; 201 `cake_lpr`, verified |
 | 10,000 digits of pi | **0.55** | 1.06 C, with GMP; 1.88 Go; 2.60 Rust |
 | least-recently-used cache | **0.161** | 0.172 Rust, unsafe; 0.254 Rust, safe; 0.522 Go |
-| matching engine for an exchange | **0.57** | **0.57** C; 0.64 Rust; 0.81 Go |
+| matching engine for an exchange | **0.55** | 0.57 C; 0.64 Rust; 0.81 Go |
 | fannkuch | 3.73 | **3.61** the same in C |
 | binary-trees | 13.8 | **12.5** the same in C; 12.7 Rust; 22.7 Go, whose collector has threads |
 | reverse-complement | 0.49 | **0.45** C |
@@ -46,7 +46,7 @@ program here is proved free of overflow and of reads out of bounds, and to end.
 - The best of each language's entries that we raced, which are not always the best
   there are.
 - Of these, memory is level with the leanest rival where we measured it, but for the
-  matching engine, which takes up to twice as much, and binary-trees, 257 MB to
+  matching engine, which takes up to 1.8 times as much, and binary-trees, 257 MB to
   Go's 215.
 - Heapsort's proof needs to know which item is which. The program that runs does
   not, so the compiler leaves that out.
