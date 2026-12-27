@@ -702,8 +702,15 @@ fn atan_unit(q: f64, ql: f64) -> Two
 {
     let mid = q > 0.35 && q <= 0.75;
     let big = q > 0.75;
-    let t = if mid { (q - 0.5) / (1.0 + 0.5 * q) } else {
-        if big { (q - 1.0) / (q + 1.0) } else { q } };
+    // t is top / bot. Both differences are exact; what the rounding of the sum
+    // and of the quotient lose of t is kept in `tl`.
+    let top = if mid { q - 0.5 } else { if big { q - 1.0 } else { q } };
+    let add = if mid { 0.5 * q } else { if big { q } else { 0.0 } };
+    let bot = 1.0 + add;
+    let botl = (1.0 - bot) + add;
+    let t = top / bot;
+    let back = mul_two(t, bot);
+    let tl = (((top - back.hi) - back.lo) - t * botl) / bot;
     let ch = if mid { 0.46364760900080609 } else {
         if big { 0.78539816339744828 } else { 0.0 } };
     let cl = if mid { 2.2698777452961687e-17 } else {
@@ -716,7 +723,7 @@ fn atan_unit(q: f64, ql: f64) -> Two
           + z * (-0.052619402805398993 + z * (0.047478991697231472
           + z * (-0.042374966544562492 + z * (0.03422987980975839
           + z * -0.018198020730953054)))))))))));
-    add_two(ch, t + (t * z * p + (cl + ql / (1.0 + q * q))))
+    add_two(ch, t + (t * z * p + (cl + tl / (1.0 + z) + ql / (1.0 + q * q))))
 }
 
 // pi/2 - a.
