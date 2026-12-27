@@ -134,6 +134,40 @@ fn next_number(xs: list<Byte>, at: u32) -> Number
     uses { clock.deadline }
 ```
 
+**`le64`** — The little-endian u64 at `at`. Compiled, it is one load.
+
+```
+fn le64(xs: list<Byte>, at: u32) -> u64
+    requires inside(at, 8, len(xs))
+```
+
+**`Sum`** — Eight tables of 256, by which a CRC-32 takes eight bytes at a time.
+
+```
+type Sum = { s: u32 }
+```
+
+**`Crc`**
+
+```
+type Crc = { at: list<Sum> } where len(at) == 2048
+```
+
+**`crc_tables`** — Made once and kept: the CRC-32 of zip, gzip and PNG, its polynomial reversed, 0xedb88320.
+
+```
+fn crc_tables() -> Crc
+    uses { clock.deadline }
+```
+
+**`crc32`** — The CRC-32 of bytes `from` up to but not including `to`.
+
+```
+fn crc32(t: Crc, xs: list<Byte>, from: u32, to: u32) -> u32
+    requires from <= to, to <= len(xs)
+    uses { clock.deadline }
+```
+
 ## file
 
 **`File`** — Closed however this ends. `up` is false if it could not be opened, or once something could not be written, as the end of it is then not known.
@@ -185,6 +219,335 @@ fn raw_open(path: list<Byte>) -> u32
 ```
 fn raw_shut(id: u32) -> bool
     uses { file.write }
+```
+
+**`Source`** — Closed however this ends. `up` is false if it could not be opened, is not an ordinary file, or once something could not be read. `size` is in bytes, as it was when opened, and 0 if it could not be opened.
+
+```
+linear type Source = { id: u32, up: bool, size: u64 } discharged_by finish
+```
+
+**`Opened`**
+
+```
+type Opened = { id: u32, size: u64 }
+```
+
+**`read_from`** — The file at `path`, to be read.
+
+```
+fn read_from(path: list<Byte>) -> Source
+    uses { file.read }
+```
+
+**`read_at`** **trusted** — Append up to `max` bytes, from `at` bytes into the file. It is as many as there are before `size`, unless the file has since been cut short; 0 if there are none, or it is not `up`.
+
+```
+fn read_at(f: &mut Source, at: u64, into: &mut list<Byte>, max: u32) -> u32
+    requires max >= 1, max <= 4294967295 - len(into)
+    ensures result <= max, old(len(into)) <= 4294967295 - result, len(into) == old(len(into)) + result, result > 0 ==> f.up, f.id == old(f.id), f.size == old(f.size)
+    uses { file.read }
+```
+
+**`finish`**
+
+```
+fn finish(f: Source) -> bool
+    uses { file.read }
+```
+
+**`raw_read_open`** **trusted** — What `read_from` and `finish` are made of. Only this file may call them.
+
+```
+fn raw_read_open(path: list<Byte>) -> Opened
+    uses { file.read }
+```
+
+**`raw_read_shut`** **trusted**
+
+```
+fn raw_read_shut(id: u32) -> bool
+    uses { file.read }
+```
+
+## inflate
+
+**`Inflated`** — How it went.
+
+```
+type Inflated = | Done | Truncated | BadBlock | BadStored | BadLengths | BadSymbol | BadDistance | TooLong | TooShort
+```
+
+**`inflated`**
+
+```
+fact inflated(how: Inflated) -> bool
+```
+
+**`Result`** — `used` is how many bytes of the range the stream took, if it is Done.
+
+```
+type Result = { how: Inflated, used: u32 }
+```
+
+**`Code`** — An entry of a table, or a length on the way to one.
+
+```
+type Code = { e: u32 }
+```
+
+**`Bits`** — Where the next bits come from. `hold` has the next `n` of them, the first lowest, and `pos` is the byte after those.
+
+```
+type Bits = { pos: u32, hold: u32, n: u32 } where n <= 31
+```
+
+**`Work`** — The tables, kept from one stream to the next so they are asked for once: literals and lengths, distances, the code of the code lengths, and, for making them, the lengths and the symbols in order.
+
+```
+type Work = { lit: list<Code>, dist: list<Code>, small: list<Code>, lens: list<Code>, order: list<Code>, tally: list<Code>
+```
+
+**`zeros`**
+
+```
+fn zeros(n: u32) -> list<Code>
+    ensures len(result) == n
+    uses { clock.deadline }
+```
+
+**`work`** — A table of `lit` has 1024 entries for the first ten bits of a code, and after them those for the rest of the longer ones, as many as the longest under that beginning needs. A beginning with `w` bits more takes `w + 1` codes at least and 2^w entries, so 288 codes fill no more than 48 of 32. `dist` is the same with eight bits, and its 32 codes no more than 4 of 128.
+
+```
+fn work() -> Work
+    ensures len(result.lit) == 2560, len(result.dist) == 768, len(result.small) == 128, len(result.lens) == 320, len(result.order) == 320, len(result.tally) == 16
+    uses { clock.deadline }
+```
+
+**`tail`** — The last few bytes as if there were zeros after them. Whether any of those were used is asked afterwards.
+
+```
+fn tail(src: list<Byte>, to: u32, at: u32) -> u32
+    requires to <= len(src)
+```
+
+**`word`** — The next four bytes.
+
+```
+fn word(src: list<Byte>, to: u32, at: u32) -> u32
+    requires to <= len(src)
+```
+
+**`fill`** — Top up to 24 bits or more. Bits above `n` in `hold` are those to come, so that putting them there again changes nothing.
+
+```
+fn fill(src: list<Byte>, to: u32, b: &mut Bits, was: u32) -> bool
+    requires to <= len(src), to <= 4294900000, b.pos <= to + 64, was == b.pos
+    ensures b.n >= 24, b.pos >= was, b.pos <= was + 3
+```
+
+**`low`** — The lowest `k` bits of `x`.
+
+```
+fn low(x: u32, k: u32) -> u32
+    requires k <= 16
+    ensures result <= 65535
+```
+
+**`eat`**
+
+```
+fn eat(b: &mut Bits, k: u32) -> bool
+    requires k <= b.n
+    ensures b.n == old(b.n) - k, b.pos == old(b.pos)
+```
+
+**`take`** — The next `k` bits as a number, the first lowest.
+
+```
+fn take(src: list<Byte>, to: u32, b: &mut Bits, k: u32, was: u32) -> u32
+    requires to <= len(src), to <= 4294900000, b.pos <= to + 64, k <= 16, was == b.pos
+    ensures result <= 65535, b.pos >= was, b.pos <= was + 3
+```
+
+**`over`** — Were more bits used than there are?
+
+```
+fn over(b: Bits, to: u32) -> bool
+```
+
+**`litlen`** — What symbol `s` of the literal and length code stands for.
+
+```
+fn litlen(s: u32) -> u32
+    requires s <= 287
+```
+
+**`distance`** — What symbol `s` of the distance code stands for.
+
+```
+fn distance(s: u32) -> u32
+    requires s <= 31
+```
+
+**`Kind`** — Which code it is: the lengths' own, of literals, or of distances.
+
+```
+type Kind = | Small | Lit | Far
+```
+
+**`meaning`**
+
+```
+fn meaning(kind: Kind, s: u32) -> u32
+    requires s <= 319
+```
+
+**`reverse`** — The 16 bits of `x` the other way round.
+
+```
+fn reverse(x: u32) -> u32
+```
+
+**`survey`** — How many symbols have each length, and do the lengths make a code? All of `lens` from `first` for `n`. The longest length, or 16 if they make none.
+
+```
+fn survey(lens: list<Code>, first: u32, n: u32, tally: &mut list<Code>, kind: Kind) -> u32
+    requires first <= len(lens), n <= len(lens) - first, n <= 320, len(tally) == 16
+    ensures result <= 16, len(tally) == 16
+    uses { clock.deadline }
+```
+
+**`sorted`** — The symbols in the order of their codes: by length, and by number.
+
+```
+fn sorted(lens: list<Code>, first: u32, n: u32, tally: &mut list<Code>, order: &mut list<Code>) -> u32
+    requires first <= len(lens), n <= len(lens) - first, n <= 320, len(tally) == 16
+    ensures len(tally) == 16, len(order) == old(len(order))
+    uses { clock.deadline }
+```
+
+**`build`** — Make the table `t` of the code whose lengths are `n` of `lens` from `first`, with `root` bits looked up at once. False if they make no code.  The longest codes are done first, so that the first to begin in some way says how many entries all that begin so will need. It goes down from the last code of all, which a whole code ends with; one that is not whole has codes of one bit only. What fills is written out here and not in a function of its own, which would be given the table each time, and `old` would copy it.
+
+```
+fn build(lens: list<Code>, first: u32, n: u32, t: &mut list<Code>, tally: &mut list<Code>, order: &mut list<Code>, root: u32, kind: Kind) -> bool
+    requires first <= len(lens), n <= len(lens) - first, n <= 320, len(tally) == 16, root >= 1, root <= 10
+    ensures len(t) == old(len(t)), len(tally) == 16, len(order) == old(len(order))
+    uses { clock.deadline }
+```
+
+**`copy`** — Append `many` bytes, each the one `dist` before it.
+
+```
+fn copy(out: &mut list<Byte>, dist: u32, many: u32, had: u32) -> bool
+    requires dist >= 1, dist <= len(out), had == len(out), many <= 4294967295 - len(out)
+    ensures len(out) == had + many
+    uses { clock.deadline }
+```
+
+**`matched`** — A match, from the entry `e` of its length: the rest of the length, the distance, and the copy. It is Done only if something came out.
+
+```
+fn matched(src: list<Byte>, to: u32, s: &mut Bits, e: u32, dist: list<Code>, out: &mut list<Byte>, start: u32, end: u32, was: u32, had: u32) -> Inflated
+    requires was == s.pos, had == len(out), to <= len(src), to <= 4294900000, s.pos <= to + 16, s.n >= 7, start <= len(out), len(out) <= end, len(dist) >= 256
+    ensures len(out) >= had, len(out) <= end, inflated(result) ==> len(out) > had, s.pos >= was, s.pos <= was + 6
+    uses { clock.deadline }
+```
+
+**`Step`** — What came of one symbol: more to do, the end of the block, or what is wrong.
+
+```
+type Step = | More | Ended | Wrong(Inflated)
+```
+
+**`symbol`** — One symbol. More only if something came out.
+
+```
+fn symbol(src: list<Byte>, to: u32, s: &mut Bits, lit: list<Code>, dist: list<Code>, out: &mut list<Byte>, start: u32, end: u32, had: u32) -> Step
+    requires had == len(out), to <= len(src), to <= 4294900000, s.pos <= to + 8, start <= len(out), len(out) <= end, end <= 4294967294, len(lit) >= 1024, len(dist) >= 256
+    ensures len(out) >= had, len(out) <= end, result == More ==> len(out) > had, s.pos <= to + 32
+    uses { clock.deadline }
+```
+
+**`symbols`** — The symbols of one block, up to its end. No more than `end` bytes are let into `out`, and no match reaches back past `start`.
+
+```
+fn symbols(src: list<Byte>, to: u32, b: &mut Bits, lit: list<Code>, dist: list<Code>, out: &mut list<Byte>, start: u32, end: u32) -> Inflated
+    requires to <= len(src), to <= 4294900000, b.pos <= to + 8, start <= len(out), len(out) <= end, end <= 4294967294, len(lit) >= 1024, len(dist) >= 256
+    ensures len(out) >= old(len(out)), len(out) <= end, b.pos <= to + 32
+    uses { clock.deadline }
+```
+
+**`Octet`** — Octet is what a byte is made of.
+
+```
+type Octet = u8 where this <= 255
+```
+
+**`stored`** — A stored block: a length, the same inverted, and that many bytes as they are.
+
+```
+fn stored(src: list<Byte>, to: u32, b: &mut Bits, out: &mut list<Byte>, end: u32) -> Inflated
+    requires to <= len(src), to <= 4294900000, b.pos <= to + 8, len(out) <= end
+    ensures len(out) >= old(len(out)), len(out) <= end, b.pos <= to + 32
+    uses { clock.deadline }
+```
+
+**`fixed`** — The lengths of the codes of the fixed block.
+
+```
+fn fixed(lens: &mut list<Code>) -> bool
+    requires len(lens) == 320
+    ensures len(lens) == 320
+    uses { clock.deadline }
+```
+
+**`nth`** — The order the code length code's own lengths come in.
+
+```
+fact nth(i: u32) -> u32
+```
+
+**`lengths`** — Read a dynamic block's code lengths into `lens`: `nlit` of literals and lengths, then `ndist` of distances.
+
+```
+fn lengths(src: list<Byte>, to: u32, b: &mut Bits, small: list<Code>, lens: &mut list<Code>, total: u32) -> bool
+    requires to <= len(src), to <= 4294900000, b.pos <= to + 32, len(small) == 128, total <= 320, total <= len(lens)
+    ensures len(lens) == old(len(lens)), b.pos <= to + 32
+    uses { clock.deadline }
+```
+
+**`dynamic`** — The head of a dynamic block: how many of each, the code of the code lengths, the lengths, and from them the two tables.
+
+```
+fn dynamic(src: list<Byte>, to: u32, b: &mut Bits, w: &mut Work) -> Inflated
+    requires to <= len(src), to <= 4294900000, b.pos <= to + 8, len(w.lit) == 2560, len(w.dist) == 768, len(w.small) == 128, len(w.lens) == 320, len(w.order) == 320, len(w.tally) == 16
+    ensures b.pos <= to + 32, len(w.lit) == 2560, len(w.dist) == 768, len(w.small) == 128, len(w.lens) == 320, len(w.order) == 320, len(w.tally) == 16
+    uses { clock.deadline }
+```
+
+**`block`** — One block, from its three bits of head.
+
+```
+fn block(src: list<Byte>, to: u32, b: &mut Bits, w: &mut Work, out: &mut list<Byte>, start: u32, end: u32, kind: u32) -> Inflated
+    requires to <= len(src), to <= 4294900000, b.pos <= to + 8, start <= len(out), len(out) <= end, end <= 4294967294, len(w.lit) == 2560, len(w.dist) == 768, len(w.small) == 128, len(w.lens) == 320, len(w.order) == 320, len(w.tally) == 16
+    ensures len(out) >= old(len(out)), len(out) <= end, b.pos <= to + 32, len(w.lit) == 2560, len(w.dist) == 768, len(w.small) == 128, len(w.lens) == 320, len(w.order) == 320, len(w.tally) == 16
+    uses { clock.deadline }
+```
+
+**`inflate`** — Inflate the raw DEFLATE stream at the start of bytes `from` up to but not including `to` of `src`, which is to come to `size` bytes, and append those to `out`. If it is not Done, what was appended is the part that came out before it was found wanting.
+
+```
+fn inflate(w: &mut Work, src: list<Byte>, from: u32, to: u32, out: &mut list<Byte>, size: u32) -> Result
+    requires from <= to, to <= len(src), to <= 4294900000, size <= 4294967294, len(out) <= 4294967294 - size, len(w.lit) == 2560, len(w.dist) == 768, len(w.small) == 128, len(w.lens) == 320, len(w.order) == 320, len(w.tally) == 16
+    ensures len(out) >= old(len(out)), len(out) <= old(len(out)) + size, inflated(result.how) ==> len(out) == old(len(out)) + size, inflated(result.how) ==> result.used <= to - from, len(w.lit) == 2560, len(w.dist) == 768, len(w.small) == 128, len(w.lens) == 320, len(w.order) == 320, len(w.tally) == 16
+    uses { clock.deadline }
+```
+
+**`Index`**
+
+```
+type Index = u32 where this <= 4294967295
 ```
 
 ## io
@@ -481,4 +844,115 @@ fn queue(s: &mut Speaker, xs: list<Byte>) -> bool
     requires len(xs) % 4 == 0
     ensures s.rate == old(s.rate)
     uses { sound.sound }
+```
+
+## zip
+
+**`Zipped`**
+
+```
+type Zipped = | Fine | Unreadable | NotZip | Zip64 | Spanned | Encrypted | Method | BadDirectory | BadLocal | BadData(Inflated) | BadCrc | TooBig
+```
+
+**`zipped`**
+
+```
+fact zipped(how: Zipped) -> bool
+```
+
+**`Entry`** — One entry, as the central directory has it. Its name is `name_len` bytes of the directory from `name_at`; `offset` is of its local header.
+
+```
+type Entry = { name_at: u32, name_len: u32, flags: u32, method: u32, crc: u32, packed: u32, size: u32, offset: u32
+```
+
+**`Archive`** — An archive's directory. `base` is how many bytes are in front of the archive in its file, as in one that begins with a program, and `end` is where the directory starts, which all data comes before.
+
+```
+type Archive = { how: Zipped, entries: list<Entry>, directory: list<Byte>, base: u64, end: u64
+```
+
+**`fetch`** — Append the `n` bytes at `at`, or say that they are not all there.
+
+```
+fn fetch(f: &mut Source, at: u64, n: u32, into: &mut list<Byte>) -> bool
+    requires n <= 4294967295 - len(into)
+    ensures result ==> len(into) == old(len(into)) + n, len(into) >= old(len(into)), len(into) <= old(len(into)) + n, f.id == old(f.id), f.size == old(f.size)
+    uses { file.read }
+```
+
+**`failed`**
+
+```
+fn failed(how: Zipped) -> Archive
+    ensures result.how == how
+```
+
+**`last_end`** — Where the last end of a central directory starts in `xs`, or its length.
+
+```
+fn last_end(xs: list<Byte>) -> u32
+    requires len(xs) <= 100000
+    ensures result <= len(xs), result < len(xs) ==> inside(result, 22, len(xs))
+    uses { clock.deadline }
+```
+
+**`entries_of`** — The `total` entries that are the whole of `d`.
+
+```
+fn entries_of(d: list<Byte>, total: u32) -> Archive
+    requires total <= 65535
+    uses { clock.deadline }
+```
+
+**`directory`** — The directory of the archive in `f`. Unless `how` is Fine there are no entries to be relied on.
+
+```
+fn directory(f: &mut Source) -> Archive
+    uses { file.read, clock.deadline }
+```
+
+**`Len32`**
+
+```
+type Len32 = u32 where this <= 4294967295
+```
+
+**`name_of`** — Append the name of entry `i` to `into`. False if there is no room, or the archive is not one `directory` gave.
+
+```
+fn name_of(a: Archive, i: u32, into: &mut list<Byte>) -> bool
+    requires i < len(a.entries)
+    ensures len(into) >= old(len(into))
+    uses { clock.deadline }
+```
+
+**`same_name`** — Is the name in the local header `head`, from 30 on, the directory's?
+
+```
+fn same_name(head: list<Byte>, d: list<Byte>, at: u32, n: u32) -> bool
+    uses { clock.deadline }
+```
+
+**`Found`** — Where the data of an entry starts, from what its local header says.
+
+```
+type Found = { how: Zipped, at: u64 }
+```
+
+**`locate`**
+
+```
+fn locate(f: &mut Source, a: Archive, e: Entry) -> Found
+    ensures f.id == old(f.id), f.size == old(f.size)
+    uses { file.read, clock.deadline }
+```
+
+**`extract`** — Append the contents of entry `i` to `out`. `w` is what inflating works in and `t` the CRC's tables, each made once. Unless it is Fine, what was appended is not to be used.
+
+```
+fn extract(f: &mut Source, a: Archive, i: u32, w: &mut Work, t: Crc, out: &mut list<Byte>) -> Zipped
+    requires i < len(a.entries), len(w.lit) == 10240, len(w.dist) == 4096, len(w.small) == 128, len(w.lens) == 320, len(w.order) == 320, len(w.tally) == 16
+    ensures len(out) >= old(len(out)), zipped(result) ==> len(out) - old(len(out)) == a.entries[i].size, len(w.lit) == 10240, len(w.dist) == 4096, len(w.small) == 128, len(w.lens) == 320, len(w.order) == 320, len(w.tally) == 16
+    uses { file.read, clock.deadline }
 ```
