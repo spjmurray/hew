@@ -1093,7 +1093,7 @@ fn grid(shift: f32) -> list<Corner>
     {{
         out = append(out, corner(x + shift, y, 0.5f, x, y, 4294967295));
         x = x + 1.0f / 49.0f;
-        if i % 50 == 49 {{ x = 0.0f; y = y + 1.0f / 99.0f }} else {{ true }};
+        if i % 50 == 49 {{ x = 0.0f; y = y + 1.0f / 99.0f; true }} else {{ true }};
         i = i + 1
     }};
     out
@@ -1149,7 +1149,7 @@ fn main() -> u8
             let t = texture(c, Texture {{ width: 256, height: 256, levels: 9,
                                          form: Dxt1, cube: false }}, true, true);
             if {e} + 32768 <= len(xs) {{
-                send(c, t, 0, 0, 256, 256, xs, {e})
+                send(c, t, 0, 0, Side(256), Side(256), xs, {e})
             }} else {{ true }};
             ids = append(ids, Index {{ n: t }});
             n = n + 1
@@ -1177,7 +1177,7 @@ fn main() -> u8
             decreases {frames} - f
         {{
             shift = shift + 0.001f;
-            if shift > 0.01f {{ shift = 0.0f }} else {{ true }};
+            if shift > 0.01f {{ shift = 0.0f; true }} else {{ true }};
             let i: u32 = 0;
             while i < 50
                 invariant i <= 50, len(c.kept.meshes) == 51, len(c.kept.textures) == 64,
@@ -1195,6 +1195,8 @@ fn main() -> u8
                 invariant d <= 2900, len(c.kept.meshes) == 51, len(c.kept.textures) == 64,
                           c.kept.meshes[q].indices == 6, q == 50, c.kept.programs == 1,
                           len(ids) == 64, all j in ids :: j.n < 64,
+                          all j in 0 .. 50 :: c.kept.meshes[j].corners == 5000,
+                          all j in 0 .. 50 :: c.kept.meshes[j].indices == 29106,
                           c.width == {width}, c.height == {height}
                 decreases 2900 - d
             {{
@@ -1215,7 +1217,9 @@ fn main() -> u8
             let g: u32 = 0;
             while g < 100
                 invariant g <= 100, len(c.kept.meshes) == 51, len(c.kept.textures) == 64,
+                          all j in 0 .. 50 :: c.kept.meshes[j].corners == 5000,
                           all j in 0 .. 50 :: c.kept.meshes[j].indices == 29106,
+                          c.kept.meshes[q].indices == 6, q == 50,
                           c.kept.programs == 1, len(ids) == 64, all j in ids :: j.n < 64,
                           c.width == {width}, c.height == {height}
                 decreases 100 - g
