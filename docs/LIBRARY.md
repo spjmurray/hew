@@ -134,6 +134,247 @@ fn next_number(xs: list<Byte>, at: u32) -> Number
     uses { clock.deadline }
 ```
 
+## canvas
+
+**`Texture`** — A texture that was sent. `cube` has six square faces.
+
+```
+type Texture = { width: u32, height: u32, levels: u32, form: Form, cube: bool }
+```
+
+**`Form`** — Four bytes a pixel, or a compressed file's blocks as they are.
+
+```
+type Form = | Rgba | Dxt1 | Dxt3 | Dxt5
+```
+
+**`Mesh`** — Corners and the indices into them, which were checked when they were sent.
+
+```
+type Mesh = { corners: u32, indices: u32 }
+```
+
+**`Kept`**
+
+```
+type Kept = { textures: list<Texture>, meshes: list<Mesh>, programs: u32 }
+```
+
+**`Canvas`**
+
+```
+linear type Canvas = { width: u32, height: u32, kept: Kept } discharged_by close where width >= 1, width <= 8192, height >= 1, height <= 8192
+```
+
+**`Corner`**
+
+```
+type Corner = { x: f32, y: f32, z: f32, w: f32, s: f32, t: f32, nx: f32, ny: f32, nz: f32, ax: f32, ay: f32, az: f32, bx: f32, by: f32, bz: f32, colour: u32 }
+```
+
+**`Index`**
+
+```
+type Index = { n: u32 }
+```
+
+**`Octet`**
+
+```
+type Octet = { b: u8 }
+```
+
+**`Value`**
+
+```
+type Value = { v: f32 }
+```
+
+**`Factor`** — How much of a colour goes in: of what is drawn (`Source`) or of what is there already (`Under`), each channel by its own, or all by an alpha.
+
+```
+type Factor = | Zero | One | Source | LessSource | Under | LessUnder | SourceAlpha | LessSourceAlpha | UnderAlpha | LessUnderAlpha
+```
+
+**`Depth`** — Which pixels pass: those nearer than what is there, just as near, or all.
+
+```
+type Depth = | Nearer | Same | Always
+```
+
+**`Sides`**
+
+```
+type Sides = | Front | Back | Both
+```
+
+**`Stencil`** — Shadows: count the faces that pass, or those that fail; then draw where none was counted. Counting writes no colour and no depth. Where they pass, a front counts up and a back down; where they fail, a front down and a back up. The count wraps at 256, `clear` leaves it 0, and `Lit` draws where it is 0.
+
+```
+type Stencil = | Ignore | CountPassed | CountFailed | Lit
+```
+
+**`Look`**
+
+```
+type Look = { source: Factor, under: Factor, depth: Depth, sides: Sides, stencil: Stencil, paints: bool, paints_alpha: bool, hides: bool, nudge: f32, nudge_slope: f32, left: i32, top: i32, across: u32, down: u32 }
+```
+
+**`Event`** — 0 nothing, 1 key down, 2 key up, 3 mouse moved (code across, by down), 4 button down, 5 button up, 6 asked to quit. A key's code is its place on the keyboard (a USB usage), not what is printed on it.
+
+```
+type Event = { kind: u32, code: i32, by: i32 }
+```
+
+**`open`** **trusted** — A canvas, black and clear, in a window that is `shown` or not. One at a time.
+
+```
+fn open(width: u32, height: u32, shown: bool) -> Canvas
+    requires width >= 1, width <= 8192, height >= 1, height <= 8192
+    ensures result.width == width, result.height == height, len(result.kept.textures) == 0, len(result.kept.meshes) == 0, result.kept.programs == 0
+    uses { canvas.canvas }
+```
+
+**`close`** **trusted** — Gives back all that the card was given.
+
+```
+fn close(c: Canvas) -> bool
+    uses { canvas.canvas }
+```
+
+**`program`** **trusted** — Vertex shader `from .. middle`, fragment shader `middle .. to`. Ends the process if the card refuses them, as `screen` does.
+
+```
+fn program(c: &mut Canvas, xs: list<Octet>, from: u32, middle: u32, to: u32) -> u32
+    requires c.kept.programs < 64, from < middle, middle < to, to <= len(xs)
+    ensures result == old(c.kept.programs), c.kept == Kept { textures: old(c.kept.textures), meshes: old(c.kept.meshes), programs: old(c.kept.programs) + 1 }, c.width == old(c.width), c.height == old(c.height)
+    uses { canvas.canvas }
+```
+
+**`Side`** — The bytes that a level of a texture takes.
+
+```
+type Side = u32 where this <= 8192
+```
+
+**`level_bytes`**
+
+```
+fact level_bytes(t: Texture, side: Side, across: Side) -> u32
+```
+
+**`texture`** **trusted** — Room for a texture, all of its bytes 0 until they are sent. Levels past the one that is 1 by 1 are not there, and what is sent to them is dropped. `repeats` tiles it, or else its edge goes on; `smooth` blends between pixels and levels, or else takes the nearest. A shader reads texture `n` of a draw as `layout(binding = n) uniform sampler2D`, or `samplerCube`. The faces of a cube are 0 to 5 in GL's order: +x -x +y -y +z -z.
+
+```
+fn texture(c: &mut Canvas, t: Texture, repeats: bool, smooth: bool) -> u32
+    requires len(c.kept.textures) < 65536, t.width >= 1, t.width <= 8192, t.height >= 1, t.height <= 8192, t.levels >= 1, t.levels <= 14, t.cube ==> t.width == t.height
+    ensures result == old(len(c.kept.textures)), c.kept == Kept { textures: append(old(c.kept.textures), t), meshes: old(c.kept.meshes), programs: old(c.kept.programs) }, c.width == old(c.width), c.height == old(c.height)
+    uses { canvas.canvas }
+```
+
+**`send`** **trusted** — One level of one face, from byte `at` of a file: it has to have them all. The first row sent is the one at t = 0.
+
+```
+fn send(c: &mut Canvas, t: u32, face: u32, level: u32, across: Side, side: Side, xs: list<Octet>, at: u32) -> bool
+    requires t < len(c.kept.textures), level < c.kept.textures[t].levels, face < (if c.kept.textures[t].cube { 6 } else { 1 }), across == max(shr(c.kept.textures[t].width, level), 1), side == max(shr(c.kept.textures[t].height, level), 1), at <= len(xs), level_bytes(c.kept.textures[t], side, across) <= len(xs) - at
+    ensures c.kept == old(c.kept), c.width == old(c.width), c.height == old(c.height)
+    uses { canvas.canvas }
+```
+
+**`grab`** **trusted** — What has been drawn so far, into a texture of that size: for glass and heat. The top left of the picture, the top row at t = 0, into its level 0 only.
+
+```
+fn grab(c: &mut Canvas, t: u32) -> bool
+    requires t < len(c.kept.textures), c.kept.textures[t].form == Rgba, !c.kept.textures[t].cube, c.kept.textures[t].width <= c.width, c.kept.textures[t].height <= c.height
+    ensures c.kept == old(c.kept), c.width == old(c.width), c.height == old(c.height)
+    uses { canvas.canvas }
+```
+
+**`mesh`** **trusted** — Every index is of a corner. This is where that is owed, once, and not at each draw.
+
+```
+fn mesh(c: &mut Canvas, xs: list<Corner>, is: list<Index>) -> u32
+    requires len(c.kept.meshes) < 1048576, all i in is :: i.n < len(xs)
+    ensures result == old(len(c.kept.meshes)), c.kept == Kept { textures: old(c.kept.textures), programs: old(c.kept.programs), meshes: append(old(c.kept.meshes), Mesh { corners: len(xs), indices: len(is) }) }, c.width == old(c.width), c.height == old(c.height)
+    uses { canvas.canvas, clock.deadline }
+```
+
+**`move`** **trusted** — The same mesh with its corners moved, as a monster's are in every frame.
+
+```
+fn move(c: &mut Canvas, m: u32, xs: list<Corner>) -> bool
+    requires m < len(c.kept.meshes), len(xs) == c.kept.meshes[m].corners
+    ensures c.kept == old(c.kept), c.width == old(c.width), c.height == old(c.height)
+    uses { canvas.canvas }
+```
+
+**`remake`** **trusted** — Another mesh in the place of that one.
+
+```
+fn remake(c: &mut Canvas, m: u32, xs: list<Corner>, is: list<Index>) -> bool
+    requires m < len(c.kept.meshes), all i in is :: i.n < len(xs)
+    ensures len(c.kept.meshes) == old(len(c.kept.meshes)), c.kept.meshes[m] == Mesh { corners: len(xs), indices: len(is) }, all i in 0 .. len(c.kept.meshes) :: i != m ==> c.kept.meshes[i] == old(c.kept.meshes)[i], c.kept.textures == old(c.kept.textures), c.kept.programs == old(c.kept.programs), c.width == old(c.width), c.height == old(c.height)
+    uses { canvas.canvas, clock.deadline }
+```
+
+**`clear`** **trusted** — Nothing on the canvas (every byte 0), nothing in front of anything (depth 1), no shadow (count 0): each of the three that is asked for, all over.
+
+```
+fn clear(c: &mut Canvas, picture: bool, depth: bool, stencil: bool) -> bool
+    ensures c.kept == old(c.kept), c.width == old(c.width), c.height == old(c.height)
+    uses { canvas.canvas }
+```
+
+**`draw`** **trusted** — Indices `from .. to` of a mesh, as triangles. The program reads `values` as `uniform vec4 v[64]`, and `textures` as samplers 0 to 7 in that order. What of `v` is not given is what that program was last given, or 0.
+
+```
+fn draw(c: &mut Canvas, m: u32, from: u32, to: u32, with: u32, look: Look, values: list<Value>, textures: list<Index>) -> bool
+    requires m < len(c.kept.meshes), from <= to, to <= c.kept.meshes[m].indices, (to - from) % 3 == 0, with < c.kept.programs, len(values) <= 256, len(values) % 4 == 0, len(textures) <= 8, all t in textures :: t.n < len(c.kept.textures)
+    ensures c.kept == old(c.kept), c.width == old(c.width), c.height == old(c.height)
+    uses { canvas.canvas, clock.deadline }
+```
+
+**`show`** **trusted** — Put the picture in the window, stretched to fit it. A window that is shown waits for the display to take it; one that is not does not wait.
+
+```
+fn show(c: &mut Canvas) -> bool
+    ensures c.kept == old(c.kept), c.width == old(c.width), c.height == old(c.height)
+    uses { canvas.canvas }
+```
+
+**`pixels`** **trusted** — The top left of the picture, four bytes a pixel, top row first.
+
+```
+fn pixels(c: &mut Canvas, width: u32, height: u32, into: &mut list<Octet>) -> bool
+    requires width <= c.width, height <= c.height, len(into) <= 4294967295 - width * height * 4
+    ensures c.kept == old(c.kept), c.width == old(c.width), c.height == old(c.height), len(into) == old(len(into)) + width * height * 4
+    uses { canvas.canvas }
+```
+
+**`event`** **trusted** — The next thing the player did, or kind 0.
+
+```
+fn event(c: &mut Canvas) -> Event
+    ensures result.kind <= 6, c.kept == old(c.kept), c.width == old(c.width), c.height == old(c.height)
+    uses { canvas.canvas }
+```
+
+**`capture`** **trusted** — Hold the mouse: hidden, and moving without edges. Or free it, as it is at `open`. A window that is not shown never holds it.
+
+```
+fn capture(c: &mut Canvas, held: bool) -> bool
+    ensures c.kept == old(c.kept), c.width == old(c.width), c.height == old(c.height)
+    uses { canvas.canvas }
+```
+
+**`now`** **trusted** — Milliseconds since `open`.
+
+```
+fn now(c: &mut Canvas) -> u32
+    ensures c.kept == old(c.kept), c.width == old(c.width), c.height == old(c.height)
+    uses { canvas.canvas }
+```
+
 ## file
 
 **`File`** — Closed however this ends. `up` is false if it could not be opened, or once something could not be written, as the end of it is then not known.

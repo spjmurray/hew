@@ -4679,10 +4679,122 @@ HOST = {
     hew_sound_queue(a->at, a->len);
     return true;
 }""",
+    "canvas.open": """static RET NAME(uint32_t w, uint32_t h, bool shown) {
+    hew_canvas_open(w, h, shown);
+    return (RET){ .m_width = w, .m_height = h };
+}""",
+    "canvas.close": """static bool NAME(const T0 *c) {
+    (void)c;
+    hew_canvas_close();
+    return true;
+}""",
+    "canvas.program": """static uint32_t NAME(T0 *restrict c, const T1 *a,
+        uint32_t from, uint32_t middle, uint32_t to) {
+    hew_canvas_program((const char *)a->at, from, middle, to);
+    return c->m_kept.m_programs++;
+}""",
+    # What the card was given is written down in the `Canvas` as it is given.
+    "canvas.texture": """static uint32_t NAME(T0 *restrict c, T1 t, bool repeats,
+        bool smooth) {
+    hew_canvas_texture(t.m_width, t.m_height, t.m_levels, t.m_form.tag, t.m_cube,
+        repeats, smooth);
+    uint32_t n = c->m_kept.m_textures.len;
+    c->m_kept.m_textures.at = hew_grow(c->m_kept.m_textures.at,
+        &c->m_kept.m_textures.cap, n + 1, sizeof t, 0);
+    c->m_kept.m_textures.at[n] = t;
+    c->m_kept.m_textures.len = n + 1;
+    return n;
+}""",
+    "canvas.send": """static bool NAME(T0 *restrict c, uint32_t t, uint32_t face,
+        uint32_t level, uint32_t across, uint32_t side, const T6 *a, uint32_t at) {
+    (void)c;
+    _Static_assert(sizeof *a->at == 1, "bytes");
+    hew_canvas_send(t, face, level, across, side, (const char *)a->at + at);
+    return true;
+}""",
+    "canvas.grab": """static bool NAME(T0 *restrict c, uint32_t t) {
+    hew_canvas_grab(t, c->m_kept.m_textures.at[t].m_width,
+        c->m_kept.m_textures.at[t].m_height);
+    return true;
+}""",
+    "canvas.mesh": """static uint32_t NAME(T0 *restrict c, const T1 *a, const T2 *b) {
+    _Static_assert(sizeof *a->at == 64 && sizeof *b->at == 4, "as GL is told");
+    hew_canvas_mesh(a->at, a->len, b->at, b->len);
+    uint32_t n = c->m_kept.m_meshes.len;
+    c->m_kept.m_meshes.at = hew_grow(c->m_kept.m_meshes.at,
+        &c->m_kept.m_meshes.cap, n + 1, sizeof *c->m_kept.m_meshes.at, 0);
+    c->m_kept.m_meshes.at[n].m_corners = a->len;
+    c->m_kept.m_meshes.at[n].m_indices = b->len;
+    c->m_kept.m_meshes.len = n + 1;
+    return n;
+}""",
+    "canvas.move": """static bool NAME(T0 *restrict c, uint32_t m, const T2 *a) {
+    (void)c;
+    _Static_assert(sizeof *a->at == 64, "as GL is told");
+    hew_canvas_move(m, a->at, a->len);
+    return true;
+}""",
+    "canvas.remake": """static bool NAME(T0 *restrict c, uint32_t m, const T2 *a,
+        const T3 *b) {
+    _Static_assert(sizeof *a->at == 64 && sizeof *b->at == 4, "as GL is told");
+    hew_canvas_remake(m, a->at, a->len, b->at, b->len);
+    c->m_kept.m_meshes.at[m].m_corners = a->len;
+    c->m_kept.m_meshes.at[m].m_indices = b->len;
+    return true;
+}""",
+    "canvas.clear": """static bool NAME(T0 *restrict c, bool picture, bool depth,
+        bool stencil) {
+    (void)c;
+    hew_canvas_clear(picture, depth, stencil);
+    return true;
+}""",
+    "canvas.draw": """static bool NAME(T0 *restrict c, uint32_t m, uint32_t from,
+        uint32_t to, uint32_t with, T5 k, const T6 *v, const T7 *t) {
+    (void)c;
+    _Static_assert(sizeof *v->at == 4 && sizeof *t->at == 4, "as GL is told");
+    struct hew_canvas_look look = { k.m_source.tag, k.m_under.tag, k.m_depth.tag,
+        k.m_sides.tag, k.m_stencil.tag, k.m_paints, k.m_paints_alpha, k.m_hides,
+        k.m_nudge, k.m_nudge_slope, k.m_left, k.m_top, k.m_across, k.m_down };
+    hew_canvas_draw(m, from, to, with, &look, (const float *)v->at, v->len,
+        (const uint32_t *)t->at, t->len);
+    return true;
+}""",
+    "canvas.show": """static bool NAME(T0 *restrict c) {
+    (void)c;
+    hew_canvas_show();
+    return true;
+}""",
+    "canvas.pixels": """static bool NAME(T0 *restrict c, uint32_t w, uint32_t h,
+        T3 *restrict a) {
+    (void)c;
+    uint32_t n = w * h * 4;
+    if (!n) return true;
+    _Static_assert(sizeof *a->at == 1, "bytes");
+    T3_room(a, a->len + n);
+    hew_canvas_pixels(w, h, a->at + a->len);
+    a->len += n;
+    return true;
+}""",
+    "canvas.event": """static RET NAME(T0 *restrict c) {
+    (void)c;
+    RET e = {0};
+    e.m_kind = hew_canvas_event(&e.m_code, &e.m_by);
+    return e;
+}""",
+    "canvas.capture": """static bool NAME(T0 *restrict c, bool held) {
+    (void)c;
+    hew_canvas_capture(held);
+    return true;
+}""",
+    "canvas.now": """static uint32_t NAME(T0 *restrict c) {
+    (void)c;
+    return hew_canvas_now();
+}""",
 }
 
 # The modules of `std/` that are C as well, and what each is linked with.
-LINK = {"screen": ["-lSDL2", "-lGL"], "sound": ["-lSDL2"]}
+LINK = {"canvas": ["-lSDL2", "-lGL"], "screen": ["-lSDL2", "-lGL"],
+        "sound": ["-lSDL2"]}
 
 
 def library(lib):

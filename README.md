@@ -113,7 +113,7 @@ interpreter/   lexer, parser, checker, type checker, borrow checker,
                VC generator, prover driver, module system, lockfile tool,
                C backend
 core/          the hash and the tree that `map` and `ordered` run, in hew, proved
-std/           bytes, input and output, a screen and sound
+std/           bytes, input and output, a screen, a canvas and sound
 docs/          DESIGN.md (authoritative), GUIDE.md (how to write hew),
                LIBRARY.md (what there is to call), GRAMMAR.md (asserted by
                tests), MAP.md (why the maps are as they are)
