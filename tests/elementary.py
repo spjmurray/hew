@@ -613,6 +613,7 @@ def exhaustive_c(folder):
     runs = ", ".join(f"run{i}" for i in range(len(SWEPT)))
     names = ", ".join(f'"{f}"' for f in SWEPT)
     src = gen + """
+#include <math.h>
 #include <quadmath.h>
 #include <pthread.h>
 typedef struct { double worst; uint32_t at; uint64_t off, bits; } Sum;
