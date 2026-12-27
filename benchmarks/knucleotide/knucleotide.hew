@@ -6,8 +6,8 @@
 // A frame is a number in base four. No count passes how many letters have been
 // read, so none overflows, and nothing here can fail.
 
-use io { Byte, write }
-use bytes { put_byte, put_number, read_all }
+use io { Byte, read, write }
+use bytes { put_byte, put_number }
 
 type Code  = { c: u8 }           where c <= 3        // A C T G
 type Count = { n: u32 }
@@ -18,49 +18,62 @@ fact letter(c: u8) -> u8
     if c == 0 { 65 } else { if c == 1 { 67 } else { if c == 2 { 84 } else { 71 } } }
 }
 
-// Where the letters of `>THREE` begin, or the end.
-fn third(xs: list<Byte>) -> u32
-    ensures result <= len(xs)
-    uses    { clock.deadline }
+// The letters of `>THREE` that are in `xs`, the next piece of the input. How far
+// that has got, to be handed back with the next piece: 0 is nowhere, 1 to 3 as
+// many letters of `>TH`, 4 the letters after that line, and 5 past the last.
+// Bits 1 and 2 of a letter, in either case, tell the four apart.
+fn encode(cs: &mut list<Code>, xs: list<Byte>, far: u32) -> u32
+    requires len(cs) <= 4294967295 - len(xs), far <= 5
+    ensures  result <= 5
+    uses     { clock.deadline }
 {
     let i = 0;
     let n = len(xs);
-    let go = true;
-    while go && i < n
-        invariant i <= n, n == len(xs)
-        decreases if go { n - i } else { 0 }
-    {
-        if xs[i].b == 62 && n - i > 2 {
-            if xs[i + 1].b == 84 && xs[i + 2].b == 72 { go = false }
-        };
-        i = i + 1
-    };
-    while i < n && xs[i].b != 10
-        invariant i <= n, n == len(xs)
-        decreases n - i
-    {
-        i = i + 1
-    };
-    i
-}
-
-// Bits 1 and 2 of a letter, in either case, tell the four apart.
-fn encode(xs: list<Byte>, from: u32) -> list<Code>
-    requires from <= len(xs)
-    uses     { clock.deadline }
-{
-    let out: list<Code> = [];
-    let i = from;
-    let n = len(xs);
-    while i < n && xs[i].b != 62
-        invariant i <= n, n == len(xs), len(out) <= i
+    let s = far;
+    while i < n && s < 4
+        invariant i <= n, n == len(xs), s <= 5, len(cs) == old(len(cs))
         decreases n - i
     {
         let b = xs[i].b;
-        if b != 10 { out = append(out, Code { c: b / 2 % 4 }) };
+        s = if s == 3 { if b == 10 { 4 } else { 3 } }
+            else { if b == 62 { 1 }
+            else { if s == 1 && b == 84 { 2 }
+            else { if s == 2 && b == 72 { 3 } else { 0 } } } };
         i = i + 1
     };
-    out
+    while i < n && s == 4
+        invariant i <= n, n == len(xs), s <= 5, len(cs) <= old(len(cs)) + i
+        decreases n - i
+    {
+        let b = xs[i].b;
+        if b == 62 { s = 5 };
+        if b != 62 && b != 10 { cs = append(cs, Code { c: b / 2 % 4 }) };
+        i = i + 1
+    };
+    s
+}
+
+type Third = { cs: list<Code>, whole: bool }
+
+// The input is never held, only the letters that are counted. `whole` is false
+// if there was more than can be: 4 GB of them, or as many reads.
+fn third() -> Third
+    uses { io.read, clock.deadline }
+{
+    let cs: list<Code> = [];
+    let far: u32 = 0;
+    let left: u32 = 4294967295;
+    let go = true;
+    while go && left > 0 && len(cs) <= 4294967295 - 65536
+        invariant far <= 5
+        decreases left
+    {
+        let xs: list<Byte> = [];
+        go = read(xs, 65536) > 0 && far < 5;
+        far = encode(cs, xs, far);
+        left = left - 1
+    };
+    Third { cs: cs, whole: !go }
 }
 
 fn add(t: &mut map<u64, Count>, key: u64, seen: u32) -> bool
@@ -221,9 +234,8 @@ fn occurrences(cs: list<Code>, q: list<Code>, k: u32, mask: u64) -> bool
 fn main() -> u8
     uses { io.read, io.write, clock.deadline }
 {
-    let input = read_all();
-    let xs = input.bytes;
-    let cs = encode(xs, third(xs));
+    let input = third();
+    let cs = input.cs;
     // GGTATTTTAATTTATAGT
     let q = [Code { c: 3 }, Code { c: 3 }, Code { c: 2 }, Code { c: 0 },
              Code { c: 2 }, Code { c: 2 }, Code { c: 2 }, Code { c: 2 },

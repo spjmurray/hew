@@ -4259,6 +4259,32 @@ fn go(n: u32, seed: u64) -> u32 requires n >= 1, n <= 1000
 _strides()
 
 
+# ── a value that is replaced is given back then, not when the function ends
+def _replaced():
+    src = """use io { Byte }
+fn made(n: u32) -> list<Byte> requires n <= 50000000
+    ensures len(result) == n uses { clock.deadline }
+{ let xs: list<Byte> = [];
+  while len(xs) < n invariant len(xs) <= n decreases n - len(xs)
+  { xs = append(xs, Byte { b: 7 }) }; xs }
+fn go(n: u32) -> u32 requires n <= 50000000 uses { clock.deadline }
+{ let xs = made(n); let a = len(xs); xs = made(1);
+  let ys = made(n); let b = len(ys); ys = made(2);
+  if a == b { len(xs) + len(ys) } else { 0 } }"""
+    with _tf.TemporaryDirectory() as t:
+        p = os.path.join(t, "p.hew")
+        with open(p, "w") as f:
+            f.write(src)
+        _hc.build(p, "go", os.path.join(t, "p"))
+        # Room for one of the two, which is 64 MB once it has doubled.
+        o = _sp.run(["sh", "-c", 'ulimit -v 110000; exec "$0" 50000000',
+                     os.path.join(t, "p")], capture_output=True, text=True)
+        case("a list that is replaced is given back at once",
+             o.stdout == "go(50000000) = 3\n", o.stdout + o.stderr)
+
+
+_replaced()
+
 # ── which half to search next is not guessed, and the answer is the same
 import bisect                                                        # noqa: E402
 
@@ -4436,6 +4462,31 @@ with tempfile.TemporaryDirectory() as _t:
         case(f"{_name}: interpreted, the same bytes",
              _i.stdout == _c.stdout and _i.returncode == 0,
              str(_i.stdout) + str(_i.stderr)[-300:])
+    # And longer than they read at a time, so that a header, a sequence and
+    # the end of one each fall across two reads somewhere.
+    import random as _random
+    _r = _random.Random(3)
+    _long = [(_h, "".join(_r.choice("ACGTacgtNK") for _ in range(_n)))
+             for _h, _n in ((">ONE", 65529), (">TWO", 7), (">TWO b", 131000),
+                            (">THREE", 200003), (">FOUR", 65537))]
+    _fold = lambda x: "".join(x[i:i + 60] + "\n" for i in range(0, len(x), 60))
+    _fa2 = "".join(_h + "\n" + _fold(_x) for _h, _x in _long).encode()
+    _turn = str.maketrans("ACGTacgtNK", "TGCATGCANM")
+    _d = subprocess.run([os.path.join(_t, "revcomp")], input=_fa2,
+                        capture_output=True)
+    case("revcomp: longer than one read", _d.stdout.decode() == "".join(
+        _h + "\n" + _fold(_x.translate(_turn)[::-1]) for _h, _x in _long),
+         str(len(_d.stdout)))
+    _d = subprocess.run([os.path.join(_t, "knucleotide")], input=_fa2,
+                        capture_output=True)
+    # N is read as the G it shares two bits with, and K as C.
+    _x = _long[3][1].upper().translate(str.maketrans("NK", "GC"))
+    case("knucleotide: longer than one read", [
+        _l for _l in _d.stdout.decode().splitlines() if "\t" in _l] == [
+        f"{sum(_x.startswith(_q, i) for i in range(len(_x)))}\t{_q}"
+        for _q in ("GGT", "GGTA", "GGTATT", "GGTATTTTAATT",
+                   "GGTATTTTAATTTATAGT")], _d.stdout)
+
     # Its counts as tasks print what they print in turn.
     hewc.build(os.path.join(ROOT, "rigs", "threads", "knucleotide.hew"),
                "main", _b)

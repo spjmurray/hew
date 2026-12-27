@@ -195,8 +195,13 @@ What to look at first, and why it is believed:
   quicker. Remembering the last place found, for the `has` and `keep` of one
   key in two functions, saved 9% on a million prices and lost 1 to 2% on
   ordinary trading, and was left out.
-- **Memory**: a file is read whole into a list that doubles, so the peak is
-  above the input's size.
+- **Memory**: a list doubles as it grows, which costs nothing that shows: a large
+  one is moved by the system's page tables, and the half not yet used is never
+  touched. What did cost was holding what was done with. reverse-complement
+  held the whole file and now one sequence, 243 MB to 122; k-nucleotide the
+  file and the third sequence, and now only that one, 370 to 127. And the
+  compiler kept a list that had been replaced until the function ended, which
+  was 75 MB of reverse-complement's.
 
 ### VACID-0: the sparse array
 

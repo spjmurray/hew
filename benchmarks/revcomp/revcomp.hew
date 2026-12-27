@@ -3,10 +3,9 @@
 // Reads FASTA from standard input and writes each sequence reversed and
 // complemented. Lines are sixty long but for a sequence's last, so leaving
 // every newline where it is and swapping the letters around them gives the
-// output its lines: nothing moves but letters, and nothing is copied.
+// output its lines: nothing moves but letters.
 
-use io { Byte, write }
-use bytes { read_all }
+use io { Byte, read, write }
 
 fact upper(c: u8) -> u8 { if c >= 97 && c <= 122 { c - 32 } else { c } }
 
@@ -92,25 +91,72 @@ fn flip(xs: &mut list<Byte>, t: list<Byte>, lo: u32, hi: u32) -> bool
     true
 }
 
+// `xs` from `from` on.
+fn rest(xs: list<Byte>, from: u32) -> list<Byte>
+    requires from <= len(xs)
+    ensures  len(result) == len(xs) - from
+    uses     { clock.deadline }
+{
+    let ys: list<Byte> = [];
+    let i = from;
+    while i < len(xs)
+        invariant i >= from, i <= len(xs), len(ys) == i - from
+        decreases len(xs) - i
+    {
+        ys = append(ys, xs[i]);
+        i = i + 1
+    };
+    ys
+}
+
+// One sequence is held at a time, with whatever was read along with its end.
 fn main() -> u8
     uses { io.read, io.write, clock.deadline }
 {
-    let input = read_all();
-    let xs = input.bytes;
+    let xs: list<Byte> = [];
     let t = table();
-    let at: u32 = 0;
-    while at < len(xs)
-        invariant at <= len(xs),
-                  len(t) == 256
-        decreases len(xs) - at
+    let from: u32 = 0;          // where this sequence's header starts
+    let start: u32 = 0;         // where its letters do, once that is known
+    let at: u32 = 0;            // all before this has been looked at
+    let head = true;            // and it was all header
+    let left: u32 = 4294967295;
+    let go = true;
+    while go && left > 0 && len(xs) <= 4294967295 - 65536
+        invariant from <= start, start <= at, at <= len(xs), len(t) == 256
+        decreases left
     {
-        // A header, then letters up to the next one.
-        let start = find(xs, at, 10);
-        let end = find(xs, start, 62);
-        flip(xs, t, start, end);
-        // Only a file that does not start with `>` can stand still.
-        at = if end > at { end } else { at + 1 }
+        go = read(xs, 65536) > 0;
+        while at < len(xs)
+            invariant from <= start, start <= at, at <= len(xs), len(t) == 256
+            decreases len(xs) - at
+        {
+            if head {
+                start = find(xs, at, 10);
+                head = start == len(xs);
+                at = if head { start } else { start + 1 };
+                true
+            } else {
+                let end = find(xs, at, 62);
+                if end < len(xs) {
+                    flip(xs, t, start, end);
+                    write(xs, from, end);
+                    from = end;
+                    start = end;
+                    head = true
+                };
+                at = if head { end + 1 } else { end };
+                true
+            }
+        };
+        if from > 0 {
+            xs = rest(xs, from);
+            at = at - from;
+            start = start - from;
+            from = 0
+        };
+        left = left - 1
     };
+    flip(xs, t, start, len(xs));
     write(xs, 0, len(xs));
-    if input.whole { 0 } else { 1 }
+    if go { 1 } else { 0 }
 }

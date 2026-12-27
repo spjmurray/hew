@@ -354,9 +354,11 @@ class Val:
     """A C expression and its hew type. `temp` marks an owned temporary,
        whose storage may be taken. `place` marks one that can be lent.
        `lits` is every value it could hold, when all are literals: it has
-       no width of its own yet, exactly as one literal has none."""
-    def __init__(self, c, ty, temp=False, place=False, lits=None):
+       no width of its own yet, exactly as one literal has none. `made`
+       marks what a call gave, which nothing is kept in for another time."""
+    def __init__(self, c, ty, temp=False, place=False, lits=None, made=False):
         self.c, self.ty, self.temp, self.place = c, ty, temp, temp or place
+        self.made = made
         self.lits = [ty] if type(ty) is int else lits
 
 
@@ -809,7 +811,13 @@ static inline void {name}_free({name} *a) {{
             self.emit(f"{dst} = {v.c};")
         elif v.temp:
             c = self.ctype(t)
-            self.emit(f"{{ {c} s = {dst}; {dst} = {v.c}; {v.c} = s; }}")
+            if v.made and not self.owed(t):
+                # What was there goes now. Left in `v`, it would last until
+                # this is run again, or the function ends.
+                self.emit(f"{{ {c} s = {dst}; {dst} = {v.c}; "
+                          f"{v.c} = ({c}){{0}}; {c}_free(&s); }}")
+            else:
+                self.emit(f"{{ {c} s = {dst}; {dst} = {v.c}; {v.c} = s; }}")
         else:
             self.emit(f"{self.ctype(t)}_copy(&{dst}, &{v.c});")
         if self.owed(t):
@@ -2066,7 +2074,7 @@ static inline void {name}_free({name} *a) {{
         self.emit(f"{t} = {call};")
         if self.owed(ret):
             self.emit(f"hew_newest(&{t}.h);")
-        return Val(t, ret, True)
+        return Val(t, ret, True, made=True)
 
     # ── functions
     def storage(self, c, t):
