@@ -153,8 +153,15 @@ What to look at first, and why it is believed:
   tried and for items of 8 to 64 bytes, so that is what `hewc.py` does where
   one choice between neighbours leads to the next: 1.47 s to 1.30, and a third
   off at 100,000.
-- **exchange**: hew's took 0.76 s and the quicker C 0.57. Changing one thing at
-  a time in the C that `hewc.py` makes found this much:
+- **exchange**: hew's took 0.76 s and the quicker C 0.57, and is level now.
+  Nearly all of it was one thing, which timings never showed and the
+  processor's counters did at once (`perf stat`): 607 million stores to that
+  C's 226, and 280 million cycles waiting for room to make another, to its 3.
+  The book is one record in `main`. gcc held its 35 fields apart, and put all
+  of them back before each call that is lent the book, and took them out again
+  after. A record of over 128 bytes is kept in one piece now: 0.74 to 0.56.
+  `-DHEW_SPLIT=1000000` turns that off. The C keeps its book in globals.
+  The rest, found before that by changing one thing at a time:
   - Four loads for each `le32`, and eight for an id. gcc will not join them, in
     any of a dozen ways of writing it, so `hewc.py` does: a function that only
     puts neighbouring bytes together is one load. 0.76 to 0.73, and the same
@@ -172,9 +179,9 @@ What to look at first, and why it is believed:
     full, did no better than 0.03 and some were worse. So was a `map` with half
     the rows. Finding each id twice, for `has` and then `keep`, costs nothing
     that shows: the second time it is in cache.
-  - The rest is not placed. It is not page faults, system calls (1,730 to that
-    C's 2,258), the back-edge poll, steered branches, or that C's batches and
-    prefetching, which gain it nothing.
+  - It was not page faults, system calls (1,730 to that C's 2,258), the
+    back-edge poll, steered branches, or that C's batches and prefetching,
+    which gain it nothing. hew guesses more branches right than it does.
 - **Memory**: a file is read whole into a list that doubles, so the peak is
   above the input's size.
 

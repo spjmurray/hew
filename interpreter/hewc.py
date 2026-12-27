@@ -2450,6 +2450,8 @@ static inline void {name}_free({name} *a) {{
             size += " + sizeof(union { " + " ".join(
                 f"char {c}[{c}_stack];" for c in sorted(self.callees)) + " })"
         lines = [self.storage(c, t) for c, t in self.vars] + self.standing_vars
+        lines += [f"    HEW_WHOLE({c});" for c, t in self.vars
+                  if self.owning(t) and isinstance(self.norm(t), Named)]
         lines += ["    " + s for s in self.out]
         lines += [f"    {self.ctype(t)}_free(&{c});" for c, t in self.vars
                   if self.owning(t) and c != "result"]
@@ -2811,6 +2813,13 @@ __attribute__((unused)) static inline void hew_put64(void *p, uint64_t x) {
 // Start fetching what may not be there: a hint, which cannot fault.
 #define HEW_AHEAD(xs, i) __builtin_prefetch((const void *) \
     ((uintptr_t)(xs) + (i) * sizeof *(xs)))
+// Keep a large record in one piece. The C compiler would hold each field of it
+// apart, and put all of them back before every call that is lent the record.
+#ifndef HEW_SPLIT
+#define HEW_SPLIT 128
+#endif
+#define HEW_WHOLE(v) do { if (sizeof(v) > HEW_SPLIT) \
+    __asm__ volatile("" : : "r"(&(v)) : "memory"); } while (0)
 #ifdef HEW_NO_SAFEPOINT
 #define HEW_SAFEPOINT() ((void)0)
 #else

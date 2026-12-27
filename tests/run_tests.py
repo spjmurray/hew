@@ -4168,6 +4168,42 @@ fn go(n: u32) -> u32 requires n <= 100000000 uses { clock.deadline }
 
 _numbers()
 
+# ── a large record is kept in one piece, or each call it is lent to costs a
+# copy of all of it
+def _whole():
+    src = """type C = { v: u32 }
+type Big = { xs: list<C>, %s }
+fn step(b: &mut Big, i: u32) -> bool requires len(b.xs) == 4
+    ensures len(b.xs) == 4 uses { } { %s; b.xs[i %% 4].v = i; true }
+fn go(n: u32) -> u32 uses { clock.deadline }
+{ let z = C { v: 0 }; let ys = [z, z, z, z]; let b = Big { xs: ys, %s }; let i = 0;
+  while i < n invariant i <= n, len(b.xs) == 4 decreases n - i
+  { step(b, i); i = i + 1 };
+  %s }"""
+    fs = [f"f{i}" for i in range(40)]
+    src %= (", ".join(f"{f}: u32" for f in fs),
+            "; ".join(f"b.{f} = b.{f} ^ i" for f in fs),
+            ", ".join(f"{f}: {i}" for i, f in enumerate(fs)),
+            " ^ ".join(f"b.{f}" for f in fs))
+    with _tf.TemporaryDirectory() as t:
+        p, b = os.path.join(t, "p.hew"), os.path.join(t, "p")
+        with open(p, "w") as f:
+            f.write(src)
+        c = _hc.compile_c(p, "go")
+        case("a record is kept in one piece, if it is large",
+             re.search(r"HEW_WHOLE\(v_b_\d+\)", c) is not None
+             and re.search(r"HEW_WHOLE\(v_ys_\d+\)", c) is None, "")
+        say = Interp(_hc.program(p)[0], p).call("go", [9])
+        for split in ("128", "0", "1000000"):
+            _sp.run(_hc.CC + [f"-DHEW_SPLIT={split}", "-x", "c", "-", "-o", b,
+                              "-lm"], input=c, text=True, check=True)
+            o = _sp.run([b, "9"], capture_output=True, text=True).stdout
+            case(f"and the answer is the same, over {split}",
+                 o == f"go(9) = {say}\n", o)
+
+
+_whole()
+
 # ── a choice between neighbours that leads to the next is fetched for, and
 # is no branch
 def _strides():
