@@ -47,6 +47,24 @@ def base(t):
     return t
 
 
+def exactly(w):
+    """[(name, how many)] for each `len(name) == how many` that `w` says."""
+    if isinstance(w, Bin) and w.op == "&&":
+        return exactly(w.l) + exactly(w.r)
+    if isinstance(w, Bin) and w.op == "==":
+        for a, b in ((w.l, w.r), (w.r, w.l)):
+            if isinstance(a, Call) and isinstance(a.fn, Name) \
+                    and a.fn.id == "len" and isinstance(b, Lit) \
+                    and type(b.value) is int:
+                x = a.args[0]
+                if isinstance(x, FieldGet) and isinstance(x.obj, Name) \
+                        and x.obj.id == "this":
+                    return [(x.name, b.value)]
+                if isinstance(x, Name):
+                    return [(x.id, b.value)]
+    return []
+
+
 class Wanted:
     """Which nodes are wanted. A node is a variable `(fn, name)`, a field
        `(".", type, field)`, a result `("result", fn)`, that a function runs at
@@ -410,7 +428,10 @@ class Pruned:
                 if d.kind == "record":
                     d.fields = [f for f in d.fields
                                 if (".", d.name, f.name) in self.live]
-                    d.where = []
+                    # How long a list is, is of use to what compiles it.
+                    d.where = [Bin("==", Call(Name("len"), [Name(f)]), Lit(n))
+                               for w in d.where for f, n in exactly(w)
+                               if any(x.name == f for x in d.fields)]
                     if not d.fields:
                         continue
                 out.append(d)

@@ -166,6 +166,11 @@ and removing every key (`ns` a key for all three, i7-1270P):
 | a `u32` key is held as one, and not as a `u64` | 630 | 35 |
 | and an insertion searches once, not twice | 550 | 35 |
 
+A block is `128` items in its type, so the compiler keeps them in the block and all the
+blocks in one list, and a search does not wait for a pointer first. That is 5% of the
+exchange's first engine on a million prices. Comparing the last 8 to 128 keys all at
+once, or a list of every 64th block, saved nothing.
+
 Against Rust's `BTreeMap` and C++'s `std::map`, a red-black tree, with 3,000,000
 scattered keys looked up and removed in another order than they went in, held at
 2.2 GHz, 27 December 2026:

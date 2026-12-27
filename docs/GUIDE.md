@@ -143,6 +143,11 @@ an empty list, or bind each as a `u8` first.
 then refused: floating-point addition is not associative, and `NaN`
 breaks the ordering refinements rely on.
 
+A list whose type gives its length, as `type Vec = { at: list<F> } where len(at) == 3`,
+is kept in the record when compiled: a list of a thousand of them is one piece of
+memory. That is if its elements hold no lists of their own, it is no more than 4 KB, and
+nothing it is lent to appends to it or replaces it. A program with tasks does without.
+
 ---
 
 ## 3. Functions

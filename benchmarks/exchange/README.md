@@ -64,7 +64,7 @@ are the changed ones.
 |---|---|---|---|---|
 | C | 0.74, 0.60 | 14, 13 | 0.36, 0.48 | 70, 77 |
 | Rust | 0.67, 0.72 | 14, 13 | 0.57, 0.46 | 72, 76 |
-| hew | 0.70, 0.57 | 14, 20 | 0.82, 0.45 | 82, 107 |
+| hew | 0.69, 0.58 | 14, 20 | 0.78, 0.46 | 82, 103 |
 | Go | 0.93, 0.83 | 16, 17 | 0.59, 0.44 | 86, 54 |
 | C, changed | 0.65 | 12 | 0.50 | 84 |
 | Rust, changed | 0.78 | 13 | 0.47 | 76 |
@@ -74,7 +74,8 @@ are the changed ones.
 hew's first keeps its prices in an `ordered`, and its second in a heap with a
 `map`, since an exchange mostly wants the best price alone. `ordered` was made
 quicker because of this, twice: on a million prices, 0.73 s to 0.57 at full
-clock, and then 0.95 to 0.82 at 2.2 GHz.
+clock, and then 0.95 to 0.78 at 2.2 GHz. All but its searching takes 0.45 s, so no tree
+would bring it level with C's first, which looks prices up a batch at a time.
 [`docs/MAP.md`](../../docs/MAP.md) has `ordered` against the maps of Rust and
 C++.
 

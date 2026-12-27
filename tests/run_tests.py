@@ -4403,6 +4403,70 @@ fn go(x: u32, y: u32) -> u32 requires x < 9, y < 9 uses { clock.deadline }
 _HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _unread()
 
+# ── a list of a length that its type gives is in the record that has it
+def _flat():
+    src = """type F = { v: i32 }
+type V = { x: list<F> } where len(x) == 3
+type M = { r: list<V>, tag: u32 } where len(r) == 2
+type G = { x: list<F> } where len(x) == 3
+type Three = list<F> where len(this) == 3
+type H = { x: Three }
+type B = { x: list<F>, y: list<F> } where len(x) == 3, len(y) >= 1
+fn put(xs: &mut list<F>, i: u32, v: i32) -> bool requires i < len(xs)
+    ensures len(xs) == old(len(xs)) { xs[i].v = v; true }
+fn swapped(v: V) -> V { V { x: [v.x[2], v.x[1], v.x[0]] } }
+fn sum3(xs: list<F>) -> i64 requires len(xs) == 3
+{ let a: i64 = xs[0].v; let b: i64 = xs[1].v; let c: i64 = xs[2].v; a * 100 + b * 10 + c }
+fn fresh(a: i32) -> list<F> ensures len(result) == 3 { [F { v: a }, F { v: 8 }, F { v: 9 }] }
+fn reset(xs: &mut list<F>) -> bool ensures len(xs) == 3 { xs = fresh(7); true }
+fn again(xs: &mut list<F>) -> bool ensures len(xs) == 3 { reset(xs) }
+fn wide(v: V, w: &mut V) -> i32 { w.x[0].v = v.x[1].v; v.x[2].v }
+type Out = { a: i64, b: i64, c: i64, d: i64, e: i64, f: i64, g: i64, h: i64, i: i64, n: u32, m: M, k: H, l: B }
+fn go(a: i32, b: i32) -> Out
+{ let v = V { x: [F { v: a }, F { v: b }, F { v: 5 }] };
+  let w = swapped(v);
+  let m = M { r: [v, w], tag: 4 };
+  put(m.r[1].x, 0, 42);
+  let c = m;
+  c.r[0].x[1].v = -1;
+  c.r[0].x = m.r[1].x;
+  let keep = m.r[0].x;
+  put(keep, 2, 77);
+  let g = G { x: fresh(a) };
+  again(g.x);
+  let k = H { x: Three(fresh(b)) };
+  k.x[2].v = 3;
+  let y = v.x; v.x = w.x; v.x = v.x;
+  let u = B { x: y, y: keep };
+  u.y = append(u.y, F { v: 1 });
+  let z = wide(v, w); let q = if a < b { v } else { w };
+  Out { a: sum3(v.x), b: sum3(w.x), c: sum3(m.r[0].x), d: sum3(m.r[1].x), e: sum3(c.r[0].x),
+        f: sum3(c.r[1].x), g: sum3(g.x), h: sum3(q.x), i: z, n: len(m.r[0].x) + len(u.y),
+        m: m, k: k, l: u } }
+"""
+    with _tf.TemporaryDirectory() as t:
+        p, b = os.path.join(t, "p.hew"), os.path.join(t, "p")
+        with open(p, "w") as f:
+            f.write(src)
+        c = _hc.compile_c(p, "go")
+        case("in place: vectors, lists of them, and by the name of a type",
+             set(re.findall(r"at\[\d+\]; \} m_\w+;.*// (\w+)$", c, re.M))
+             == set("VMHB"), "")
+        case("in place: but not one that is replaced where it is lent",
+             re.search(r"typedef struct \{ L\d+ m_x; \} R\d+;   // G$", c, re.M)
+             is not None, "")
+        _sp.run(["gcc", "-std=gnu11", "-w", "-O1", "-fsanitize=address,"
+                 "undefined", "-fno-sanitize-recover=all", "-x", "c", "-",
+                 "-o", b, "-lm"], input=c, text=True, check=True)
+        for x, y in ((3, -9), (-7, 2000000000)):
+            o = _sp.run([b, str(x), str(y)], capture_output=True, text=True)
+            say = Interp(_hc.program(p)[0], p).call("go", [x, y])
+            case(f"in place: the same as interpreted, of {x} and {y}",
+                 o.stdout == f"go({x}, {y}) = {say}\n", o.stdout + o.stderr)
+
+
+_flat()
+
 # ── which half to search next is not guessed, and the answer is the same
 import bisect                                                        # noqa: E402
 

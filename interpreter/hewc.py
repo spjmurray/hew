@@ -43,7 +43,7 @@ from hewast import (Assign, Bin, Block, Call, FieldGet, FnDecl, Hold, Serve, Tas
                     If, Index, Let, Lit, Match, Name, RecordLit, Return,
                     Un, While, at)
 from hewcore import id_of, with_cores                                        # noqa: E402
-from hewdead import prune                                                   # noqa: E402
+from hewdead import exactly, prune                                                   # noqa: E402
 from hewmod import STD, ModuleError, program, standard                             # noqa: E402
 from hewrun import Interp, root, walk                                   # noqa: E402
 from hewtype import (App, INTS, MAP_OPS, MAPS, Named, Prim, Ref, SIGNED,           # noqa: E402
@@ -361,8 +361,90 @@ class Val:
        marks what a call gave, which nothing is kept in for another time."""
     def __init__(self, c, ty, temp=False, place=False, lits=None, made=False):
         self.c, self.ty, self.temp, self.place = c, ty, temp, temp or place
-        self.made = made
+        self.made, self.flat = made, None
         self.lits = [ty] if type(ty) is int else lits
+
+
+# As many bytes of a list as are kept in the record that it is a field of.
+FLAT = 4096
+
+
+def set_lengths(decls, checker):
+    """{(record, field): how many} for each list whose type says how many are
+       in it, and whose storage nothing here grows or replaces. And those of
+       them that are somewhere moved out, which would be a copy."""
+    types, found = checker.types, checker.tc.found
+    fns = {d.name: d for d in decls if isinstance(d, FnDecl)}
+    out = {}
+    for d in types.values():
+        if d.kind == "record":
+            says = {f: n for w in d.where for f, n in exactly(w)}
+            for f in d.fields:
+                t = resolve(f.ty, types, "", [])
+                n = says.get(f.name)
+                while isinstance(t, Named) and types[t.name].kind == "alias":
+                    n = n or dict(x for w in types[t.name].where
+                                  for x in exactly(w)).get("this")
+                    t = resolve(types[t.name].base, types, "", [])
+                if n and isinstance(t, App) and t.name == "list":
+                    out[d.name, f.name] = n
+    if not out:
+        return out, set()
+
+    def of(n):
+        """The fields that `n` could be, if it is one."""
+        if not isinstance(n, FieldGet):
+            return []
+        t = found.get(id(n.obj))
+        t = strip(t) if t is not None else None
+        while isinstance(t, Named) and types[t.name].kind == "alias":
+            t = strip(resolve(types[t.name].base, types, "", []))
+        return [k for k in out if k[1] == n.name
+                and (not isinstance(t, Named) or k[0] == t.name)]
+
+    # What is lent, so that it can be written: to which parameter of what.
+    grown, lent, lost, moved = set(), [], set(), set()
+    for fn in fns.values():
+        for n in walk(fn.body):
+            if isinstance(n, (Task, Hold, Serve)):
+                return {}, moved        # which pass things their own way
+            if isinstance(n, Block):
+                for a, b in zip(n.stmts, n.stmts[1:]):
+                    if isinstance(a, Let) and isinstance(b, Assign) \
+                            and same_place(b.target, a.value):
+                        moved.update(of(a.value))
+            if isinstance(n, Assign):
+                if isinstance(n.target, Name):
+                    grown.add((fn.name, n.target.id))
+                elif isinstance(n.value, Call) and isinstance(n.value.fn, Name) \
+                        and n.value.fn.id == "append":
+                    lost.update(of(n.target))
+            if not isinstance(n, Call):
+                continue
+            to = fns.get(n.fn.id) if isinstance(n.fn, Name) else None
+            for i, a in enumerate(n.args):
+                if to is None:
+                    away = not isinstance(n.fn, Name) or n.fn.id == "make_room"
+                elif to.params[i].ty.name.startswith("&mut"):
+                    away = to.body is None
+                    lent.append((fn.name, a, (to.name, to.params[i].name)))
+                else:
+                    continue
+                if away:
+                    lost.update(of(a))
+                    if isinstance(a, Name):
+                        grown.add((fn.name, a.id))
+    more = True
+    while more:
+        more = False
+        for f, a, to in lent:
+            if to in grown and isinstance(a, Name) and (f, a.id) not in grown:
+                grown.add((f, a.id))
+                more = True
+    for _, a, to in lent:
+        if to in grown:
+            lost.update(of(a))
+    return {k: n for k, n in out.items() if k not in lost}, moved
 
 
 class Emitter:
@@ -371,6 +453,7 @@ class Emitter:
         self.path, self.quiet, self.in_fn = path, False, "main"
         self.types = checker.types
         self.checker = checker
+        self.sizes, self.moved = set_lengths(decls, checker)
         self.fns = {d.name: d for d in decls if isinstance(d, FnDecl)}
         interp = Interp(decls, path)
         again = Renamed(self.fns, interp)
@@ -380,7 +463,7 @@ class Emitter:
         self.written, self.writes = interp.written, interp.writes
         self.outs = set()                # each `let` that takes what it names
         self.tc = TypeChecker(checker)
-        self.structs, self.struct_c = {}, []
+        self.structs, self.struct_c, self.flats = {}, [], {}
         self.held, self.late, self.nest, self.deep = {}, [], 0, False
         self.libs, self.shown = [], set()
         self.tasks = []                  # the C of each line of a `together`
@@ -425,8 +508,54 @@ class Emitter:
             return False                # where it is, and not what is there
         if isinstance(t, App) or self.boxed(t):
             return True
+        if isinstance(t, Named) and self.types[t.name].kind == "record":
+            return any(self.owning(p) for f, p in self.fields(t)
+                       if not self.flat(t, f))
         return isinstance(t, Named) and any(self.owning(p)
                                             for p in self.parts(t))
+
+    # A list in a record is stored in the record, if its type says how long it
+    # is, nothing changes that, it holds no storage, and it is not large. So
+    # it is not somewhere else that has to be waited for, twice.
+    def flat(self, t, f):
+        """How many are in the field `f` of `t`, if they are in it. Or 0."""
+        key = t.name, f
+        n = self.sizes.get(key, 0)
+        if not n or key in self.flats:
+            return self.flats.get(key, 0)
+        self.flats[key] = 0             # if it is asked of itself
+        e = self.norm(dict(self.fields(t))[f]).args[0]
+        if not self.owning(e) and n * self.bytes(e) <= (
+                FLAT // 16 if key in self.moved else FLAT):
+            self.flats[key] = n
+        return self.flats[key]
+
+    def bytes(self, t):
+        """No less than one of these takes. It holds no storage."""
+        t = self.norm(t)
+        if isinstance(t, Prim):
+            return 1 if t == BOOL else INTS[t.name] // 8
+        if self.is_sum(t) or not isinstance(t, Named):
+            return 8 + sum(map(self.bytes, self.parts(t))) \
+                if isinstance(t, Named) else FLAT + 1
+        return sum((self.flat(t, f) or 1) * self.bytes(
+            p.args[0] if self.flat(t, f) else p) for f, p in self.fields(t))
+
+    def lends(self, t):
+        """Is it passed by where it is? What holds a list was, wherever the
+           list is now, and may be large."""
+        t = self.norm(t)
+        return self.owning(t) or isinstance(t, Named) and not holds(t) \
+            and self.types[t.name].kind == "record" and any(
+                self.flat(t, f) or self.lends(p) for f, p in self.fields(t))
+
+    def within_it(self, o, f, ty, n):
+        """The field `f` of `o`, whose `n` are in it, as a list."""
+        ty = self.norm(ty)
+        v = Val(f"(({self.ctype(ty)}){{({self.ctype(ty.args[0])} *)"
+                f"{o}.m_{f}.at, {n}, {n}}})", ty, place=True)
+        v.flat = f"{o}.m_{f}.at", n
+        return v
 
     def variants(self, t):
         """[(variant, [payload types])], in order. A tag is a position."""
@@ -551,14 +680,18 @@ class Emitter:
                 self.refuse(f"{t}: only plain records and sums are supported")
             fs = [(self.ctype(ft), fn, ft) for fn, ft in self.fields(t)]
             name = self.structs[t] = f"R{len(self.structs)}"
-            body = " ".join(f"{c} m_{f};" for c, f, _ in fs) or "char none;"
+            flat = {f: self.flat(t, f) for _, f, _ in fs}
+            body = " ".join(
+                f"struct {{ {self.ctype(ft.args[0])} at[{flat[f]}]; }} m_{f};"
+                if flat[f] else f"{c} m_{f};" for c, f, ft in fs) or "char none;"
             if self.owed(t):
                 body = "struct hew_held h; " + body
             self.struct_c.append(
                 f"typedef struct {{ {body} }} {name};   // {t}")
             if self.owning(t):
-                own = [(f, c) for c, f, ft in fs if self.owning(ft)]
-                rest = [f for c, f, ft in fs if not self.owning(ft)]
+                own = [(f, c) for c, f, ft in fs
+                       if self.owning(ft) and not flat[f]]
+                rest = [f for _, f, _ in fs if f not in dict(own)]
                 ty = dict(self.fields(t))
                 self.struct_c.append(
                     f"static void {name}_{free(t)}({name} *a) {{ "
@@ -574,7 +707,8 @@ class Emitter:
             show = f'printf("{t} {{");'
             for i, (c, f, ft) in enumerate(fs):
                 show += f' printf("{", " if i else ""}{f}: ");' \
-                        + self.show(f"a->m_{f}", ft)
+                        + self.show(self.within_it("(*a)", f, ft, flat[f]).c
+                                    if flat[f] else f"a->m_{f}", ft)
             self.struct_c.append(f"static void {name}_show(const {name} *a) "
                                  f"{{ {show} printf(\"}}\"); }}")
             return name
@@ -835,6 +969,11 @@ static inline void {name}_free({name} *a) {{
         if self.owed(t):
             self.emit(f"hew_moved(&{dst}.h);")
 
+    def fill(self, at, v):
+        """All that is in the list `v` goes in the record that has `at`. It
+           may be there already."""
+        self.emit(f"memmove({at}, {v.c}.at, sizeof {at});")
+
     def impure(self, n):
         """May evaluating this write something another operand reads?"""
         return any(isinstance(x, Assign) or
@@ -896,6 +1035,9 @@ static inline void {name}_free({name} *a) {{
         if isinstance(n, FieldGet):
             o = self.expr(n.obj)
             ty = dict(self.fields(self.norm(o.ty)))[n.name]
+            many = self.flat(self.norm(o.ty), n.name)
+            if many:
+                return self.within_it(o.c, n.name, ty, many)
             # Its discharge may yet want all of it.
             dead = not self.owed(o.ty) and (
                 o.temp or (id(n) in self.last and isinstance(n.obj, Name)
@@ -906,15 +1048,28 @@ static inline void {name}_free({name} *a) {{
             o, k = self.exprs([n.obj, n.key])
             if self.is_map(self.norm(o.ty)):
                 return self.map_at(o, k)
-            return Val(f"{o.c}.at[{k.c}]", self.norm(o.ty).args[0],
-                       place=o.place)
+            return Val(f"{o.flat[0] if o.flat else o.c + '.at'}[{k.c}]",
+                       self.norm(o.ty).args[0], place=o.place)
         if isinstance(n, RecordLit):
-            vs = self.exprs([e for _, e in n.fields])
             ty = Named(n.ty)
+            # One written out here goes straight in, with no list made of it.
+            here = {f for f, e in n.fields if self.flat(ty, f)
+                    and isinstance(e, Call) and isinstance(e.fn, Name)
+                    and e.fn.id == "__list"}
+            vs = iter(self.exprs([x for f, e in n.fields
+                                  for x in (e.args if f in here else [e])]))
             self.ctype(ty)
             t = self.fresh(ty)
-            for (f, _), v in zip(n.fields, vs):
-                self.own(f"{t}.m_{f}", v, self.tc.field_ty[(n.ty, f)])
+            for f, e in n.fields:
+                ft = self.tc.field_ty[(n.ty, f)]
+                if f in here:
+                    for i in range(len(e.args)):
+                        self.own(f"{t}.m_{f}.at[{i}]", next(vs),
+                                 self.norm(ft).args[0])
+                elif self.flat(ty, f):
+                    self.fill(f"{t}.m_{f}.at", next(vs))
+                else:
+                    self.own(f"{t}.m_{f}", next(vs), ft)
             if self.owed(ty):
                 self.emit(f'hew_hold(&{t}.h, {self.ending(ty)}, "{n.ty}");')
             return Val(t, ty, True)
@@ -1337,7 +1492,7 @@ static inline void {name}_free({name} *a) {{
             v = self.empty(ty)
         else:
             v = self.expr(s.value)
-            if id(s) in self.outs:
+            if id(s) in self.outs and not v.flat:
                 v = Val(v.c, v.ty, True)
         if s.ty is not None:
             pass
@@ -1649,6 +1804,9 @@ static inline void {name}_free({name} *a) {{
             self.refuse("an assignment whose target has side effects")
         v = self.expr(n.value)
         dst = self.expr(t)
+        if dst.flat:
+            self.fill(dst.flat[0], v)
+            return Val(dst.c, dst.ty)
         if isinstance(t, Name):
             self.widen(self.env[t.id], v.ty)
         if self.owning(v.ty) and not v.temp:
@@ -1687,7 +1845,7 @@ static inline void {name}_free({name} *a) {{
         self.asks_for_memory()
         args = [a.c if isinstance(a, Val) else a for a in args]
         call = f"{cname}(" + ", ".join(
-            f"&{a}" if isinstance(p, Ref) and p.mut or self.owning(p) else a
+            f"&{a}" if isinstance(p, Ref) and p.mut or self.lends(p) else a
             for a, p in zip(args, params)) + ")"
         if self.norm(ret) == BOOL or is_num(self.norm(ret)):
             return call
@@ -2012,7 +2170,8 @@ static inline void {name}_free({name} *a) {{
                 return Val(vs[0].c, Named(name), vs[0].temp)
             return Val(f"(({self.ctype(Named(name))}){vs[0].c})", Named(name))
         if name == "len" and isinstance(self.norm(vs[0].ty), App):
-            return Val(f"{vs[0].c}.len", U32)
+            return Val(f"((uint32_t){vs[0].flat[1]})" if vs[0].flat
+                       else f"{vs[0].c}.len", U32)
         if name == "empty" and isinstance(self.norm(vs[0].ty), App):
             return Val(f"({vs[0].c}.len == 0)", BOOL)
         if name == "append":
@@ -2065,7 +2224,11 @@ static inline void {name}_free({name} *a) {{
                 args.append(None)
                 continue
             self.holds(p, v)
-            byref = (isinstance(p, Ref) and p.mut) or self.owning(p)
+            byref = (isinstance(p, Ref) and p.mut) or self.lends(p)
+            if byref and not v.place and not self.owning(p):
+                t = self.fresh(p)
+                self.emit(f"{t} = {v.c};")
+                v = Val(t, p, place=True)
             if byref and not v.place:
                 self.refuse("lending the value of an expression. Bind it first")
             if byref and is_num(self.norm(p)) \
@@ -2495,7 +2658,7 @@ static inline void {name}_free({name} *a) {{
                 elif i in given:
                     sig.append(f"{c} *p_{p.name}")
                     self.env[p.name] = Local(f"(*p_{p.name})", strip(t), True)
-                elif self.owning(t):
+                elif self.lends(t):
                     sig.append(f"const {c} *p_{p.name}")
                     place, mine = f"(*p_{p.name})", p.name in written
                     if mine:
@@ -2650,7 +2813,7 @@ static inline void {name}_free({name} *a) {{
         for e in fn.requires:
             self.guard(e, f"precondition failed in {name}")
         args = [self.env[p.name].c for p in fn.params]
-        lent = ["&" * self.owning(p) + c for c, p in zip(args, params)]
+        lent = ["&" * self.lends(p) + c for c, p in zip(args, params)]
         rc = self.ctype(ret)
         self.emit("hew_deadline();")
         if self.deep:

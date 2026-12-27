@@ -32,11 +32,13 @@ type Low = u32 where this <= 60
 type In  = { v: Low }
 type Row = { cs: list<In>, tag: u32 }
 type Sum = | Nil | Num(u32) | Held(In, i32) | Many(list<In>, Row) | Few(u32, bool)
+type Vec = { at: list<In>, k: u32 } where len(at) == 3
+type Box2 = { vs: list<Vec> } where len(vs) == 2
 type Tree = | Leaf | Node(Tree, u32, Tree) | Bag(list<Tree>, u32) | Box(Cage)
 type Cage = { t: Tree, s: Sum }
 type Out = { a: In, b: In, c: u32, n: i32, s: u8, w: u64, r: Row,
              rows: list<Row>, ns: list<u32>, m: Sum, ms: list<Sum>, t: Tree,
-             cage: Cage, ts: list<Tree> }
+             cage: Cage, ts: list<Tree>, vec: Vec, box: Box2 }
 
 fact twice(n: u32) -> u32 { n * 2 }
 fn put(i: &mut In, n: u32) -> u32 requires n <= 60 uses { }
@@ -62,6 +64,14 @@ fn push(cs: &mut list<In>, k: u32) -> u32 requires k <= 60 uses { }
 fn setn(n: &mut u32, k: u32) -> u32 uses { } { let was = n; n = k; was }
 fn head(r: &mut Row, k: u32) -> u32 requires k <= 60, len(r.cs) > 0 uses { }
 { r.cs[0].v = Low(k); len(r.cs) }
+
+fn poke(xs: &mut list<In>, k: u32) -> u32 requires k <= 60, len(xs) == 3
+    ensures len(xs) == 3 uses { }
+{ let was = xs[k % 3].v; xs[k % 3].v = Low(k); was }
+fn spin(v: Vec, k: u32) -> Vec requires k <= 60 uses { }
+{ v.k = k; v.at[0].v = Low(k); Vec { at: [v.at[2], v.at[0], v.at[1]], k: v.k } }
+fn into(v: &mut Vec, w: Vec) -> u32 uses { }
+{ let was = v.at; v.at = w.at; v.k = was[0].v; was[2].v }
 
 fn weigh(s: Sum) -> u32 uses { }
 { match s { Num(n) => n, Held(i, k) => i.v, Many(cs, r) => len(cs) + r.tag,
@@ -140,7 +150,11 @@ class Gen:
         return str(self.r.choice([0, 1, 2, 3, 7, 40, 59]))
 
     def inplace(self):
-        return self.r.choice(["o.a", "o.b", "p.a", "p.b"] + self.ins)
+        return self.r.choice(["o.a", "o.b", "p.a", "p.b", "o.vec.at[1]",
+                              "p.box.vs[1].at[2]"] + self.ins)
+
+    def vec(self):
+        return self.r.choice(["o.vec", "p.vec", "o.box.vs[0]", "p.box.vs[1]"])
 
     def rowplace(self):
         return self.r.choice(["o.r", "p.r", "o.rows[0]", "p.rows[0]"] + self.rows)
@@ -404,6 +418,11 @@ class Gen:
             lambda: "o.rows = append(o.rows, o.rows[0]);",
             lambda: f"o.ns = append(o.ns, {self.num(0)});",
             lambda: "p = o;", lambda: "o = p;",
+            lambda: f"{self.r.choice('op')}.vec = spin({self.vec()}, "
+                    f"{self.small()});",
+            lambda: f"poke({self.vec()}.at, {self.small()});",
+            lambda: f"{self.vec()}.at = {self.vec()}.at;",
+            lambda: "o.c = into(o.vec, p.box.vs[0]) % 50;",
             lambda: f"{{ let {self.r.choice(self.nums)} = {self.num()}; "
                     f"o.c = {self.num()}; }};",
             lambda: f"{self.num()};"]
@@ -496,6 +515,8 @@ fn again(o: &mut Out, p: Out, x: u32, y: u32, d: u32) -> u32
         body = "\n    ".join(self.stmt() for _ in range(self.r.randint(3, 10)))
         if more:
             body = f"again(o, p, x, y, {self.r.randint(1, 3)});\n    {body}"
+        vec = "Vec { at: [In { v: Low(1) }, In { v: Low(x) }, In { v: Low(9) }]," \
+              " k: 4 }"
         row = "Row { cs: [In { v: Low(3) }, In { v: Low(8) }], tag: 0 }"
         maps = "maps" in self.on
         made, held = (MADE, ", hm: hm, rm: rm, ro: ro, om: om, mm: mm") if maps else ("", "")
@@ -513,7 +534,7 @@ fn go(x: u32, y: u32) -> {gives}
                   s: 3, w: 5000000000, r: {row},
                   rows: [{row}], ns: [x, 2], m: Num(x),
                   ms: [Held(In {{ v: Low(2) }}, -4)], t: Node(Leaf, y, Leaf),
-                  cage: Cage {{ t: Leaf, s: Nil }}, ts: [Leaf]{held} }};
+                  cage: Cage {{ t: Leaf, s: Nil }}, ts: [Leaf], vec: {vec}, box: Box2 {{ vs: [{vec}, {vec}] }}{held} }};
     let p = o;
     {body}
     {ends}
