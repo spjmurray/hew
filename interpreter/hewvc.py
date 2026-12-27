@@ -57,6 +57,11 @@ RLIMIT = 2_000_000
 SMOKE_RLIMIT = 200_000
 CROWD = 12
 SEED = 0
+# A search that has gone wrong stays wrong, and the same question can be
+# nothing to another. So what the first leaves unanswered is asked again of a
+# plainer one, from each of these.
+AGAIN = (0, 1, 2)
+AGAIN_RLIMIT = 1_000_000
 MAX_UNFOLD = 8
 
 
@@ -176,7 +181,8 @@ class Encoder:
                  if d.kind in ("record", "sum")]
         if not names:
             return
-        decls = {n: z3.Datatype(n, self.ctx) for n in names}
+        # The `!` keeps a record called `Int` from being z3's own.
+        decls = {n: z3.Datatype(f"{n}!", self.ctx) for n in names}
         for n in names:
             d = self.c.types[n]
             if d.kind == "record":
@@ -222,7 +228,7 @@ class Encoder:
     def _opaque(self, name):
         key = f"sort::{name}"
         if key not in self.sorts:
-            self.sorts[key] = self.z3.DeclareSort(name, self.ctx)
+            self.sorts[key] = self.z3.DeclareSort(f"{name}!", self.ctx)
         return self.sorts[key]
 
     def uf(self, name, args, ret):
@@ -1699,30 +1705,47 @@ def writes(nodes, g):
 
 # ── the solver ──────────────────────────────────────────────────────────
 
-def solver(z3, rlimit, facts):
+def solver(z3, rlimit, facts, seed=SEED, plain=False):
     """A solver holding these facts, in a context of its own. A verdict is
        then a function of the question; in a shared context it also
        depended on what had been asked before."""
-    z3.set_param("smt.random_seed", SEED)
-    z3.set_param("sat.random_seed", SEED)
-    ctx = z3.Context()
-    s = z3.Solver(ctx=ctx)
+    z3.set_param("smt.random_seed", seed)
+    z3.set_param("sat.random_seed", seed)
+    facts = afresh(z3, facts)
+    ctx = facts[0].ctx if facts else z3.Context()
+    s = z3.SimpleSolver(ctx=ctx) if plain else z3.Solver(ctx=ctx)
     s.set("rlimit", rlimit)
-    s.set("random_seed", SEED)
-    # All in one go: they are mostly made of the same terms, and one at a
-    # time each is copied again for every fact it is in.
-    together = z3.AstVector(ctx=facts[0].ctx) if facts else ()
-    for f in facts:
-        together.push(f)
-    s.add(*(together.translate(ctx) if facts else ()))
+    s.set("random_seed", seed)
+    s.add(*facts)
     return s
 
 
-def discharge(z3, facts, goal, written=True, rlimit=RLIMIT):
+def afresh(z3, facts):
+    """The same facts, in a context with nothing else in it. They go as
+       text. Translated, they take with them every record in the program,
+       and z3 puts terms in the order they were made: two records added to
+       `std/bytes` lost three proofs in `benchmarks/lru`, which has neither."""
+    # One that is only `true` is not always printed, and says nothing.
+    facts = [f for f in facts if not z3.is_true(f)]
+    if not facts:
+        return ()
+    s = z3.Solver(ctx=facts[0].ctx)
+    s.add(*facts)
+    # z3 can print a sort after a datatype that has one inside.
+    lines = s.to_smt2().split("\n")
+    lines.sort(key=lambda x: not x.startswith("(declare-sort "))
+    out = tuple(z3.parse_smt2_string("\n".join(lines), ctx=z3.Context()))
+    assert len(out) == len(facts)
+    return out
+
+
+def discharge(z3, facts, goal, written=True, rlimit=RLIMIT, seed=SEED,
+              plain=False):
     """One query, bounded by step count and pinned, and if it is to be
        `written`, hashed so the proof is an artefact someone else can
        re-check."""
-    s = solver(z3, rlimit, tuple(facts) + (z3.Not(goal),))
+    s = solver(z3, rlimit, tuple(facts) + (z3.Not(goal),), seed,
+               plain)
     query = digest(s) if written else ""
     r = s.check()
     try:
@@ -1826,9 +1849,8 @@ class Already:
            is a question at every place it is read. Settled first, once
            each way, each is often nothing. Where the goal itself does not
            ask, a little is spent on the whole first, since most need no
-           more. None if there is no such `if`. Nothing here is hashed:
-           what z3 simplifies to depends on what else the process has built,
-           so only the question as it was asked is the same everywhere."""
+           more. None if there is no such `if`. Nothing here is hashed: only
+           the question as it was asked is."""
         z3 = self.z3
         on = self.choice((goal, *facts)) if depth else None
         if on is None:
@@ -1915,7 +1937,12 @@ class Already:
         if r is not None:
             return r
         near = self.about(facts, goal)
-        r = self.by_cases(near, goal, 3)
+        r = None
+        if not self.z3.is_true(goal) \
+                and self.choice((goal, *near)) is not None:
+            # What z3 simplifies to depends on what else its context holds.
+            want, *some = afresh(self.z3, (goal, *near))
+            r = Already(self.z3, (), False).by_cases(some, want, 3)
         if r is not None and r.kind == "PROVED":
             return Result("PROVED", "", digest(solver(
                 self.z3, RLIMIT, (*near, self.z3.Not(goal))))
@@ -1931,7 +1958,13 @@ class Already:
             fewer = tuple(f for f in facts
                           if self.ident(f) not in self.restated)
             if len(fewer) < len(facts):
-                return discharge(self.z3, fewer, goal, self.written)
+                r = discharge(self.z3, fewer, goal, self.written)
+        if r.kind == "UNKNOWN":
+            for seed in AGAIN:
+                got = discharge(self.z3, facts, goal, self.written,
+                                AGAIN_RLIMIT, seed, plain=True)
+                if got.kind != "UNKNOWN":
+                    return got
         return r
 
 

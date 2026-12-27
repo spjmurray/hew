@@ -1202,6 +1202,21 @@ rather than wall clock, seeds are pinned, and each query is hashed so a
 proof is an artefact a third party can re-check. The tests assert the
 hashes are stable run to run.
 
+**A question goes to the solver as text**, into a context with nothing else in
+it. It used to be translated from the one the program is built in, and that
+takes every record in the program along, and z3 orders terms by when they were
+made. So the cost of a proof depended on types it does not mention: adding two
+records to `std/bytes` lost three proofs in `benchmarks/lru`, one of them in a
+file that does not use it. Splitting into cases simplified in the shared context
+too, and starts from the text now. A record's name goes with a `!`, so that one
+called `Int` is not taken for z3's.
+
+**What the first search leaves is asked again.** One question took 280 thousand
+steps from one seed and more than four million from another. z3's plain solver
+did it from 9 seeds of 12 in under a million, and the usual one from 4; a false
+claim that the usual one took two million to refute, it refuted in two hundred
+thousand. So it is asked second, from three fixed seeds.
+
 ### What the solver found that nothing else had
 
 Three refutations in a corpus that 258 tests and three adversarial

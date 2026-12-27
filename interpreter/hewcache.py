@@ -128,7 +128,8 @@ def prover():
         with open(p, "rb") as f:
             h.update(hashlib.sha256(f.read()).digest())
     h.update(digest(z3.get_full_version(), sys.version, hewvc.RLIMIT,
-                    hewvc.SMOKE_RLIMIT, hewvc.SEED).encode())
+                    hewvc.SMOKE_RLIMIT, hewvc.SEED,
+                    hewvc.AGAIN, hewvc.AGAIN_RLIMIT).encode())
     return h.hexdigest()
 
 

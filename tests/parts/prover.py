@@ -209,3 +209,49 @@ fn f(cap: u32) -> u32 uses { clock.deadline }
     case("division is towards zero, as the prover has it",
          call(_it, "f", [-7, 2]) == ("ok", -301),
          f"{call(_it, 'f', [-7, 2])}")
+
+    # What the guide says proves as it stands, does.
+    with open(os.path.join(ROOT, "docs", "GUIDE.md"), encoding="utf-8") as _f:
+        _src = _f.read().split("which prove as they stand:")[1] \
+            .split("```hew\n")[1].split("```")[0]
+    _c = Checker(parse(_src, "<guide>"), "<guide>")
+    _e = _c.check()
+    _o = [(o.owner, o.kind, o.note) for o in hewvc.verify(_c)
+          if o.result.kind != "PROVED"]
+    case("the shapes in the guide prove", not _e and not _o, f"{_e} {_o}")
+
+    # The cost of a proof is the question's own. Types it does not mention
+    # once came along and changed it, and three proofs were lost by adding
+    # two records to a library.
+    _src = """
+type Link = { prev: u32, next: u32 }
+type O = { links: list<Link>, n: u32 } where n < len(links)
+fact ring(o: O) -> bool
+{ all i in 0 .. o.n + 1 :: o.links[i].next <= o.n && o.links[i].prev <= o.n
+  && o.links[o.links[i].next].prev == i }
+fn f(o: &mut O, i: u32) -> bool
+    requires i <= o.n, ring(o) ensures o.n == old(o.n), len(o.links) > 0
+{ o.links[i].prev = o.links[i].prev; true }"""
+    _more = "type A = { s: u32 }\ntype B = { at: list<A> } where len(at) == 9\n"
+    _cost = []
+    for _t in (_src, _more + _src, _src + "\n" + _more):
+        _c = Checker(parse(_t, "<o>"), "<o>")
+        _c.check()
+        _cost.append([(o.result.kind, o.result.cost)
+                      for o in hewvc.verify(_c, only={"f"})])
+    case("a proof costs what it does whatever else is in the program",
+         _cost[0] and _cost[0] == _cost[1] == _cost[2]
+         and any(c > 0 for _, c in _cost[0]), f"{_cost}")
+
+    # z3 has an Int, a String and an Array of its own.
+    _c = Checker(parse("""
+type Int = { v: u32 }
+type String = { a: list<Int> }
+type Array = | Real(u32) | Seq
+fn f(s: String, t: string, a: Array) -> u32 ensures result <= 9
+{ if len(s.a) > 0 && s.a[0].v < 9 { s.a[0].v + 1 } else { 0 } }""",
+                       "<i>"), "<i>")
+    _e = _c.check()
+    _o = [o.result.kind for o in hewvc.verify(_c)]
+    case("a record may have the name of a type of z3's",
+         not _e and _o and set(_o) == {"PROVED"}, f"{_e} {_o}")
