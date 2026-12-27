@@ -159,7 +159,7 @@ What to look at first, and why it is believed:
   C's 226, and 280 million cycles waiting for room to make another, to its 3.
   The book is one record in `main`. gcc held its 35 fields apart, and put all
   of them back before each call that is lent the book, and took them out again
-  after. A record of over 128 bytes is kept in one piece now: 0.74 to 0.56.
+  after. A record of over 128 bytes is kept in one piece now: 0.75 to 0.57.
   `-DHEW_SPLIT=1000000` turns that off. The C keeps its book in globals.
   The rest, found before that by changing one thing at a time:
   - Four loads for each `le32`, and eight for an id. gcc will not join them, in

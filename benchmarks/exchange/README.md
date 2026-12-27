@@ -7,8 +7,9 @@ changed by somebody else. 25 December 2026. In short:
   from a manual, and used the most tokens.
 - **Changing it**: hew was quickest, by a little, once.
 - **Mistakes and resilience**: a draw. Nobody finished with a bug that we found.
-- **Speed**: level with Go when written from nothing and with Rust once changed.
-  C is ahead of all of them.
+- **Speed**: level with Go when written from nothing and with Rust once changed,
+  with C ahead of all of them. The compiler has improved since: the same hew is
+  now level with C from nothing, and 3% behind it once changed.
 - **Memory**: level on ordinary trading, and the most of the four with a million
   prices.
 
@@ -76,6 +77,9 @@ quicker because of this: the first took 0.73 s on a million prices before and 0.
 after, both at full clock.
 [`docs/MAP.md`](../../docs/MAP.md) has `ordered` against the maps of Rust and
 C++.
+
+On 27 December, at bbe6e40, with no engine edited, hew's second took 0.57 s on the
+5,000,000 messages to C's 0.57, and hew's changed one 0.63 to C's 0.61.
 
 `python3 benchmarks/record.py --show` has the timings of record for the 5,000,000
 messages. They leave out memory, which was less than the recorder's own.

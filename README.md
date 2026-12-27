@@ -26,7 +26,7 @@ one task holds, and serve whoever connects; the rest of concurrency is designed 
 
 ## How fast it is
 
-Single-threaded programs, 25 December 2026, seconds, less is better. Every hew
+Single-threaded programs, 25 to 27 December 2026, seconds, less is better. Every hew
 program here is proved free of overflow and of reads out of bounds, and to end.
 
 | | hew | against |
@@ -36,7 +36,7 @@ program here is proved free of overflow and of reads out of bounds, and to end.
 | fannkuch | 3.73 | **3.61** the same in C |
 | k-nucleotide | 4.94 | **4.57** Rust; 5.29 C |
 | binary-trees | 13.8 | **12.5** the same in C; 12.7 Rust; 22.8 Go, whose collector has threads |
-| matching engine for an exchange | 0.74 | **0.58** C; 0.64 Rust; 0.81 Go |
+| matching engine for an exchange | **0.57** | **0.57** C; 0.64 Rust; 0.81 Go |
 
 - `cake_lpr` proves more than hew does, down to its machine code, and its authors
   have a faster checker that reads only binary proofs.
