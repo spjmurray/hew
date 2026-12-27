@@ -952,7 +952,7 @@ fn locate(f: &mut Source, a: Archive, e: Entry) -> Found
 
 ```
 fn extract(f: &mut Source, a: Archive, i: u32, w: &mut Work, t: Crc, out: &mut list<Byte>) -> Zipped
-    requires i < len(a.entries), len(w.lit) == 10240, len(w.dist) == 4096, len(w.small) == 128, len(w.lens) == 320, len(w.order) == 320, len(w.tally) == 16
-    ensures len(out) >= old(len(out)), zipped(result) ==> len(out) - old(len(out)) == a.entries[i].size, len(w.lit) == 10240, len(w.dist) == 4096, len(w.small) == 128, len(w.lens) == 320, len(w.order) == 320, len(w.tally) == 16
+    requires i < len(a.entries), len(w.lit) == 2560, len(w.dist) == 768, len(w.small) == 128, len(w.lens) == 320, len(w.order) == 320, len(w.tally) == 16
+    ensures len(out) >= old(len(out)), zipped(result) ==> len(out) - old(len(out)) == a.entries[i].size, len(w.lit) == 2560, len(w.dist) == 768, len(w.small) == 128, len(w.lens) == 320, len(w.order) == 320, len(w.tally) == 16
     uses { file.read, clock.deadline }
 ```
