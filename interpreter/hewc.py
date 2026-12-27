@@ -389,8 +389,9 @@ class Emitter:
             isinstance(n, Hold) for f in self.fns.values()
             for n in walk(f.body))
         self.wants = {}
-        self.steers = set()
+        self.steers, self.strides = set(), {}
         self.find_steers()
+        self.find_strides()
         self.line = 0
 
     def refuse(self, why):
@@ -1027,6 +1028,8 @@ static inline void {name}_free({name} *a) {{
             isinstance(x, Name) and x.id == at.id for x in walk(then.value))
 
     def if_(self, n, want):
+        if want and id(n) in self.strides:
+            return self.stride(*self.strides[id(n)])
         c = self.expr(n.cond)
         if want and n.els is None:
             self.refuse("the value of an `if` with no `else`")
@@ -1043,6 +1046,29 @@ static inline void {name}_free({name} *a) {{
             self.out += eside
         self.emit("}")
         return dst
+
+    def stride(self, base, d, step, plus, guards, test, xs, other):
+        """`base + d` if the test holds, and otherwise `base`, with no branch
+           on what is loaded. `other` is for the test the other way up."""
+        at = self.expr(base)
+        ty = concrete(self.norm(at.ty))
+        dst = self.fresh(ty)
+        self.emit(f"{dst} = {at.c};")
+        # Two rounds on. It may be past the end, so it is never a pointer.
+        on = f"(uint64_t){dst}"
+        for _ in range(2):
+            on = f"({on} * {step} + {plus})"
+        o = self.expr(xs)
+        self.emit(f"HEW_AHEAD({o.c}.at, {on});")
+        for g in guards:
+            c = self.expr(g)
+            self.emit(f"if ({'!' if other else ''}({c.c})) {{")
+        c = self.expr(test)
+        self.emit(f"{dst} += ({self.ctype(ty)})({'!' if other else ''}"
+                  f"({c.c})) * {d};")
+        if guards:
+            self.emit("}" * len(guards))
+        return Val(dst, ty, True)
 
     def settle(self, arms):
         """One variable for whichever arm runs. Each arm gives it its value,
@@ -2028,6 +2054,114 @@ static inline void {name}_free({name} *a) {{
             again = size != (len(feeds),
                              sum(len(k) for k, _ in sees.values()))
 
+    # Where the choice is between neighbours, and the next is between
+    # neighbours at a multiple of the one chosen, as in a heap, the place to
+    # look two rounds on is known before the choice is made. So that is
+    # fetched, and a choice that is a coin toss need not be a guess.
+    def find_strides(self):
+        def only(n):
+            while isinstance(n, Block) and len(n.stmts) == 1:
+                n = n.stmts[0]
+            return n
+
+        def named(n, name):
+            return isinstance(n, Name) and n.id == name
+
+        def number(n):
+            return isinstance(n, Lit) and type(n.value) is int
+
+        def plus(n):
+            """`e + 3` as e and 3."""
+            if isinstance(n, Bin) and n.op == "+":
+                for a, b in ((n.l, n.r), (n.r, n.l)):
+                    if number(b):
+                        return a, b.value
+            return n, 0
+
+        def times(n):
+            """`2 * c + 1` as c, 2 and 1."""
+            n, b = plus(n)
+            if isinstance(n, Bin) and n.op == "*":
+                for a, m in ((n.l, n.r), (n.r, n.l)):
+                    if number(m) and m.value >= 2 and isinstance(a, Name):
+                        return a.id, m.value, b
+            return None
+
+        def split(n, op):
+            if isinstance(n, Bin) and n.op == op:
+                return split(n.l, op) + split(n.r, op)
+            return [n]
+
+        def place(n):
+            while isinstance(n, FieldGet):
+                n = n.obj
+            return isinstance(n, Name)
+
+        def shape(n, gives):
+            a, b = only(n.then), only(n.els)
+            for near, far, op in ((b, a, "&&"), (a, b, "||")):
+                base, d = plus(far)
+                if not (isinstance(near, Name) and named(base, near.id)
+                        and d > 0):
+                    continue
+                was = [v for to, v in gives if to == near.id]
+                line = times(was[0]) if len(was) == 1 else None
+                *guards, test = split(n.cond, op)
+                looks = [x for x in walk(test) if isinstance(x, Index)]
+                if line is None or len(looks) != 2 or any(
+                        isinstance(x, Index) for g in guards
+                        for x in walk(g)) or any(
+                        isinstance(x, (Call, If)) for x in walk(test)):
+                    continue
+                xs = looks[0].obj
+                if place(xs) and same_place(looks[1].obj, xs) and sorted(
+                        plus(x.key)[1] for x in looks) == [0, d] and all(
+                        named(plus(x.key)[0], near.id) for x in looks):
+                    c, step, more = line
+                    return c, (near, d, step, more, guards, test, xs,
+                               op == "||")
+            return None
+
+        flows, found = {}, []
+        for fn in self.fns.values():
+            if fn.body is None:
+                continue
+            gives = [(n.name if isinstance(n, Let) else n.target.id, n.value)
+                     for n in walk(fn.body) if isinstance(n, Let)
+                     or isinstance(n, Assign) and isinstance(n.target, Name)]
+            ends = [((fn.name, to), v) for to, v in gives]
+            ends.append(((fn.name, None), fn.body))
+            for n in walk(fn.body):
+                if isinstance(n, Call) and isinstance(n.fn, Name) \
+                        and n.fn.id in self.fns:
+                    ends += [((n.fn.id, p.name), a) for p, a in
+                             zip(self.fns[n.fn.id].params, n.args)]
+                elif isinstance(n, Return):
+                    ends.append(((fn.name, None), n.e))
+                elif isinstance(n, If) and id(n) in self.steers:
+                    got = shape(n, gives)
+                    if got:
+                        found.append((id(n), (fn.name, got[0]), got[1]))
+            while ends:
+                to, n = ends.pop()
+                if isinstance(n, Block):
+                    ends += [(to, x) for x in n.stmts[-1:]]
+                elif isinstance(n, If):
+                    ends += [(to, n.then), (to, n.els)]
+                    flows.setdefault(id(n), set()).add(to)
+                elif isinstance(n, Name):
+                    flows.setdefault((fn.name, n.id), set()).add(to)
+                elif isinstance(n, Call) and isinstance(n.fn, Name):
+                    flows.setdefault((n.fn.id, None), set()).add(to)
+        for n, start, how in found:
+            seen, todo = set(), [n]
+            while todo:
+                for x in flows.get(todo.pop(), set()) - seen:
+                    seen.add(x)
+                    todo.append(x)
+            if start in seen:           # it goes round again
+                self.strides[n] = how
+
     def takes(self, fn):
         """The parameters that `fn` would copy, so would sooner be given.
            Missing one costs a copy, and naming one too many costs only code."""
@@ -2512,6 +2646,9 @@ static inline int64_t hew_rem(int64_t a, int64_t b) {
 #else
 #define HEW_BRANCH() __asm__ volatile("")
 #endif
+// Start fetching what may not be there: a hint, which cannot fault.
+#define HEW_AHEAD(xs, i) __builtin_prefetch((const void *) \
+    ((uintptr_t)(xs) + (i) * sizeof *(xs)))
 #ifdef HEW_NO_SAFEPOINT
 #define HEW_SAFEPOINT() ((void)0)
 #else

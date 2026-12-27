@@ -4002,6 +4002,60 @@ for _use, _n in (("xs[k].v", 1), ("k", 0)):
     case(f"a choice returned to a caller is steered: {_use}", _got == _n,
          str(_got))
 
+# ── a choice between neighbours that leads to the next is fetched for, and
+# is no branch
+def _strides():
+    src = """type C = { v: u32 }
+fn made(n: u32, seed: u64) -> list<C> requires n <= 1000
+    ensures len(result) == n uses { clock.deadline }
+{ let xs: list<C> = [];
+  while len(xs) < n invariant len(xs) <= n decreases n - len(xs)
+  { xs = append(xs, C { v: scatter(seed, len(xs), 7) }) }; xs }
+fn go(n: u32, seed: u64) -> u32 requires n >= 1, n <= 1000
+    uses { clock.deadline }
+{ let xs = made(n, seed); let i = 0; let h: u32 = 0;
+  while %s < len(xs) invariant i < len(xs) decreases len(xs) - i
+  { let l = %s; let k = if %s;
+    i = %s; h = (h %% 65521 * 3 + xs[k].v %% 8 + k) %% 65521 }; h }"""
+    less = "l + 1 < len(xs) && xs[l + 1].v < xs[l].v { l + 1 } else { l }"
+    more = "l + 1 >= len(xs) || xs[l].v <= xs[l + 1].v { l } else { 1 + l }"
+    for label, line, pick, to, want in (
+            ("the lesser", "2 * i + 1", less, "k", 1),
+            ("the other way up", "2 * i + 1", more, "k", 1),
+            ("three apart", "i * 3 + 1", less, "k", 1),
+            ("no multiple", "i + 1", less, "k", 0),
+            ("it does not go round", "2 * i + 1", less, "l", 0),
+            ("not neighbours in the test", "2 * i + 1",
+             "l + 1 < len(xs) && xs[l + 1].v < xs[i].v { l + 1 } else { l }",
+             "k", 0),
+            ("a different neighbour", "2 * i + 1",
+             "l + 2 < len(xs) && xs[l + 1].v < xs[l].v { l + 2 } else { l }",
+             "k", 0)):
+        with _tf.TemporaryDirectory() as t:
+            p = os.path.join(t, "p.hew")
+            with open(p, "w") as f:
+                f.write(src % (line, line, pick, to))
+            d, c = _hewc.program(p)
+            got = len(_hewc.Emitter(d, c, p).strides)
+            case(f"neighbours: {label}", got == want, str(got))
+            if want:
+                case(f"neighbours: {label}, proved", not [
+                    o for o in hewvc.verify(c) if o.result.kind != "PROVED"])
+            _sp.run(_hewc.CC + ["-x", "c", "-", "-o", os.path.join(t, "p")],
+                    check=True, text=True, input=_hewc.emit(d, c, p, "go"))
+            for n in (1, 2, 3, 4, 7, 100):
+                for seed in (1, 2, 3):
+                    out = _sp.run([os.path.join(t, "p"), str(n), str(seed)],
+                                  capture_output=True, text=True)
+                    say = Interp(d, p).call("go", [n, seed])
+                    if out.stdout != f"go({n}, {seed}) = {say}\n":
+                        case(f"neighbours, compiled: {label}, {n} {seed}",
+                             False, f"{out.stdout}{out.stderr} not {say}")
+                        break
+
+
+_strides()
+
 # ── `return` is the last thing a function does, or is refused
 for _label, _want, _body in (
         ("mid-block", False, "if n == 0 { return 1 }; 2"),
