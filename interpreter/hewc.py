@@ -4609,7 +4609,8 @@ HOST = {
                           (off_t)(at + got));
         if (n > 0) { a->len += (uint32_t)n; got += (uint32_t)n; }
         else if (n == 0) break;
-        else if (errno != EINTR) { f->m_up = false; break; }
+        // After some were read it is still `up`: the next will meet this.
+        else if (errno != EINTR) { if (!got) f->m_up = false; break; }
     }
     return got;
 }""",

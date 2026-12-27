@@ -120,6 +120,8 @@ def read_at(f, at, into, most):
             break
         into.extend(Record("Byte", {"b": b}) for b in more)
         got += len(more)
+    # After some were read it is still `up`: the next will meet the failure.
+    f.fields["up"] = f.fields["up"] or got > 0
     return got
 
 
