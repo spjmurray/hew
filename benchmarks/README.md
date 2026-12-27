@@ -333,16 +333,17 @@ Timed, sorting 4,000,000 numbers of a million values, so nearly all are
 repeated. Whole programs, best of five and rivals' best, i7-1270P at 2.2 GHz; all four outputs
 agree:
 
-| | wall |
-|---|---|
-| C, heapsort on bare ints | 0.728 s |
-| C, `qsort` | 0.938 s |
-| hew | 1.286 s |
-| C, heapsort carrying the same evidence | 1.719 s |
+| | wall | memory |
+|---|---|---|
+| hew | 0.700 s | 33 MB |
+| C, heapsort on bare ints | 0.728 s | 33 MB |
+| C, `qsort` | 0.938 s | 33 MB |
+| C, heapsort carrying the evidence | 1.719 s | 93 MB |
 
-hew is 1.4 times `qsort` and 1.8 times the plain C heapsort. The last row is
-the like for like one, but gcc makes its choice of child a conditional move,
-which hew avoids; see "Where the time goes". The C
+The proof needs each item to say which it is, and lists of where each has gone.
+Nothing that runs reads them, so `hewdead.py` leaves them out of the program: with
+them hew took 1.286 s and 95 MB. The last row is what they cost C, and is no longer
+like for like. The C
 sorts are one file, `gcc -O3 -march=native -o DIR/hs_c
 benchmarks/vacid/heapsort.c`.
 
