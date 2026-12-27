@@ -167,17 +167,20 @@ and removing every key (`ns` a key for all three, i7-1270P):
 | and an insertion searches once, not twice | 550 | 35 |
 
 Against Rust's `BTreeMap` and C++'s `std::map`, a red-black tree, with 3,000,000
-scattered keys looked up and removed in another order than they went in:
+scattered keys looked up and removed in another order than they went in, held at
+2.2 GHz, 27 December 2026:
 
 | ns a key | insert | look up | remove | all, s | MB |
 |---|---|---|---|---|---|
-| `ordered` | 234 | 186 | 224 | 1.94 | 36 |
-| `BTreeMap` | 202 | 251 | 251 | 2.11 | 48 |
-| `std::map` | 589 | 731 | 696 | 6.05 | 141 |
+| `ordered` | 398 | 233 | 363 | 2.98 | 36 |
+| `BTreeMap` | 348 | 406 | 412 | 3.50 | 49 |
+| `std::map` | 944 | 1,112 | 1,095 | 9.45 | 140 |
 
-At 1,000,000 `BTreeMap` is a little ahead. **Keys in a regular pattern turn it
+Neither of its searches guesses which half to look in: see
+[`benchmarks/README.md`](../benchmarks/README.md). Before that, at full clock,
+`BTreeMap` was a little ahead at 1,000,000. **Keys in a regular pattern turn it
 round**: with `i * 2654435761`, used in the order they went in, `std::map` took
-0.77 s, `BTreeMap` 1.32 and `ordered` 1.66. `rigs/map/trees/run.py` does the
+0.77 s, `BTreeMap` 1.32 and `ordered` 1.66, also before. `rigs/map/trees/run.py` does the
 scattered ones.
 
 The other figures here are from before, with `u64` keys. Holding keys apart from

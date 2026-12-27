@@ -192,7 +192,9 @@ What to look at first, and why it is believed:
   With no guess nothing is fetched early, which costs more than it saves past a
   few million items, so while the halves are over 1 KB the middle of each is
   fetched: no slower than before from 28 items to 29 million, and up to 39%
-  quicker.
+  quicker. Remembering the last place found, for the `has` and `keep` of one
+  key in two functions, saved 9% on a million prices and lost 1 to 2% on
+  ordinary trading, and was left out.
 - **Memory**: a file is read whole into a list that doubles, so the peak is
   above the input's size.
 

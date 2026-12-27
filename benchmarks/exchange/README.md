@@ -7,8 +7,8 @@ changed by somebody else, 25 December 2026, and timed on the 27th. In short:
   from a manual, and used the most tokens.
 - **Changing it**: hew was quickest, by a little, once.
 - **Mistakes and resilience**: a draw. Nobody finished with a bug that we found.
-- **Speed**: hew's second is level with the quicker C, and its first between
-  Rust and Go. Once changed it is just behind C and ahead of the rest.
+- **Speed**: hew's second is level with the quicker C, and its first with
+  Rust. Once changed it is just behind C and ahead of the rest.
 - **Memory**: level on ordinary trading, and the most of the four with a million
   prices.
 
@@ -56,15 +56,15 @@ The 82 have the first task's hidden tests among them, so none broke what worked.
 ## How they perform
 
 Seconds and peak MB, best of five, i7-1270P, on its fast cores held at 2.2 GHz,
-with hew's compiled at 9b4016a and no engine edited since it was judged. The
-first four rows are the engines from nothing, both attempts, and the last four
+with hew's first compiled at b90011e, its others at 9b4016a, and no engine edited
+since it was judged. The first four rows are the engines from nothing, both attempts, and the last four
 are the changed ones.
 
 | | 5,000,000 messages | MB | a million prices | MB |
 |---|---|---|---|---|
 | C | 0.74, 0.60 | 14, 13 | 0.36, 0.48 | 70, 77 |
 | Rust | 0.67, 0.72 | 14, 13 | 0.57, 0.46 | 72, 76 |
-| hew | 0.86, 0.57 | 14, 20 | 0.95, 0.45 | 82, 107 |
+| hew | 0.70, 0.57 | 14, 20 | 0.82, 0.45 | 82, 107 |
 | Go | 0.93, 0.83 | 16, 17 | 0.59, 0.44 | 86, 54 |
 | C, changed | 0.65 | 12 | 0.50 | 84 |
 | Rust, changed | 0.78 | 13 | 0.47 | 76 |
@@ -73,8 +73,8 @@ are the changed ones.
 
 hew's first keeps its prices in an `ordered`, and its second in a heap with a
 `map`, since an exchange mostly wants the best price alone. `ordered` was made
-quicker because of this: the first took 0.73 s on a million prices before and 0.57 s
-after, both at full clock.
+quicker because of this, twice: on a million prices, 0.73 s to 0.57 at full
+clock, and then 0.95 to 0.82 at 2.2 GHz.
 [`docs/MAP.md`](../../docs/MAP.md) has `ordered` against the maps of Rust and
 C++.
 
