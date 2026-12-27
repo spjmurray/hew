@@ -1,0 +1,1174 @@
+// The elementary functions, worked out in hew, so that what a program answers
+// does not depend on the C library or the processor. Each is made of the
+// operations DESIGN §12s says are the same everywhere, and nothing else.
+//
+// The number in a name is the width. An f32 function works in f64 and rounds
+// once, at the end. Every input has an answer, and every loop ends. Where C99
+// Annex F says what a special case gives, that is what it gives; every NaN that
+// comes out is the one quiet NaN with its sign clear. Nothing sets a flag or
+// `errno`. Arguments are in C's order, and angles are radians.
+//
+// How accurate each is, and how that was found out: DESIGN §12s. The constants
+// are made by `tools/coefficients.py`.
+
+// An f64 as two, `lo` no more than half a unit in the last place of `hi`: about
+// 107 bits of one number.
+type Two = { hi: f64, lo: f64 }
+
+// A sine and a cosine of one angle.
+type SinCos32 = { sin: f32, cos: f32 }
+// The same, in f64.
+type SinCos64 = { sin: f64, cos: f64 }
+
+// ── special values, and signs ───────────────────────────────────────────
+
+// The NaN every function here gives.
+fn nan32() -> f32
+    uses { }
+{ f32_from_bits(2143289344) }
+
+// The same, in f64.
+fn nan64() -> f64
+    uses { }
+{ f64_from_bits(9221120237041090560) }
+
+// Infinity. `-inf32()` is the other one.
+fn inf32() -> f32
+    uses { }
+{ f32_from_bits(2139095040) }
+
+// The same, in f64.
+fn inf64() -> f64
+    uses { }
+{ f64_from_bits(9218868437227405312) }
+
+// Is the sign bit set? It is of -0.0, and is not of a NaN.
+fn minus32(x: f32) -> bool
+    uses { }
+{ to_bits(x) >= 2147483648 }
+
+// The same, in f64.
+fn minus64(x: f64) -> bool
+    uses { }
+{ to_bits(x) >= 9223372036854775808 }
+
+// `x` with its sign turned, if `turn`.
+fn turn32(x: f32, turn: bool) -> f32
+    uses { }
+{ if turn { -x } else { x } }
+
+// The same, in f64.
+fn turn64(x: f64, turn: bool) -> f64
+    uses { }
+{ if turn { -x } else { x } }
+
+// The size of `x`, without its sign.
+fn abs32(x: f32) -> f32
+    uses { }
+{
+    if x != x { nan32() } else {
+        let n: u32 = to_bits(x) % 2147483648;
+        f32_from_bits(n)
+    }
+}
+
+// The same, in f64.
+fn abs64(x: f64) -> f64
+    uses { }
+{
+    if x != x { nan64() } else {
+        let n: u64 = to_bits(x) % 9223372036854775808;
+        f64_from_bits(n)
+    }
+}
+
+// ── whole numbers ───────────────────────────────────────────────────────
+//
+// From 2^23 up every f32 is whole, and every f64 from 2^52 up. Below that an
+// integer conversion, which goes towards zero, holds the answer exactly. A
+// nothing keeps the sign of `x`, as `x * 0` does.
+
+// Towards zero.
+fn trunc32(x: f32) -> f32
+    uses { }
+{
+    if abs32(x) < 8388608.0f {
+        let t = f32(i32(x));
+        if t == 0.0f { x * 0.0f } else { t }
+    } else { if x != x { nan32() } else { x } }
+}
+
+// Towards zero.
+fn trunc64(x: f64) -> f64
+    uses { }
+{
+    if abs64(x) < 4503599627370496.0 {
+        let t = f64(i64(x));
+        if t == 0.0 { x * 0.0 } else { t }
+    } else { if x != x { nan64() } else { x } }
+}
+
+// The whole number at or below.
+fn floor32(x: f32) -> f32
+    uses { }
+{
+    if abs32(x) < 8388608.0f {
+        let t = f32(i32(x));
+        let r = if t > x { t - 1.0f } else { t };
+        if r == 0.0f { x * 0.0f } else { r }
+    } else { if x != x { nan32() } else { x } }
+}
+
+// The whole number at or below.
+fn floor64(x: f64) -> f64
+    uses { }
+{
+    if abs64(x) < 4503599627370496.0 {
+        let t = f64(i64(x));
+        let r = if t > x { t - 1.0 } else { t };
+        if r == 0.0 { x * 0.0 } else { r }
+    } else { if x != x { nan64() } else { x } }
+}
+
+// The whole number at or above.
+fn ceil32(x: f32) -> f32
+    uses { }
+{
+    if abs32(x) < 8388608.0f {
+        let t = f32(i32(x));
+        let r = if t < x { t + 1.0f } else { t };
+        if r == 0.0f { x * 0.0f } else { r }
+    } else { if x != x { nan32() } else { x } }
+}
+
+// The whole number at or above.
+fn ceil64(x: f64) -> f64
+    uses { }
+{
+    if abs64(x) < 4503599627370496.0 {
+        let t = f64(i64(x));
+        let r = if t < x { t + 1.0 } else { t };
+        if r == 0.0 { x * 0.0 } else { r }
+    } else { if x != x { nan64() } else { x } }
+}
+
+// ── powers of two ───────────────────────────────────────────────────────
+
+// 2^(k), for k a whole number from -1022 to 1023; 1 for any other.
+fn two_to(k: f64) -> f64
+    uses { }
+{
+    let t: u64 = u64(k + 1023.0);
+    if t >= 1 && t <= 2046 { f64_from_bits(t * 4503599627370496) } else { 1.0 }
+}
+
+// (y + yl) * 2^k, rounded once, for y within [1/2, 2], yl far smaller and k a
+// whole number from -1076 to 1100.
+fn scaled(y: f64, yl: f64, k: f64) -> f64
+    uses { }
+{
+    if k >= -1021.0 && k <= 1022.0 { (y + yl) * two_to(k) } else {
+        if k > 0.0 { (y + yl) * 2.0 * two_to(k - 1.0) } else {
+            // In units of 2^-1022. Below 1 the answer is a subnormal, which has
+            // the places of a number from 1 to 2, so it is rounded as one.
+            let up = two_to(k + 1022.0);
+            let a = y * up;
+            let al = yl * up;
+            let v = if a < 1.0 {
+                let h = 1.0 + a;
+                (h + (((1.0 - h) + a) + al)) - 1.0
+            } else { a + al };
+            v * f64_from_bits(4503599627370496)
+        }
+    }
+}
+
+// x * 2^n, rounded once.
+fn ldexp32(x: f32, n: i32) -> f32
+    uses { }
+{
+    if x != x { nan32() } else {
+        // Past 300 either way it is nothing or an infinity, whatever x is.
+        let k = if n > 300 { 300.0 } else { if n < -300 { -300.0 } else { f64(n) } };
+        f32(f64(x) * two_to(k))
+    }
+}
+
+// x * 2^n, rounded once.
+fn ldexp64(x: f64, n: i32) -> f64
+    uses { }
+{
+    if x != x { nan64() } else {
+        let size: u64 = to_bits(x) % 9223372036854775808;
+        if size == 0 || size == 9218868437227405312 { x } else {
+            // A subnormal is made normal first, and the 54 taken off again.
+            let low = size < 4503599627370496;
+            let a: u64 = if low {
+                to_bits(f64_from_bits(size) * 18014398509481984.0)
+            } else { size };
+            let exp: u64 = a / 4503599627370496;
+            let frac: u64 = a % 4503599627370496;
+            // The answer is 1.frac * 2^r. Every term here is a small whole number.
+            let r = f64(exp) - 1023.0 - (if low { 54.0 } else { 0.0 }) + f64(n);
+            let mag = if r > 1023.0 { inf64() } else {
+                if r < -1076.0 { 0.0 } else {
+                    if r >= -1022.0 {
+                        let e: u64 = u64(r + 1023.0);
+                        if e <= 2046 { f64_from_bits(e * 4503599627370496 + frac) } else { 0.0 }
+                    } else {
+                        // 2^(r + 1022) exactly, then down by 2^-1022, rounding once.
+                        let e: u64 = u64(r + 2045.0);
+                        if e <= 2046 {
+                            f64_from_bits(e * 4503599627370496 + frac)
+                                * f64_from_bits(4503599627370496)
+                        } else { 0.0 }
+                    }
+                }
+            };
+            turn64(mag, minus64(x))
+        }
+    }
+}
+
+// ── remainders ──────────────────────────────────────────────────────────
+
+type Exponent = u32 where this <= 2047
+
+// The remainder of x / y with the quotient taken towards zero, so it has the
+// sign of x. Exact. A NaN if x is infinite or y is nothing.
+fn fmod64(x: f64, y: f64) -> f64
+    uses { clock.deadline }
+{
+    let ax: u64 = to_bits(x) % 9223372036854775808;
+    let ay: u64 = to_bits(y) % 9223372036854775808;
+    if x != x || y != y || ax >= 9218868437227405312 || ay == 0 {
+        nan64()
+    } else {
+        if ax < ay { x } else {
+            if ax == ay { x * 0.0 } else {
+                // Each is m * 2^(e - 1075), with m a whole number under 2^53.
+                let ex: u64 = ax / 4503599627370496;
+                let ey: u64 = ay / 4503599627370496;
+                let mx: u64 = ax % 4503599627370496
+                    + (if ex == 0 { 0 } else { 4503599627370496 });
+                let my: u64 = ay % 4503599627370496
+                    + (if ey == 0 { 0 } else { 4503599627370496 });
+                let ux = Exponent(if ex == 0 { 1 } else { ex % 2048 });
+                let uy = Exponent(if ey == 0 { 1 } else { ey % 2048 });
+                // ax > ay, so the first of these is no smaller, and `my` is not 0.
+                if ux < uy || my == 0 { x } else {
+                    // Long division, eleven bits at a time: r < 2^53, so
+                    // r * 2^11 fits.
+                    let d: u32 = ux - uy;
+                    let r: u64 = mx % my;
+                    while d >= 11
+                        invariant r < my, my < 9007199254740992
+                        decreases d
+                    {
+                        r = r * 2048 % my;
+                        d = d - 11
+                    };
+                    while d > 0
+                        invariant r < my, my < 9007199254740992
+                        decreases d
+                    {
+                        r = r * 2 % my;
+                        d = d - 1
+                    };
+                    let mag = ldexp64(f64(r), i32(f64(uy) - 1075.0));
+                    turn64(mag, minus64(x))
+                }
+            }
+        }
+    }
+}
+
+// The remainder of x / y as `fmod64` has it, exact.
+fn fmod32(x: f32, y: f32) -> f32
+    uses { clock.deadline }
+{
+    let r = fmod64(f64(x), f64(y));
+    if r != r { nan32() } else { f32(r) }
+}
+
+// ── arithmetic in two f64s ──────────────────────────────────────────────
+
+// a + b exactly, whichever is the larger (Knuth).
+fn add_two(a: f64, b: f64) -> Two
+    uses { }
+{
+    let s = a + b;
+    let v = s - a;
+    Two { hi: s, lo: (a - (s - v)) + (b - v) }
+}
+
+// a * b exactly (Dekker), if neither is past 2^995 and the product is not tiny.
+// Each is cut into halves of 26 bits, whose products are exact.
+fn mul_two(a: f64, b: f64) -> Two
+    uses { }
+{
+    let p = a * b;
+    let ca = 134217729.0 * a;
+    let ah = ca - (ca - a);
+    let al = a - ah;
+    let cb = 134217729.0 * b;
+    let bh = cb - (cb - b);
+    let bl = b - bh;
+    Two { hi: p, lo: ((ah * bh - p) + ah * bl + al * bh) + al * bl }
+}
+
+// ── reducing an angle ───────────────────────────────────────────────────
+//
+// x = q * pi/2 + r, with |r| <= pi/4 or a hair over, and q one of 0, 1, 2, 3.
+
+type Turns = { q: u32, hi: f64, lo: f64 }
+
+// 2/pi, 32 bits to a word, after two words of nothing.
+fn two_over_pi(i: u32) -> u64
+    ensures result <= 4294967295
+    uses    { }
+{
+    if i < 20 {
+        if i < 10 {
+            if i < 5 {
+                if i < 2 { 0 } else { if i == 2 { 2734261102 } else {
+                    if i == 3 { 1313084713 } else { 4230436817 } } }
+            } else {
+                if i == 5 { 4113882560 } else { if i == 6 { 3680671129 } else {
+                    if i == 7 { 1011060801 } else { if i == 8 { 4266746795 } else {
+                        3736847713 } } } }
+            }
+        } else {
+            if i < 15 {
+                if i == 10 { 3072618042 } else { if i == 11 { 1112396512 } else {
+                    if i == 12 { 105459434 } else { if i == 13 { 164729372 } else {
+                        4263373596 } } } }
+            } else {
+                if i == 15 { 2972297022 } else { if i == 16 { 3900847605 } else {
+                    if i == 17 { 784024708 } else { if i == 18 { 3919343654 } else {
+                        3026157121 } } } }
+            }
+        }
+    } else {
+        if i < 30 {
+            if i < 25 {
+                if i == 20 { 965858873 } else { if i == 21 { 2203269620 } else {
+                    if i == 22 { 2625920907 } else { if i == 23 { 3187222587 } else {
+                        536385535 } } } }
+            } else {
+                if i == 25 { 3724908559 } else { if i == 26 { 4012839307 } else {
+                    if i == 27 { 1510632735 } else { if i == 28 { 1832287951 } else {
+                        667617719 } } } }
+            }
+        } else {
+            if i < 35 {
+                if i == 30 { 1330003814 } else { if i == 31 { 2657085997 } else {
+                    if i == 32 { 1965537991 } else { if i == 33 { 3957715323 } else {
+                        1023883767 } } } }
+            } else {
+                if i == 35 { 2320667370 } else { if i == 36 { 1811636145 } else {
+                    if i == 37 { 529358088 } else { if i == 38 { 1443049542 } else {
+                        if i == 39 { 4235946923 } else { 0 } } } } }
+            }
+        }
+    }
+}
+
+type Word = u64 where this <= 4294967295
+type High = u64 where this <= 2097151
+type Carry = u64 where this <= 8589934591
+type Place = u32 where this <= 100
+type Column = { out: Word, carry: Carry }
+
+// The 32 bits of 2/pi from bit `s` of word `i`, where p = 2^s.
+fn window(i: Place, p: Word) -> Word
+    uses { }
+{
+    let a: u64 = two_over_pi(i);
+    let b: u64 = two_over_pi(i + 1);
+    let pa: u64 = a * p;
+    let pb: u64 = b * p;
+    let w: u64 = (pa % 4294967296 + pb / 4294967296) % 4294967296;
+    Word(w)
+}
+
+// One column of a long multiplication: a*b + c*d + carry.
+fn column(a: Word, b: Word, c: Word, d: High, carry: Carry) -> Column
+    uses { }
+{
+    let p: u64 = a * b;
+    let q: u64 = c * d;
+    let lo: u64 = p % 4294967296 + q % 4294967296 + carry;
+    let out: u64 = lo % 4294967296;
+    let up: u64 = p / 4294967296 + q / 4294967296 + lo / 4294967296;
+    Column { out: Word(out), carry: Carry(up) }
+}
+
+// For a finite x of at least 2^19, by Payne and Hanek's method: |x| = m * 2^e
+// with m a whole number, and only the bits of 2/pi that reach the answer's
+// units, mod 4, and the 190 places after them are multiplied by m.
+fn turns_far(x: f64) -> Turns
+    uses { }
+{
+    let a: u64 = to_bits(x) % 9223372036854775808;
+    let exp: u64 = a / 4503599627370496;
+    let m: u64 = a % 4503599627370496 + 4503599627370496;
+    // e is exp - 1075, the first bit wanted is e - 2, and two words lead.
+    if exp < 1013 || exp > 2047 { Turns { q: 0, hi: x, lo: 0.0 } } else {
+        let at: u64 = exp - 1013;
+        let word: u64 = at / 32;
+        let i = Place(word);
+        let s: u64 = at % 32;
+        let lowest_bit: u32 = 1;
+        let bit: u32 = if s < 32 { shl(lowest_bit, u32(f64(s))) } else { 1 };
+        let p: u64 = bit;
+        let pw = Word(p);
+        let w0 = window(i, pw);
+        let i1 = Place(word + 1);
+        let w1 = window(i1, pw);
+        let i2 = Place(word + 2);
+        let w2 = window(i2, pw);
+        let i3 = Place(word + 3);
+        let w3 = window(i3, pw);
+        let i4 = Place(word + 4);
+        let w4 = window(i4, pw);
+        let i5 = Place(word + 5);
+        let w5 = window(i5, pw);
+        let low: u64 = m % 4294967296;
+        let top: u64 = m / 4294967296;
+        let ml = Word(low);
+        let mh = High(top);
+        let none = High(0);
+        let c0 = column(w5, ml, w5, none, Carry(0));
+        let c1 = column(w4, ml, w5, mh, c0.carry);
+        let c2 = column(w3, ml, w4, mh, c1.carry);
+        let c3 = column(w2, ml, w3, mh, c2.carry);
+        let c4 = column(w1, ml, w2, mh, c3.carry);
+        let c5 = column(w0, ml, w1, mh, c4.carry);
+        // The top two bits are the quadrant; round to the nearest, so that what
+        // is left is within a half either way.
+        let head: u64 = c5.out;
+        let quad: u64 = head / 1073741824;
+        let f: u64 = head % 1073741824;
+        let back = f >= 536870912;
+        let g3: u64 = c4.out;
+        let g2: u64 = c3.out;
+        let g1: u64 = c2.out;
+        let f4: u64 = if back { 1073741823 - f } else { f };
+        let h3: u64 = if back { 4294967295 - g3 } else { g3 };
+        let h2: u64 = if back { 4294967295 - g2 } else { g2 };
+        let h1: u64 = if back { 4294967295 - g1 } else { g1 };
+        let t = add_two(f64(f4) * 9.3132257461547852e-10,
+                        f64(h3) * 2.1684043449710089e-19);
+        let frac = add_two(t.hi, t.lo + (f64(h2) * 5.0487097934144756e-29
+                                         + f64(h1) * 1.1754943508222875e-38));
+        // Times pi/2.
+        let pr = mul_two(frac.hi, 1.5707963267948966);
+        let r = add_two(pr.hi, pr.lo + frac.hi * 6.123233995736766e-17
+                               + frac.lo * 1.5707963267948966);
+        let q: u64 = (quad + (if back { 1 } else { 0 })) % 4;
+        let neg = minus64(x);
+        let flip = back != neg;
+        let qq: u64 = if neg { (4 - q) % 4 } else { q };
+        Turns { q: u32(f64(qq)), hi: turn64(r.hi, flip), lo: turn64(r.lo, flip) }
+    }
+}
+
+// For any finite x. Up to 2^20, pi/2 is taken in four pieces of which the first
+// three have 33 bits, so that k times each is exact (Cody and Waite's method).
+fn turns(x: f64) -> Turns
+    uses { }
+{
+    let size = abs64(x);
+    if size <= 0.7853981633974483 { Turns { q: 0, hi: x, lo: 0.0 } } else {
+        if size < 1048576.0 {
+            // The nearest k, made positive so that the conversion rounds it.
+            let j: u32 = u32(x * 0.63661977236758138 + 1048576.5);
+            let k = f64(j) - 1048576.0;
+            let a = x - k * 1.5707963267341256;
+            let b = add_two(a, -(k * 6.077100506303966e-11));
+            let c = add_two(b.hi, -(k * 2.0222662487111665e-21));
+            let r = add_two(c.hi, b.lo + c.lo - k * 8.4784276603688996e-32);
+            Turns { q: j % 4, hi: r.hi, lo: r.lo }
+        } else { turns_far(x) }
+    }
+}
+
+// ── sine, cosine, tangent ───────────────────────────────────────────────
+
+// sin(r + rl) for |r| <= pi/4, as r plus the rest, unrounded.
+fn sin_two(r: f64, rl: f64) -> Two
+    uses { }
+{
+    let z = r * r;
+    let p = -0.16666666666666666 + z * (0.0083333333333333315
+          + z * (-0.00019841269841264567 + z * (2.7557319218954762e-06
+          + z * (-2.505210610025599e-08 + z * (1.6058510875319195e-10
+          + z * -7.5854864852359384e-13)))));
+    let rest = r * z * p + rl * (1.0 - 0.5 * z);
+    let s = r + rest;
+    Two { hi: s, lo: (r - s) + rest }
+}
+
+// cos(r + rl) likewise. r*r is taken exactly, as half of it is taken from 1.
+fn cos_two(r: f64, rl: f64) -> Two
+    uses { }
+{
+    let z = mul_two(r, r);
+    let p = 0.041666666666666664 + z.hi * (-0.0013888888888888887
+          + z.hi * (2.4801587301584367e-05 + z.hi * (-2.7557319221189102e-07
+          + z.hi * (2.0876755717584403e-09 + z.hi * (-1.1470449354466773e-11
+          + z.hi * 4.745198807202876e-14)))));
+    let h = 0.5 * z.hi;
+    let w = 1.0 - h;
+    let rest = ((1.0 - w) - h) + (z.hi * z.hi * p - r * rl - 0.5 * z.lo);
+    let c = w + rest;
+    Two { hi: c, lo: (w - c) + rest }
+}
+
+// The sine.
+fn sin64(x: f64) -> f64
+    uses { }
+{
+    let size = abs64(x);
+    // Below this sin x is x to the last bit; and this keeps the sign of -0.
+    if size < 7.450580596923828e-9 { x } else {
+        if size < inf64() {
+            let t = turns(x);
+            let v = if t.q % 2 == 0 { sin_two(t.hi, t.lo) } else { cos_two(t.hi, t.lo) };
+            turn64(v.hi, t.q >= 2)
+        } else { nan64() }
+    }
+}
+
+// The cosine.
+fn cos64(x: f64) -> f64
+    uses { }
+{
+    if abs64(x) < inf64() {
+        let t = turns(x);
+        let v = if t.q % 2 == 0 { cos_two(t.hi, t.lo) } else { sin_two(t.hi, t.lo) };
+        turn64(v.hi, t.q == 1 || t.q == 2)
+    } else { nan64() }
+}
+
+// Both at once, the angle being reduced only once.
+fn sincos64(x: f64) -> SinCos64
+    uses { }
+{
+    let size = abs64(x);
+    if size < inf64() {
+        let t = turns(x);
+        let s = sin_two(t.hi, t.lo);
+        let c = cos_two(t.hi, t.lo);
+        let odd = t.q % 2 == 1;
+        let a = turn64(if odd { c.hi } else { s.hi }, t.q >= 2);
+        let b = turn64(if odd { s.hi } else { c.hi }, t.q == 1 || t.q == 2);
+        SinCos64 { sin: if size < 7.450580596923828e-9 { x } else { a }, cos: b }
+    } else {
+        SinCos64 { sin: nan64(), cos: nan64() }
+    }
+}
+
+// The tangent. The quotient is taken in two f64s, so that errors do not add up.
+fn tan64(x: f64) -> f64
+    uses { }
+{
+    let size = abs64(x);
+    if size < 7.450580596923828e-9 { x } else {
+        if size < inf64() {
+            let t = turns(x);
+            let s = sin_two(t.hi, t.lo);
+            let c = cos_two(t.hi, t.lo);
+            let odd = t.q % 2 == 1;
+            // In an odd quadrant tan x is -cot r.
+            let nh = if odd { c.hi } else { s.hi };
+            let nl = if odd { c.lo } else { s.lo };
+            let dh = if odd { s.hi } else { c.hi };
+            let dl = if odd { s.lo } else { c.lo };
+            let q = nh / dh;
+            let p = mul_two(q, dh);
+            let v = q + (((nh - p.hi) - p.lo) + nl - q * dl) / dh;
+            turn64(v, odd)
+        } else { nan64() }
+    }
+}
+
+// The same for an f32, whose answer needs no second f64.
+
+type Near = { q: u32, r: f64 }
+
+fn turns_near(x: f64) -> Near
+    uses { }
+{
+    let size = abs64(x);
+    if size <= 0.7853981633974483 { Near { q: 0, r: x } } else {
+        if size < 524288.0 {
+            let j: u32 = u32(x * 0.63661977236758138 + 1048576.5);
+            let k = f64(j) - 1048576.0;
+            Near { q: j % 4,
+                   r: (x - k * 1.5707963267341256) - k * 6.0771005065061922e-11 }
+        } else {
+            let t = turns_far(x);
+            Near { q: t.q, r: t.hi }
+        }
+    }
+}
+
+fn sin_kernel(r: f64) -> f64
+    uses { }
+{
+    let z = r * r;
+    r + r * z * (-0.16666666666663596 + z * (0.0083333333308928115
+        + z * (-0.00019841266737518747 + z * (2.7555937170259983e-06
+        + z * -2.4800706240505861e-08))))
+}
+
+fn cos_kernel(r: f64) -> f64
+    uses { }
+{
+    let z = r * r;
+    1.0 - 0.5 * z + z * z * (0.041666666666664472 + z * (-0.0013888888887144039
+        + z * (2.4801585082648883e-05 + z * (-2.755633125022941e-07
+        + z * 2.0697074803485915e-09))))
+}
+
+// The sine.
+fn sin32(x: f32) -> f32
+    uses { }
+{
+    let size = abs32(x);
+    if size < 0.000244140625f { x } else {
+        if size < inf32() {
+            let t = turns_near(f64(x));
+            let v = if t.q % 2 == 0 { sin_kernel(t.r) } else { cos_kernel(t.r) };
+            f32(turn64(v, t.q >= 2))
+        } else { nan32() }
+    }
+}
+
+// The cosine.
+fn cos32(x: f32) -> f32
+    uses { }
+{
+    if abs32(x) < inf32() {
+        let t = turns_near(f64(x));
+        let v = if t.q % 2 == 0 { cos_kernel(t.r) } else { sin_kernel(t.r) };
+        f32(turn64(v, t.q == 1 || t.q == 2))
+    } else { nan32() }
+}
+
+// Both at once, the angle being reduced only once.
+fn sincos32(x: f32) -> SinCos32
+    uses { }
+{
+    let size = abs32(x);
+    if size < inf32() {
+        let t = turns_near(f64(x));
+        let s = sin_kernel(t.r);
+        let c = cos_kernel(t.r);
+        let odd = t.q % 2 == 1;
+        let a = turn64(if odd { c } else { s }, t.q >= 2);
+        let b = turn64(if odd { s } else { c }, t.q == 1 || t.q == 2);
+        SinCos32 { sin: if size < 0.000244140625f { x } else { f32(a) }, cos: f32(b) }
+    } else {
+        SinCos32 { sin: nan32(), cos: nan32() }
+    }
+}
+
+// The tangent.
+fn tan32(x: f32) -> f32
+    uses { }
+{
+    let size = abs32(x);
+    if size < 0.000244140625f { x } else {
+        if size < inf32() {
+            let t = turns_near(f64(x));
+            let s = sin_kernel(t.r);
+            let c = cos_kernel(t.r);
+            f32(if t.q % 2 == 0 { s / c } else { -c / s })
+        } else { nan32() }
+    }
+}
+
+// ── inverse trigonometry ────────────────────────────────────────────────
+//
+// atan q = atan c + atan t, where t = (q - c) / (1 + q c), with c one of 0,
+// 1/2 and 1, so that |t| <= 0.35.
+
+// atan(q + ql) for q within [0, 1], ql being far smaller.
+fn atan_unit(q: f64, ql: f64) -> Two
+    uses { }
+{
+    let mid = q > 0.35 && q <= 0.75;
+    let big = q > 0.75;
+    // t is top / bot. Both differences are exact; what the rounding of the sum
+    // and of the quotient lose of t is kept in `tl`.
+    let top = if mid { q - 0.5 } else { if big { q - 1.0 } else { q } };
+    let add = if mid { 0.5 * q } else { if big { q } else { 0.0 } };
+    let bot = 1.0 + add;
+    let botl = (1.0 - bot) + add;
+    let t = top / bot;
+    let back = mul_two(t, bot);
+    let tl = (((top - back.hi) - back.lo) - t * botl) / bot;
+    let ch = if mid { 0.46364760900080609 } else {
+        if big { 0.78539816339744828 } else { 0.0 } };
+    let cl = if mid { 2.2698777452961687e-17 } else {
+        if big { 3.061616997868383e-17 } else { 0.0 } };
+    let z = t * t;
+    let p = -0.33333333333333331 + z * (0.20000000000000001
+          + z * (-0.14285714285714196 + z * (0.1111111111109499
+          + z * (-0.090909090893987424 + z * (0.0769230760794124
+          + z * (-0.066666636345814351 + z * (0.058822796797110437
+          + z * (-0.052619402805398993 + z * (0.047478991697231472
+          + z * (-0.042374966544562492 + z * (0.03422987980975839
+          + z * -0.018198020730953054)))))))))));
+    add_two(ch, t + (t * z * p + (cl + tl / (1.0 + z) + ql / (1.0 + q * q))))
+}
+
+// pi/2 - a.
+fn from_right(a: Two) -> Two
+    uses { }
+{
+    let s = add_two(1.5707963267948966, -a.hi);
+    add_two(s.hi, s.lo + (6.123233995736766e-17 - a.lo))
+}
+
+// The angle whose tangent is n / d, both no less than 0 and not both nothing,
+// each in two f64s. n and d are of a size whose products do not underflow.
+fn angle(n: f64, nl: f64, d: f64, dl: f64) -> Two
+    uses { }
+{
+    let swap = n > d;
+    let a = if swap { d } else { n };
+    let al = if swap { dl } else { nl };
+    let b = if swap { n } else { d };
+    let bl = if swap { nl } else { dl };
+    let q = a / b;
+    let p = mul_two(q, b);
+    let ql = (((a - p.hi) - p.lo) + al - q * bl) / b;
+    let v = atan_unit(q, ql);
+    if swap { from_right(v) } else { v }
+}
+
+// The angle whose tangent is x, from -pi/2 to pi/2.
+fn atan64(x: f64) -> f64
+    uses { }
+{
+    let size = abs64(x);
+    if size < 7.450580596923828e-9 { x } else {
+        if size != size { nan64() } else {
+            let v = if size > 1152921504606846976.0 { 1.5707963267948966 } else {
+                let a = angle(size, 0.0, 1.0, 0.0);
+                a.hi
+            };
+            turn64(v, x < 0.0)
+        }
+    }
+}
+
+// The angle of the point (x, y), from -pi to pi.
+fn atan2_64(y: f64, x: f64) -> f64
+    uses { }
+{
+    if x != x || y != y { nan64() } else {
+        let ay = abs64(y);
+        let ax = abs64(x);
+        let both_nothing = ay == 0.0 && ax == 0.0;
+        let both_endless = ay == inf64() && ax == inf64();
+        let n = if both_nothing { 0.0 } else { if both_endless { 1.0 } else { ay } };
+        let d = if both_nothing || both_endless { 1.0 } else { ax };
+        let swap = n > d;
+        let q = if swap { d / n } else { n / d };
+        let u = atan_unit(q, 0.0);
+        let a = if swap { from_right(u) } else { u };
+        let v = if minus64(x) {
+            3.1415926535897931 - (a.hi - (1.2246467991473532e-16 - a.lo))
+        } else { a.hi };
+        turn64(v, minus64(y))
+    }
+}
+
+// sqrt(1 - x^2) in two f64s, for x within [0, 1).
+fn other_side(x: f64) -> Two
+    uses { }
+{
+    let p = mul_two(x, x);
+    let u = 1.0 - p.hi;
+    let ul = ((1.0 - u) - p.hi) - p.lo;
+    let w = add_two(u, ul);
+    let s = sqrt(w.hi);
+    let m = mul_two(s, s);
+    Two { hi: s, lo: ((w.hi - m.hi) - m.lo + w.lo) / (2.0 * s) }
+}
+
+// The angle whose sine is x, from -pi/2 to pi/2.
+fn asin64(x: f64) -> f64
+    uses { }
+{
+    let size = abs64(x);
+    if size < 7.450580596923828e-9 { x } else {
+        if size < 1.0 {
+            let s = other_side(size);
+            let a = angle(size, 0.0, s.hi, s.lo);
+            turn64(a.hi, x < 0.0)
+        } else {
+            if size == 1.0 { turn64(1.5707963267948966, x < 0.0) } else { nan64() }
+        }
+    }
+}
+
+// The angle whose cosine is x, from 0 to pi.
+fn acos64(x: f64) -> f64
+    uses { }
+{
+    let size = abs64(x);
+    if size < 1.0 {
+        if size < 8.673617379884035e-19 { 1.5707963267948966 } else {
+            let s = other_side(size);
+            let a = angle(s.hi, s.lo, size, 0.0);
+            if x < 0.0 {
+                3.1415926535897931 - (a.hi - (1.2246467991473532e-16 - a.lo))
+            } else { a.hi }
+        }
+    } else {
+        if x == 1.0 { 0.0 } else {
+            if x == -1.0 { 3.1415926535897931 } else { nan64() }
+        }
+    }
+}
+
+// The same for f32s: one division, and a shorter polynomial.
+
+// The angle whose tangent is n / d, both no less than 0, one of them more than
+// 0, and not both infinite.
+fn angle_near(n: f64, d: f64) -> f64
+    uses { }
+{
+    let swap = n > d;
+    let lo = if swap { d } else { n };
+    let hi = if swap { n } else { d };
+    let mid = lo > 0.35 * hi && lo <= 0.75 * hi;
+    let big = lo > 0.75 * hi;
+    let top = if mid { lo - 0.5 * hi } else { if big { lo - hi } else { lo } };
+    let bottom = if mid { hi + 0.5 * lo } else { if big { lo + hi } else { hi } };
+    let c = if mid { 0.46364760900080609 } else {
+        if big { 0.78539816339744828 } else { 0.0 } };
+    let t = top / bottom;
+    let z = t * t;
+    let p = -0.33333333333333193 + z * (0.19999999999814852
+          + z * (-0.14285714245292033 + z * (0.11111107702611465
+          + z * (-0.090907645172756277 + z * (0.076888417405078707
+          + z * (-0.06617348137198853 + z * (0.054649645323457133
+          + z * -0.03262271051363904)))))));
+    let a = c + (t + t * z * p);
+    if swap { 1.5707963267948966 - a } else { a }
+}
+
+// The angle whose tangent is x, from -pi/2 to pi/2.
+fn atan32(x: f32) -> f32
+    uses { }
+{
+    let size = abs32(x);
+    if size < 0.000244140625f { x } else {
+        if x != x { nan32() } else {
+            turn32(f32(angle_near(f64(size), 1.0)), x < 0.0f)
+        }
+    }
+}
+
+// The angle of the point (x, y), from -pi to pi.
+fn atan2_32(y: f32, x: f32) -> f32
+    uses { }
+{
+    if x != x || y != y { nan32() } else {
+        let ay = abs32(y);
+        let ax = abs32(x);
+        let both_nothing = ay == 0.0f && ax == 0.0f;
+        let both_endless = ay == inf32() && ax == inf32();
+        let n = if both_nothing { 0.0 } else { if both_endless { 1.0 } else { f64(ay) } };
+        let d = if both_nothing || both_endless { 1.0 } else { f64(ax) };
+        let a = angle_near(n, d);
+        let v = if minus32(x) { 3.1415926535897931 - a } else { a };
+        turn32(f32(v), minus32(y))
+    }
+}
+
+// The angle whose sine is x, from -pi/2 to pi/2.
+fn asin32(x: f32) -> f32
+    uses { }
+{
+    let size = abs32(x);
+    if size < 0.000244140625f { x } else {
+        if size <= 1.0f {
+            let v = f64(size);
+            let s = sqrt((1.0 - v) * (1.0 + v));
+            turn32(f32(angle_near(v, s)), x < 0.0f)
+        } else { nan32() }
+    }
+}
+
+// The angle whose cosine is x, from 0 to pi.
+fn acos32(x: f32) -> f32
+    uses { }
+{
+    let size = abs32(x);
+    if size <= 1.0f {
+        let v = f64(size);
+        let s = sqrt((1.0 - v) * (1.0 + v));
+        let a = angle_near(s, v);
+        f32(if x < 0.0f { 3.1415926535897931 - a } else { a })
+    } else { nan32() }
+}
+
+// ── exponential and logarithm ───────────────────────────────────────────
+
+// e^(x + xl), for x within [-746, 710] and xl far smaller. x = k ln 2 + r with
+// |r| <= ln 2 / 2, so that the answer is 2^k e^r.
+fn exp_core(x: f64, xl: f64) -> f64
+    uses { }
+{
+    let j: u32 = u32(x * 1.4426950408889634 + 1500.5);
+    let k = f64(j) - 1500.0;
+    // The first piece of ln 2 has 42 bits, so k times it is exact.
+    let a = x - k * 0.69314718055989033;
+    let b = k * 5.4979230187083712e-14 - xl;
+    let r = a - b;
+    let c = (a - r) - b;
+    let p = 0.5 + r * (0.16666666666666671 + r * (0.041666666666666671
+          + r * (0.0083333333333260699 + r * (0.0013888888888883703
+          + r * (0.00019841269875048905 + r * (2.4801587325710759e-05
+          + r * (2.7557255110978891e-06 + r * (2.7557273436570488e-07
+          + r * (2.5105337244665209e-08 + r * 2.0914772832248089e-09)))))))));
+    let s = 1.0 + r;
+    let q = r * r * p;
+    scaled(s, ((1.0 - s) + r) + (q + c * (s + q)), k)
+}
+
+// e to the x.
+fn exp64(x: f64) -> f64
+    uses { }
+{
+    if x != x { nan64() } else {
+        if x > 709.782712893384 { inf64() } else {
+            if x < -745.2 { 0.0 } else { exp_core(x, 0.0) }
+        }
+    }
+}
+
+// e to the x.
+fn exp32(x: f32) -> f32
+    uses { }
+{
+    if x != x { nan32() } else {
+        if x > 89.0f { inf32() } else {
+            if x < -104.0f { 0.0f } else {
+                let v = f64(x);
+                let j: u32 = u32(v * 1.4426950408889634 + 1500.5);
+                let k = f64(j) - 1500.0;
+                let r = (v - k * 0.69314718055989033) - k * 5.4979230187083712e-14;
+                let p = 0.49999999999954664 + r * (0.16666666666662547
+                      + r * (0.041666666787151883 + r * (0.0083333333442835097
+                      + r * (0.0013888838864937079 + r * (0.00019841224376436001
+                      + r * (2.486803358817772e-05
+                      + r * 2.7617713281815833e-06))))));
+                f32((1.0 + (r + r * r * p)) * two_to(k))
+            }
+        }
+    }
+}
+
+// x = 2^k m, with m within [sqrt 1/2, sqrt 2].
+type Split = { k: f64, m: f64 }
+
+// Of a finite x that is more than 0.
+fn split(x: f64) -> Split
+    uses { }
+{
+    let n: u64 = to_bits(x);
+    let low = n < 4503599627370496;
+    let a: u64 = if low { to_bits(x * 18014398509481984.0) } else { n };
+    let frac: u64 = a % 4503599627370496;
+    let e: u64 = a / 4503599627370496;
+    let m = f64_from_bits(frac + 4607182418800017408);
+    let up = m > 1.4142135623730951;
+    let k = f64(e) - 1023.0 - (if low { 54.0 } else { 0.0 });
+    Split { k: if up { k + 1.0 } else { k }, m: if up { m * 0.5 } else { m } }
+}
+
+// The natural logarithm of a finite x > 0: k ln 2 + 2 atanh s, where
+// s = (m - 1) / (m + 1).
+fn log_core(x: f64) -> f64
+    uses { }
+{
+    let v = split(x);
+    let f = v.m - 1.0;
+    let d = 2.0 + f;
+    let dl = (2.0 - d) + f;
+    let s = f / d;
+    let p = mul_two(s, d);
+    let sl = (((f - p.hi) - p.lo) - s * dl) / d;
+    let z = s * s;
+    let l = 0.66666666666666663 + z * (0.40000000000000885
+          + z * (0.28571428570799784 + z * (0.22222222392581045
+          + z * (0.18181795547521137 + z * (0.15386244737621665
+          + z * (0.13268638369266825 + z * 0.13088034850927555))))));
+    let u = add_two(v.k * 0.69314718055989033, 2.0 * s);
+    u.hi + (u.lo + (v.k * 5.4979230187083712e-14 + (2.0 * sl + s * z * l)))
+}
+
+// The natural logarithm.
+fn log64(x: f64) -> f64
+    uses { }
+{
+    if x > 0.0 {
+        if x < inf64() { log_core(x) } else { x }
+    } else {
+        if x == 0.0 { -inf64() } else { nan64() }
+    }
+}
+
+// The natural logarithm.
+fn log32(x: f32) -> f32
+    uses { }
+{
+    if x > 0.0f {
+        if x < inf32() {
+            let v = split(f64(x));
+            let f = v.m - 1.0;
+            let s = f / (2.0 + f);
+            let z = s * s;
+            let l = 0.66666666667378682 + z * (0.39999998792441688
+                  + z * (0.28571755535032944 + z * (0.22191337428065783
+                  + z * 0.19363884986633198)));
+            f32(v.k * 0.69314718055994529 + (2.0 * s + s * z * l))
+        } else { x }
+    } else {
+        if x == 0.0f { -inf32() } else { nan32() }
+    }
+}
+
+// ── powers ──────────────────────────────────────────────────────────────
+
+// The logarithm of a finite x > 0 to some 20 bits more than an f64 holds, as
+// the power of a number needs: y ln x can be near 710, and its error is the
+// relative error of the answer.
+fn log_fine(x: f64) -> Two
+    uses { }
+{
+    let v = split(x);
+    let f = v.m - 1.0;
+    let d = 2.0 + f;
+    let dl = (2.0 - d) + f;
+    let s = f / d;
+    let p = mul_two(s, d);
+    let sl = (((f - p.hi) - p.lo) - s * dl) / d;
+    // z = s^2 and c = s^3, each in two.
+    let z = mul_two(s, s);
+    let zl = z.lo + 2.0 * s * sl;
+    let c = mul_two(s, z.hi);
+    let cl = c.lo + s * zl + sl * z.hi;
+    // 2/3 s^3
+    let t = mul_two(c.hi, 0.66666666666666663);
+    let tl = t.lo + c.hi * 3.7007434154171883e-17 + cl * 0.66666666666666663;
+    // 2/5 s^5
+    let e = mul_two(c.hi, z.hi);
+    let el = e.lo + c.hi * zl + cl * z.hi;
+    let g = mul_two(e.hi, 0.40000000000000002);
+    let gl = g.lo + e.hi * -2.2204460492503132e-17 + el * 0.40000000000000002;
+    // The rest, from 2/7 s^7, is small enough to do in one.
+    let y = z.hi;
+    let more = e.hi * y * (0.2857142857142857 + y * (0.22222222222222221
+             + y * (0.18181818181818121 + y * (0.15384615384641775
+             + y * (0.13333333327523866 + y * (0.1176470661609639
+             + y * (0.10526259462925118 + y * (0.095264784300155683
+             + y * (0.086196371520301254 + y * 0.091828705851177278)))))))));
+    // ln 2 in three pieces, the first two of 42 bits.
+    let a = add_two(v.k * 0.69314718055989033, 2.0 * s);
+    let b = add_two(a.hi, v.k * 5.4979230187085024e-14);
+    let h = add_two(b.hi, t.hi);
+    let i = add_two(h.hi, g.hi);
+    add_two(i.hi, a.lo + b.lo + h.lo + i.lo + 2.0 * sl + tl + gl + more
+                  + v.k * -1.3124698417785255e-27)
+}
+
+// What pow(x, y) is, or |x| raised to y is still to be worked out, to be turned
+// if `turn`.
+type Raise = | Done(f64) | Work(f64, bool)
+
+// Every case of Annex F, for both widths.
+fn pow_cases(x: f64, y: f64) -> Raise
+    uses { }
+{
+    if y == 0.0 || x == 1.0 { Done(1.0) } else {
+        if x != x || y != y { Done(nan64()) } else {
+            let size = abs64(x);
+            let tall = abs64(y);
+            // Is |x|^y on the large side of 1?
+            let grows = (size > 1.0) == (y > 0.0);
+            if tall == inf64() {
+                Done(if size == 1.0 { 1.0 } else { if grows { inf64() } else { 0.0 } })
+            } else {
+                // Every f64 from 2^53 up is even.
+                let whole = tall >= 9007199254740992.0 || f64(i64(y)) == y;
+                let half = y * 0.5;
+                let odd = whole && tall < 9007199254740992.0 && f64(i64(half)) != half;
+                let turn = odd && minus64(x);
+                if size == 0.0 {
+                    Done(turn64(if y < 0.0 { inf64() } else { 0.0 }, turn))
+                } else {
+                    if size == inf64() {
+                        Done(turn64(if y < 0.0 { 0.0 } else { inf64() }, turn))
+                    } else {
+                        if x < 0.0 && !whole { Done(nan64()) } else {
+                            // So tall a y takes any |x| but 1 out of range.
+                            if tall > 18446744073709551616.0 {
+                                Done(if size == 1.0 { 1.0 } else {
+                                    if grows { inf64() } else { 0.0 } })
+                            } else { Work(size, turn) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// x raised to y.
+fn pow64(x: f64, y: f64) -> f64
+    uses { }
+{
+    match pow_cases(x, y) {
+        Done(v) => v,
+        Work(size, turn) => {
+            let l = log_fine(size);
+            let p = mul_two(y, l.hi);
+            let pl = p.lo + y * l.lo;
+            let v = if p.hi > 710.0 { inf64() } else {
+                if p.hi < -746.0 { 0.0 } else { exp_core(p.hi, pl) }
+            };
+            turn64(v, turn)
+        },
+    }
+}
+
+// x raised to y.
+fn pow32(x: f32, y: f32) -> f32
+    uses { }
+{
+    // The square is exact in f64, and so rounds correctly.
+    if y == 2.0f {
+        if x != x { nan32() } else { x * x }
+    } else {
+        match pow_cases(f64(x), f64(y)) {
+            Done(v) => if v != v { nan32() } else { f32(v) },
+            Work(size, turn) => {
+                let p = f64(y) * log_core(size);
+                let v = if p > 100.0 { inf64() } else {
+                    if p < -110.0 { 0.0 } else { exp_core(p, 0.0) }
+                };
+                f32(turn64(v, turn))
+            },
+        }
+    }
+}

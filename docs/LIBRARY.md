@@ -505,6 +505,485 @@ fn raw_read_shut(id: u32) -> bool
     uses { file.read }
 ```
 
+## float
+
+**`Two`** — An f64 as two, `lo` no more than half a unit in the last place of `hi`: about 107 bits of one number.
+
+```
+type Two = { hi: f64, lo: f64 }
+```
+
+**`SinCos32`** — A sine and a cosine of one angle.
+
+```
+type SinCos32 = { sin: f32, cos: f32 }
+```
+
+**`SinCos64`** — The same, in f64.
+
+```
+type SinCos64 = { sin: f64, cos: f64 }
+```
+
+**`nan32`** — The NaN every function here gives.
+
+```
+fn nan32() -> f32
+```
+
+**`nan64`** — The same, in f64.
+
+```
+fn nan64() -> f64
+```
+
+**`inf32`** — Infinity. `-inf32()` is the other one.
+
+```
+fn inf32() -> f32
+```
+
+**`inf64`** — The same, in f64.
+
+```
+fn inf64() -> f64
+```
+
+**`minus32`** — Is the sign bit set? It is of -0.0, and is not of a NaN.
+
+```
+fn minus32(x: f32) -> bool
+```
+
+**`minus64`** — The same, in f64.
+
+```
+fn minus64(x: f64) -> bool
+```
+
+**`turn32`** — `x` with its sign turned, if `turn`.
+
+```
+fn turn32(x: f32, turn: bool) -> f32
+```
+
+**`turn64`** — The same, in f64.
+
+```
+fn turn64(x: f64, turn: bool) -> f64
+```
+
+**`abs32`** — The size of `x`, without its sign.
+
+```
+fn abs32(x: f32) -> f32
+```
+
+**`abs64`** — The same, in f64.
+
+```
+fn abs64(x: f64) -> f64
+```
+
+**`trunc32`** — Towards zero.
+
+```
+fn trunc32(x: f32) -> f32
+```
+
+**`trunc64`** — Towards zero.
+
+```
+fn trunc64(x: f64) -> f64
+```
+
+**`floor32`** — The whole number at or below.
+
+```
+fn floor32(x: f32) -> f32
+```
+
+**`floor64`** — The whole number at or below.
+
+```
+fn floor64(x: f64) -> f64
+```
+
+**`ceil32`** — The whole number at or above.
+
+```
+fn ceil32(x: f32) -> f32
+```
+
+**`ceil64`** — The whole number at or above.
+
+```
+fn ceil64(x: f64) -> f64
+```
+
+**`two_to`** — 2^(k), for k a whole number from -1022 to 1023; 1 for any other.
+
+```
+fn two_to(k: f64) -> f64
+```
+
+**`scaled`** — (y + yl) * 2^k, rounded once, for y within [1/2, 2], yl far smaller and k a whole number from -1076 to 1100.
+
+```
+fn scaled(y: f64, yl: f64, k: f64) -> f64
+```
+
+**`ldexp32`** — x * 2^n, rounded once.
+
+```
+fn ldexp32(x: f32, n: i32) -> f32
+```
+
+**`ldexp64`** — x * 2^n, rounded once.
+
+```
+fn ldexp64(x: f64, n: i32) -> f64
+```
+
+**`Exponent`**
+
+```
+type Exponent = u32 where this <= 2047
+```
+
+**`fmod64`** — The remainder of x / y with the quotient taken towards zero, so it has the sign of x. Exact. A NaN if x is infinite or y is nothing.
+
+```
+fn fmod64(x: f64, y: f64) -> f64
+    uses { clock.deadline }
+```
+
+**`fmod32`** — The remainder of x / y as `fmod64` has it, exact.
+
+```
+fn fmod32(x: f32, y: f32) -> f32
+    uses { clock.deadline }
+```
+
+**`add_two`** — a + b exactly, whichever is the larger (Knuth).
+
+```
+fn add_two(a: f64, b: f64) -> Two
+```
+
+**`mul_two`** — a * b exactly (Dekker), if neither is past 2^995 and the product is not tiny. Each is cut into halves of 26 bits, whose products are exact.
+
+```
+fn mul_two(a: f64, b: f64) -> Two
+```
+
+**`Turns`**
+
+```
+type Turns = { q: u32, hi: f64, lo: f64 }
+```
+
+**`two_over_pi`** — 2/pi, 32 bits to a word, after two words of nothing.
+
+```
+fn two_over_pi(i: u32) -> u64
+    ensures result <= 4294967295
+```
+
+**`Word`**
+
+```
+type Word = u64 where this <= 4294967295
+```
+
+**`High`**
+
+```
+type High = u64 where this <= 2097151
+```
+
+**`Carry`**
+
+```
+type Carry = u64 where this <= 8589934591
+```
+
+**`Place`**
+
+```
+type Place = u32 where this <= 100
+```
+
+**`Column`**
+
+```
+type Column = { out: Word, carry: Carry }
+```
+
+**`window`** — The 32 bits of 2/pi from bit `s` of word `i`, where p = 2^s.
+
+```
+fn window(i: Place, p: Word) -> Word
+```
+
+**`column`** — One column of a long multiplication: a*b + c*d + carry.
+
+```
+fn column(a: Word, b: Word, c: Word, d: High, carry: Carry) -> Column
+```
+
+**`turns_far`** — For a finite x of at least 2^19, by Payne and Hanek's method: |x| = m * 2^e with m a whole number, and only the bits of 2/pi that reach the answer's units, mod 4, and the 190 places after them are multiplied by m.
+
+```
+fn turns_far(x: f64) -> Turns
+```
+
+**`turns`** — For any finite x. Up to 2^20, pi/2 is taken in four pieces of which the first three have 33 bits, so that k times each is exact (Cody and Waite's method).
+
+```
+fn turns(x: f64) -> Turns
+```
+
+**`sin_two`** — sin(r + rl) for |r| <= pi/4, as r plus the rest, unrounded.
+
+```
+fn sin_two(r: f64, rl: f64) -> Two
+```
+
+**`cos_two`** — cos(r + rl) likewise. r*r is taken exactly, as half of it is taken from 1.
+
+```
+fn cos_two(r: f64, rl: f64) -> Two
+```
+
+**`sin64`** — The sine.
+
+```
+fn sin64(x: f64) -> f64
+```
+
+**`cos64`** — The cosine.
+
+```
+fn cos64(x: f64) -> f64
+```
+
+**`sincos64`** — Both at once, the angle being reduced only once.
+
+```
+fn sincos64(x: f64) -> SinCos64
+```
+
+**`tan64`** — The tangent. The quotient is taken in two f64s, so that errors do not add up.
+
+```
+fn tan64(x: f64) -> f64
+```
+
+**`Near`**
+
+```
+type Near = { q: u32, r: f64 }
+```
+
+**`turns_near`**
+
+```
+fn turns_near(x: f64) -> Near
+```
+
+**`sin_kernel`**
+
+```
+fn sin_kernel(r: f64) -> f64
+```
+
+**`cos_kernel`**
+
+```
+fn cos_kernel(r: f64) -> f64
+```
+
+**`sin32`** — The sine.
+
+```
+fn sin32(x: f32) -> f32
+```
+
+**`cos32`** — The cosine.
+
+```
+fn cos32(x: f32) -> f32
+```
+
+**`sincos32`** — Both at once, the angle being reduced only once.
+
+```
+fn sincos32(x: f32) -> SinCos32
+```
+
+**`tan32`** — The tangent.
+
+```
+fn tan32(x: f32) -> f32
+```
+
+**`atan_unit`** — atan(q + ql) for q within [0, 1], ql being far smaller.
+
+```
+fn atan_unit(q: f64, ql: f64) -> Two
+```
+
+**`from_right`** — pi/2 - a.
+
+```
+fn from_right(a: Two) -> Two
+```
+
+**`angle`** — The angle whose tangent is n / d, both no less than 0 and not both nothing, each in two f64s. n and d are of a size whose products do not underflow.
+
+```
+fn angle(n: f64, nl: f64, d: f64, dl: f64) -> Two
+```
+
+**`atan64`** — The angle whose tangent is x, from -pi/2 to pi/2.
+
+```
+fn atan64(x: f64) -> f64
+```
+
+**`atan2_64`** — The angle of the point (x, y), from -pi to pi.
+
+```
+fn atan2_64(y: f64, x: f64) -> f64
+```
+
+**`other_side`** — sqrt(1 - x^2) in two f64s, for x within [0, 1).
+
+```
+fn other_side(x: f64) -> Two
+```
+
+**`asin64`** — The angle whose sine is x, from -pi/2 to pi/2.
+
+```
+fn asin64(x: f64) -> f64
+```
+
+**`acos64`** — The angle whose cosine is x, from 0 to pi.
+
+```
+fn acos64(x: f64) -> f64
+```
+
+**`angle_near`** — The angle whose tangent is n / d, both no less than 0, one of them more than 0, and not both infinite.
+
+```
+fn angle_near(n: f64, d: f64) -> f64
+```
+
+**`atan32`** — The angle whose tangent is x, from -pi/2 to pi/2.
+
+```
+fn atan32(x: f32) -> f32
+```
+
+**`atan2_32`** — The angle of the point (x, y), from -pi to pi.
+
+```
+fn atan2_32(y: f32, x: f32) -> f32
+```
+
+**`asin32`** — The angle whose sine is x, from -pi/2 to pi/2.
+
+```
+fn asin32(x: f32) -> f32
+```
+
+**`acos32`** — The angle whose cosine is x, from 0 to pi.
+
+```
+fn acos32(x: f32) -> f32
+```
+
+**`exp_core`** — e^(x + xl), for x within [-746, 710] and xl far smaller. x = k ln 2 + r with |r| <= ln 2 / 2, so that the answer is 2^k e^r.
+
+```
+fn exp_core(x: f64, xl: f64) -> f64
+```
+
+**`exp64`** — e to the x.
+
+```
+fn exp64(x: f64) -> f64
+```
+
+**`exp32`** — e to the x.
+
+```
+fn exp32(x: f32) -> f32
+```
+
+**`Split`** — x = 2^k m, with m within [sqrt 1/2, sqrt 2].
+
+```
+type Split = { k: f64, m: f64 }
+```
+
+**`split`** — Of a finite x that is more than 0.
+
+```
+fn split(x: f64) -> Split
+```
+
+**`log_core`** — The natural logarithm of a finite x > 0: k ln 2 + 2 atanh s, where s = (m - 1) / (m + 1).
+
+```
+fn log_core(x: f64) -> f64
+```
+
+**`log64`** — The natural logarithm.
+
+```
+fn log64(x: f64) -> f64
+```
+
+**`log32`** — The natural logarithm.
+
+```
+fn log32(x: f32) -> f32
+```
+
+**`log_fine`** — The logarithm of a finite x > 0 to some 20 bits more than an f64 holds, as the power of a number needs: y ln x can be near 710, and its error is the relative error of the answer.
+
+```
+fn log_fine(x: f64) -> Two
+```
+
+**`Raise`** — What pow(x, y) is, or |x| raised to y is still to be worked out, to be turned if `turn`.
+
+```
+type Raise = | Done(f64) | Work(f64, bool)
+```
+
+**`pow_cases`** — Every case of Annex F, for both widths.
+
+```
+fn pow_cases(x: f64, y: f64) -> Raise
+```
+
+**`pow64`** — x raised to y.
+
+```
+fn pow64(x: f64, y: f64) -> f64
+```
+
+**`pow32`** — x raised to y.
+
+```
+fn pow32(x: f32, y: f32) -> f32
+```
+
 ## inflate
 
 **`Inflated`** — How it went.
