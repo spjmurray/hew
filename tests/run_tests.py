@@ -13,6 +13,10 @@ results is either a fix (update the expectation deliberately) or a bug.
 The cases are in `tests/parts/`, what they share in `tests/common.py` and
 `tests/programs.py`. Each part is a process of its own, the longest first;
 those in `ALONE` come last, one at a time.
+
+A new part is a file in `tests/parts/`, found by being there, and a row of
+`TABLE`. It reports by `common.case`. For a file with a `check(case)`, as
+`tests/floats.py` has, the part is what `parts/floats.py` is.
 """
 import argparse
 import ctypes
@@ -32,6 +36,38 @@ PARTS = os.path.join(HERE, "parts")
 # Each part: the seconds it takes, until this machine has its own figure, and
 # the fewest cases it may report. A part that gains cases should say so here.
 TABLE = {
+    "duke_proved_1": (468, 21),
+    "duke_refuted_1": (252, 20),
+    "duke_proved_2": (237, 13),
+    "duke_runs": (231, 65),
+    "containers": (219, 19),
+    "duke_proved_3": (200, 13),
+    "hashed_map": (199, 20),
+    "lrat": (186, 60),
+    "duke_tapes": (164, 46),
+    "vacid": (161, 47),
+    "duke_refuted_3": (158, 20),
+    "duke_proved_4": (158, 12),
+    "duke_refuted_2": (154, 20),
+    "programs": (135, 45),
+    "ordered_map": (122, 12),
+    "lowering": (94, 123),
+    "proofs": (88, 33),
+    "servers": (87, 118),
+    "unsound": (84, 221),
+    "prover": (80, 29),
+    "compiled_maps": (57, 33),
+    "duke_readers": (53, 38),
+    "duke_std": (51, 14),
+    "compiled": (27, 30),
+    "floats": (20, 39),
+    "checker": (5, 156),
+    "duke_wire": (4, 9),
+    "modules": (4, 39),
+    "ownership": (3, 45),
+    "language": (1, 82),
+    "deadlines": (1, 96),
+    "maps": (1, 31),
 }
 # What a busy machine could make fail.
 ALONE = {
@@ -42,9 +78,30 @@ ALONE = {
 }
 
 
-def die_with_parent():
-    """A part goes when the runner does, however that was."""
-    ctypes.CDLL(None).prctl(1, signal.SIGKILL)
+def outlive_nobody(runner):
+    """Go on in a child, and take its whole group when the runner goes.
+
+    A part is the leader of a group. What it starts would outlive it if the
+    runner were killed, so the leader only waits, for either of the two.
+    """
+    either = {signal.SIGTERM, signal.SIGCHLD}
+    signal.pthread_sigmask(signal.SIG_BLOCK, either)
+    ctypes.CDLL(None).prctl(1, signal.SIGTERM)          # PR_SET_PDEATHSIG
+    if os.getppid() != runner:
+        sys.exit(1)
+    child = os.fork()
+    if not child:
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, either)
+        ctypes.CDLL(None).prctl(1, signal.SIGKILL)
+        return
+    signal.signal(signal.SIGINT, signal.SIG_IGN)        # the child tidies up
+    while True:
+        if signal.sigwait(either) == signal.SIGTERM:
+            os.killpg(0, signal.SIGKILL)
+        done, status = os.waitpid(child, os.WNOHANG)
+        if done:
+            rc = os.waitstatus_to_exitcode(status)
+            os._exit(rc if rc >= 0 else 128 - rc)
 
 
 def clock(s):
@@ -71,10 +128,10 @@ class Part:
                "PYTHONPYCACHEPREFIX": os.path.join(tmp, "pycache")}
         with open(self.log, "w") as out:
             self.proc = subprocess.Popen(
-                [sys.executable, os.path.abspath(__file__), "--part", self.name]
+                [sys.executable, os.path.abspath(__file__), "--part", self.name,
+                 str(os.getpid())]
                 + ["-v"] * verbose, stdin=subprocess.DEVNULL, stdout=out,
-                stderr=subprocess.STDOUT, env=env, start_new_session=True,
-                preexec_fn=die_with_parent)
+                stderr=subprocess.STDOUT, env=env, start_new_session=True)
         self.began = time.monotonic()
 
     def poll(self):
@@ -258,8 +315,9 @@ def main():
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["--part"]:
-        name = sys.argv[2]
-        del sys.argv[1:3]
+        name, runner = sys.argv[2], int(sys.argv[3])
+        del sys.argv[1:4]
+        outlive_nobody(runner)
         runpy.run_path(os.path.join(PARTS, name + ".py"), run_name="__main__")
     else:
         sys.exit(main())

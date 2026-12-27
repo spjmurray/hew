@@ -1,6 +1,5 @@
-"""False programs, floats, and claims about lists."""
+"""False programs, hashes, and claims about lists."""
 import os
-import sys
 
 from common import ROOT, call, case, have_z3
 from programs import MAP_OWES
@@ -67,11 +66,6 @@ if have_z3():
                   for o in hewvc.verify(_c, {"lies"}, _how)]
             case(f"{_n}: is refuted, in {_how[0].__name__.lower()}",
                  any(k == "REFUTED" for _, k in _o), f"{_o}")
-
-    print("floats")
-    sys.path.insert(0, os.path.join(ROOT, "tests"))
-    import floats                                                  # noqa: E402
-    floats.check(case)
 
     # A hash is a function and in range, and that is all a proof may have.
     for _says, _src, _want in (
