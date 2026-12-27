@@ -1,0 +1,387 @@
+// Zip archives, read: PKWARE's APPNOTE. The entries of the central directory,
+// and any one of them, stored or deflated, with its CRC-32 checked. What is not
+// read, zip64, encryption, an archive in several parts and the other methods of
+// compression, is said to be so. All of it is proved: an archive may say
+// anything.
+//
+// The file is read where it is needed and not all at once, so one may be larger
+// than a list can hold. Names are bytes, as they are: what they mean, in which
+// case and with which slashes, is for whoever asks.
+
+use io { Byte }
+use bytes { inside, le16, le32, Crc, crc32 }
+use file { Source, read_at }
+use inflate { Work, Inflated, inflate, inflated }
+
+type Zipped =
+    | Fine
+    | Unreadable        // the file could not be read
+    | NotZip            // there is no end of a central directory
+    | Zip64
+    | Spanned           // in more than one part
+    | Encrypted
+    | Method            // neither stored nor deflated
+    | BadDirectory      // the central directory is not what its end says
+    | BadLocal          // a local header disagrees, or the data does not fit
+    | BadData(Inflated) // it did not inflate to the size given
+    | BadCrc
+    | TooBig            // more than a list can hold
+
+fact zipped(how: Zipped) -> bool
+{
+    match how {
+        Fine => true,
+        Unreadable => false,
+        NotZip => false,
+        Zip64 => false,
+        Spanned => false,
+        Encrypted => false,
+        Method => false,
+        BadDirectory => false,
+        BadLocal => false,
+        BadData(why) => false,
+        BadCrc => false,
+        TooBig => false,
+    }
+}
+
+// One entry, as the central directory has it. Its name is `name_len` bytes of
+// the directory from `name_at`; `offset` is of its local header.
+type Entry = {
+    name_at: u32,
+    name_len: u32,
+    flags: u32,
+    method: u32,
+    crc: u32,
+    packed: u32,
+    size: u32,
+    offset: u32
+}
+
+// An archive's directory. `base` is how many bytes are in front of the archive
+// in its file, as in one that begins with a program, and `end` is where the
+// directory starts, which all data comes before.
+type Archive = {
+    how: Zipped,
+    entries: list<Entry>,
+    directory: list<Byte>,
+    base: u64,
+    end: u64
+}
+
+// Append the `n` bytes at `at`, or say that they are not all there.
+fn fetch(f: &mut Source, at: u64, n: u32, into: &mut list<Byte>) -> bool
+    requires n <= 4294967295 - len(into)
+    ensures  result ==> len(into) == old(len(into)) + n,
+             len(into) >= old(len(into)),
+             len(into) <= old(len(into)) + n,
+             f.id == old(f.id),
+             f.size == old(f.size)
+    uses     { file.read }
+{
+    if n == 0 { true } else { read_at(f, at, into, n) == n }
+}
+
+fn failed(how: Zipped) -> Archive
+    ensures result.how == how
+    uses    { }
+{
+    let entries: list<Entry> = [];
+    let directory: list<Byte> = [];
+    Archive { how: how, entries: entries, directory: directory, base: 0,
+              end: 0 }
+}
+
+// Where the last end of a central directory starts in `xs`, or its length.
+fn last_end(xs: list<Byte>) -> u32
+    requires len(xs) <= 100000
+    ensures  result <= len(xs),
+             result < len(xs) ==> inside(result, 22, len(xs))
+    uses     { clock.deadline }
+{
+    let found = len(xs);
+    if len(xs) >= 22 {
+        let i = len(xs) - 22;
+        let go = true;
+        while go
+            invariant len(xs) >= 22,
+                      len(xs) <= 100000,
+                      i <= len(xs) - 22,
+                      found <= len(xs),
+                      found < len(xs) ==> inside(found, 22, len(xs))
+            decreases if go { i + 1 } else { 0 }
+        {
+            if le32(xs, i) == 101010256 {
+                found = i;
+                go = false;
+                true
+            } else {
+                if i == 0 { go = false; true } else { i = i - 1; true }
+            }
+        };
+        true
+    };
+    found
+}
+
+// The `total` entries that are the whole of `d`.
+fn entries_of(d: list<Byte>, total: u32) -> Archive
+    requires total <= 65535
+    uses     { clock.deadline }
+{
+    let entries: list<Entry> = [];
+    let how: Zipped = Fine;
+    let at: u32 = 0;
+    while zipped(how) && len(entries) < total
+        invariant at <= len(d),
+                  total <= 65535,
+                  len(entries) <= total
+        decreases if zipped(how) { total - len(entries) + 1 } else { 0 }
+    {
+        if !inside(at, 46, len(d)) || le32(d, at) != 33639248 {
+            how = BadDirectory;
+            true
+        } else {
+            let name_len = le16(d, at + 28);
+            let more = le16(d, at + 30) + le16(d, at + 32);
+            let e = Entry {
+                name_at: at + 46,
+                name_len: name_len,
+                flags: le16(d, at + 8),
+                method: le16(d, at + 10),
+                crc: le32(d, at + 16),
+                packed: le32(d, at + 20),
+                size: le32(d, at + 24),
+                offset: le32(d, at + 42)
+            };
+            let disk = le16(d, at + 34);
+            if !inside(at + 46, name_len + more, len(d)) {
+                how = BadDirectory;
+                true
+            } else {
+                if e.packed == 4294967295 || e.size == 4294967295
+                        || e.offset == 4294967295 {
+                    how = Zip64;
+                    true
+                } else {
+                    if disk != 0 {
+                        how = Spanned;
+                        true
+                    } else {
+                        entries = append(entries, e);
+                        at = at + 46 + name_len + more;
+                        true
+                    }
+                }
+            }
+        }
+    };
+    if zipped(how) && at != len(d) { how = BadDirectory; true };
+    Archive { how: how, entries: entries, directory: d, base: 0, end: 0 }
+}
+
+// The directory of the archive in `f`. Unless `how` is Fine there are no
+// entries to be relied on.
+fn directory(f: &mut Source) -> Archive
+    uses { file.read, clock.deadline }
+{
+    // The end is 22 bytes and a comment of up to 65535. Before it, 20 more
+    // would be where zip64 says it is there.
+    let size = f.size;
+    let want: u32 = if size < 65577 { Len32(size) } else { 65577 };
+    let from = if size >= want { size - want } else { 0 };
+    let tail: list<Byte> = [];
+    if !f.up || !fetch(f, from, want, tail) { failed(Unreadable) } else {
+        let p = last_end(tail);
+        if p >= len(tail) { failed(NotZip) } else {
+            let disk = le16(tail, p + 4);
+            let first = le16(tail, p + 6);
+            let here = le16(tail, p + 8);
+            let total = le16(tail, p + 10);
+            let dsize = le32(tail, p + 12);
+            let doff = le32(tail, p + 16);
+            let where_: u64 = p;
+            let end_at: u64 = if from <= 18446744073709000000 { from + where_ }
+                              else { where_ };
+            let locator = p >= 20 && inside(p - 20, 4, len(tail))
+                && le32(tail, p - 20) == 117853008;
+            if locator || total == 65535 || here == 65535 || dsize == 4294967295
+                    || doff == 4294967295 || disk == 65535 || first == 65535 {
+                failed(Zip64)
+            } else {
+                if disk != 0 || first != 0 || here != total {
+                    failed(Spanned)
+                } else {
+                    let wide: u64 = dsize;
+                    let off: u64 = doff;
+                    if wide > end_at || off > end_at - wide {
+                        failed(BadDirectory)
+                    } else {
+                        if dsize > 1000000000 { failed(TooBig) } else {
+                            let base = end_at - wide - off;
+                            let d: list<Byte> = [];
+                            if !fetch(f, base + off, dsize, d) {
+                                failed(Unreadable)
+                            } else {
+                                let a = entries_of(d, total);
+                                a.base = base;
+                                a.end = base + off;
+                                a
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+type Len32 = u32 where this <= 4294967295
+
+// Append the name of entry `i` to `into`. False if there is no room, or the
+// archive is not one `directory` gave.
+fn name_of(a: Archive, i: u32, into: &mut list<Byte>) -> bool
+    requires i < len(a.entries)
+    ensures  len(into) >= old(len(into))
+    uses     { clock.deadline }
+{
+    let at = a.entries[i].name_at;
+    let n = a.entries[i].name_len;
+    if !inside(at, n, len(a.directory)) || n > 4294967295 - len(into) { false }
+    else {
+        let k: u32 = 0;
+        while k < n
+            invariant k <= n,
+                      at <= len(a.directory),
+                      n <= len(a.directory) - at,
+                      n <= 4294967295 - old(len(into)),
+                      len(into) == old(len(into)) + k
+            decreases n - k
+        {
+            into = append(into, a.directory[at + k]);
+            k = k + 1
+        };
+        true
+    }
+}
+
+// Is the name in the local header `head`, from 30 on, the directory's?
+fn same_name(head: list<Byte>, d: list<Byte>, at: u32, n: u32) -> bool
+    uses { clock.deadline }
+{
+    if !inside(30, n, len(head)) || !inside(at, n, len(d)) { false } else {
+        let k: u32 = 0;
+        while k < n && head[30 + k].b == d[at + k].b
+            invariant k <= n,
+                      inside(30, n, len(head)),
+                      inside(at, n, len(d))
+            decreases n - k
+        {
+            k = k + 1
+        };
+        k == n
+    }
+}
+
+// Where the data of an entry starts, from what its local header says.
+type Found = { how: Zipped, at: u64 }
+
+fn locate(f: &mut Source, a: Archive, e: Entry) -> Found
+    ensures f.id == old(f.id),
+            f.size == old(f.size)
+    uses    { file.read, clock.deadline }
+{
+    let offset: u64 = e.offset;
+    let wide: u64 = e.packed;
+    let none: Found = Found { how: BadLocal, at: 0 };
+    if a.base > a.end || offset > a.end - a.base
+            || a.end - a.base - offset < 30 {
+        none
+    } else {
+        let at = a.base + offset;
+        let head: list<Byte> = [];
+        if !fetch(f, at, 30, head) { Found { how: Unreadable, at: 0 } } else {
+            if le32(head, 0) != 67324752 || le16(head, 8) != e.method
+                    || le16(head, 26) != e.name_len {
+                none
+            } else {
+                let n = le16(head, 26);
+                let skip: u64 = 30 + n + le16(head, 28);
+                if skip > a.end - at || wide > a.end - at - skip { none } else {
+                    if !fetch(f, at + 30, n, head) {
+                        Found { how: Unreadable, at: 0 }
+                    } else {
+                        if !same_name(head, a.directory, e.name_at, n) { none }
+                        else { Found { how: Fine, at: at + skip } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Append the contents of entry `i` to `out`. `w` is what inflating works in and
+// `t` the CRC's tables, each made once. Unless it is Fine, what was appended is
+// not to be used.
+fn extract(f: &mut Source, a: Archive, i: u32, w: &mut Work, t: Crc,
+           out: &mut list<Byte>) -> Zipped
+    requires i < len(a.entries),
+             len(w.lit) == 2560,
+             len(w.dist) == 768,
+             len(w.small) == 128,
+             len(w.lens) == 320,
+             len(w.order) == 320,
+             len(w.tally) == 16
+    ensures  len(out) >= old(len(out)),
+             zipped(result) ==> len(out) - old(len(out)) == a.entries[i].size,
+             len(w.lit) == 2560,
+             len(w.dist) == 768,
+             len(w.small) == 128,
+             len(w.lens) == 320,
+             len(w.order) == 320,
+             len(w.tally) == 16
+    uses     { file.read, clock.deadline }
+{
+    let e = a.entries[i];
+    let start = len(out);
+    if e.flags & 65 != 0 { Encrypted } else {
+        if e.method != 0 && e.method != 8 { Method } else {
+            if e.size > 4294967294 || start > 4294967294 - e.size
+                    || e.packed > 4294000000 {
+                TooBig
+            } else {
+                let found = locate(f, a, e);
+                if !zipped(found.how) { found.how } else {
+                    let how: Zipped = Fine;
+                    if e.method == 0 {
+                        if e.packed != e.size { how = BadLocal; true } else {
+                            if !fetch(f, found.at, e.size, out) {
+                                how = Unreadable;
+                                true
+                            } else { true }
+                        }
+                    } else {
+                        let packed: list<Byte> = [];
+                        if !fetch(f, found.at, e.packed, packed) {
+                            how = Unreadable;
+                            true
+                        } else {
+                            let r = inflate(w, packed, 0, e.packed, out, e.size);
+                            if !inflated(r.how) { how = BadData(r.how); true }
+                            else { true }
+                        }
+                    };
+                    if zipped(how) && len(out) - start == e.size {
+                        if crc32(t, out, start, len(out)) != e.crc {
+                            how = BadCrc;
+                            true
+                        } else { true }
+                    } else {
+                        if zipped(how) { how = BadLocal; true } else { true }
+                    };
+                    how
+                }
+            }
+        }
+    }
+}
