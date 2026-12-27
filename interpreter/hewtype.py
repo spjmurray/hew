@@ -709,7 +709,12 @@ class TypeChecker:
             t = common(a, b, self.c.types)
             if t is None and a is not None and b is not None:
                 self.err(ln, f"{r.where()}: the branches of `if` have types "
-                             f"{a} and {b}, which do not agree")
+                             f"{a} and {b}, which do not agree"
+                             + (". An assignment is worth what it assigns: "
+                                "end both with `true`"
+                                if BOOL in (a, b) and (is_int(other := (
+                                    b if a == BOOL else a))
+                                    or is_float(other)) else ""))
             return t
 
         if isinstance(n, FieldGet):
@@ -1002,6 +1007,9 @@ class TypeChecker:
             return Prim(name)
         if not is_float(t):
             more = "" if name in ("sqrt", "to_bits") else \
+                f". {args[0]} goes where {name} is wanted as it is: " \
+                f"`let n: {name} = x;`" \
+                if assignable(args[0], Prim(name), self.c.types) else \
                 f". To narrow an integer is a construction: declare " \
                 f"`type T = {name} where ..` and write `T(x)`"
             self.err(ln, f"{r.where()}: {name} wants a float, not "
@@ -1393,5 +1401,11 @@ class TypeChecker:
         if got is None or expect is None:
             return
         if not assignable(got, expect, self.c.types):
+            to = strip(expect)
+            more = ""
+            if is_int(got) and refined(to, self.c.types) is not None:
+                more = f": write `{to}(..)`"
+            elif is_int(got) and isinstance(to, Prim) and is_int(to):
+                more = f": declare `type T = {to} where ..` and write `T(..)`"
             self.err(ln, f"{r.where()}: {what} has type {got}, expected "
-                         f"{expect}")
+                         f"{expect}{more}")

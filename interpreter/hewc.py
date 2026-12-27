@@ -1048,7 +1048,8 @@ static inline void {name}_free({name} *a) {{
             v = self.expr(n.e)
             if is_float(self.norm(v.ty)):
                 return Val(f"(-{v.c})", self.norm(v.ty))
-            self.refuse("unary `-` on anything but a literal")
+            # Which the prover saw as this, and has shown to fit.
+            return self.expr(Bin("-", Lit(0, n.line), n.e, n.line))
         if isinstance(n, Bin):
             return self.binop(n)
         if isinstance(n, FieldGet):

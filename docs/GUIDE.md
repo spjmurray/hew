@@ -41,7 +41,89 @@ Comments are `//` to end of line; there is no block comment.
 `let` binds, and a `let` binding can be reassigned — there is no
 `let mut`, and writing one is a parse error.
 The specification words are reserved everywhere, so `all`, `any`, `one`,
-`the`, `count`, `when` and `in` cannot name a variable.
+`the` and `count` cannot name a variable.
+
+### If you have written another language
+
+What stopped the first authors, most often first. Each of these was met by
+several of them and cost a round of checking every time.
+
+| you write | what happens | write |
+|---|---|---|
+| `a + b <= n` | the sum is owed to fit, in a contract as in code | `b <= n && a <= n - b` |
+| `invariant k <= n` where `k` starts at a parameter | refuted on entry: nothing says the start is within `n` | bound it in the guard, or in `requires` |
+| `let count = ..`, `one`, `all`, `any`, `the` | a word of the language | `many`, `first`, `every` .. |
+| `fn keep(..)`, `has`, `keys`, `append`, `set`, `pair` | a builtin of that name is called instead | another name |
+| `f(4)` where `f` takes a `Side`, a `u32` with a `where` | such a value is built, which owes the `where` | `f(Side(4))` |
+| `u64(x)` of a `u32` | that takes a float. Widening needs nothing | `let n: u64 = x;` |
+| `x + 1` for a `u32` going to an `i64` | signs do not mix | `type Wide = i64 where this >= 0`, `Wide(x)` |
+| `if c { x = 1 } else { true }` | an assignment is worth what it assigns, so the arms differ | end both with `true` |
+| `xs[i] = v` | only a field can be written | a list of records, `xs[i].v = v` |
+| `let m = xs[i]; m.v = 1` | `m` is a copy | write through `xs[i].v` |
+| `old(x)` in a body | it is for contracts and invariants | a `let` before the loop |
+| `let w = [95, 76]` for a name | a list of literals is not a `list<u8>`, and a `string` does not compile | a list of `Byte { b: 95 }`, or packed in a `u64` |
+| several writes to `xs[i]` in a loop with an `all` over `xs` | each is a new list to the prover | build a new list with `append`, or one record |
+
+And the shapes most programs are made of, which prove as they stand:
+
+```hew
+type Byte = { b: u8 }
+type Wide = i64 where this >= 0
+
+// Part of a list. The invariant is true before the first turn too, whatever
+// `from` is, because nothing is said of `from` but in the guard. An index is a
+// u32, and `i * 255` would not fit one: an invariant is arithmetic, and owes
+// what code does. So `wide` is `i` again, with room.
+fn sum(xs: list<Byte>, from: u32, n: u32) -> u64
+    uses { clock.deadline }
+{
+    let total: u64 = 0;
+    let wide: u64 = 0;
+    let i: u32 = 0;
+    while i < n && from < len(xs) && i < len(xs) - from
+        invariant i <= n, wide == i, total <= wide * 255
+        decreases n - i
+    {
+        total = total + xs[from + i].b;
+        wide = wide + 1;
+        i = i + 1
+    };
+    total
+}
+
+// Stop early. The measure is 0 on the turn that stops. Each arm ends in
+// `true`, because `go = false` is a bool and `i = i + 1` is not.
+fn find(xs: list<Byte>, want: u8) -> u32
+    ensures result <= len(xs)
+    uses    { clock.deadline }
+{
+    let i: u32 = 0;
+    let go = true;
+    while go && i < len(xs)
+        invariant i <= len(xs)
+        decreases if go { len(xs) - i } else { 0 }
+    {
+        if xs[i].b == want { go = false; true } else { i = i + 1; true }
+    };
+    i
+}
+
+// Write into the caller's list. `append` gives a new one, and owes that there
+// is room.
+fn put(out: &mut list<Byte>, c: u8) -> bool
+    uses { }
+{
+    if len(out) < 4294967295 { out = append(out, Byte { b: c }); true }
+    else { false }
+}
+
+// Unsigned to signed is a construction. u32 to u64 is nothing: `let n: u64 = x`.
+fn signed(x: u32) -> i64
+    uses { }
+{
+    Wide(x)
+}
+```
 
 ---
 
@@ -874,11 +956,13 @@ costs you only where you actually write.
 
 The solver's limit is 2,000,000 steps per query (`RLIMIT` in
 `hewvc.py`), and nothing in the language raises it — not the `budget`
-clause, which bounds the program at run time, and not any flag. The
-`r…` figure beside each proved obligation is what that query cost, so
-you can see how close you are. On a quantified data
-structure most proofs sit within a factor of two of that ceiling, so
-cost is a design constraint, not an afterthought.
+clause, which bounds the program at run time, and not any flag. What it
+does not settle is then asked three more times in another way
+(`AGAIN`). The `r…` figure beside each proved obligation is what that query
+cost. The same question always costs the same, and what else is in the
+program does not come into it. But a hard one can cost ten times as much
+for a change that means nothing, so a proof near the limit is one to make
+simpler, and `UNKNOWN` says nothing of whether the claim is true.
 
 What works, in rough order of how often:
 

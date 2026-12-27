@@ -22,6 +22,13 @@ KEYWORDS = {
     "within", "together",
 }
 
+# Those an expression or a statement may start or go on with, so that a
+# variable called one could be made and never read.
+TAKEN = {
+    "all", "any", "one", "the", "count", "true", "false", "let", "if",
+    "else", "while", "match", "raise", "return",
+}
+
 TOKEN = re.compile(r"""
     (?P<ws>\s+)
   | (?P<comment>//[^\n]*)
@@ -424,6 +431,18 @@ class Parser:
                 f"{self.file}:{t.line}: expected {text!r}, found {t.text!r}")
         return self.next()
 
+    def name(self) -> Tok:
+        """What something is being called."""
+        t = self.peek()
+        if t.text in TAKEN:
+            raise ParseError(
+                f"{self.file}:{t.line}: `{t.text}` is a word of the "
+                f"language, so nothing can be called that")
+        if t.kind not in ("name", "kw"):
+            raise ParseError(
+                f"{self.file}:{t.line}: expected a name, found {t.text!r}")
+        return self.next()
+
     def accept(self, text) -> bool:
         if self.at(text):
             self.next()
@@ -485,10 +504,11 @@ class Parser:
             self.expect(">")
         return TypeRef(t.text, args, t.line)
 
-    def field_list(self, close: str) -> list[Field]:
+    def field_list(self, close: str, names=False) -> list[Field]:
+        """`names` if they are variables: a field may be called `count`."""
         out = []
         while not self.at(close):
-            n = self.next().text
+            n = (self.name() if names else self.next()).text
             self.expect(":")
             out.append(Field(n, self.type_ref()))
             if not self.accept(","):
@@ -582,9 +602,9 @@ class Parser:
     def fn_decl(self) -> FnDecl:
         kind = "fact" if self.at("fact") else "fn"
         line = self.next().line
-        name = self.next().text
+        name = self.name().text
         self.expect("(")
-        params = self.field_list(")")
+        params = self.field_list(")", names=True)
         ret = None
         if self.accept("->"):
             ret = self.type_ref()
@@ -714,7 +734,7 @@ class Parser:
         line, lets = self.next().line, []
         self.expect("{")
         while not self.at("}"):
-            name = self.next()
+            name = self.name()
             self.expect("=")
             lets.append(Let(name.text, Hold(self.expr(), name.line), None,
                             name.line))
@@ -729,7 +749,7 @@ class Parser:
         line, lets = self.next().line, []
         self.expect("{")
         while not self.at("}"):
-            name = self.next()
+            name = self.name()
             self.expect("=")
             call = self.expr()
             els = self.block() if self.accept("else") else None
@@ -754,7 +774,7 @@ class Parser:
             return self.while_stmt()
         if self.at("let"):
             line = self.next().line
-            name = self.next().text
+            name = self.name().text
             ty = None
             if self.accept(":"):
                 ty = self.type_ref()
@@ -810,7 +830,7 @@ class Parser:
             elif self.accept("("):
                 idx = 0
                 while not self.at(")"):
-                    binds.append((f"_{idx}", self.next().text))
+                    binds.append((f"_{idx}", self.name().text))
                     idx += 1
                     if not self.accept(","):
                         break
@@ -894,7 +914,7 @@ class Parser:
         t = self.peek()
         if t.text in ("all", "any", "one", "the", "count"):
             self.next()
-            var = self.next().text
+            var = self.name().text
             over_type = False
             if self.accept("in"):
                 src = self.expr()

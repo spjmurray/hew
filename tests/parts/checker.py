@@ -230,6 +230,15 @@ for label, frag, src in [
      'fn f(a: u32, b: u32) -> bool { a in b }'),
     ("an `if` whose branches disagree", "do not agree",
      'fn f(c: bool) -> u32 { if c { 1 } else { true } }'),
+    ("...and says so of an assignment", "end both with `true`",
+     'fn f(c: bool) -> bool { let x = 1; if c { x = 2 } else { true }; c }'),
+    ("a widening that is written out", "`let n: u64 = x;`",
+     'fn f(n: u32) -> u64 { u64(n) }'),
+    ("a number where a refined one is wanted", "write `Side(..)`",
+     'type Side = u32 where this <= 9\n'
+     'fn g(s: Side) -> bool { true }\nfn f() -> bool { g(4) }'),
+    ("a number of the other sign", "declare `type T = i64 where ..`",
+     'fn g(s: i64) -> bool { true }\nfn f(n: u32) -> bool { g(n) }'),
     ("a `requires` that is not a bool", "must be bool",
      'fn f(n: u32) -> u32 requires n { n }'),
     ("an undeclared call: the trusted surface must be in the source",
@@ -660,3 +669,16 @@ case("a diverged branch is dropped from the join, not merged",
      hewborrow.BorrowChecker(Checker(parse(_P, "<l>"), "<l>")).join(
          [{("s",): "live"}, {("s",): "moved", hewborrow.DIVERGED: True}])
      == {("s",): "live"})
+
+# A word of the language that names something is said to be one, where it is.
+for _at, _src in (
+        ("a variable", "fn f() -> u32 {\nlet one = 3; one }"),
+        ("a parameter", "fn f(x: u32,\ncount: u32) -> u32 { count }"),
+        ("a function", "\nfn all() -> u32 { 3 }")):
+    try:
+        parse(_src, "<w>")
+        case(f"{_at} called by a word of the language is refused", False)
+    except Exception as e:
+        case(f"{_at} called by a word of the language is refused",
+             str(e).startswith("<w>:2: `") and "is a word of" in str(e), str(e))
+parse("type P = { count: u32 } fn f(p: P) -> u32 { p.count }", "<w>")

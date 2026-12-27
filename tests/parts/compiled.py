@@ -247,3 +247,14 @@ fn slim(n: u32) -> u32 decreases n uses { clock.deadline }
                         env={**os.environ, "HEW_DEADLINE_MS": "1"})
     case("a compiled recursive call is interrupted", _g.returncode == 1
          and "interrupted" in _g.stderr, _g.stderr)
+
+    _src = ("fn f(v: i32) -> i32 requires v > -2147483648 uses { } { -v }")
+    with open(_p, "w") as _f:
+        _f.write(_src)
+    hewc.build(_p, "f", _b)
+    _it = Interp(parse(_src, "<n>"), "<n>")
+    _vs = (5, -7, 0, 2147483647, -2147483647)
+    _got = [subprocess.run([_b, str(v)], text=True, capture_output=True)
+            .stdout.split()[-1] for v in _vs]
+    case("compiled as interpreted: what is less than nothing of a variable",
+         _got == [str(_it.call("f", [v])) for v in _vs], f"{_got}")
