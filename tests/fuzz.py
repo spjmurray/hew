@@ -79,6 +79,7 @@ class Gen:
         # Of its own, so that a seed still gives the program it did.
         self.maps = random.Random(repr(r.getstate())).random() < 0.35
         self.floats = random.Random(repr(r.getstate()) + "f").random() < 0.3
+        self.twins = random.Random(repr(r.getstate()) + "t").random() < 0.15
         self.asked = {"m": "1", "h": "-1", "c": "(At { k: 1, n: -1 })",
                       "d": "(At { n: 0, k: 1 })"}
 
@@ -322,6 +323,9 @@ class Gen:
         ]
         if self.maps:
             opts += [self.mapped] * 20
+        if self.twins:
+            opts += [lambda: f"o.xs[1].v = {r.randint(0, 9)}; "
+                             "o.xs[0].v = o.xs[1].v"] * 12
         if self.floats:
             opts += [self.floating] * 20
         if d:
@@ -389,6 +393,9 @@ def elementwise(xs, r):
     vs = [x.fields["v"] for x in xs]
     gone = r.choice([v for v in range(61) if v not in vs])
     span = f"i in 0 .. {len(vs)} :: o.xs[i].v"
+    twice = [v for v in vs if vs.count(v) > 1]
+    if twice:
+        return f"one e in o.xs :: e.v == {twice[0]}", "two elements were"
     return r.choice([
         (f"any {span} == {gone}", f"no element was {gone}"),
         (f"all {span} < {max(vs)}", f"an element was {max(vs)}"),
@@ -605,6 +612,8 @@ def breakages():
              self, name, rep, m, more, there,
              hewvc.operator.ge if first is hewvc.operator.le
              else hewvc.operator.le, *a)),
+        ("6: two items that are equal are one", E, "once",
+         lambda _: lambda self, *a: ()),
         ("4: every float is in order", E, "x_Bin", ordered),
         ("1: a lent field is not handed back", E, "write", no_writeback),
         ("2: a fallback starts from before", E, "havoc", rollback),

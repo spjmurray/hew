@@ -1,0 +1,9 @@
+// Two items that are equal are two items. `one` was asked of the values in the
+// list, where they are the same one, so this proved and trapped. Law 6.
+type Cell = { v: u32 }
+
+fn lies(xs: list<Cell>) -> bool
+    requires len(xs) == 2, xs[0].v == 5, xs[1].v == 5
+    ensures  one c in xs :: c.v == 5
+    uses     { clock.deadline }
+{ true }

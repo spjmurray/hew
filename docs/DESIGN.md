@@ -2037,6 +2037,14 @@ The solver chooses its own triggers for it. A hand-picked one was cheaper
 but is refused when the list is an `if`, and those obligations came back
 UNMODELLED.
 
+**`one` counts items, and membership counts values.** `[5, 5]` has one value that
+is 5 and two items, so `one c in xs :: c.v == 5` proved, and trapped when it ran.
+`one` and `the` over a list ask besides that no two positions match, and are told
+that what is at a position is a member. That is all a definition may say of it:
+that it fits its type is false of a list on a branch not taken, as above. Found by
+reading, as the fuzzer had never been made to ask. It does now.
+`tests/unsound/one_of_two.hew`.
+
 ### §12q. A hash nobody may look into
 
 `scatter(seed, key, mask)` is a builtin because a hash table's proof needs one

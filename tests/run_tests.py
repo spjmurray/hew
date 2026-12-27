@@ -3087,6 +3087,8 @@ fn other(n: u32) -> u32
         "copy_binding": lambda: [_box(1)], "scope": lambda: [True],
         "missing_when_payload": lambda: [200],
         "merged_type": lambda: [False, [Record("Cell", {"v": 0})] * 2, []],
+        "one_of_two": lambda: [[Record("Cell", {"v": 5}),
+                                Record("Cell", {"v": 5})]],
         "element_bounds": lambda: [[Record("Cell", {"v": 0})], 4294967295],
         "hash_known": lambda: [5], "map_keys": lambda: [7],
         "lowest_bounds": lambda: [255],

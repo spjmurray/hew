@@ -1534,6 +1534,7 @@ class Engine:
             raise Unmodelled("quantifying over a type")
         if n.kind == "count":
             raise Unmodelled("`count` needs cardinality")
+        places = None
         if isinstance(n.src, Range):
             if n.kind not in ("all", "any"):
                 raise Unmodelled(f"`{n.kind}` over a range")
@@ -1565,8 +1566,11 @@ class Engine:
         else:
             xs, st = self.run(n.src, st)
             rep = T.underlying(T.strip(xs.ty), self.types)
-            _, _, mem = self.listy(rep)
+            at, ln, mem = self.listy(rep)
             ty = rep.args[0]
+            if rep.name == "list":
+                places = (lambda i: at(xs.term, i), self.length(ln(xs.term)),
+                          lambda x: mem(x, xs.term))
 
             def inside(v):
                 k = self.num(ty)
@@ -1597,11 +1601,14 @@ class Engine:
 
         o = z3.Const(f"{n.var}@{len(self.bound)}'", sort)
         at_o = z3.And(inside(o), z3.substitute(p, (v, o)))
+        once = self.once(n.var, v, p, places, inside)
         if n.kind == "one":
-            return Val(z3.Exists([v], z3.And(
+            return Val(conj(z3, (z3.Exists([v], z3.And(
                 inside(v), p, z3.ForAll([o], z3.Implies(at_o, o == v)))),
-                T.BOOL), st
+                *once)), T.BOOL), st
         self.owe(st, some, "`the` names something", n.line, show(n))
+        for f in once:
+            self.owe(st, f, "`the` names one item", n.line, show(n))
         self.owe(st, z3.ForAll([v, o], z3.Implies(
             z3.And(inside(v), p, at_o), v == o)),
             "`the` names one thing", n.line, show(n))
@@ -1615,6 +1622,29 @@ class Engine:
                 inside(w), z3.substitute(p, (v, w)))))
         v = Val(self.choices[key][1], ty)
         return v, st if self.bound else self.ranged(v, st)
+
+    def once(self, var, v, p, places, inside):
+        """That no two places of a list have what `p` is so of. Two items that
+           are equal are two items, and membership sees one. What is at a
+           place is a member, and that is all a definition may say of it: that
+           it fits its type is false of a list no branch made."""
+        if places is None:
+            return ()
+        z3, (at, n, member) = self.z3, places
+        i, j = (z3.Const(f"{var}@{len(self.bound)}{end}", self.u32)
+                for end in ("!i", "!j"))
+        zero = self.literal(0)
+
+        def held(k):
+            return z3.And(self.compare(operator.le, zero, Val(k, T.U32)),
+                          self.below(k, n))
+
+        def match(k):
+            return z3.And(held(k), inside(at(k)),
+                          z3.substitute(p, (v, at(k))))
+        self.define(z3.ForAll([i], z3.Implies(held(i), member(at(i)))))
+        return (z3.ForAll([i, j], z3.Implies(z3.And(match(i), match(j)),
+                                             i == j)),)
 
 
 COMPARE = {"==": operator.eq, "!=": operator.ne, "<": operator.lt,
