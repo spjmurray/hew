@@ -1560,6 +1560,715 @@ fn queue(s: &mut Speaker, xs: list<Byte>) -> bool
     uses { sound.sound }
 ```
 
+## vorbis
+
+**`Vorbis`** — How it went.
+
+```
+type Vorbis = | Fine | NotOgg | BadPage | Truncated | Unsupported | BadHeader | BadCodebook | BadFloor | BadResidue | BadMapping | BadMode | TooBig
+```
+
+**`decoded`**
+
+```
+fact decoded(how: Vorbis) -> bool
+```
+
+**`Wave`** — One sample, 1.0 being full scale.
+
+```
+type Wave = { v: f32 }
+```
+
+**`Sound`** — `samples` is of each channel. They are in `out` in turn: left, right, left.
+
+```
+type Sound = { how: Vorbis, channels: u32, rate: u32, samples: u32 }
+```
+
+**`U`**
+
+```
+type U = { v: u32 }
+```
+
+**`F`**
+
+```
+type F = { v: f32 }
+```
+
+**`plus`** — Sums and products that stop at the top, for numbers out of a file.
+
+```
+fn plus(a: u32, b: u32) -> u32
+```
+
+**`times`**
+
+```
+fn times(a: u32, b: u32) -> u32
+```
+
+**`Index`**
+
+```
+type Index = u32 where this <= 4294967295
+```
+
+**`less`**
+
+```
+fn less(a: u32, b: u32) -> u32
+    ensures result <= a
+```
+
+**`over_of`**
+
+```
+fn over_of(a: u32, b: u32) -> u32
+```
+
+**`rest_of`**
+
+```
+fn rest_of(a: u32, b: u32) -> u32
+```
+
+**`at_u`**
+
+```
+fn at_u(xs: list<U>, i: u32) -> u32
+```
+
+**`set_u`**
+
+```
+fn set_u(xs: &mut list<U>, i: u32, v: u32) -> bool
+    ensures len(xs) == old(len(xs))
+```
+
+**`push_u`**
+
+```
+fn push_u(xs: &mut list<U>, v: u32) -> bool
+```
+
+**`at_f`**
+
+```
+fn at_f(xs: list<F>, i: u32) -> f32
+```
+
+**`set_f`**
+
+```
+fn set_f(xs: &mut list<F>, i: u32, v: f32) -> bool
+    ensures len(xs) == old(len(xs))
+```
+
+**`add_f`**
+
+```
+fn add_f(xs: &mut list<F>, i: u32, v: f32) -> bool
+    ensures len(xs) == old(len(xs))
+```
+
+**`blanks`**
+
+```
+fn blanks(n: u32) -> list<U>
+    ensures len(result) == n
+    uses { clock.deadline }
+```
+
+**`silent`**
+
+```
+fn silent(n: u32) -> list<F>
+    ensures len(result) == n
+    uses { clock.deadline }
+```
+
+**`ilog`** — How many bits it takes to write `x`.
+
+```
+fn ilog(x: u32) -> u32
+    ensures result <= 32
+    uses { clock.deadline }
+```
+
+**`Packet`** — A packet is bytes `from` up to `to` of what all of them are laid end to end in. `granule` is that of the page, if it is the last to end on it, and otherwise all ones.
+
+```
+type Packet = { from: u32, to: u32, granule: u64, eos: bool }
+```
+
+**`crc_table`**
+
+```
+fn crc_table() -> list<U>
+    uses { clock.deadline }
+```
+
+**`byte`**
+
+```
+fn byte(src: list<Byte>, at: u32) -> u32
+    ensures result <= 255
+```
+
+**`number`**
+
+```
+fn number(src: list<Byte>, at: u32) -> u32
+```
+
+**`page_crc`** — The checksum of a page, its own four bytes taken to be zeros.
+
+```
+fn page_crc(t: list<U>, src: list<Byte>, from: u32, to: u32) -> u32
+    requires to <= len(src)
+    uses { clock.deadline }
+```
+
+**`Demux`** — What is kept from one page to the next.
+
+```
+type Demux = { serial: u32, seq: u32, open: bool, start: u32, ended: bool }
+```
+
+**`segments`** — The segments of the page whose table is at `table`, and whose body is at `body`, copied to `data`; a packet noted where one ends.
+
+```
+fn segments(src: list<Byte>, table: u32, n: u32, body: u32, data: &mut list<Byte>, packets: &mut list<Packet>, d: &mut Demux, granule: u64, eos: bool) -> Vorbis
+    requires n <= 255
+    uses { clock.deadline }
+```
+
+**`page`** — One page at `at`. Where the next is comes back in `next`.
+
+```
+fn page(t: list<U>, src: list<Byte>, at: u32, next: &mut U, data: &mut list<Byte>, packets: &mut list<Packet>, d: &mut Demux, first: bool) -> Vorbis
+    uses { clock.deadline }
+```
+
+**`demux`** — All the pages up to the one that ends the stream.
+
+```
+fn demux(src: list<Byte>, data: &mut list<Byte>, packets: &mut list<Packet>) -> Vorbis
+    uses { clock.deadline }
+```
+
+**`Bits`** — `hold` has the next `n` bits of a packet, and `pos` is the byte after them. `over` once more is asked for than the packet has.
+
+```
+type Bits = { pos: u32, end: u32, hold: u32, n: u32, over: bool }
+```
+
+**`open_bits`**
+
+```
+fn open_bits(from: u32, to: u32) -> Bits
+```
+
+**`fill`**
+
+```
+fn fill(data: list<Byte>, b: &mut Bits) -> bool
+    uses { clock.deadline }
+```
+
+**`skip`**
+
+```
+fn skip(b: &mut Bits, k: u32) -> bool
+```
+
+**`get`** — The next `k` bits, up to 16 of them. Nothing, and `over`, if there are not.
+
+```
+fn get(data: list<Byte>, b: &mut Bits, k: u32) -> u32
+    ensures result <= 65535
+    uses { clock.deadline }
+```
+
+**`get32`** — Up to 32 of them.
+
+```
+fn get32(data: list<Byte>, b: &mut Bits, k: u32) -> u32
+    uses { clock.deadline }
+```
+
+**`flag`**
+
+```
+fn flag(data: list<Byte>, b: &mut Bits) -> bool
+    uses { clock.deadline }
+```
+
+**`Node`**
+
+```
+type Node = { zero: u32, one: u32 }
+```
+
+**`Code`** — `len` bits make entry `value`; or, `len` 0, go on from node `value` after ten.
+
+```
+type Code = { value: u32, len: u32, kind: u32 }
+```
+
+**`Book`**
+
+```
+type Book = { dims: u32, entries: u32, table: u32, root: u32, vec: u32, lookup: bool }
+```
+
+**`Books`**
+
+```
+type Books = { at: list<Book>, table: list<Code>, nodes: list<Node>, vecs: list<F> }
+```
+
+**`child`**
+
+```
+fn child(nodes: list<Node>, k: u32, bit: u32) -> u32
+```
+
+**`set_child`**
+
+```
+fn set_child(nodes: &mut list<Node>, k: u32, bit: u32, v: u32) -> bool
+```
+
+**`new_node`**
+
+```
+fn new_node(nodes: &mut list<Node>) -> u32
+```
+
+**`plant`** — Put the code of `l` bits at the top of `code` into the tree at `root`.
+
+```
+fn plant(nodes: &mut list<Node>, root: u32, code: u32, l: u32, e: u32) -> bool
+    uses { clock.deadline }
+```
+
+**`codewords`** — The codewords, as the specification gives them out: each entry the lowest one still free at its length. `free[z]` is the one free node at depth `z`, its bits at the top, or 0; no free node is ever all zeros once one code is given. False if the lengths make no whole tree. A book with no entry at all is allowed, as long as nothing is read with it.
+
+```
+fn codewords(lens: list<U>, nodes: &mut list<Node>, root: u32) -> bool
+    uses { clock.deadline }
+```
+
+**`tabulate`** — The first ten bits of every code of the tree at `root`.
+
+```
+fn tabulate(nodes: list<Node>, root: u32, table: &mut list<Code>) -> bool
+    uses { clock.deadline }
+```
+
+**`decode`** — The next entry of a book, or all ones if the packet ends or the bits are no code of it.
+
+```
+fn decode(data: list<Byte>, b: &mut Bits, books: Books, book: u32) -> u32
+    uses { clock.deadline }
+```
+
+**`unpack`** — A float as the codebooks pack one: 21 bits of it, ten of exponent, a sign.
+
+```
+fn unpack(x: u32) -> f64
+    uses { clock.deadline }
+```
+
+**`lookup1`** — The most `r` with `r` to the `dims` no more than `entries`.
+
+```
+fn lookup1(entries: u32, dims: u32) -> u32
+    requires entries <= 1048576
+    ensures result <= entries
+    uses { clock.deadline }
+```
+
+**`book_lengths`** — The codeword lengths of a book, 0 for an entry that is not used.
+
+```
+fn book_lengths(data: list<Byte>, b: &mut Bits, entries: u32, lens: &mut list<U>) -> bool
+    requires entries <= 1048576, len(lens) == 0
+    uses { clock.deadline }
+```
+
+**`codebook`** — One codebook, added to `books`.
+
+```
+fn codebook(data: list<Byte>, b: &mut Bits, books: &mut Books) -> Vorbis
+    uses { clock.deadline }
+```
+
+**`vectors`** — The vector of every entry, worked out once.
+
+```
+fn vectors(data: list<Byte>, b: &mut Bits, books: &mut Books, dims: u32, entries: u32, kind: u32) -> Vorbis
+    requires entries <= 1048576, entries >= 1, dims >= 1, dims <= 65535
+    uses { clock.deadline }
+```
+
+**`Floor`**
+
+```
+type Floor = { partitions: u32, mult: u32, parts: u32, classes: u32, posts: u32, many: u32 }
+```
+
+**`Class`** — The `k`th book of a class is `subs[8c + k]`, or all ones for none.
+
+```
+type Class = { dims: u32, subbits: u32, master: u32, subs: u32 }
+```
+
+**`Post`** — A post: where it is, the nearest ones below and above it of those before it, and `order`, which is the post that is this far along from the left.
+
+```
+type Post = { x: u32, lo: u32, hi: u32, order: u32 }
+```
+
+**`Residue`** — The book of class `c` in pass `p` is `books[at + 8c + p]`.
+
+```
+type Residue = { kind: u32, begin: u32, end: u32, size: u32, classes: u32, classbook: u32, at: u32 }
+```
+
+**`Coupling`**
+
+```
+type Coupling = { mag: u32, ang: u32 }
+```
+
+**`Sub`**
+
+```
+type Sub = { floor: u32, residue: u32 }
+```
+
+**`Mapping`**
+
+```
+type Mapping = { submaps: u32, subs: u32, couplings: u32, many: u32, mux0: u32, mux1: u32 }
+```
+
+**`Mode`**
+
+```
+type Mode = { long: bool, mapping: u32 }
+```
+
+**`Setup`**
+
+```
+type Setup = { floors: list<Floor>, classes: list<Class>, subbooks: list<U>, parts: list<U>, posts: list<Post>, residues: list<Residue>, rbooks: list<U>, mappings: list<Mapping>, couplings: list<Coupling>, subs: list<Sub>, modes: list<Mode>
+```
+
+**`no_setup`**
+
+```
+fn no_setup() -> Setup
+```
+
+**`post_x`**
+
+```
+fn post_x(posts: list<Post>, i: u32) -> u32
+```
+
+**`arrange`** — The neighbours of each post and their order from the left. False if two posts are in one place.
+
+```
+fn arrange(posts: &mut list<Post>, from: u32, total: u32) -> bool
+    requires total <= 250
+    uses { clock.deadline }
+```
+
+**`push_post`**
+
+```
+fn push_post(posts: &mut list<Post>, x: u32) -> bool
+```
+
+**`floor_classes`** — The classes of one floor, `many` of them.
+
+```
+fn floor_classes(data: list<Byte>, b: &mut Bits, s: &mut Setup, books: u32, many: u32) -> bool
+    requires many <= 16
+    uses { clock.deadline }
+```
+
+**`floor1`**
+
+```
+fn floor1(data: list<Byte>, b: &mut Bits, s: &mut Setup, books: u32) -> Vorbis
+    uses { clock.deadline }
+```
+
+**`residue`**
+
+```
+fn residue(data: list<Byte>, b: &mut Bits, s: &mut Setup, books: Books) -> Vorbis
+    uses { clock.deadline }
+```
+
+**`mapping`**
+
+```
+fn mapping(data: list<Byte>, b: &mut Bits, s: &mut Setup, channels: u32) -> Vorbis
+    requires channels >= 1, channels <= 2
+    uses { clock.deadline }
+```
+
+**`setup`** — The third header: codebooks, floors, residues, mappings and modes.
+
+```
+fn setup(data: list<Byte>, b: &mut Bits, s: &mut Setup, books: &mut Books, channels: u32) -> Vorbis
+    requires channels >= 1, channels <= 2
+    uses { clock.deadline }
+```
+
+**`Turn`**
+
+```
+type Turn = { c: f32, s: f32 }
+```
+
+**`Pair`**
+
+```
+type Pair = { re: f32, im: f32 }
+```
+
+**`Table`** — What one size of block needs: `half` is a quarter of the block, which is the length of the FFT.
+
+```
+type Table = { n: u32, half: u32, pre: list<Turn>, post: list<Turn>, root: list<Turn>, rev: list<U>, slope: list<F> }
+```
+
+**`turn`**
+
+```
+fn turn(a: f64) -> Turn
+    uses { clock.deadline }
+```
+
+**`table`**
+
+```
+fn table(n: u32) -> Table
+    requires n >= 64, n <= 8192
+    uses { clock.deadline }
+```
+
+**`butterfly`**
+
+```
+fn butterfly(z: &mut list<Pair>, i: u32, k: u32, w: Turn) -> bool
+    ensures len(z) == old(len(z))
+```
+
+**`fft`**
+
+```
+fn fft(t: Table, z: &mut list<Pair>) -> bool
+    uses { clock.deadline }
+```
+
+**`dct`** — The inverse MDCT of the `n / 2` values of `x` from `from`, as a DCT of type IV made of an FFT a quarter of the block long, left in `c`.
+
+```
+fn dct(t: Table, x: list<F>, from: u32, z: &mut list<Pair>, c: &mut list<F>) -> bool
+    uses { clock.deadline }
+```
+
+**`Frame`** — The buffers of the decoder. A channel's part of `spec` and of `prev` starts at 4096 times its number, and of `ys` and `set` at 256 times.
+
+```
+type Frame = { spec: list<F>, inter: list<F>, cls: list<U>, ys: list<U>, set: list<U>, z: list<Pair>, c: list<F>, prev: list<F>
+```
+
+**`frame`**
+
+```
+fn frame() -> Frame
+    uses { clock.deadline }
+```
+
+**`range_of`**
+
+```
+fn range_of(mult: u32) -> u32
+    ensures result >= 64, result <= 256
+```
+
+**`floor_read`** — The amplitudes at the posts of one floor, into `ys` from `base`. False if the channel is silent in this packet.
+
+```
+fn floor_read(data: list<Byte>, b: &mut Bits, s: Setup, books: Books, fl: u32, ys: &mut list<U>, base: u32) -> bool
+    uses { clock.deadline }
+```
+
+**`point`** — Where the line from (x0, y0) to (x1, y1) is at `x`.
+
+```
+fn point(x0: u32, y0: u32, x1: u32, y1: u32, x: u32) -> u32
+```
+
+**`floor_heights`** — Turn what was read into the heights of the posts: each is a difference from what its neighbours foretell. `set` says which were read at all.
+
+```
+fn floor_heights(s: Setup, f: Floor, ys: &mut list<U>, set: &mut list<U>, base: u32) -> bool
+    uses { clock.deadline }
+```
+
+**`line`** — The line from (x0, y0) up to but not at x1, its heights in decibels, times what is in `spec` from `base`. No further than `most`.
+
+```
+fn line(db: list<F>, spec: &mut list<F>, base: u32, x0: u32, y0: u32, x1: u32, y1: u32, most: u32) -> bool
+    requires base <= 4096, most <= 4096
+    uses { clock.deadline }
+```
+
+**`add_gain`**
+
+```
+fn add_gain(xs: &mut list<F>, i: u32, g: f32) -> bool
+    ensures len(xs) == old(len(xs))
+```
+
+**`floor_apply`** — Draw the floor through its posts, from the left, and multiply by it.
+
+```
+fn floor_apply(s: Setup, f: Floor, db: list<F>, ys: list<U>, set: list<U>, base: u32, spec: &mut list<F>, at: u32, most: u32) -> bool
+    requires at <= 4096, most <= 4096
+    uses { clock.deadline }
+```
+
+**`partition`** — One partition of the residue: `size` values from `at` of `out`, of which none past `end` is touched.
+
+```
+fn partition(data: list<Byte>, b: &mut Bits, books: Books, book: u32, kind: u32, out: &mut list<F>, at: u32, size: u32) -> bool
+    uses { clock.deadline }
+```
+
+**`residue_vectors`** — Decode the residue for `many` vectors of `size` values, vector `v` being at `base0` or `base1` of `out`, and left alone if its `skip` is set.
+
+```
+fn residue_vectors(data: list<Byte>, b: &mut Bits, s: Setup, books: Books, r: Residue, kind: u32, out: &mut list<F>, cls: &mut list<U>, size: u32, many: u32, base0: u32, base1: u32, skip0: bool, skip1: bool) -> bool
+    requires many <= 2, size <= 8192
+    uses { clock.deadline }
+```
+
+**`wipe`**
+
+```
+fn wipe(xs: &mut list<F>, from: u32, n: u32) -> bool
+    requires n <= 8192
+    ensures len(xs) == old(len(xs))
+    uses { clock.deadline }
+```
+
+**`submap`** — The residue of one submap: of channels `ch0` and `ch1`, `many` of them.
+
+```
+fn submap(data: list<Byte>, b: &mut Bits, s: Setup, books: Books, r: Residue, w: &mut Frame, half: u32, many: u32, ch0: u32, ch1: u32, skip0: bool, skip1: bool) -> bool
+    requires half <= 4096, many >= 1, many <= 2, ch0 <= 1, ch1 <= 1
+    uses { clock.deadline }
+```
+
+**`uncouple`** — Magnitude and angle back into two channels.
+
+```
+fn uncouple(spec: &mut list<F>, mag: u32, ang: u32, half: u32) -> bool
+    requires mag <= 1, ang <= 1, half <= 4096
+    uses { clock.deadline }
+```
+
+**`spectrum`** — Read one packet's floors and residues into `w.spec`, `half` values a channel.
+
+```
+fn spectrum(data: list<Byte>, b: &mut Bits, s: Setup, books: Books, map: Mapping, w: &mut Frame, db: list<F>, half: u32, channels: u32) -> bool
+    requires half <= 4096, channels >= 1, channels <= 2
+    uses { clock.deadline }
+```
+
+**`Shape`** — A block of one channel out of its DCT, windowed, at `i`: `n` long, its slopes starting at `ls` and `rs` and `ln` and `rn` long.
+
+```
+type Shape = { quarter: u32, ls: u32, ln: u32, rs: u32, rn: u32 }
+```
+
+**`sample`**
+
+```
+fn sample(c: list<F>, sh: Shape, left: list<F>, right: list<F>, i: u32) -> f32
+```
+
+**`overlap`** — Transform both channels, lap each onto the one before, and append what is finished: from the middle of the last block to the middle of this one.
+
+```
+fn overlap(t: Table, short: Table, sh: Shape, left_short: bool, right_short: bool, w: &mut Frame, out: &mut list<Wave>, channels: u32, last: u32) -> bool
+    requires channels >= 1, channels <= 2, last <= 8192
+    uses { clock.deadline }
+```
+
+**`Ident`** — What the first header says.
+
+```
+type Ident = { channels: u32, rate: u32, small: u32, big: u32, ok: Vorbis }
+```
+
+**`header`** — Is this packet the header of kind `kind`? Its bits are left after its name.
+
+```
+fn header(data: list<Byte>, b: &mut Bits, kind: u32) -> bool
+    uses { clock.deadline }
+```
+
+**`ident`**
+
+```
+fn ident(data: list<Byte>, p: Packet) -> Ident
+    uses { clock.deadline }
+```
+
+**`comments`**
+
+```
+fn comments(data: list<Byte>, p: Packet) -> bool
+    uses { clock.deadline }
+```
+
+**`decibels`** — The decibels of floor 1: 256 steps, even in ratio, the last one 1.
+
+```
+fn decibels() -> list<F>
+    uses { clock.deadline }
+```
+
+**`audio`** — The audio packets, from the fourth. `most` is how many samples a channel may have.
+
+```
+fn audio(data: list<Byte>, packets: list<Packet>, s: Setup, books: Books, id: Ident, small: Table, big: Table, out: &mut list<Wave>, most: u32, got: &mut U) -> Vorbis
+    requires id.channels >= 1, id.channels <= 2
+    uses { clock.deadline }
+```
+
+**`vorbis`** — Decode the whole of `src`, appending to `out` no more than `most` samples a channel. Count what is used from `samples`: the list may be longer, holding what was cut off the ends.
+
+```
+fn vorbis(src: list<Byte>, out: &mut list<Wave>, most: u32) -> Sound
+    requires most <= 1073741824
+    uses { clock.deadline }
+```
+
 ## zip
 
 **`Zipped`**

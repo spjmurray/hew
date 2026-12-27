@@ -1,0 +1,2289 @@
+// Ogg Vorbis I, decoded from bytes in memory to PCM: the Vorbis I
+// specification (xiph.org) and Ogg as RFC 3533 has it. All of it is proved in
+// bounds and to end, on any input.
+//
+// Mono and stereo. Floor 0, which no encoder still writes, is refused, and so
+// is a file of more than one stream.
+//
+// What is decoded is held in flat lists, and every index into one is asked
+// first: nothing a file says is believed, and nothing here needs a lemma.
+
+use io { Byte }
+use float { ldexp64, sincos64, exp64 }
+
+// How it went.
+type Vorbis =
+    | Fine
+    | NotOgg            // no page where one should be
+    | BadPage           // a checksum, a sequence or a continuation that is wrong
+    | Truncated         // the input ended first
+    | Unsupported       // floor 0, more than two channels, a second stream
+    | BadHeader         // the identification or comment header
+    | BadCodebook
+    | BadFloor
+    | BadResidue
+    | BadMapping
+    | BadMode
+    | TooBig            // more samples than were allowed, or tables than are kept
+
+fact decoded(how: Vorbis) -> bool
+{
+    match how {
+        Fine => true,
+        NotOgg => false,
+        BadPage => false,
+        Truncated => false,
+        Unsupported => false,
+        BadHeader => false,
+        BadCodebook => false,
+        BadFloor => false,
+        BadResidue => false,
+        BadMapping => false,
+        BadMode => false,
+        TooBig => false,
+    }
+}
+
+// One sample, 1.0 being full scale.
+type Wave = { v: f32 }
+
+// `samples` is of each channel. They are in `out` in turn: left, right, left.
+type Sound = { how: Vorbis, channels: u32, rate: u32, samples: u32 }
+
+type U = { v: u32 }
+type F = { v: f32 }
+
+// ---- small things
+
+// Sums and products that stop at the top, for numbers out of a file.
+fn plus(a: u32, b: u32) -> u32
+    uses { }
+{
+    if a <= 4294967295 - b { a + b } else { 4294967295 }
+}
+
+fn times(a: u32, b: u32) -> u32
+    uses { }
+{
+    let x: u64 = a;
+    let y: u64 = b;
+    let p = x * y;
+    if p <= 4294967295 { Index(p) } else { 4294967295 }
+}
+
+type Index = u32 where this <= 4294967295
+
+fn less(a: u32, b: u32) -> u32
+    ensures result <= a
+    uses    { }
+{
+    if a >= b { a - b } else { 0 }
+}
+
+fn over_of(a: u32, b: u32) -> u32
+    uses { }
+{
+    if b > 0 { a / b } else { 0 }
+}
+
+fn rest_of(a: u32, b: u32) -> u32
+    uses { }
+{
+    if b > 0 { a % b } else { 0 }
+}
+
+fn at_u(xs: list<U>, i: u32) -> u32
+    uses { }
+{
+    if i < len(xs) { xs[i].v } else { 0 }
+}
+
+fn set_u(xs: &mut list<U>, i: u32, v: u32) -> bool
+    ensures len(xs) == old(len(xs))
+    uses    { }
+{
+    if i < len(xs) { xs[i].v = v; true } else { false }
+}
+
+fn push_u(xs: &mut list<U>, v: u32) -> bool
+    uses { }
+{
+    if len(xs) < 4294967295 { xs = append(xs, U { v: v }); true } else { false }
+}
+
+fn at_f(xs: list<F>, i: u32) -> f32
+    uses { }
+{
+    if i < len(xs) { xs[i].v } else { 0.0f }
+}
+
+fn set_f(xs: &mut list<F>, i: u32, v: f32) -> bool
+    ensures len(xs) == old(len(xs))
+    uses    { }
+{
+    if i < len(xs) { xs[i].v = v; true } else { false }
+}
+
+fn add_f(xs: &mut list<F>, i: u32, v: f32) -> bool
+    ensures len(xs) == old(len(xs))
+    uses    { }
+{
+    if i < len(xs) { xs[i].v = xs[i].v + v; true } else { false }
+}
+
+fn blanks(n: u32) -> list<U>
+    ensures len(result) == n
+    uses    { clock.deadline }
+{
+    let t: list<U> = [];
+    while len(t) < n
+        invariant len(t) <= n
+        decreases n - len(t)
+    {
+        t = append(t, U { v: 0 })
+    };
+    t
+}
+
+fn silent(n: u32) -> list<F>
+    ensures len(result) == n
+    uses    { clock.deadline }
+{
+    let t: list<F> = [];
+    while len(t) < n
+        invariant len(t) <= n
+        decreases n - len(t)
+    {
+        t = append(t, F { v: 0.0f })
+    };
+    t
+}
+
+// How many bits it takes to write `x`.
+fn ilog(x: u32) -> u32
+    ensures result <= 32
+    uses    { clock.deadline }
+{
+    let n: u32 = 0;
+    let v = x;
+    while v > 0 && n < 32
+        invariant n <= 32
+        decreases 32 - n
+    {
+        v = shr(v, 1);
+        n = n + 1
+    };
+    n
+}
+
+// ---- Ogg pages, taken apart into packets
+
+// A packet is bytes `from` up to `to` of what all of them are laid end to end
+// in. `granule` is that of the page, if it is the last to end on it, and
+// otherwise all ones.
+type Packet = { from: u32, to: u32, granule: u64, eos: bool }
+
+fn crc_table() -> list<U>
+    uses { clock.deadline }
+{
+    let t: list<U> = [];
+    let i: u32 = 0;
+    while i < 256
+        invariant i <= 256, len(t) == i
+        decreases 256 - i
+    {
+        let r = shl(i, 24);
+        let k: u32 = 0;
+        while k < 8
+            invariant k <= 8
+            decreases 8 - k
+        {
+            r = if r >= 2147483648 { shl(r, 1) ^ 79764919 } else { shl(r, 1) };
+            k = k + 1
+        };
+        t = append(t, U { v: r });
+        i = i + 1
+    };
+    t
+}
+
+fn byte(src: list<Byte>, at: u32) -> u32
+    ensures result <= 255
+    uses    { }
+{
+    if at < len(src) { src[at].b } else { 0 }
+}
+
+fn number(src: list<Byte>, at: u32) -> u32
+    uses { }
+{
+    let a = byte(src, at);
+    let b = byte(src, plus(at, 1));
+    let c = byte(src, plus(at, 2));
+    let d = byte(src, plus(at, 3));
+    d * 16777216 + c * 65536 + b * 256 + a
+}
+
+// The checksum of a page, its own four bytes taken to be zeros.
+fn page_crc(t: list<U>, src: list<Byte>, from: u32, to: u32) -> u32
+    requires to <= len(src)
+    uses     { clock.deadline }
+{
+    let c: u32 = 0;
+    let i = from;
+    while i < to
+        invariant to <= len(src)
+        decreases to - i
+    {
+        let skip = i >= from && i - from >= 22 && i - from < 26;
+        let b: u32 = if skip { 0 } else { src[i].b };
+        c = shl(c, 8) ^ at_u(t, (shr(c, 24) ^ b) & 255);
+        i = i + 1
+    };
+    c
+}
+
+// What is kept from one page to the next.
+type Demux = { serial: u32, seq: u32, open: bool, start: u32, ended: bool }
+
+// The segments of the page whose table is at `table`, and whose body is at
+// `body`, copied to `data`; a packet noted where one ends.
+fn segments(src: list<Byte>, table: u32, n: u32, body: u32, data: &mut list<Byte>,
+            packets: &mut list<Packet>, d: &mut Demux, granule: u64,
+            eos: bool) -> Vorbis
+    requires n <= 255
+    uses     { clock.deadline }
+{
+    let how: Vorbis = Fine;
+    let at = body;
+    let i: u32 = 0;
+    let first: u32 = len(packets);
+    while i < n && decoded(how)
+        invariant i <= n
+        decreases n - i
+    {
+        let size = byte(src, plus(table, i));
+        let k: u32 = 0;
+        while k < size
+            invariant k <= size
+            decreases size - k
+        {
+            let p = plus(at, k);
+            if p < len(src) && len(data) < 1073741824 {
+                data = append(data, src[p]);
+                true
+            } else {
+                how = Truncated;
+                true
+            };
+            k = k + 1
+        };
+        at = plus(at, size);
+        if size < 255 {
+            if len(packets) < 4294967295 {
+                packets = append(packets, Packet { from: d.start, to: len(data),
+                                 granule: 18446744073709551615, eos: false });
+                true
+            };
+            d.start = len(data);
+            d.open = false;
+            true
+        } else {
+            d.open = true;
+            true
+        };
+        i = i + 1
+    };
+    let many = len(packets);
+    if many > first && many - 1 < len(packets) {
+        packets[many - 1].granule = granule;
+        packets[many - 1].eos = eos;
+        true
+    };
+    how
+}
+
+// One page at `at`. Where the next is comes back in `next`.
+fn page(t: list<U>, src: list<Byte>, at: u32, next: &mut U, data: &mut list<Byte>,
+        packets: &mut list<Packet>, d: &mut Demux, first: bool) -> Vorbis
+    uses { clock.deadline }
+{
+    let size = len(src);
+    next.v = size;
+    if at > size || size - at < 27 { Truncated } else {
+        if number(src, at) != 1399285583 || byte(src, plus(at, 4)) != 0 { NotOgg } else {
+            let flags = byte(src, plus(at, 5));
+            let low: u64 = number(src, plus(at, 6));
+            let high: u64 = number(src, plus(at, 10));
+            let granule = high * 4294967296 + low;
+            let serial = number(src, plus(at, 14));
+            let seq = number(src, plus(at, 18));
+            let sum = number(src, plus(at, 22));
+            let n = byte(src, plus(at, 26));
+            let table = plus(at, 27);
+            let body = plus(table, n);
+            let long: u32 = 0;
+            let i: u32 = 0;
+            while i < n
+                invariant i <= n, n <= 255, long <= i * 255
+                decreases n - i
+            {
+                long = long + byte(src, plus(table, i));
+                i = i + 1
+            };
+            let end = plus(body, long);
+            if end > len(src) { Truncated } else {
+                next.v = end;
+                if page_crc(t, src, at, end) != sum { BadPage } else {
+                    let continued = flags & 1 != 0;
+                    let opening = flags & 2 != 0;
+                    if first { d.serial = serial; d.seq = seq; true };
+                    if serial != d.serial { Unsupported } else {
+                        if seq != d.seq || continued != d.open || opening != first { BadPage } else {
+                            d.seq = if seq < 4294967295 { seq + 1 } else { 0 };
+                            d.ended = flags & 4 != 0;
+                            segments(src, table, n, body, data, packets, d, granule, flags & 4 != 0)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// All the pages up to the one that ends the stream.
+fn demux(src: list<Byte>, data: &mut list<Byte>, packets: &mut list<Packet>) -> Vorbis
+    uses { clock.deadline }
+{
+    let t = crc_table();
+    let d = Demux { serial: 0, seq: 0, open: false, start: 0, ended: false };
+    let next = U { v: 0 };
+    let how: Vorbis = Fine;
+    let at: u32 = 0;
+    let first = true;
+    let left: u32 = len(src);
+    while decoded(how) && !d.ended && left > 0 && at < len(src)
+        decreases left
+    {
+        how = page(t, src, at, next, data, packets, d, first);
+        at = next.v;
+        first = false;
+        left = left - 1
+    };
+    if decoded(how) {
+        if d.ended && !d.open {
+            if at < len(src) { Unsupported } else { Fine }
+        } else { Truncated }
+    } else { how }
+}
+
+// ---- bits, the first lowest
+
+// `hold` has the next `n` bits of a packet, and `pos` is the byte after them.
+// `over` once more is asked for than the packet has.
+type Bits = { pos: u32, end: u32, hold: u32, n: u32, over: bool }
+
+fn open_bits(from: u32, to: u32) -> Bits
+    uses { }
+{
+    Bits { pos: from, end: to, hold: 0, n: 0, over: false }
+}
+
+fn fill(data: list<Byte>, b: &mut Bits) -> bool
+    uses { clock.deadline }
+{
+    let pos = b.pos;
+    let hold = b.hold;
+    let n = b.n;
+    let end = b.end;
+    while n <= 24 && pos < end && pos < len(data)
+        decreases 32 - min(n, 32)
+    {
+        let x: u32 = data[pos].b;
+        hold = hold | shl(x, n & 31);
+        n = n + 8;
+        pos = pos + 1
+    };
+    b.pos = pos;
+    b.hold = hold;
+    b.n = n;
+    true
+}
+
+fn skip(b: &mut Bits, k: u32) -> bool
+    uses { }
+{
+    if k <= b.n && k < 32 {
+        let hold = shr(b.hold, k & 31);
+        let n = b.n - k;
+        b.hold = hold;
+        b.n = n;
+        true
+    } else {
+        b.over = true;
+        b.n = 0;
+        b.hold = 0;
+        false
+    }
+}
+
+// The next `k` bits, up to 16 of them. Nothing, and `over`, if there are not.
+fn get(data: list<Byte>, b: &mut Bits, k: u32) -> u32
+    ensures result <= 65535
+    uses    { clock.deadline }
+{
+    if b.n < k { fill(data, b) };
+    let x = b.hold & shr(65535, less(16, min(k, 16)) & 31);
+    if skip(b, k) { x & 65535 } else { 0 }
+}
+
+// Up to 32 of them.
+fn get32(data: list<Byte>, b: &mut Bits, k: u32) -> u32
+    uses { clock.deadline }
+{
+    if k <= 16 { get(data, b, k) } else {
+        let low = get(data, b, 16);
+        let high = get(data, b, min(k - 16, 16));
+        high * 65536 + low
+    }
+}
+
+fn flag(data: list<Byte>, b: &mut Bits) -> bool
+    uses { clock.deadline }
+{
+    get(data, b, 1) == 1
+}
+
+// ---- codebooks
+//
+// A code is decoded by the first ten bits of it in a table, and what is longer
+// goes on down a tree. In the tree 0 is nothing, an odd number `2e + 1` is the
+// entry `e`, and an even one `2k + 2` is node `k`.
+
+type Node = { zero: u32, one: u32 }
+
+// `len` bits make entry `value`; or, `len` 0, go on from node `value` after ten.
+type Code = { value: u32, len: u32, kind: u32 }
+
+type Book = { dims: u32, entries: u32, table: u32, root: u32, vec: u32, lookup: bool }
+
+type Books = { at: list<Book>, table: list<Code>, nodes: list<Node>, vecs: list<F> }
+
+fn child(nodes: list<Node>, k: u32, bit: u32) -> u32
+    uses { }
+{
+    if k < len(nodes) {
+        if bit == 0 { nodes[k].zero } else { nodes[k].one }
+    } else { 0 }
+}
+
+fn set_child(nodes: &mut list<Node>, k: u32, bit: u32, v: u32) -> bool
+    uses { }
+{
+    if k < len(nodes) {
+        if bit == 0 { nodes[k].zero = v; true } else { nodes[k].one = v; true }
+    } else { false }
+}
+
+fn new_node(nodes: &mut list<Node>) -> u32
+    uses { }
+{
+    let k = len(nodes);
+    if k < 16777216 { nodes = append(nodes, Node { zero: 0, one: 0 }); true };
+    k
+}
+
+// Put the code of `l` bits at the top of `code` into the tree at `root`.
+fn plant(nodes: &mut list<Node>, root: u32, code: u32, l: u32, e: u32) -> bool
+    uses { clock.deadline }
+{
+    let cur = root;
+    let d: u32 = 0;
+    let top = min(l, 32);
+    while d < top
+        invariant d <= top, top <= 32
+        decreases top - d
+    {
+        let bit = shr(code, (31 - d) & 31) & 1;
+        if d + 1 == top {
+            set_child(nodes, cur, bit, plus(times(e, 2), 1));
+            true
+        } else {
+            let c = child(nodes, cur, bit);
+            if c >= 2 && c % 2 == 0 { cur = c / 2 - 1; true } else {
+                let k = new_node(nodes);
+                set_child(nodes, cur, bit, plus(times(k, 2), 2));
+                cur = k;
+                true
+            }
+        };
+        d = d + 1
+    };
+    true
+}
+
+// The codewords, as the specification gives them out: each entry the lowest one
+// still free at its length. `free[z]` is the one free node at depth `z`, its
+// bits at the top, or 0; no free node is ever all zeros once one code is given.
+// False if the lengths make no whole tree. A book
+// with no entry at all is allowed, as long as nothing is read with it.
+fn codewords(lens: list<U>, nodes: &mut list<Node>, root: u32) -> bool
+    uses { clock.deadline }
+{
+    let free = blanks(33);
+    let used: u32 = 0;
+    let only: u32 = 0;
+    let only_len: u32 = 0;
+    let ok = true;
+    let e: u32 = 0;
+    while ok && e < len(lens)
+        invariant e <= len(lens), used <= e
+        decreases len(lens) - e
+    {
+        let l = lens[e].v;
+        if l > 0 && l <= 32 {
+            let code: u32 = 0;
+            if used == 0 {
+                let y: u32 = 1;
+                while y <= l
+                    invariant y <= 33, l <= 32
+                    decreases 33 - y
+                {
+                    set_u(free, y, shl(1, (32 - y) & 31));
+                    y = y + 1
+                };
+                only = e;
+                only_len = l;
+                true
+            } else {
+                let z = l;
+                while z > 0 && at_u(free, z) == 0
+                    invariant z <= l
+                    decreases z
+                {
+                    z = z - 1
+                };
+                if z == 0 { ok = false; true } else {
+                    code = at_u(free, z);
+                    set_u(free, z, 0);
+                    let y = l;
+                    while y > z
+                        invariant y <= l, l <= 32
+                        decreases y
+                    {
+                        set_u(free, y, plus(code, shl(1, less(32, y) & 31)));
+                        y = y - 1
+                    };
+                    true
+                }
+            };
+            if ok { plant(nodes, root, code, l, e); true };
+            used = used + 1;
+            true
+        };
+        e = e + 1
+    };
+    if ok && used == 1 {
+        // A book of one entry reads one bit, whichever it is.
+        set_child(nodes, root, 1, plus(times(only, 2), 1));
+        only_len == 1
+    } else {
+        let k: u32 = 1;
+        while k <= 32
+            invariant k <= 33
+            decreases 33 - k
+        {
+            if at_u(free, k) != 0 { ok = false; true };
+            k = k + 1
+        };
+        ok
+    }
+}
+
+// The first ten bits of every code of the tree at `root`.
+fn tabulate(nodes: list<Node>, root: u32, table: &mut list<Code>) -> bool
+    uses { clock.deadline }
+{
+    let p: u32 = 0;
+    while p < 1024
+        invariant p <= 1024
+        decreases 1024 - p
+    {
+        let cur = root;
+        let d: u32 = 0;
+        let found = Code { value: 0, len: 0, kind: 0 };
+        let go = true;
+        while go && d < 10
+            invariant d <= 10
+            decreases if go { 10 - d } else { 0 }
+        {
+            let c = child(nodes, cur, shr(p, d) & 1);
+            if c == 0 { go = false; true } else {
+                if c % 2 == 1 {
+                    found = Code { value: c / 2, len: d + 1, kind: 1 };
+                    go = false;
+                    true
+                } else {
+                    cur = c / 2 - 1;
+                    d = d + 1;
+                    go = true;
+                    true
+                }
+            }
+        };
+        if go { found = Code { value: cur, len: 0, kind: 2 }; true };
+        if len(table) < 16777216 { table = append(table, found); true };
+        p = p + 1
+    };
+    true
+}
+
+// The next entry of a book, or all ones if the packet ends or the bits are no
+// code of it.
+fn decode(data: list<Byte>, b: &mut Bits, books: Books, book: u32) -> u32
+    uses { clock.deadline }
+{
+    if book >= len(books.at) { b.over = true; 4294967295 } else {
+        if b.n < 10 { fill(data, b) };
+        let k = plus(books.at[book].table, b.hold & 1023);
+        if k >= len(books.table) { b.over = true; 4294967295 } else {
+            let value = books.table[k].value;
+            let l = books.table[k].len;
+            let kind = books.table[k].kind;
+            if kind == 1 {
+                if skip(b, l) { value } else { 4294967295 }
+            } else {
+                if kind == 2 && skip(b, 10) {
+                    let cur = value;
+                    let got: u32 = 4294967295;
+                    let left: u32 = 22;
+                    while left > 0
+                        decreases left
+                    {
+                        if b.n < 1 { fill(data, b) };
+                        let bit = b.hold & 1;
+                        let c = if skip(b, 1) { child(books.nodes, cur, bit) } else { 0 };
+                        left = left - 1;
+                        if c % 2 == 1 { got = c / 2; left = 0; true } else {
+                            if c == 0 { left = 0; true } else { cur = c / 2 - 1; true }
+                        }
+                    };
+                    if got == 4294967295 { b.over = true; true };
+                    got
+                } else {
+                    b.over = true;
+                    4294967295
+                }
+            }
+        }
+    }
+}
+
+// A float as the codebooks pack one: 21 bits of it, ten of exponent, a sign.
+fn unpack(x: u32) -> f64
+    uses { clock.deadline }
+{
+    let m = f64(x & 2097151);
+    let e = i32(f64(shr(x, 21) & 1023) - 788.0);
+    ldexp64(if x >= 2147483648 { -m } else { m }, e)
+}
+
+// The most `r` with `r` to the `dims` no more than `entries`.
+fn lookup1(entries: u32, dims: u32) -> u32
+    requires entries <= 1048576
+    ensures  result <= entries
+    uses     { clock.deadline }
+{
+    let r: u32 = 0;
+    let go = true;
+    while go && r < entries
+        invariant r <= entries, entries <= 1048576
+        decreases if go { entries - r + 1 } else { 0 }
+    {
+        let x: u64 = r + 1;
+        let want: u64 = entries;
+        let p: u64 = 1;
+        let k: u32 = 0;
+        while k < dims && p <= want && x > 1
+            invariant k <= dims, p <= 2199023255552, x <= 1048576, want <= 1048576
+            decreases dims - k
+        {
+            if p <= 1048576 { p = p * x };
+            k = k + 1
+        };
+        if p <= want { r = r + 1; true } else { go = false; true }
+    };
+    r
+}
+
+// The codeword lengths of a book, 0 for an entry that is not used.
+fn book_lengths(data: list<Byte>, b: &mut Bits, entries: u32, lens: &mut list<U>) -> bool
+    requires entries <= 1048576, len(lens) == 0
+    uses     { clock.deadline }
+{
+    let ok = true;
+    if flag(data, b) {
+        let l = get(data, b, 5) + 1;
+        let e: u32 = 0;
+        while ok && e < entries && l <= 32 && !b.over
+            invariant e <= entries, entries <= 1048576, len(lens) == e, l <= 65567
+            decreases 33 - min(l, 33)
+        {
+            let n = get32(data, b, ilog(entries - e));
+            if n > entries - e { ok = false; true } else {
+                let stop = e + n;
+                while e < stop
+                    invariant e <= stop, stop <= entries, entries <= 1048576, len(lens) == e
+                    decreases stop - e
+                {
+                    lens = append(lens, U { v: l });
+                    e = e + 1
+                };
+                true
+            };
+            l = l + 1
+        };
+        ok && e == entries && !b.over
+    } else {
+        let sparse = flag(data, b);
+        let e: u32 = 0;
+        while e < entries
+            invariant e <= entries, entries <= 1048576, len(lens) == e
+            decreases entries - e
+        {
+            let l = if sparse && !flag(data, b) { 0 } else { get(data, b, 5) + 1 };
+            lens = append(lens, U { v: l });
+            e = e + 1
+        };
+        !b.over
+    }
+}
+
+// One codebook, added to `books`.
+fn codebook(data: list<Byte>, b: &mut Bits, books: &mut Books) -> Vorbis
+    uses { clock.deadline }
+{
+    let sync = get32(data, b, 24);
+    let dims = get(data, b, 16);
+    let entries = get32(data, b, 24);
+    if sync != 5653314 || dims == 0 || entries == 0 { BadCodebook } else {
+        if entries > 1048576 { TooBig } else {
+            let lens: list<U> = [];
+            if !book_lengths(data, b, entries, lens) { BadCodebook } else {
+                let nodes = books.nodes;
+                let no_nodes: list<Node> = [];
+                books.nodes = no_nodes;
+                let root = new_node(nodes);
+                let good = codewords(lens, nodes, root);
+                let table = len(books.table);
+                let entry = books.table;
+                let no_codes: list<Code> = [];
+                books.table = no_codes;
+                tabulate(nodes, root, entry);
+                books.table = entry;
+                books.nodes = nodes;
+                let kind = get(data, b, 4);
+                if !good || kind > 2 || len(books.at) >= 256 { BadCodebook } else {
+                    let vec = len(books.vecs);
+                    let how: Vorbis = if kind == 0 { Fine } else {
+                        vectors(data, b, books, dims, entries, kind)
+                    };
+                    if len(books.at) < 256 {
+                        books.at = append(books.at, Book { dims: dims, entries: entries,
+                                          table: table, root: root, vec: vec,
+                                          lookup: kind != 0 });
+                        true
+                    };
+                    if b.over { BadCodebook } else { how }
+                }
+            }
+        }
+    }
+}
+
+// The vector of every entry, worked out once.
+fn vectors(data: list<Byte>, b: &mut Bits, books: &mut Books, dims: u32,
+           entries: u32, kind: u32) -> Vorbis
+    requires entries <= 1048576, entries >= 1, dims >= 1, dims <= 65535
+    uses     { clock.deadline }
+{
+    let low = unpack(get32(data, b, 32));
+    let delta = unpack(get32(data, b, 32));
+    let width = get(data, b, 4) + 1;
+    let sequence = flag(data, b);
+    let whole = times(entries, dims);
+    if whole > 4194304 || len(books.vecs) > 4194304 { TooBig } else {
+        let many = if kind == 1 { lookup1(entries, dims) } else { whole };
+        let mults: list<U> = [];
+        let i: u32 = 0;
+        while i < many && !b.over
+            invariant i <= many, len(mults) == i
+            decreases many - i
+        {
+            let got = get(data, b, width);
+            mults = append(mults, U { v: got });
+            i = i + 1
+        };
+        if b.over || many == 0 { BadCodebook } else {
+            let vecs = books.vecs;
+            let no_vecs: list<F> = [];
+            books.vecs = no_vecs;
+            let e: u32 = 0;
+            while e < entries
+                invariant e <= entries
+                decreases entries - e
+            {
+                let last: f64 = 0.0;
+                let div: u32 = 1;
+                let j: u32 = 0;
+                while j < dims
+                    invariant j <= dims
+                    decreases dims - j
+                {
+                    let off = if kind == 1 { rest_of(over_of(e, div), many) } else {
+                        plus(times(e, dims), j)
+                    };
+                    let v = f64(at_u(mults, off)) * delta + low + last;
+                    if sequence { last = v; true };
+                    let narrow = f32(v);
+                    if len(vecs) < 16777216 { vecs = append(vecs, F { v: narrow }); true };
+                    // Past the entry every offset is the first.
+                    div = if div <= entries { times(div, many) } else { div };
+                    j = j + 1
+                };
+                e = e + 1
+            };
+            books.vecs = vecs;
+            Fine
+        }
+    }
+}
+
+// ---- the setup header
+
+type Floor = { partitions: u32, mult: u32, parts: u32, classes: u32, posts: u32, many: u32 }
+
+// The `k`th book of a class is `subs[8c + k]`, or all ones for none.
+type Class = { dims: u32, subbits: u32, master: u32, subs: u32 }
+
+// A post: where it is, the nearest ones below and above it of those before it,
+// and `order`, which is the post that is this far along from the left.
+type Post = { x: u32, lo: u32, hi: u32, order: u32 }
+
+// The book of class `c` in pass `p` is `books[at + 8c + p]`.
+type Residue = { kind: u32, begin: u32, end: u32, size: u32, classes: u32, classbook: u32, at: u32 }
+
+type Coupling = { mag: u32, ang: u32 }
+
+type Sub = { floor: u32, residue: u32 }
+
+type Mapping = { submaps: u32, subs: u32, couplings: u32, many: u32, mux0: u32, mux1: u32 }
+
+type Mode = { long: bool, mapping: u32 }
+
+type Setup = {
+    floors: list<Floor>,
+    classes: list<Class>,
+    subbooks: list<U>,
+    parts: list<U>,
+    posts: list<Post>,
+    residues: list<Residue>,
+    rbooks: list<U>,
+    mappings: list<Mapping>,
+    couplings: list<Coupling>,
+    subs: list<Sub>,
+    modes: list<Mode>
+}
+
+fn no_setup() -> Setup
+    uses { }
+{
+    let floors: list<Floor> = [];
+    let classes: list<Class> = [];
+    let subbooks: list<U> = [];
+    let parts: list<U> = [];
+    let posts: list<Post> = [];
+    let residues: list<Residue> = [];
+    let rbooks: list<U> = [];
+    let mappings: list<Mapping> = [];
+    let couplings: list<Coupling> = [];
+    let subs: list<Sub> = [];
+    let modes: list<Mode> = [];
+    Setup { floors: floors, classes: classes, subbooks: subbooks, parts: parts,
+            posts: posts, residues: residues, rbooks: rbooks, mappings: mappings,
+            couplings: couplings, subs: subs, modes: modes }
+}
+
+fn post_x(posts: list<Post>, i: u32) -> u32
+    uses { }
+{
+    if i < len(posts) { posts[i].x } else { 0 }
+}
+
+// The neighbours of each post and their order from the left. False if two
+// posts are in one place.
+fn arrange(posts: &mut list<Post>, from: u32, total: u32) -> bool
+    requires total <= 250
+    uses     { clock.deadline }
+{
+    let ok = true;
+    let i: u32 = 0;
+    while i < total
+        invariant i <= total, total <= 250
+        decreases total - i
+    {
+        let x = post_x(posts, plus(from, i));
+        let lo: u32 = 0;
+        let hi: u32 = 1;
+        let low: u32 = 0;
+        let high: u32 = 4294967295;
+        let rank: u32 = 0;
+        let j: u32 = 0;
+        while j < total
+            invariant j <= total, total <= 250, rank <= j
+            decreases total - j
+        {
+            let y = post_x(posts, plus(from, j));
+            if y == x && j != i { ok = false; true };
+            if y < x { rank = rank + 1; true };
+            if j < i {
+                if y < x && y >= low { low = y; lo = j; true };
+                if y > x && y < high { high = y; hi = j; true };
+                true
+            };
+            j = j + 1
+        };
+        let k = plus(from, i);
+        if k < len(posts) { posts[k].lo = lo; posts[k].hi = hi; true };
+        let r = plus(from, rank);
+        if r < len(posts) { posts[r].order = i; true };
+        i = i + 1
+    };
+    ok
+}
+
+fn push_post(posts: &mut list<Post>, x: u32) -> bool
+    uses { }
+{
+    if len(posts) < 1048576 {
+        posts = append(posts, Post { x: x, lo: 0, hi: 0, order: 0 });
+        true
+    } else { false }
+}
+
+// The classes of one floor, `many` of them.
+fn floor_classes(data: list<Byte>, b: &mut Bits, s: &mut Setup, books: u32, many: u32) -> bool
+    requires many <= 16
+    uses     { clock.deadline }
+{
+    let ok = true;
+    let c: u32 = 0;
+    while c < many
+        invariant c <= many, many <= 16
+        decreases many - c
+    {
+        let dims = get(data, b, 3) + 1;
+        let subbits = get(data, b, 2);
+        let master = if subbits > 0 { get(data, b, 8) } else { 0 };
+        if subbits > 0 && master >= books { ok = false; true };
+        let subs = len(s.subbooks);
+        let k: u32 = 0;
+        while k < 8
+            invariant k <= 8
+            decreases 8 - k
+        {
+            let v: u32 = 4294967295;
+            if k < shl(1, subbits & 3) {
+                let raw = get(data, b, 8);
+                if raw > books { ok = false; true };
+                if raw > 0 { v = raw - 1; true };
+                true
+            };
+            push_u(s.subbooks, v);
+            k = k + 1
+        };
+        if len(s.classes) < 1048576 {
+            s.classes = append(s.classes, Class { dims: dims, subbits: subbits,
+                               master: master, subs: subs });
+            true
+        };
+        c = c + 1
+    };
+    ok
+}
+
+fn floor1(data: list<Byte>, b: &mut Bits, s: &mut Setup, books: u32) -> Vorbis
+    uses { clock.deadline }
+{
+    let partitions = get(data, b, 5);
+    let parts = len(s.parts);
+    let many: u32 = 0;
+    let i: u32 = 0;
+    while i < partitions
+        invariant many <= 16
+        decreases partitions - i
+    {
+        let c = get(data, b, 4) & 15;
+        push_u(s.parts, c);
+        if c + 1 > many { many = c + 1; true };
+        i = i + 1
+    };
+    let classes = len(s.classes);
+    let ok = floor_classes(data, b, s, books, many);
+    let mult = get(data, b, 2) + 1;
+    let bits = get(data, b, 4);
+    let posts = len(s.posts);
+    push_post(s.posts, 0);
+    push_post(s.posts, shl(1, bits & 31));
+    let total: u32 = 2;
+    i = 0;
+    while ok && i < partitions && !b.over
+        invariant total <= 250
+        decreases partitions - i
+    {
+        let c = plus(classes, at_u(s.parts, plus(parts, i)));
+        let dims: u32 = if c < len(s.classes) { s.classes[c].dims } else { 0 };
+        let j: u32 = 0;
+        while j < dims && ok
+            invariant total <= 250
+            decreases dims - j
+        {
+            let x = get(data, b, bits);
+            if total < 250 { push_post(s.posts, x); total = total + 1; true }
+            else { ok = false; true };
+            j = j + 1
+        };
+        i = i + 1
+    };
+    if !ok || b.over || !arrange(s.posts, posts, total) || len(s.floors) >= 64 {
+        BadFloor
+    } else {
+        s.floors = append(s.floors, Floor { partitions: partitions, mult: mult,
+                          parts: parts, classes: classes, posts: posts, many: total });
+        Fine
+    }
+}
+
+fn residue(data: list<Byte>, b: &mut Bits, s: &mut Setup, books: Books) -> Vorbis
+    uses { clock.deadline }
+{
+    let kind = get(data, b, 16);
+    let begin = get32(data, b, 24);
+    let end = get32(data, b, 24);
+    let size = get32(data, b, 24) + 0;
+    let psize = plus(size, 1);
+    let classes = get(data, b, 6) + 1;
+    let classbook = get(data, b, 8);
+    let ok = kind <= 2 && classbook < len(books.at);
+    let cascade: list<U> = [];
+    let i: u32 = 0;
+    while i < classes
+        invariant i <= classes, len(cascade) == i, classes <= 65536
+        decreases classes - i
+    {
+        let low = get(data, b, 3);
+        let high = if flag(data, b) { get(data, b, 5) } else { 0 };
+        cascade = append(cascade, U { v: high * 8 + low });
+        i = i + 1
+    };
+    let at = len(s.rbooks);
+    i = 0;
+    while i < classes
+        invariant i <= classes, classes <= 65536
+        decreases classes - i
+    {
+        let have = at_u(cascade, i);
+        let j: u32 = 0;
+        while j < 8
+            invariant j <= 8
+            decreases 8 - j
+        {
+            let v: u32 = 4294967295;
+            if shr(have, j) & 1 == 1 {
+                v = get(data, b, 8);
+                if v >= len(books.at) { ok = false; true } else {
+                    if !books.at[v].lookup { ok = false; true };
+                    true
+                };
+                true
+            };
+            push_u(s.rbooks, v);
+            j = j + 1
+        };
+        i = i + 1
+    };
+    // The classbook's entries are read as `dims` digits to the base `classes`.
+    if !ok || b.over || len(s.residues) >= 64 { BadResidue } else {
+        s.residues = append(s.residues, Residue { kind: kind, begin: begin, end: end,
+                            size: psize, classes: classes, classbook: classbook, at: at });
+        Fine
+    }
+}
+
+fn mapping(data: list<Byte>, b: &mut Bits, s: &mut Setup, channels: u32) -> Vorbis
+    requires channels >= 1, channels <= 2
+    uses     { clock.deadline }
+{
+    let kind = get(data, b, 16);
+    let submaps = if flag(data, b) { get(data, b, 4) + 1 } else { 1 };
+    let ok = kind == 0;
+    let couplings = len(s.couplings);
+    let many: u32 = 0;
+    if flag(data, b) {
+        many = get(data, b, 8) + 1;
+        true
+    };
+    let width = ilog(channels - 1);
+    let i: u32 = 0;
+    while i < many
+        invariant i <= many, width <= 32
+        decreases many - i
+    {
+        let mag = get32(data, b, width);
+        let ang = get32(data, b, width);
+        if mag == ang || mag >= channels || ang >= channels { ok = false; true };
+        if len(s.couplings) < 1048576 {
+            s.couplings = append(s.couplings, Coupling { mag: mag, ang: ang });
+            true
+        };
+        i = i + 1
+    };
+    if get(data, b, 2) != 0 { ok = false; true };
+    let mux0: u32 = 0;
+    let mux1: u32 = 0;
+    if submaps > 1 {
+        mux0 = get(data, b, 4);
+        if channels == 2 { mux1 = get(data, b, 4); true };
+        if mux0 >= submaps || mux1 >= submaps { ok = false; true };
+        true
+    };
+    let subs = len(s.subs);
+    i = 0;
+    while i < submaps
+        invariant i <= submaps
+        decreases submaps - i
+    {
+        let unused = get(data, b, 8);
+        let floor = get(data, b, 8);
+        let res = get(data, b, 8);
+        if floor >= len(s.floors) || res >= len(s.residues) { ok = false; true };
+        if len(s.subs) < 1048576 {
+            s.subs = append(s.subs, Sub { floor: floor, residue: res });
+            true
+        };
+        i = i + 1
+    };
+    if !ok || b.over || len(s.mappings) >= 64 { BadMapping } else {
+        s.mappings = append(s.mappings, Mapping { submaps: submaps, subs: subs,
+                            couplings: couplings, many: many, mux0: mux0, mux1: mux1 });
+        Fine
+    }
+}
+
+// The third header: codebooks, floors, residues, mappings and modes.
+fn setup(data: list<Byte>, b: &mut Bits, s: &mut Setup, books: &mut Books,
+         channels: u32) -> Vorbis
+    requires channels >= 1, channels <= 2
+    uses     { clock.deadline }
+{
+    let how: Vorbis = Fine;
+    let many = get(data, b, 8) + 1;
+    let i: u32 = 0;
+    while i < many && decoded(how)
+        decreases many - i
+    {
+        how = codebook(data, b, books);
+        i = i + 1
+    };
+    // Times, which are only there to be nothing.
+    many = get(data, b, 6) + 1;
+    i = 0;
+    while i < many && decoded(how)
+        decreases many - i
+    {
+        if get(data, b, 16) != 0 { how = BadHeader; true };
+        i = i + 1
+    };
+    many = get(data, b, 6) + 1;
+    i = 0;
+    while i < many && decoded(how)
+        decreases many - i
+    {
+        let kind = get(data, b, 16);
+        how = if kind == 1 { floor1(data, b, s, len(books.at)) } else {
+            if kind == 0 { Unsupported } else { BadFloor }
+        };
+        i = i + 1
+    };
+    many = get(data, b, 6) + 1;
+    i = 0;
+    while i < many && decoded(how)
+        decreases many - i
+    {
+        how = residue(data, b, s, books);
+        i = i + 1
+    };
+    many = get(data, b, 6) + 1;
+    i = 0;
+    while i < many && decoded(how)
+        decreases many - i
+    {
+        how = mapping(data, b, s, channels);
+        i = i + 1
+    };
+    many = get(data, b, 6) + 1;
+    i = 0;
+    while i < many && decoded(how)
+        decreases many - i
+    {
+        let long = flag(data, b);
+        let window = get(data, b, 16);
+        let transform = get(data, b, 16);
+        let map = get(data, b, 8);
+        if window != 0 || transform != 0 || map >= len(s.mappings) { how = BadMode; true };
+        if len(s.modes) < 65536 { s.modes = append(s.modes, Mode { long: long, mapping: map }); true };
+        i = i + 1
+    };
+    if decoded(how) && (!flag(data, b) || b.over) { BadMode } else { how }
+}
+
+// ---- the inverse MDCT, and the window
+
+type Turn = { c: f32, s: f32 }
+type Pair = { re: f32, im: f32 }
+
+// What one size of block needs: `half` is a quarter of the block, which is the
+// length of the FFT.
+type Table = { n: u32, half: u32, pre: list<Turn>, post: list<Turn>, root: list<Turn>,
+               rev: list<U>, slope: list<F> }
+
+fn turn(a: f64) -> Turn
+    uses { clock.deadline }
+{
+    let t = sincos64(a);
+    Turn { c: f32(t.cos), s: f32(t.sin) }
+}
+
+fn table(n: u32) -> Table
+    requires n >= 64, n <= 8192
+    uses     { clock.deadline }
+{
+    let half = n / 4;
+    let pi = 3.141592653589793;
+    let m = f64(n / 2);
+    let pre: list<Turn> = [];
+    let post: list<Turn> = [];
+    let root: list<Turn> = [];
+    let rev: list<U> = [];
+    let slope: list<F> = [];
+    let bits = less(ilog(half), 1);
+    let j: u32 = 0;
+    while j < half
+        invariant j <= half, half <= 2048, len(pre) == j, len(post) == j, len(root) == j,
+                  len(rev) == j
+        decreases half - j
+    {
+        let a = turn(pi * f64(j) / m);
+        let p = turn(pi * (f64(j) * 4.0 + 1.0) / (4.0 * m));
+        let q = turn(2.0 * pi * f64(j) / f64(half));
+        pre = append(pre, a);
+        post = append(post, p);
+        root = append(root, q);
+        let r: u32 = 0;
+        let k: u32 = 0;
+        while k < bits
+            invariant k <= bits
+            decreases bits - k
+        {
+            r = shl(r, 1) | shr(j, k & 31) & 1;
+            k = k + 1
+        };
+        rev = append(rev, U { v: r });
+        j = j + 1
+    };
+    let long = n / 2;
+    j = 0;
+    while j < long
+        invariant j <= long, long <= 4096, len(slope) == j
+        decreases long - j
+    {
+        let t = sincos64((f64(j) + 0.5) / f64(long) * (pi / 2.0));
+        let w = sincos64(pi / 2.0 * (t.sin * t.sin));
+        let g = f32(w.sin);
+        slope = append(slope, F { v: g });
+        j = j + 1
+    };
+    Table { n: n, half: half, pre: pre, post: post, root: root, rev: rev, slope: slope }
+}
+
+fn butterfly(z: &mut list<Pair>, i: u32, k: u32, w: Turn) -> bool
+    ensures len(z) == old(len(z))
+    uses    { }
+{
+    if i < len(z) && k < len(z) {
+        let ar = z[i].re;
+        let ai = z[i].im;
+        let br = z[k].re;
+        let bi = z[k].im;
+        let vr = br * w.c + bi * w.s;
+        let vi = bi * w.c - br * w.s;
+        z[i].re = ar + vr;
+        z[i].im = ai + vi;
+        z[k].re = ar - vr;
+        z[k].im = ai - vi;
+        true
+    } else { false }
+}
+
+fn fft(t: Table, z: &mut list<Pair>) -> bool
+    uses { clock.deadline }
+{
+    let size = min(t.half, 2048);
+    let span: u32 = 2;
+    while span <= size
+        invariant size <= 2048, span >= 2, span <= 4096
+        decreases 4096 - span
+    {
+        let half = span / 2;
+        let step = size / span;
+        let k: u32 = 0;
+        while k < half
+            invariant k <= half, half <= 2048, step <= 1024, size <= 2048, span <= 2048
+            decreases half - k
+        {
+            let at = times(k, step);
+            if at < len(t.root) {
+                let w = t.root[at];
+                let i = k;
+                while i < size
+                    invariant i <= 8192, size <= 2048, span <= 2048, span >= 2, half <= 2048
+                    decreases 8192 - i
+                {
+                    butterfly(z, i, i + half, w);
+                    i = i + span
+                };
+                true
+            };
+            k = k + 1
+        };
+        span = span * 2
+    };
+    true
+}
+
+// The inverse MDCT of the `n / 2` values of `x` from `from`, as a DCT of type
+// IV made of an FFT a quarter of the block long, left in `c`.
+fn dct(t: Table, x: list<F>, from: u32, z: &mut list<Pair>, c: &mut list<F>) -> bool
+    uses { clock.deadline }
+{
+    let half = min(t.half, 2048);
+    let m = half * 2;
+    let j: u32 = 0;
+    while j < half
+        invariant j <= half, half <= 2048, m == half * 2
+        decreases half - j
+    {
+        if j < len(t.pre) && j < len(t.rev) {
+            let a = at_f(x, plus(from, 2 * j));
+            let b = at_f(x, plus(from, m - 1 - 2 * j));
+            let w = t.pre[j];
+            let k = t.rev[j].v;
+            if k < len(z) {
+                z[k].re = a * w.c + b * w.s;
+                z[k].im = b * w.c - a * w.s;
+                true
+            };
+            true
+        };
+        j = j + 1
+    };
+    fft(t, z);
+    let p: u32 = 0;
+    while p < half
+        invariant p <= half, half <= 2048, m == half * 2
+        decreases half - p
+    {
+        if p < len(z) && p < len(t.post) {
+            let r = z[p].re;
+            let i = z[p].im;
+            let w = t.post[p];
+            set_f(c, 2 * p, r * w.c + i * w.s);
+            set_f(c, m - 1 - 2 * p, -(i * w.c - r * w.s));
+            true
+        };
+        p = p + 1
+    };
+    true
+}
+
+// ---- a packet of audio
+
+// The buffers of the decoder. A channel's part of `spec` and of `prev` starts
+// at 4096 times its number, and of `ys` and `set` at 256 times.
+type Frame = {
+    spec: list<F>,
+    inter: list<F>,
+    cls: list<U>,
+    ys: list<U>,
+    set: list<U>,
+    z: list<Pair>,
+    c: list<F>,
+    prev: list<F>
+}
+
+fn frame() -> Frame
+    uses { clock.deadline }
+{
+    let spec = silent(8192);
+    let inter = silent(8192);
+    let cls = blanks(16384);
+    let ys = blanks(512);
+    let set = blanks(512);
+    let z: list<Pair> = [];
+    while len(z) < 2048
+        invariant len(z) <= 2048
+        decreases 2048 - len(z)
+    {
+        z = append(z, Pair { re: 0.0f, im: 0.0f })
+    };
+    let c = silent(4096);
+    let prev = silent(8192);
+    Frame { spec: spec, inter: inter, cls: cls, ys: ys, set: set, z: z, c: c, prev: prev }
+}
+
+fn range_of(mult: u32) -> u32
+    ensures result >= 64, result <= 256
+    uses    { }
+{
+    if mult == 1 { 256 } else { if mult == 2 { 128 } else { if mult == 3 { 86 } else { 64 } } }
+}
+
+// The amplitudes at the posts of one floor, into `ys` from `base`. False if the
+// channel is silent in this packet.
+fn floor_read(data: list<Byte>, b: &mut Bits, s: Setup, books: Books, fl: u32,
+              ys: &mut list<U>, base: u32) -> bool
+    uses { clock.deadline }
+{
+    if fl >= len(s.floors) || !flag(data, b) { false } else {
+        let f = s.floors[fl];
+        let range = range_of(f.mult);
+        let width = ilog(range - 1);
+        set_u(ys, base, get32(data, b, width));
+        set_u(ys, plus(base, 1), get32(data, b, width));
+        let at: u32 = 2;
+        let i: u32 = 0;
+        while i < f.partitions && !b.over
+            invariant at <= 250
+            decreases f.partitions - i
+        {
+            let k = plus(f.classes, at_u(s.parts, plus(f.parts, i)));
+            if k < len(s.classes) {
+                let c = s.classes[k];
+                let csub = shl(1, c.subbits & 3) - 1;
+                let cval: u32 = 0;
+                if c.subbits > 0 { cval = decode(data, b, books, c.master); true };
+                let j: u32 = 0;
+                while j < c.dims && at < 250
+                    invariant at <= 250
+                    decreases c.dims - j
+                {
+                    let book = at_u(s.subbooks, plus(c.subs, cval & csub & 7));
+                    cval = shr(cval, c.subbits & 31);
+                    let y: u32 = if book == 4294967295 { 0 } else {
+                        decode(data, b, books, book)
+                    };
+                    set_u(ys, plus(base, at), min(y, 65535));
+                    at = at + 1;
+                    j = j + 1
+                };
+                true
+            };
+            i = i + 1
+        };
+        !b.over
+    }
+}
+
+// Where the line from (x0, y0) to (x1, y1) is at `x`.
+fn point(x0: u32, y0: u32, x1: u32, y1: u32, x: u32) -> u32
+    uses { }
+{
+    let adx = less(x1, x0);
+    let ady = if y1 >= y0 { y1 - y0 } else { y0 - y1 };
+    let off = over_of(times(ady, less(x, x0)), adx);
+    if y1 >= y0 { plus(y0, off) } else { less(y0, off) }
+}
+
+// Turn what was read into the heights of the posts: each is a difference from
+// what its neighbours foretell. `set` says which were read at all.
+fn floor_heights(s: Setup, f: Floor, ys: &mut list<U>, set: &mut list<U>, base: u32) -> bool
+    uses { clock.deadline }
+{
+    let range = range_of(f.mult);
+    set_u(set, base, 1);
+    set_u(set, plus(base, 1), 1);
+    set_u(ys, base, min(at_u(ys, base), range - 1));
+    set_u(ys, plus(base, 1), min(at_u(ys, plus(base, 1)), range - 1));
+    let i: u32 = 2;
+    while i < f.many && i < 250
+        invariant i <= 250, range >= 64, range <= 256
+        decreases 250 - i
+    {
+        let k = plus(f.posts, i);
+        if k < len(s.posts) {
+            let p = s.posts[k];
+            let guess = point(post_x(s.posts, plus(f.posts, p.lo)), at_u(ys, plus(base, p.lo)),
+                              post_x(s.posts, plus(f.posts, p.hi)), at_u(ys, plus(base, p.hi)),
+                              p.x);
+            let val = at_u(ys, plus(base, i));
+            let high = less(range, guess);
+            let low = guess;
+            let room = times(min(high, low), 2);
+            let out = if val == 0 { guess } else {
+                if val >= room {
+                    if high > low { plus(less(val, low), guess) }
+                    else { less(less(plus(guess, high), val), 1) }
+                } else {
+                    if val % 2 == 1 { less(guess, val / 2 + 1) } else { plus(guess, val / 2) }
+                }
+            };
+            if val != 0 {
+                set_u(set, plus(base, p.lo), 1);
+                set_u(set, plus(base, p.hi), 1);
+                true
+            };
+            set_u(set, plus(base, i), if val != 0 { 1 } else { 0 });
+            set_u(ys, plus(base, i), min(out, range - 1));
+            true
+        };
+        i = i + 1
+    };
+    true
+}
+
+// The line from (x0, y0) up to but not at x1, its heights in decibels, times
+// what is in `spec` from `base`. No further than `most`.
+fn line(db: list<F>, spec: &mut list<F>, base: u32, x0: u32, y0: u32, x1: u32, y1: u32,
+        most: u32) -> bool
+    requires base <= 4096, most <= 4096
+    uses     { clock.deadline }
+{
+    let adx = less(x1, x0);
+    let up = y1 >= y0;
+    let dy = if up { y1 - y0 } else { y0 - y1 };
+    let slope = over_of(dy, adx);
+    let ady = rest_of(dy, adx);
+    let y = y0;
+    let err: u32 = 0;
+    let x = x0;
+    let end = min(x1, most);
+    while x < end
+        invariant end <= 4096, base <= 4096
+        decreases end - x
+    {
+        add_gain(spec, base + x, at_f(db, min(y, 255)));
+        err = plus(err, ady);
+        let step = if err >= adx { err = less(err, adx); plus(slope, 1) } else { slope };
+        y = if up { plus(y, step) } else { less(y, step) };
+        x = x + 1
+    };
+    true
+}
+
+fn add_gain(xs: &mut list<F>, i: u32, g: f32) -> bool
+    ensures len(xs) == old(len(xs))
+    uses    { }
+{
+    if i < len(xs) { xs[i].v = xs[i].v * g; true } else { false }
+}
+
+// Draw the floor through its posts, from the left, and multiply by it.
+fn floor_apply(s: Setup, f: Floor, db: list<F>, ys: list<U>, set: list<U>, base: u32,
+               spec: &mut list<F>, at: u32, most: u32) -> bool
+    requires at <= 4096, most <= 4096
+    uses     { clock.deadline }
+{
+    let lx: u32 = 0;
+    let ly = min(times(at_u(ys, base), f.mult), 255);
+    let i: u32 = 1;
+    while i < f.many && i < 250
+        invariant i <= 250, at <= 4096, most <= 4096
+        decreases 250 - i
+    {
+        let k = plus(f.posts, i);
+        if k < len(s.posts) {
+            let j = s.posts[k].order;
+            if at_u(set, plus(base, j)) == 1 {
+                let hx = post_x(s.posts, plus(f.posts, j));
+                let hy = min(times(at_u(ys, plus(base, j)), f.mult), 255);
+                line(db, spec, at, lx, ly, hx, hy, most);
+                lx = hx;
+                ly = hy;
+                true
+            };
+            true
+        };
+        i = i + 1
+    };
+    if lx < most { line(db, spec, at, lx, ly, most, ly, most); true };
+    true
+}
+
+// One partition of the residue: `size` values from `at` of `out`, of which
+// none past `end` is touched.
+fn partition(data: list<Byte>, b: &mut Bits, books: Books, book: u32, kind: u32,
+             out: &mut list<F>, at: u32, size: u32) -> bool
+    uses { clock.deadline }
+{
+    if book >= len(books.at) { false } else {
+        let k = books.at[book];
+        let dims = k.dims;
+        let steps = if kind == 0 { over_of(size, dims) } else { size };
+        let i: u32 = 0;
+        while i < steps && !b.over
+            decreases steps - i
+        {
+            let e = decode(data, b, books, book);
+            if e >= k.entries { b.over = true; true };
+            let from = plus(k.vec, times(e, dims));
+            let j: u32 = 0;
+            let was = i;
+            if kind == 0 {
+                while j < dims && !b.over
+                    decreases dims - j
+                {
+                    add_f(out, plus(at, plus(i, times(j, steps))), at_f(books.vecs, plus(from, j)));
+                    j = j + 1
+                };
+                i = i + 1;
+                true
+            } else {
+                // Each entry moves on by its `dims`, which are not none.
+                while j < dims && i < steps && !b.over
+                    invariant was <= i, i <= steps, j <= dims, i - was == j
+                    decreases dims - j
+                {
+                    add_f(out, plus(at, i), at_f(books.vecs, plus(from, j)));
+                    i = i + 1;
+                    j = j + 1
+                };
+                if j == 0 { i = steps; true };
+                true
+            }
+        };
+        true
+    }
+}
+
+// Decode the residue for `many` vectors of `size` values, vector `v` being at
+// `base0` or `base1` of `out`, and left alone if its `skip` is set.
+fn residue_vectors(data: list<Byte>, b: &mut Bits, s: Setup, books: Books, r: Residue,
+                   kind: u32, out: &mut list<F>, cls: &mut list<U>, size: u32, many: u32,
+                   base0: u32, base1: u32, skip0: bool, skip1: bool) -> bool
+    requires many <= 2, size <= 8192
+    uses     { clock.deadline }
+{
+    let begin = min(r.begin, size);
+    let end = min(r.end, size);
+    let todo = less(end, begin);
+    let parts = over_of(todo, r.size);
+    let words: u32 = if r.classbook < len(books.at) { books.at[r.classbook].dims } else { 0 };
+    let go = words > 0 && parts > 0 && parts <= 8192;
+    let pass: u32 = 0;
+    while pass < 8 && go
+        invariant pass <= 8, many <= 2, parts <= 8192 || !go
+        decreases if go { 8 - pass } else { 0 }
+    {
+        let done: u32 = 0;
+        while done < parts && go
+            invariant many <= 2, done <= 8192
+            decreases if go { 8192 - done } else { 0 }
+        {
+            if pass == 0 {
+                let v: u32 = 0;
+                while v < many && go
+                    invariant v <= many, many <= 2, done <= 8192
+                    decreases many - v
+                {
+                    if (v == 0 && !skip0) || (v == 1 && !skip1) {
+                        let t = decode(data, b, books, r.classbook);
+                        if b.over { go = false; true } else {
+                            let i = words;
+                            while i > 0
+                                invariant done <= 8192, v <= 1
+                                decreases i
+                            {
+                                i = i - 1;
+                                let p = plus(done, i);
+                                if p < parts && p < 8192 {
+                                    set_u(cls, v * 8192 + p, rest_of(t, r.classes));
+                                    true
+                                };
+                                t = over_of(t, r.classes)
+                            };
+                            true
+                        }
+                    } else { true };
+                    v = v + 1
+                };
+                true
+            };
+            let i: u32 = 0;
+            let was = done;
+            while i < words && done < parts && done < 8192 && go
+                invariant many <= 2, done <= 8192, was <= done, done - was == i
+                decreases 8192 - done
+            {
+                let v: u32 = 0;
+                while v < many && go
+                    invariant v <= many, many <= 2, done < 8192
+                    decreases many - v
+                {
+                    if (v == 0 && !skip0) || (v == 1 && !skip1) {
+                        let class = at_u(cls, v * 8192 + done);
+                        let book = at_u(s.rbooks, plus(r.at, plus(times(class, 8), pass)));
+                        if book != 4294967295 {
+                            let start = plus(begin, times(done, r.size));
+                            let base = if v == 0 { base0 } else { base1 };
+                            partition(data, b, books, book, kind, out, plus(base, start), r.size);
+                            if b.over { go = false; true };
+                            true
+                        } else { true }
+                    } else { true };
+                    v = v + 1
+                };
+                done = done + 1;
+                i = i + 1
+            };
+            if i == 0 { done = 8192; true };
+            true
+        };
+        if go { pass = pass + 1; true } else { true }
+    };
+    true
+}
+
+fn wipe(xs: &mut list<F>, from: u32, n: u32) -> bool
+    requires n <= 8192
+    ensures  len(xs) == old(len(xs))
+    uses     { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < n
+        invariant i <= n, n <= 8192, len(xs) == old(len(xs))
+        decreases n - i
+    {
+        set_f(xs, plus(from, i), 0.0f);
+        i = i + 1
+    };
+    true
+}
+
+// The residue of one submap: of channels `ch0` and `ch1`, `many` of them.
+fn submap(data: list<Byte>, b: &mut Bits, s: Setup, books: Books, r: Residue, w: &mut Frame,
+          half: u32, many: u32, ch0: u32, ch1: u32, skip0: bool, skip1: bool) -> bool
+    requires half <= 4096, many >= 1, many <= 2, ch0 <= 1, ch1 <= 1
+    uses     { clock.deadline }
+{
+    let spec = w.spec;
+    let cls = w.cls;
+    let inter = w.inter;
+    let empty: list<F> = [];
+    let none: list<U> = [];
+    w.spec = empty;
+    w.cls = none;
+    w.inter = empty;
+    if r.kind == 2 {
+        if !(skip0 && (many == 1 || skip1)) {
+            let size = half * many;
+            wipe(inter, 0, size);
+            residue_vectors(data, b, s, books, r, 1, inter, cls, size, 1, 0, 0, false, false);
+            let i: u32 = 0;
+            while i < half
+                invariant i <= half, half <= 4096, many <= 2, ch0 <= 1, ch1 <= 1
+                decreases half - i
+            {
+                let p = i * many;
+                set_f(spec, ch0 * 4096 + i, at_f(inter, p));
+                if many == 2 { set_f(spec, ch1 * 4096 + i, at_f(inter, p + 1)); true };
+                i = i + 1
+            };
+            true
+        };
+        true
+    } else {
+        residue_vectors(data, b, s, books, r, r.kind, spec, cls, half, many, ch0 * 4096,
+                        ch1 * 4096, skip0, skip1);
+        true
+    };
+    w.spec = spec;
+    w.cls = cls;
+    w.inter = inter;
+    true
+}
+
+// Magnitude and angle back into two channels.
+fn uncouple(spec: &mut list<F>, mag: u32, ang: u32, half: u32) -> bool
+    requires mag <= 1, ang <= 1, half <= 4096
+    uses     { clock.deadline }
+{
+    let i: u32 = 0;
+    while i < half
+        invariant i <= half, half <= 4096, mag <= 1, ang <= 1
+        decreases half - i
+    {
+        let m = at_f(spec, mag * 4096 + i);
+        let a = at_f(spec, ang * 4096 + i);
+        let other = if m > 0.0f {
+            if a > 0.0f { m - a } else { m + a }
+        } else {
+            if a > 0.0f { m + a } else { m - a }
+        };
+        // Which of the two keeps the magnitude goes by the angle's sign.
+        set_f(spec, mag * 4096 + i, if a > 0.0f { m } else { other });
+        set_f(spec, ang * 4096 + i, if a > 0.0f { other } else { m });
+        i = i + 1
+    };
+    true
+}
+
+// Read one packet's floors and residues into `w.spec`, `half` values a channel.
+fn spectrum(data: list<Byte>, b: &mut Bits, s: Setup, books: Books, map: Mapping,
+            w: &mut Frame, db: list<F>, half: u32, channels: u32) -> bool
+    requires half <= 4096, channels >= 1, channels <= 2
+    uses     { clock.deadline }
+{
+    wipe(w.spec, 0, 8192);
+    let used0 = false;
+    let used1 = false;
+    let ch: u32 = 0;
+    while ch < channels
+        invariant ch <= channels, channels <= 2
+        decreases channels - ch
+    {
+        let sm = plus(map.subs, if ch == 0 { map.mux0 } else { map.mux1 });
+        let fl: u32 = if sm < len(s.subs) { s.subs[sm].floor } else { 0 };
+        let ys = w.ys;
+        let none: list<U> = [];
+        w.ys = none;
+        let used = floor_read(data, b, s, books, fl, ys, ch * 256);
+        if used && fl < len(s.floors) {
+            floor_heights(s, s.floors[fl], ys, w.set, ch * 256);
+            true
+        };
+        w.ys = ys;
+        if ch == 0 { used0 = used; true } else { used1 = used; true };
+        ch = ch + 1
+    };
+    // A coupled pair is decoded if either of them is heard.
+    let heard0 = used0;
+    let heard1 = used1;
+    let i: u32 = 0;
+    while i < map.many
+        decreases map.many - i
+    {
+        let k = plus(map.couplings, i);
+        if k < len(s.couplings) {
+            let c = s.couplings[k];
+            let mag = if c.mag == 0 { heard0 } else { heard1 };
+            let ang = if c.ang == 0 { heard0 } else { heard1 };
+            if mag || ang {
+                heard0 = true;
+                heard1 = true;
+                true
+            };
+            true
+        };
+        i = i + 1
+    };
+    // Running out in a floor is running out of the whole packet.
+    let j: u32 = 0;
+    while j < map.submaps && !b.over
+        decreases map.submaps - j
+    {
+        let sm = plus(map.subs, j);
+        if sm < len(s.subs) {
+            let rk = s.subs[sm].residue;
+            if rk < len(s.residues) {
+                let first = map.mux0 == j;
+                let second = channels == 2 && map.mux1 == j;
+                if first || second {
+                    let many: u32 = if first && second { 2 } else { 1 };
+                    let ch0: u32 = if first { 0 } else { 1 };
+                    let skip0 = if first { !heard0 } else { !heard1 };
+                    submap(data, b, s, books, s.residues[rk], w, half, many, ch0, 1,
+                           skip0, !heard1);
+                    true
+                } else { true }
+            } else { true }
+        } else { true };
+        j = j + 1
+    };
+    let left = map.many;
+    while left > 0
+        invariant half <= 4096
+        decreases left
+    {
+        left = left - 1;
+        let k = plus(map.couplings, left);
+        if k < len(s.couplings) {
+            let c = s.couplings[k];
+            if c.mag <= 1 && c.ang <= 1 { uncouple(w.spec, c.mag, c.ang, half); true }
+            else { true }
+        } else { true }
+    };
+    ch = 0;
+    while ch < channels
+        invariant ch <= channels, channels <= 2, half <= 4096
+        decreases channels - ch
+    {
+        let sm = plus(map.subs, if ch == 0 { map.mux0 } else { map.mux1 });
+        let fl: u32 = if sm < len(s.subs) { s.subs[sm].floor } else { 0 };
+        let used = if ch == 0 { used0 } else { used1 };
+        if used && fl < len(s.floors) {
+            floor_apply(s, s.floors[fl], db, w.ys, w.set, ch * 256, w.spec, ch * 4096, half);
+            true
+        } else {
+            wipe(w.spec, ch * 4096, half);
+            true
+        };
+        ch = ch + 1
+    };
+    true
+}
+
+// A block of one channel out of its DCT, windowed, at `i`: `n` long, its slopes
+// starting at `ls` and `rs` and `ln` and `rn` long.
+type Shape = { quarter: u32, ls: u32, ln: u32, rs: u32, rn: u32 }
+
+fn sample(c: list<F>, sh: Shape, left: list<F>, right: list<F>, i: u32) -> f32
+    uses { }
+{
+    let q = sh.quarter;
+    let three = times(q, 3);
+    let v = if i < q { at_f(c, plus(i, q)) } else {
+        if i < three { -at_f(c, less(less(three, 1), i)) } else { -at_f(c, less(i, three)) }
+    };
+    let half = times(q, 2);
+    let g = if i < half {
+        if i < sh.ls { 0.0f } else {
+            if i - sh.ls < sh.ln { at_f(left, i - sh.ls) } else { 1.0f }
+        }
+    } else {
+        if i < sh.rs { 1.0f } else {
+            if i - sh.rs < sh.rn { at_f(right, less(less(sh.rn, 1), i - sh.rs)) } else { 0.0f }
+        }
+    };
+    v * g
+}
+
+// Transform both channels, lap each onto the one before, and append what is
+// finished: from the middle of the last block to the middle of this one.
+fn overlap(t: Table, short: Table, sh: Shape, left_short: bool, right_short: bool,
+           w: &mut Frame, out: &mut list<Wave>, channels: u32, last: u32) -> bool
+    requires channels >= 1, channels <= 2, last <= 8192
+    uses     { clock.deadline }
+{
+    let n = min(t.n, 8192);
+    let quarter = n / 4;
+    let before = last / 4;
+    let done: u32 = if last == 0 { 0 } else { before + quarter };
+    let base = len(out);
+    let total = done * channels;
+    if base <= 2147483647 {
+        let k: u32 = 0;
+        while k < total
+            invariant k <= total, total <= 8192, len(out) == base + k, base <= 2147483647
+            decreases total - k
+        {
+            out = append(out, Wave { v: 0.0f });
+            k = k + 1
+        };
+        true
+    };
+    let ch: u32 = 0;
+    while ch < channels
+        invariant ch <= channels, channels <= 2, done <= 4096, before <= 2048,
+                  quarter <= 2048, n <= 8192
+        decreases channels - ch
+    {
+        dct(t, w.spec, ch * 4096, w.z, w.c);
+        // Where this block begins, counted from the middle of the last one.
+        let i: u32 = 0;
+        while i < done
+            invariant i <= done, done <= 4096, ch <= 1, channels <= 2, before <= 2048,
+                      quarter <= 2048
+            decreases done - i
+        {
+            let v = if i < before * 2 { at_f(w.prev, ch * 4096 + i) } else { 0.0f };
+            if i + quarter >= before {
+                let p = i + quarter - before;
+                v = v + sample(w.c, sh, if left_short { short.slope } else { t.slope },
+                               if right_short { short.slope } else { t.slope }, p);
+                true
+            };
+            let at = plus(base, i * channels + ch);
+            if at < len(out) { out[at].v = v; true };
+            i = i + 1
+        };
+        let k: u32 = 0;
+        while k < quarter * 2
+            invariant k <= quarter * 2, quarter <= 2048, ch <= 1
+            decreases quarter * 2 - k
+        {
+            let v = sample(w.c, sh, if left_short { short.slope } else { t.slope },
+                           if right_short { short.slope } else { t.slope }, quarter * 2 + k);
+            set_f(w.prev, ch * 4096 + k, v);
+            k = k + 1
+        };
+        ch = ch + 1
+    };
+    true
+}
+
+// What the first header says.
+type Ident = { channels: u32, rate: u32, small: u32, big: u32, ok: Vorbis }
+
+// Is this packet the header of kind `kind`? Its bits are left after its name.
+fn header(data: list<Byte>, b: &mut Bits, kind: u32) -> bool
+    uses { clock.deadline }
+{
+    let k = get(data, b, 8);
+    let a = get32(data, b, 24);
+    let c = get32(data, b, 24);
+    // "vor" and "bis".
+    k == kind && a == 7499638 && c == 7563618 && !b.over
+}
+
+fn ident(data: list<Byte>, p: Packet) -> Ident
+    uses { clock.deadline }
+{
+    let b = open_bits(p.from, p.to);
+    let named = header(data, b, 1);
+    let version = get32(data, b, 32);
+    let channels = get(data, b, 8);
+    let rate = get32(data, b, 32);
+    let upper = get32(data, b, 32);
+    let nominal = get32(data, b, 32);
+    let lower = get32(data, b, 32);
+    let e0 = get(data, b, 4);
+    let e1 = get(data, b, 4);
+    let framed = flag(data, b);
+    let how: Vorbis = if !named || version != 0 || channels == 0 || rate == 0
+            || e0 < 6 || e1 > 13 || e0 > e1 || !framed || b.over {
+        BadHeader
+    } else {
+        if channels > 2 { Unsupported } else { Fine }
+    };
+    Ident { channels: channels, rate: rate, small: shl(1, e0 & 31), big: shl(1, e1 & 31), ok: how }
+}
+
+fn comments(data: list<Byte>, p: Packet) -> bool
+    uses { clock.deadline }
+{
+    let b = open_bits(p.from, p.to);
+    let named = header(data, b, 3);
+    let vendor = get32(data, b, 32);
+    let ok = named && vendor <= less(p.to, p.from);
+    let i: u32 = 0;
+    while ok && i < vendor && !b.over
+        decreases vendor - i
+    {
+        let skipped = get(data, b, 8);
+        i = i + 1
+    };
+    let many = get32(data, b, 32);
+    let k: u32 = 0;
+    while ok && k < many && !b.over
+        decreases many - k
+    {
+        let size = get32(data, b, 32);
+        if size > less(p.to, p.from) { ok = false; true } else {
+            let j: u32 = 0;
+            while j < size && !b.over
+                decreases size - j
+            {
+                let skipped = get(data, b, 8);
+                j = j + 1
+            };
+            true
+        };
+        k = k + 1
+    };
+    let framed = flag(data, b);
+    ok && framed && !b.over
+}
+
+// The decibels of floor 1: 256 steps, even in ratio, the last one 1.
+fn decibels() -> list<F>
+    uses { clock.deadline }
+{
+    let t: list<F> = [];
+    // The logarithm of the first entry of the specification's table, over 255.
+    let k = 16.05515649 / 255.0;
+    let i: u32 = 0;
+    while i < 256
+        invariant i <= 256, len(t) == i
+        decreases 256 - i
+    {
+        let g = f32(exp64((f64(i) - 255.0) * k));
+        t = append(t, F { v: g });
+        i = i + 1
+    };
+    t
+}
+
+// The audio packets, from the fourth. `most` is how many samples a channel
+// may have.
+fn audio(data: list<Byte>, packets: list<Packet>, s: Setup, books: Books, id: Ident,
+         small: Table, big: Table, out: &mut list<Wave>, most: u32, got: &mut U) -> Vorbis
+    requires id.channels >= 1, id.channels <= 2
+    uses     { clock.deadline }
+{
+    let w = frame();
+    let db = decibels();
+    let channels = id.channels;
+    let start = len(out);
+    let how: Vorbis = Fine;
+    let last: u32 = 0;
+    // Samples a channel so far, and whether a page has said how many.
+    let made: u64 = 0;
+    let cut: u64 = 0;
+    let marked = false;
+    let finish: u64 = 18446744073709551615;
+    let i: u32 = 3;
+    while i < len(packets) && decoded(how)
+        invariant channels >= 1, channels <= 2, made <= 4294967295, last <= 8192
+        decreases len(packets) - i
+    {
+        let p = packets[i];
+        let b = open_bits(p.from, p.to);
+        let kind = get(data, b, 1);
+        let mode = get32(data, b, ilog(less(len(s.modes), 1)));
+        // A packet that is not of audio, or is too short to say its mode, is
+        // passed over.
+        if kind == 0 && !b.over {
+            if mode >= len(s.modes) { how = BadMode; true } else {
+                let long = s.modes[mode].long;
+                let mk = s.modes[mode].mapping;
+                let n = min(if long { id.big } else { id.small }, 8192);
+                let pflag = if long { flag(data, b) } else { false };
+                let nflag = if long { flag(data, b) } else { false };
+                if mk >= len(s.mappings) || b.over { how = BadMode; true } else {
+                    spectrum(data, b, s, books, s.mappings[mk], w, db, min(n / 2, 4096), channels);
+                    let short = min(id.small, 8192);
+                    let left = long && !pflag;
+                    let right = long && !nflag;
+                    let lap = less(n / 4, short / 4);
+                    let sh = Shape {
+                        quarter: n / 4,
+                        ls: if left { lap } else { 0 },
+                        ln: if left { short / 2 } else { n / 2 },
+                        rs: if right { plus(n / 2, lap) } else { n / 2 },
+                        rn: if right { short / 2 } else { n / 2 }
+                    };
+                    let fresh: u64 = if last == 0 { 0 } else { last / 4 + n / 4 };
+                    let limit: u64 = most;
+                    if made + fresh > limit + 8192 || made + fresh > 4294967295 {
+                        how = TooBig;
+                        true
+                    } else {
+                        if long {
+                            overlap(big, small, sh, left, right, w, out, channels, last);
+                            true
+                        } else {
+                            overlap(small, small, sh, left, right, w, out, channels, last);
+                            true
+                        };
+                        made = made + fresh;
+                        last = n;
+                        true
+                    }
+                }
+            }
+        };
+        if p.granule != 18446744073709551615 {
+            if p.eos { finish = p.granule; true } else {
+                // The first page to say may say less than it holds: then the
+                // stream starts that much in.
+                if !marked && p.granule < made { cut = made - p.granule; true };
+                true
+            };
+            marked = true;
+            true
+        };
+        i = i + 1
+    };
+    // Move what is kept down to the front, and say how much that is.
+    let keep: u64 = made - min(cut, made);
+    if finish < keep { keep = finish; true };
+    let limit: u64 = most;
+    if decoded(how) && keep > limit { how = TooBig; true };
+    if cut > 0 && cut <= made && decoded(how) {
+        let wide: u64 = channels;
+        let shift = cut * wide;
+        let size: u64 = keep * wide;
+        let at: u64 = start;
+        let n: u64 = len(out);
+        let j: u64 = 0;
+        while j < size && at + j + shift < n
+            invariant j <= size, n <= 4294967295, at <= 4294967295, shift <= 8589934590,
+                      size <= 8589934590
+            decreases size - j
+        {
+            let from = Index(at + j + shift);
+            let to = Index(at + j);
+            if from < len(out) && to < len(out) { let v = out[from].v; out[to].v = v; true };
+            j = j + 1
+        };
+        true
+    };
+    got.v = if decoded(how) && keep <= limit { Index(min(keep, limit)) } else { 0 };
+    how
+}
+
+// Decode the whole of `src`, appending to `out` no more than `most` samples a
+// channel. Count what is used from `samples`: the list may be longer, holding
+// what was cut off the ends.
+fn vorbis(src: list<Byte>, out: &mut list<Wave>, most: u32) -> Sound
+    requires most <= 1073741824
+    uses     { clock.deadline }
+{
+    let data: list<Byte> = [];
+    let packets: list<Packet> = [];
+    let how = demux(src, data, packets);
+    let none = Sound { how: how, channels: 0, rate: 0, samples: 0 };
+    if !decoded(how) { none } else {
+        if len(packets) < 3 { none.how = Truncated; none } else {
+            let id = ident(data, packets[0]);
+            if !decoded(id.ok) || id.channels < 1 || id.channels > 2 {
+                none.how = if decoded(id.ok) { BadHeader } else { id.ok };
+                none
+            } else {
+                let s = no_setup();
+                let at: list<Book> = [];
+                let codes: list<Code> = [];
+                let nodes: list<Node> = [];
+                let vecs: list<F> = [];
+                let books = Books { at: at, table: codes, nodes: nodes, vecs: vecs };
+                let third = packets[2];
+                let b = open_bits(third.from, third.to);
+                let found: Vorbis = if !comments(data, packets[1]) || !header(data, b, 5) {
+                    BadHeader
+                } else {
+                    setup(data, b, s, books, id.channels)
+                };
+                if !decoded(found) || id.small < 64 || id.small > 8192 || id.big < 64 || id.big > 8192 {
+                    none.how = if decoded(found) { BadHeader } else { found };
+                    none
+                } else {
+                    let small = table(id.small);
+                    let big = table(id.big);
+                    let got = U { v: 0 };
+                    let done = audio(data, packets, s, books, id, small, big, out, most, got);
+                    Sound { how: done, channels: id.channels, rate: id.rate, samples: got.v }
+                }
+            }
+        }
+    }
+}
