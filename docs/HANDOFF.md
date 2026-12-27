@@ -15,7 +15,7 @@ and why. This says only what is next. Delete it once it is out of date.
 | `serve`: a task for whoever connects, and a door that shuts when memory is short | §11 | `1b980ee` |
 | `dial`, `redial` and `std/file.hew`: a real database and an audit | §11 | `b71eafb` |
 
-The largest example is `SERVES_DB` in `tests/run_tests.py`: a server, a database in another process, transactions and
+The largest example is `SERVES_DB` in `tests/programs.py`: a server, a database in another process, transactions and
 an audit.
 
 ## What is next, in order

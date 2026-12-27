@@ -118,7 +118,7 @@ docs/          DESIGN.md (authoritative), GUIDE.md (how to write hew),
                LIBRARY.md (what there is to call), GRAMMAR.md (asserted by
                tests), MAP.md (why the maps are as they are)
 examples/      the corpus, including deliberate rejection suites
-tests/         run_tests.py — the whole suite, one file — and the fuzzers
+tests/         run_tests.py, which runs the suite in parts/, and the fuzzers
 rigs/          the experiments behind the design
 benchmarks/    the measurements that back specific design decisions, and in
                exchange/README.md how hew does against C, Rust and Go

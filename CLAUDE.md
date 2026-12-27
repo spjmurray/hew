@@ -115,6 +115,7 @@ solver steps than its budget.
 ```sh
 pip install z3-solver
 python3 tests/run_tests.py [-v]                 # the suite, all of it
+python3 tests/run_tests.py PART...              # only these of tests/parts/
 python3 tests/fuzz.py [N] [SEED]                # look for a falsehood that proves
 python3 tests/fuzz.py 200 t --break             # show the fuzzer can find one
 python3 interpreter/hew.py check FILE           # static checks, then proofs
