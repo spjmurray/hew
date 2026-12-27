@@ -4184,7 +4184,7 @@ fn go(n: u32) -> u32 uses { clock.deadline }
     src %= (", ".join(f"{f}: u32" for f in fs),
             "; ".join(f"b.{f} = b.{f} ^ i" for f in fs),
             ", ".join(f"{f}: {i}" for i, f in enumerate(fs)),
-            " ^ ".join(f"b.{f}" for f in fs))
+            " ^ ".join(["b.xs[1].v"] + [f"b.{f}" for f in fs]))
     with _tf.TemporaryDirectory() as t:
         p, b = os.path.join(t, "p.hew"), os.path.join(t, "p")
         with open(p, "w") as f:
@@ -4329,6 +4329,79 @@ fn main() -> u8 uses { io.read, clock.deadline }
 
 
 _held()
+
+# ── what no running code reads is not in the compiled program
+def _unread():
+    import hewdead
+    head = """type N = { v: u32 }
+type R = { a: u32, b: u32 }
+fn bump(n: &mut N) -> u32 requires n.v < 50 ensures n.v == old(n.v) + 1
+{ n.v = n.v + 1; n.v }
+fn second(a: u32, b: u32) -> u32 { b }
+fn mark(xs: &mut list<N>, i: u32, v: u32) -> bool requires i < len(xs)
+    ensures len(xs) == old(len(xs)) { xs[i].v = v; true }
+fn go(x: u32, y: u32) -> u32 requires x < 9, y < 9 uses { clock.deadline }
+{ let n = N { v: x }; let xs = [N { v: 1 }, N { v: 2 }]; """
+    # What is asked for, and what the C must say or must not.
+    cases = {
+        "a field": ("let r = R { a: x, b: y }; r.b", None, "m_a"),
+        "a field that takes doing something": (
+            "let r = R { a: bump(n), b: y }; r.b * 100 + n.v", "_bump", None),
+        "an argument that does": (
+            "let k = second(bump(n), y); k % 10 * 100 + n.v % 100", "_bump", None),
+        "a variable that does": (
+            "let k = bump(n); let k2 = bump(n); n.v", "_bump", None),
+        "a write that nobody reads": (
+            "let r = R { a: x, b: y }; r.a = 7; r.b", None, "m_a"),
+        "a write through what is lent": (
+            "let m = mark(xs, 1, y); xs[0].v % 10 * 100 + xs[1].v % 10", "_mark", None),
+        "a copy that is written": (
+            "let r = R { a: x, b: y }; let q = r; q.a = 7; "
+            "r.a * 100 + q.a", "m_a", "m_b"),
+        "both arms": (
+            "let r = R { a: x, b: y }; "
+            "if x < y { let t = bump(n); r = R { a: 1, b: 2 }; true } "
+            "else { r.a = 3; true }; r.b * 100 + n.v", "_bump", "m_a"),
+        "the same name elsewhere": (
+            "let v = 0; let i = 0; while i < x + 1 invariant i <= x + 1, "
+            "v <= 9 * i decreases 9 - i { v = v + y; i = i + 1 }; v",
+            None, "bump"),
+        "a comparison of all of it": (
+            "let r = R { a: x, b: y }; let q = R { a: 1, b: y }; "
+            "if r == q { 1 } else { 0 }", "m_a", None)}
+    with _tf.TemporaryDirectory() as t:
+        for i, (what, (body, has, lacks)) in enumerate(cases.items()):
+            f, b = os.path.join(t, f"{i}.hew"), os.path.join(t, f"{i}")
+            with open(f, "w") as h:
+                h.write(head + body + " }\n")
+            try:
+                c = _hc.compile_c(f, "go")
+                _hc.build(f, "go", b)
+            except _hc.Refused as e:
+                case(f"never read: {what}", False, str(e))
+                continue
+            decls, _ = _hc.program(f)
+            said = [(_sp.run([b, str(x), str(y)], text=True, timeout=10,
+                             capture_output=True).stdout.strip(),
+                     f"go({x}, {y}) = "
+                     f"{Interp(decls, f).call('go', [x, y])}")
+                    for x, y in ((0, 0), (1, 5), (8, 3), (4, 4))]
+            case(f"never read: {what}",
+                 all(g == w for g, w in said) and (has is None or has in c)
+                 and (lacks is None or lacks not in c), f"{said}")
+    f = os.path.join(_HERE, "benchmarks/vacid/heapsort.hew")
+    decls, c = _hc.program(f)
+    why = []
+    out, _ = hewdead.prune(decls, c, f, "main", why)
+    left = {f"{d.name}.{x.name}" for d in out if isinstance(d, _TD)
+            for x in d.fields}
+    case("never read: which item is which, that only the proof of a heap asks",
+         not why and "Item.v" in left and not left & {
+             "Item.id", "Heap.at", "Moved.from", "Moved.to"}, f"{why} {left}")
+
+
+_HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_unread()
 
 # ── which half to search next is not guessed, and the answer is the same
 import bisect                                                        # noqa: E402

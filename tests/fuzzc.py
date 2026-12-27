@@ -23,6 +23,7 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "interpreter"))
 import hewc                                                        # noqa: E402
+import hewdead                                                       # noqa: E402
 from hewast import parse  # noqa: E402
 from hewrun import Checker, HewError, Interp, Interrupted          # noqa: E402
 
@@ -498,8 +499,13 @@ fn again(o: &mut Out, p: Out, x: u32, y: u32, d: u32) -> u32
         row = "Row { cs: [In { v: Low(3) }, In { v: Low(8) }], tag: 0 }"
         maps = "maps" in self.on
         made, held = (MADE, ", hm: hm, rm: rm, ro: ro, om: om, mm: mm") if maps else ("", "")
+        # Of some, all that is asked for is a number. The rest is worked out
+        # for nobody, and what is never read is left out of the program.
+        ends, gives = self.r.choice('op'), "Out"
+        if self.r.random() < .35:
+            ends, gives = self.num(), "u32"
         return (MAPS if maps else LIB) + more + f"""
-fn go(x: u32, y: u32) -> Out
+fn go(x: u32, y: u32) -> {gives}
     requires x <= 60, y <= 60
     uses {{ clock.deadline }}
 {{
@@ -510,7 +516,7 @@ fn go(x: u32, y: u32) -> Out
                   cage: Cage {{ t: Leaf, s: Nil }}, ts: [Leaf]{held} }};
     let p = o;
     {body}
-    {self.r.choice('op')}
+    {ends}
 }}
 """
 
@@ -540,7 +546,11 @@ def one(src, args, tmp):
                         exe], input=csrc, text=True, capture_output=True)
     if b.returncode:
         return "DISAGREE", "does not compile: " + b.stderr[:800]
-    g = subprocess.run([exe, *map(str, args)], text=True, capture_output=True)
+    try:
+        g = subprocess.run([exe, *map(str, args)], text=True,
+                           capture_output=True, timeout=20)
+    except subprocess.TimeoutExpired:
+        return "DISAGREE", f"want {want}\ngot  no end to it"
     got = g.stdout.strip()
     if g.returncode or got != want:
         return "DISAGREE", f"want {want}\ngot  {got}\n{g.stderr[:1500]}"
@@ -638,7 +648,11 @@ def breakages():
     def shared(self, c, t):
         return ("" if self.owning(t) else "    static") + keep(self, c, t)
     keep = E.storage
-    return [("copies are shallow", E, "own", shallow),
+
+    place = hewdead.Wanted.innermost
+    return [("a write is looked for in another function", hewdead.Wanted,
+             "innermost", lambda self, t, fn: place(self, t, self.fn)),
+            ("copies are shallow", E, "own", shallow),
             ("operands are not pinned", E, "impure", unpinned),
             ("mixed signs are not widened", hewc, "signed_op", unsigned),
             ("a sum keeps its old payload when its variant changes", E,

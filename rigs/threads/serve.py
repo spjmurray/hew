@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "..", "interpreter"))
 import hewc                                                      # noqa: E402
 
 out = sys.argv[1]
-c = hewc.compile_c(os.path.join(HERE, "serve.hew"), "go")
+c = hewc.compile_c(os.path.join(HERE, "serve.hew"), "go", every=True)
 if hewc.DEEP not in c:
     c = c.replace(hewc.RUNTIME, hewc.RUNTIME + hewc.DEEP)
 with open(os.path.join(out, "serve_hew.c"), "w") as f:
