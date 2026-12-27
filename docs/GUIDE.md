@@ -216,9 +216,9 @@ fields or variants, a function's parameters, or a match's arms. It is refused.
 you find yourself writing something twice, it belongs there.
 
 `std/` holds the ones that ship with hew: `io` for bytes in and out,
-`screen` for a window drawn by the graphics card, `sound` for a
-loudspeaker, `file` for a file added to or read, `inflate` for DEFLATE and
-`zip` for archives. `use io { Byte, read, write }`
+`screen` for a window drawn by the graphics card, `canvas` for one in full
+colour, `sound` for a loudspeaker, `file` for a file added to or read,
+`inflate` for DEFLATE, `zip` for archives. `use io { Byte, read, write }`
 gives bytes in and out; `std/io.hew` is their contract. A file beside
 your own of the same name is found first, and is not trusted.
 

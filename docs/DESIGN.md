@@ -153,6 +153,7 @@ trusted kernel. Unaddressed.
 | what a body-less `fn` makes and is linear, only a body-less `fn` may write or make | **implemented** — §12t |
 | `make_room`: ask for memory, and be told if there is none | **implemented** |
 | `f32` and `f64`: every operation rounded once, the same bits interpreted and compiled, and nothing of them in a proof | **implemented** — §12s |
+| `std/canvas`: a picture in full colour by GL 4.5, its contracts saying what the card holds | **implemented**, compiled only, trusted — §12t |
 | tasks that share one pool, each with a deadline, where whoever asks for too much ends | **implemented** |
 | `together`: calls run at once, that only read | **implemented**, on threads |
 | `hold`: what outlives a request, asked by one at a time | **implemented** |
@@ -2193,8 +2194,14 @@ function with a body may read one, hold it, lend it whole and give it back, and
 may not make one, write a field of it at any depth, or lend part of it by `&mut`.
 A type whose maker has a body is unchanged. Nothing in the corpus had done this.
 
-`sketches/canvas.hew` is built on it: what would replace `std/screen` for a game
-in colour. Designed, not implemented.
+`std/canvas` is built on it, for a game in colour: what the card was sent is a
+list in the `Canvas`, which only the host writes, and every draw owes that it
+stays inside it. Indices are checked against their mesh once, when they are sent,
+and not at each draw. Implemented: `python3 tests/canvased.py` draws with each of
+it and reads the pixels back, with the C under the address and undefined
+behaviour sanitisers, and shows that a caller which leaves out any one
+`requires` is refused. The C (`std/canvas.c`) is trusted, and the shaders a
+program gives it are not verified. `tests/canvased.py bench` times a frame.
 
 ## 13. Evidence
 
