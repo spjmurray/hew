@@ -151,6 +151,7 @@ trusted kernel. Unaddressed.
 | execution model (coroutines, EDF, admission by lateness) | **designed**, fork cost measured |
 | an arena for a whole compiled program, with a limit | **implemented**, by `-DHEW_ARENA`; the limit ends the program |
 | `make_room`: ask for memory, and be told if there is none | **implemented** |
+| `f32` and `f64`: every operation rounded once, the same bits interpreted and compiled, and nothing of them in a proof | **implemented** — §12s |
 | tasks that share one pool, each with a deadline, where whoever asks for too much ends | **implemented** |
 | `together`: calls run at once, that only read | **implemented**, on threads |
 | `hold`: what outlives a request, asked by one at a time | **implemented** |
@@ -570,12 +571,10 @@ clock is interrupted at 20 ms with its checkpoint written at iteration
 a checkpoint that fails is recorded as `Unwritable` with the resource
 released regardless.
 
-**There is no float type, and that is a decision rather than a gap** —
-see §14. A decimal literal is a clear parse error; it used to lex as a
-field access on an integer, silently. Two things genuinely are missing
-for numerical work: `/` in a specification needs a non-zero literal
-divisor until a solver can discharge the obligation, which is hostile to
-numerics; and EDF with admission control is serving-shaped, where batch
+**There are floats, and a proof knows nothing of one**: §12s. For numerical
+work in a specification one thing is still missing. `/` needs a non-zero
+literal divisor until a solver can discharge the obligation, which is hostile
+to numerics. EDF with admission control is serving-shaped, where batch
 wants fair-share or gang scheduling.
 
 ### `within` — the budget you may catch
@@ -2128,6 +2127,51 @@ key fits its type, and a key made on a branch not taken need not: law 5, as for
 an element of a list (§12p). It is said now where the key is asked for.
 `tests/unsound/lowest_bounds.hew`, and `fuzz.py --break` undoes the mend.
 
+### §12s. Floats, of which nothing is proved
+
+`f32` and `f64` are IEEE 754 binary32 and binary64, to nearest, ties to even.
+They came for the port of DOOM 3, whose reference works in them (§14).
+
+**A wrong float may put a monster in the wrong place. It may not read outside a
+list, or keep a loop going.** So each operation is a call with no `ensures`:
+its answer is any value of its type. That needed no proof rule. An `if` on a
+float comparison is an `if` on an unknown `bool`, so both ways are proved. Two
+askings of one question need not agree, as far as a proof knows.
+
+`==` is where this could have gone wrong. Everywhere else in the prover `a == b`
+is the solver's equality, under which `x == x` is true. For a NaN it is false,
+and what is false and assumed proves everything. So a float's comparisons never
+reach the solver, and two records or lists that hold a float are not compared at
+all. `tests/unsound/nan_*.hew` are what would prove, and `tests/fuzz.py --break`
+puts floats in order on purpose and is caught.
+
+**A specification cannot read one**, nor a `where`, a `fact`, an invariant or a
+measure. It may speak of what holds one: a length, or the integers beside it. A
+claim about a float could be stated and never proved, and that is what an author
+must not be offered. It costs one thing worth having: a function cannot promise
+that a record with floats in it is unchanged, only that its other fields are.
+
+**The bits are the same wherever it runs.** Each operation is rounded once, to its
+own width:
+
+- The compiler says `-ffp-contract=off`. GNU C otherwise joins a product and a
+  sum in one rounding wherever the processor has the instruction, and
+  `-march=native` gives it one. `-ffast-math` is never said.
+- The interpreter has only binary64, and rounds each f32 operation again. For
+  `+ - * /` and `sqrt` that is the same as rounding once. It is not for a decimal
+  or an integer, so those are rounded from the exact value.
+- Every NaN is one NaN. What bits a sum of two gives differs by processor, so
+  `to_bits` gives one pattern for any.
+- To an integer is total: towards zero, held to the ends of the range, 0 for a NaN.
+
+`python3 tests/floats.py 10` works out ten million, half of them on numbers that
+go wrong, by the interpreter, by compiled hew and by C written by hand. The suite
+does fewer, and shows that C built to hurry is caught.
+
+There is no implicit conversion, though an integer has one. `f64(x)` loses nothing,
+and it is written all the same, because which width a sum is done in changes the
+answer.
+
 ## 13. Evidence
 
 **Z3 rigs** (`rigs/`). Run under a deterministic harness. Discount them: the
@@ -2489,7 +2533,10 @@ Kept so the same ground is not retaken.
 | Bounding recursion by the measure alone | The measure bounds its own value, not the frame count. A correct recursion killed the process | A depth bound derived from the host's limit; exhausting it is a rejection |
 | `decreases` mandated in prose, optional in the parser | A convergence loop with no bound was accepted while the document claimed every loop had a measure. A loop and a recursive call are the same back-edge | Required on every `while`, by the rule that already required it on recursion |
 | Forbidding a discharge from failing or looping | Both rules existed because a discharge inherited an expired deadline. They made checkpoint-on-interrupt unwritable, which is the batch case | A grace budget for the unwind, a once-only guard, and failures recorded rather than propagated |
-| IEEE 754 floats | Hostile to verification, not merely awkward: addition is not associative, so neither compiler nor prover may reorder; NaN breaks trichotomy, so `x <= y \|\| y <= x` is false and ordinary refinements stop holding; `-0.0 == 0.0` while `1/-0.0 != 1/0.0`; and Z3's FPA theory is far slower than bitvectors and linear arithmetic. §2's standing constraint — obligations stay inside what a solver does well — already excluded them. Simon's read from 25 years: money in minor units, time in nanoseconds, addresses as integers, and the exception is graphics | Integer arithmetic. If numerics are ever wanted, fixed-point as a **library type with the scale in the type** — which is what the refinement system is for — not IEEE 754 in the language |
+| IEEE 754 floats, **reversed 27 December 2026, below** | Hostile to verification, not merely awkward: addition is not associative, so neither compiler nor prover may reorder; NaN breaks trichotomy, so `x <= y \|\| y <= x` is false and ordinary refinements stop holding; `-0.0 == 0.0` while `1/-0.0 != 1/0.0`; and Z3's FPA theory is far slower than bitvectors and linear arithmetic. §2's standing constraint — obligations stay inside what a solver does well — already excluded them. Simon's read from 25 years: money in minor units, time in nanoseconds, addresses as integers, and the exception is graphics | Integer arithmetic. If numerics are ever wanted, fixed-point as a **library type with the scale in the type** — which is what the refinement system is for — not IEEE 754 in the language |
+| Fixed point in place of floats, as the row above said | Graphics was named there as the exception, and it came. The port of DOOM 3 is checked against dhewm3 tick for tick, and dhewm3 works in floats. A fixed-point number can be as good, and can never be compared with one exactly: a difference would be a fault or a rounding, and nobody could say which. What the row says of proofs still stands, so a proof is told nothing | `f32` and `f64`, of which a proof knows only that they are values of their type (§12s) |
+| A float literal that takes the width of what is beside it, as an integer's does | An integer means the same at any width. `0.1` does not, and C++ works `x * 0.1` out in an f64 where `x * 0.1f` is an f32, so the width a sum was done in has to be in the source | `0.1f` is an f32 and `0.1` an f64, and the two do not mix |
+| Solver's equality for a float's `==`, or a theory of floats | With a NaN about, `x == x` is false, and the solver's never is: everything after it would prove. The solver's own theory of floats is sound and slow, and nobody has asked for a proof about one | Every operation gives any value of its type |
 | Parameter types parsed and ignored | Everything was checked syntactically over names, which blocked the static half of a specification, VC generation, and forced two review compromises because a target's type was unknowable | A type checker (§6a), fail-closed: no `any`, no holes, element types written |
 | A bare `list` or `set` | An unwritten element type is a hole, and a hole is what a type checker exists to refuse | `list<T>`, `set<T>`, `tuple<A, B>` |
 | Undeclared host functions | The DPLL example called two names declared nowhere. The threat model says the trusted set is the attack surface, so it cannot be invisible | A body-less `fn` is host-provided, and `hew check` reports the trusted surface |
