@@ -111,7 +111,8 @@ fact level_bytes(t: Texture, side: Side, across: Side) -> u32
 // Room for a texture, all of its bytes 0 until they are sent. Levels past the
 // one that is 1 by 1 are not there, and what is sent to them is dropped.
 // `repeats` tiles it, or else its edge goes on; `smooth` blends between
-// pixels and levels, or else takes the nearest. A shader reads texture `n`
+// pixels and levels, and takes up to 8 samples along what is seen aslant, or
+// else takes the nearest. A shader reads texture `n`
 // of a draw as `layout(binding = n) uniform sampler2D`, or `samplerCube`.
 // The faces of a cube are 0 to 5 in GL's order: +x -x +y -y +z -z.
 fn texture(c: &mut Canvas, t: Texture, repeats: bool, smooth: bool) -> u32

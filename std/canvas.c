@@ -220,6 +220,8 @@ static void hew_canvas_texture(uint32_t w, uint32_t h, uint32_t levels,
     glTextureParameteri(id, GL_TEXTURE_MIN_FILTER,
         levels > 1 ? smooth ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_NEAREST
                    : smooth ? GL_LINEAR : GL_NEAREST);
+    // Seen aslant it is sharp the long way, and not as blurred as the short way wants.
+    if (smooth && levels > 1) glTextureParameterf(id, GL_TEXTURE_MAX_ANISOTROPY, 8);
     if (!form) {
         for (uint32_t l = 0; l < levels; l++)
             glClearTexImage(id, (GLint)l, GL_RGBA, GL_UNSIGNED_BYTE, 0);

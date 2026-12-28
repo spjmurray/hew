@@ -648,6 +648,29 @@ def sampling():
     return s, judge
 
 
+def aslant():
+    """Eight texels a pixel one way and one the other: sharp only if smooth."""
+    s = Scene(8, 8, "texture")
+    s.do("""let q = mesh(c, [corner(-1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0),
+                        corner(1.0f, 1.0f, 0.0f, 0.125f, 0.0f, 0),
+                        corner(1.0f, -1.0f, 0.0f, 0.125f, 1.0f, 0),
+                        corner(-1.0f, -1.0f, 0.0f, 0.0f, 1.0f, 0)], facing());""")
+    for name, smooth in (("long_", True), ("near_", False)):
+        make(s, name, 64, 64, 7, "Rgba", repeats=True, smooth=smooth)
+        for level in range(7):
+            n = 64 >> level
+            put(s, name, "Rgba", 0, level, n, n,
+                flat(*((0, 0, 255) if level else (255, 0, 0)), n * n))
+        s.do(f"draw(c, q, 0, 6, 0, plain(), none, [Index {{ n: {name} }}]);")
+        s.out()
+
+    def judge(f):
+        soft = [p for row in f[0] for p in row if p[0] < 128]
+        yield "smooth is sharp aslant", str(soft[:4]) if soft else ""
+        yield "nearest is not", differs(f[1], lambda x, y: BLUE)
+    return s, judge
+
+
 def grabbing():
     s = Scene(12, 10, "colour", "texture")
     s.do(f"""let r = mesh(c, square(-1.0f, -1.0f, 1.0f, 1.0f, 0.0f, {rgba(*RED)}), facing());
@@ -834,7 +857,8 @@ def largest():
 
 
 SCENES = [triangle, blending, depths, slopes, same_depth, culling, scissor, shadows,
-          forms, mips, cubes, sampling, grabbing, moving, values, hostile, largest]
+          forms, mips, cubes, sampling, aslant, grabbing, moving, values, hostile,
+          largest]
 
 
 # ── what must be refused ────────────────────────────────────────────────
