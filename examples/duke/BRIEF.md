@@ -111,8 +111,8 @@ Commit on any positive progress; do not hold work back for review.
 
 ## Assets and the law
 
-The engine source is GPL. The **shareware** episode's `DUKE3D.GRP` was
-distributed freely and is the data to develop against; the Atomic
+The game's source is GPL; the engine's has Ken Silverman's own licence
+(`LICENCE.md`). The **shareware** episode's `DUKE3D.GRP` was distributed freely and is the data to develop against; the Atomic
 Edition GRP is not. Put no game data in the repository — not the GRP,
 not art, not music. The music files in the GRP are EMIDI, composed by
 Lee Jackson and Bobby Prince on Roland GM hardware, so General MIDI is

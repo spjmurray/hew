@@ -1,3 +1,8 @@
+// "Build Engine & Tools" Copyright (c) 1993-1997 Ken Silverman
+// Ken Silverman's official web site: "http://www.advsys.net/ken"
+// See the included license file "BUILDLIC.TXT" for license info.
+// This file has been modified from Ken Silverman's original release
+
 // Where things are: which sector a place is in, how high its floor is, and
 // whether a line comes near a box. The original's own arithmetic, in 64 bits
 // where it used 32, so a product that wrapped there does not here.

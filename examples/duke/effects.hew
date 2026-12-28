@@ -1,3 +1,8 @@
+// "Build Engine & Tools" Copyright (c) 1993-1997 Ken Silverman
+// Ken Silverman's official web site: "http://www.advsys.net/ken"
+// See the included license file "BUILDLIC.TXT" for license info.
+// This file has been modified from Ken Silverman's original release
+
 // The effectors: things in a level that move it about, or light it, a tick at
 // a time. The original's `moveeffectors`, but for those in `works.hew`. Their
 // numbers are the original's.
