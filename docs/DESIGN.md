@@ -2246,6 +2246,10 @@ behaviour sanitisers, and shows that a caller which leaves out any one
 `requires` is refused. The C (`std/canvas.c`) is trusted, and the shaders a
 program gives it are not verified. `tests/canvased.py bench` times a frame.
 
+A shader may read how far away each pixel is, from a `Distance` that `grab` filled:
+a copy, so that what is drawn meanwhile is hidden as before and no draw reads what
+it is drawing into. It is not sent bytes, as nothing needed it.
+
 ## 13. Evidence
 
 **Z3 rigs** (`rigs/`). Run under a deterministic harness. Discount them: the

@@ -175,7 +175,7 @@ static size_t hew_canvas_bytes(GLenum format, uint32_t across, uint32_t side) {
         * (format == GL_COMPRESSED_RGBA_S3TC_DXT1_EXT ? 8 : 16);
 }
 
-// Leans on: `t` a texture, `level` under its levels, `face` under its faces,
+// Leans on: `t` a texture and no `Distance`, `level` under its levels, `face` under its faces,
 // `across` and `side` that level's size, and `level_bytes` of them being there
 // at `xs`: GL reads exactly those.
 static void hew_canvas_send(uint32_t t, uint32_t face, uint32_t level,
@@ -198,11 +198,12 @@ static void hew_canvas_send(uint32_t t, uint32_t face, uint32_t level,
 }
 
 // Leans on: room for one more; sides in 1 .. 8192, a cube's equal; levels in
-// 1 .. 14; `form` one of `Form`'s four.
+// 1 .. 14; `form` one of `Form`'s five.
 static void hew_canvas_texture(uint32_t w, uint32_t h, uint32_t levels,
         uint32_t form, bool cube, bool repeats, bool smooth) {
-    static const GLenum formats[4] = { GL_RGBA8, GL_COMPRESSED_RGBA_S3TC_DXT1_EXT,
-        GL_COMPRESSED_RGBA_S3TC_DXT3_EXT, GL_COMPRESSED_RGBA_S3TC_DXT5_EXT };
+    static const GLenum formats[5] = { GL_RGBA8, GL_COMPRESSED_RGBA_S3TC_DXT1_EXT,
+        GL_COMPRESSED_RGBA_S3TC_DXT3_EXT, GL_COMPRESSED_RGBA_S3TC_DXT5_EXT,
+        GL_DEPTH_COMPONENT24 };
     uint32_t t = hew_cv.textures++, most = 1;
     while ((w > h ? w : h) >> most) most++;            // GL has no more than these
     if (levels > most) levels = most;
@@ -222,9 +223,10 @@ static void hew_canvas_texture(uint32_t w, uint32_t h, uint32_t levels,
                    : smooth ? GL_LINEAR : GL_NEAREST);
     // Seen aslant it is sharp the long way, and not as blurred as the short way wants.
     if (smooth && levels > 1) glTextureParameterf(id, GL_TEXTURE_MAX_ANISOTROPY, 8);
-    if (!form) {
+    if (!form || form == 4) {
         for (uint32_t l = 0; l < levels; l++)
-            glClearTexImage(id, (GLint)l, GL_RGBA, GL_UNSIGNED_BYTE, 0);
+            glClearTexImage(id, (GLint)l, form ? GL_DEPTH_COMPONENT : GL_RGBA,
+                form ? GL_FLOAT : GL_UNSIGNED_BYTE, 0);
         return;
     }
     // GL will not clear blocks, so zeros are sent: the first level's are most
@@ -236,7 +238,8 @@ static void hew_canvas_texture(uint32_t w, uint32_t h, uint32_t levels,
     free(zeros);
 }
 
-// Leans on: `t` a texture of RGBA, flat, no larger than the picture.
+// Leans on: `t` a texture of RGBA or `Distance`, flat, no larger than the picture. GL
+// takes the depth for the one and the colour for the other, by what `t` is.
 static void hew_canvas_grab(uint32_t t, uint32_t w, uint32_t h) {
     glCopyTextureSubImage2D(hew_cv.texture[t].id, 0, 0, 0, 0, 0, (GLsizei)w, (GLsizei)h);
 }

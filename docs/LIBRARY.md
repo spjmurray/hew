@@ -176,10 +176,10 @@ fn crc32(t: Crc, xs: list<Byte>, from: u32, to: u32) -> u32
 type Texture = { width: u32, height: u32, levels: u32, form: Form, cube: bool }
 ```
 
-**`Form`** — Four bytes a pixel, or a compressed file's blocks as they are.
+**`Form`** — Four bytes a pixel, or a compressed file's blocks as they are. `Distance` is not sent but grabbed: how far away each pixel is, in 24 bits, 0 the nearest and 1 the farthest, which a `sampler2D` reads as red.
 
 ```
-type Form = | Rgba | Dxt1 | Dxt3 | Dxt5
+type Form = | Rgba | Dxt1 | Dxt3 | Dxt5 | Distance
 ```
 
 **`Mesh`** — Corners and the indices into them, which were checked when they were sent.
@@ -291,7 +291,7 @@ type Side = u32 where this <= 8192
 fact level_bytes(t: Texture, side: Side, across: Side) -> u32
 ```
 
-**`texture`** **trusted** — Room for a texture, all of its bytes 0 until they are sent. Levels past the one that is 1 by 1 are not there, and what is sent to them is dropped. `repeats` tiles it, or else its edge goes on; `smooth` blends between pixels and levels, and takes up to 8 samples along what is seen aslant, or else takes the nearest. A shader reads texture `n` of a draw as `layout(binding = n) uniform sampler2D`, or `samplerCube`. The faces of a cube are 0 to 5 in GL's order: +x -x +y -y +z -z.
+**`texture`** **trusted** — Room for a texture, all of its bytes 0 until they are sent or grabbed. Levels past the one that is 1 by 1 are not there, and what is sent to them is dropped. `repeats` tiles it, or else its edge goes on; `smooth` blends between pixels and levels, and takes up to 8 samples along what is seen aslant, or else takes the nearest. A shader reads texture `n` of a draw as `layout(binding = n) uniform sampler2D`, or `samplerCube`. The faces of a cube are 0 to 5 in GL's order: +x -x +y -y +z -z.
 
 ```
 fn texture(c: &mut Canvas, t: Texture, repeats: bool, smooth: bool) -> u32
@@ -300,20 +300,20 @@ fn texture(c: &mut Canvas, t: Texture, repeats: bool, smooth: bool) -> u32
     uses { canvas.canvas }
 ```
 
-**`send`** **trusted** — One level of one face, from byte `at` of a file: it has to have them all. The first row sent is the one at t = 0.
+**`send`** **trusted** — One level of one face, from byte `at` of a file: it has to have them all. The first row sent is the one at t = 0. A `Distance` is not sent.
 
 ```
 fn send(c: &mut Canvas, t: u32, face: u32, level: u32, across: Side, side: Side, xs: list<Byte>, at: u32) -> bool
-    requires t < len(c.kept.textures), level < c.kept.textures[t].levels, face < (if c.kept.textures[t].cube { 6 } else { 1 }), across == max(shr(c.kept.textures[t].width, level), 1), side == max(shr(c.kept.textures[t].height, level), 1), at <= len(xs), level_bytes(c.kept.textures[t], side, across) <= len(xs) - at
+    requires t < len(c.kept.textures), c.kept.textures[t].form != Distance, level < c.kept.textures[t].levels, face < (if c.kept.textures[t].cube { 6 } else { 1 }), across == max(shr(c.kept.textures[t].width, level), 1), side == max(shr(c.kept.textures[t].height, level), 1), at <= len(xs), level_bytes(c.kept.textures[t], side, across) <= len(xs) - at
     ensures c.kept == old(c.kept), c.width == old(c.width), c.height == old(c.height)
     uses { canvas.canvas }
 ```
 
-**`grab`** **trusted** — What has been drawn so far, into a texture of that size: for glass and heat. The top left of the picture, the top row at t = 0, into its level 0 only.
+**`grab`** **trusted** — What has been drawn so far, into a texture of that size: for glass and heat. Into a `Distance`, how far away it is: for smoke that fades where it meets a wall. The top left of the picture, the top row at t = 0, into its level 0 only.
 
 ```
 fn grab(c: &mut Canvas, t: u32) -> bool
-    requires t < len(c.kept.textures), c.kept.textures[t].form == Rgba, !c.kept.textures[t].cube, c.kept.textures[t].width <= c.width, c.kept.textures[t].height <= c.height
+    requires t < len(c.kept.textures), c.kept.textures[t].form == Rgba || c.kept.textures[t].form == Distance, !c.kept.textures[t].cube, c.kept.textures[t].width <= c.width, c.kept.textures[t].height <= c.height
     ensures c.kept == old(c.kept), c.width == old(c.width), c.height == old(c.height)
     uses { canvas.canvas }
 ```

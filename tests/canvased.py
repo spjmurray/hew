@@ -121,6 +121,7 @@ FS = {"colour": fragment("o = c;"),
                        "layout(binding = 0) uniform samplerCube t0;"),
       "two": fragment("o = texture(t0, uv) + texture(t7, uv);",
                       TWO_D + "layout(binding = 7) uniform sampler2D t7;"),
+      "far": fragment("o = vec4(texture(t0, uv).rgb, 1.0);", TWO_D),
       "value": fragment("o = v[int(gl_FragCoord.x)];"),
       "parts": fragment("o = vec4(gl_FragCoord.x < 1.0 ? dn : "
                         "gl_FragCoord.x < 2.0 ? da : db, 1.0);")}
@@ -702,6 +703,57 @@ def grabbing():
     return s, judge
 
 
+def distances():
+    """How far away is what was drawn, grabbed, and read by a shader."""
+    s = Scene(8, 8, "colour", "far")
+    s.do(f"""let q = mesh(c, square(-1.0f, -1.0f, 1.0f, 1.0f, 0.0f, {rgba(*RED)}), facing());
+        let slope = mesh(c, [corner(-1.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0),
+                             corner(1.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0),
+                             corner(1.0f, -1.0f, 1.0f, 0.0f, 0.0f, 0),
+                             corner(-1.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0)], facing());
+        let flat_ = mesh(c, square(-1.0f, -1.0f, 1.0f, 1.0f, 0.4f, 0), facing());
+        let deep = plain(); deep.hides = true; deep.depth = Nearer;""")
+    make(s, "d", 8, 8, 1, "Distance")
+    make(s, "small", 4, 4, 1, "Distance")
+    make(s, "round", 4, 4, 3, "Distance", cube=True)
+    see = "draw(c, q, 0, 6, 1, plain(), none, [Index {{ n: {} }}]);".format
+    s.do(see("d"))
+    s.out()                                             # nothing grabbed yet
+    s.do(f"""clear(c, true, true, true);
+        grab(c, d);
+        {see("d")}""")
+    s.out()                                             # nothing in front
+    s.do(f"""draw(c, slope, 0, 6, 0, deep, none, bare);
+        grab(c, d);
+        grab(c, small);
+        draw(c, flat_, 0, 6, 0, deep, none, bare);
+        {see("d")}""")
+    s.out()                                             # as it was when grabbed
+    s.do(see("small"))
+    s.out()
+    # Read while what hides is what it was grabbed from, as smoke does.
+    s.do(f"""grab(c, d);
+        clear(c, true, false, false);
+        let near_ = plain(); near_.depth = Nearer;
+        draw(c, q, 0, 6, 1, near_, none, [Index {{ n: d }}]);""")
+    s.out()
+
+    def grey(z):
+        return (round(z * 255), 0, 0, 255)
+
+    def judge(f):
+        yield "Distance: 0 until it is grabbed", differs(f[0], lambda x, y: grey(0))
+        yield "a clear canvas is as far as there is", differs(
+            f[1], lambda x, y: grey(1))
+        yield "grab how far away it is", differs(
+            f[2], lambda x, y: grey((x + .5) / 8))
+        yield "grab the top left of that", differs(
+            f[3], lambda x, y: grey((x // 2 + .5) / 8))
+        yield "a Distance is read where the canvas still hides", differs(
+            f[4], lambda x, y: grey(min((x + .5) / 8, .4)))
+    return s, judge
+
+
 def moving():
     s = Scene(8, 2, "colour")
     red, green, blue = rgba(*RED), rgba(*GREEN), rgba(*BLUE)
@@ -843,7 +895,9 @@ def largest():
     make(s, "big", 8192, 8192, 14, "Dxt1")
     make(s, "bigger", 8192, 8192, 14, "Rgba")
     make(s, "round", 1024, 1024, 11, "Dxt5", cube=True)
+    make(s, "deep", 8192, 8192, 1, "Distance")
     s.do("""grab(c, bigger);
+        grab(c, deep);
         show(c);
         close(c);
         let c = open(1, 1, false);
@@ -857,8 +911,8 @@ def largest():
 
 
 SCENES = [triangle, blending, depths, slopes, same_depth, culling, scissor, shadows,
-          forms, mips, cubes, sampling, aslant, grabbing, moving, values, hostile,
-          largest]
+          forms, mips, cubes, sampling, aslant, grabbing, distances, moving, values,
+          hostile, largest]
 
 
 # ── what must be refused ────────────────────────────────────────────────
@@ -881,14 +935,15 @@ CALLS = {
                 "texture(c, t, true, true); true"),
     "send": ("c: &mut Canvas, t: u32, face: u32, level: u32, across: Side, "
              "side: Side, xs: list<Byte>, at: u32",
-             [f"t < {T}", f"level < {TEX}.levels",
+             [f"t < {T}", f"{TEX}.form != Distance", f"level < {TEX}.levels",
               f"face < (if {TEX}.cube {{ 6 }} else {{ 1 }})",
               f"across == max(shr({TEX}.width, level), 1)",
               f"side == max(shr({TEX}.height, level), 1)", "at <= len(xs)",
               f"level_bytes({TEX}, side, across) <= len(xs) - at"],
              "send(c, t, face, level, across, side, xs, at)"),
     "grab": ("c: &mut Canvas, t: u32",
-             [f"t < {T}", f"{TEX}.form == Rgba", f"!{TEX}.cube",
+             [f"t < {T}", f"{TEX}.form == Rgba || {TEX}.form == Distance",
+              f"!{TEX}.cube",
               f"{TEX}.width <= c.width", f"{TEX}.height <= c.height"],
              "grab(c, t)"),
     "mesh": ("c: &mut Canvas, xs: list<Corner>, is: list<Index>",
