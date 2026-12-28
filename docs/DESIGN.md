@@ -1628,6 +1628,16 @@ retried. It is still not a pass and is still counted against.
 
 Corpus, 14 files: **52 s cold, 15 s warm, identical verdicts.**
 
+**Making the question cost more than answering it.** A question leaves out
+facts about things the goal does not mention, and to know what a fact
+mentions its terms were gone through, for every fact from the start. A field
+written in a list of records gives a term made of the one before, so facts
+share nearly all of theirs, and a long function with several such writes
+took the solver a sixth of its time and this more than half. What a term
+mentions is now what its parts do, worked out once. The questions are the
+same to the byte; `tests/parts/prover.py` counts the terms looked at,
+because the budget in solver steps cannot see this.
+
 ### §12f. What 43 refutations actually were
 
 `dpll` carried 45 of the corpus's 59 refutations. Three edits closed 43

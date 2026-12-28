@@ -55,7 +55,7 @@ TABLE = {
     "proofs": (88, 33),
     "servers": (87, 118),
     "unsound": (84, 221),
-    "prover": (80, 32),
+    "prover": (80, 34),
     "compiled_maps": (57, 33),
     "duke_readers": (53, 38),
     "duke_std": (51, 14),

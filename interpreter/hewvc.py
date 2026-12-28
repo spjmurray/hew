@@ -63,6 +63,7 @@ SEED = 0
 AGAIN = (0, 1, 2)
 AGAIN_RLIMIT = 1_000_000
 MAX_UNFOLD = 8
+NOTHING = frozenset()
 
 
 class Unmodelled(Exception):
@@ -1716,8 +1717,14 @@ def solver(z3, rlimit, facts, seed=SEED, plain=False):
     s = z3.SimpleSolver(ctx=ctx) if plain else z3.Solver(ctx=ctx)
     s.set("rlimit", rlimit)
     s.set("random_seed", seed)
-    s.add(*facts)
+    told(z3, s, facts)
     return s
+
+
+def told(z3, s, facts):
+    """`s.add`, which first asks of each at length whether it is a bool."""
+    for f in facts:
+        z3.Z3_solver_assert(s.ctx.ref(), s.solver, f.as_ast())
 
 
 def afresh(z3, facts):
@@ -1729,12 +1736,15 @@ def afresh(z3, facts):
     facts = [f for f in facts if not z3.is_true(f)]
     if not facts:
         return ()
-    s = z3.Solver(ctx=facts[0].ctx)
-    s.add(*facts)
     # z3 can print a sort after a datatype that has one inside.
-    lines = s.to_smt2().split("\n")
+    # What it prints depends on who holds its terms, so a solver has to.
+    s = z3.Solver(ctx=facts[0].ctx)
+    told(z3, s, facts)
+    said, claims, rest = s.to_smt2().partition("\n(assert")
+    lines = said.split("\n")
     lines.sort(key=lambda x: not x.startswith("(declare-sort "))
-    out = tuple(z3.parse_smt2_string("\n".join(lines), ctx=z3.Context()))
+    out = tuple(z3.parse_smt2_string("\n".join(lines) + claims + rest,
+                                     ctx=z3.Context()))
     assert len(out) == len(facts)
     return out
 
@@ -1879,26 +1889,35 @@ class Already:
     def things(self, f):
         """The records and lists a formula speaks of, and whether it says
            something of all of anything."""
-        k = self.ident(f)
-        if k not in self.spoken:
-            z3, names, every = self.z3, set(), False
-            seen, todo = set(), [f]
-            while todo:
-                t = todo.pop()
-                if t.get_id() in seen:
-                    continue
-                seen.add(t.get_id())
-                if z3.is_quantifier(t):
-                    every = True
-                    todo.append(t.body())
-                elif z3.is_app(t):
-                    if t.num_args() == 0 and t.sort().kind() in (
-                            z3.Z3_DATATYPE_SORT, z3.Z3_UNINTERPRETED_SORT) \
-                            and t.decl().kind() == z3.Z3_OP_UNINTERPRETED:
-                        names.add(t.decl().name())
-                    todo += t.children()
-            self.spoken[k] = frozenset(names), every
-        return self.spoken[k]
+        # Each term's from its parts', and kept, because facts are made of
+        # one another's terms. `f` is held and holds its own, so that a
+        # term's id stays its own.
+        z3, spoken, top = self.z3, self.spoken, self.ident(f)
+        todo = [] if top in spoken else [(top, f, None)]
+        while todo:
+            k, t, parts = todo.pop()
+            if k in spoken:
+                continue
+            if parts is None:
+                every = z3.is_quantifier(t)
+                parts = [(x.get_id(), x) for x in (
+                    (t.body(),) if every else
+                    t.children() if z3.is_app(t) else ())]
+                todo.append((k, t, parts))
+                todo += [(j, x, None) for j, x in parts if j not in spoken]
+                continue
+            names, every = NOTHING, z3.is_quantifier(t)
+            for j, _ in parts:
+                more, all_ = spoken[j]
+                every = every or all_
+                if not more <= names:
+                    names = names | more if names else more
+            if not parts and z3.is_app(t) and t.sort().kind() in (
+                    z3.Z3_DATATYPE_SORT, z3.Z3_UNINTERPRETED_SORT) \
+                    and t.decl().kind() == z3.Z3_OP_UNINTERPRETED:
+                names = frozenset((t.decl().name(),))
+            spoken[k] = names, every
+        return spoken[top]
 
     def about(self, facts, goal):
         """The facts without those that say something of every part of

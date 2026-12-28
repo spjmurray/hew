@@ -243,6 +243,75 @@ fn f(o: &mut O, i: u32) -> bool
          _cost[0] and _cost[0] == _cost[1] == _cost[2]
          and any(c > 0 for _, c in _cost[0]), f"{_cost}")
 
+    # A write to a field of a record in a list gives a term made of the one
+    # before, and every fact after it is made of that. What a fact speaks of
+    # was found by going through all of it each time, which was more than half
+    # the proof of a long function. Counted in terms, not in seconds.
+    _src = """
+type Cell = { v: u32 }
+type Row = { a: u32, b: u32, c: u32, d: u32, e: u32, fs: list<Cell> }
+type All = { rows: list<Row>, err: u32 }
+fn step(w: &mut All, t: u32) -> bool
+{ if t >= len(w.rows) { false } else {
+    if w.rows[t].a != 0 {
+      if w.rows[t].b >= w.rows[t].a { w.rows[t].b = w.rows[t].b - w.rows[t].a; true }
+      else { w.err = 1; false };
+      w.rows[t].a = 0; true } else { false };
+    let d = w.rows[t].c;
+    if d >= 64 || d >= len(w.rows[t].fs) { w.err = 2; false } else {
+      w.rows[t].fs[d].v = t; w.rows[t].c = d + 1; w.rows[t].d = t;
+      w.rows[t].e = w.rows[t].b; true } } }"""
+    _c = Checker(parse(_src, "<w>"), "<w>")
+    _e = _c.check()
+    import z3                                                      # noqa: E402
+    _things, _kids = hewvc.Already.things, z3.ExprRef.children
+    _inside, _looks, _terms, _wrong = [], [0], {}, []
+
+    def _children(t):
+        _looks[0] += bool(_inside)
+        return _kids(t)
+
+    def _every(z, f):
+        """The terms of `f`, and what it speaks of, gone through afresh."""
+        seen, names, every, todo = set(), set(), False, [f]
+        while todo:
+            t = todo.pop()
+            if t.get_id() in seen:
+                continue
+            seen.add(t.get_id())
+            if z.is_quantifier(t):
+                every = True
+                todo.append(t.body())
+            elif z.is_app(t):
+                if t.num_args() == 0 and t.sort().kind() in (
+                        z.Z3_DATATYPE_SORT, z.Z3_UNINTERPRETED_SORT) \
+                        and t.decl().kind() == z.Z3_OP_UNINTERPRETED:
+                    names.add(t.decl().name())
+                todo += _kids(t)
+        return seen, (names, every)
+
+    def _counted(self, f):
+        _inside.append(1)
+        out = _things(self, f)
+        _inside.pop()
+        seen, want = _every(self.z3, f)
+        # An `Already` is held here, so that no two have one id.
+        _terms.setdefault(id(self), (self, set()))[1].update(seen)
+        if out != want:
+            _wrong.append((f, out, want))
+        return out
+    hewvc.Already.things, z3.ExprRef.children = _counted, _children
+    try:
+        _o = {o.result.kind for o in hewvc.verify(_c, workers=1)}
+    finally:
+        hewvc.Already.things, z3.ExprRef.children = _things, _kids
+    _all = sum(len(x) for _, x in _terms.values())
+    case("what facts speak of is found by looking at each term once",
+         not _e and _o == {"PROVED"} and 100 < _looks[0] <= _all,
+         f"{_e} {_o}: {_looks[0]} looks at {_all} terms")
+    case("...and is what going through all of each finds", not _wrong,
+         f"{_wrong[:1]}")
+
     # z3 has an Int, a String and an Array of its own.
     _c = Checker(parse("""
 type Int = { v: u32 }
