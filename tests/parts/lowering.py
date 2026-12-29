@@ -657,3 +657,69 @@ for _label, _want, _body in (
     case(f"`return` {_label} is {'accepted' if _want else 'refused'}",
          ("last thing it does" not in _e and not _e) if _want
          else "last thing it does" in _e, _e)
+
+# ── a part of a value, without a copy of the whole
+_LOOK = """type N = { n: u32 }
+type Cell = { v: u32, w: u32, kids: list<N> }
+type Table = { cells: list<Cell>, many: u32 }
+fn none() -> Cell uses { } { let a: list<N> = []; Cell { v: 7, w: 8, kids: a } }
+fn cell_at(t: &Table, i: u32) -> Cell
+    uses { }
+{ if i < len(t.cells) { t.cells[i] } else { none() } }
+fn put_v(t: &mut Table, x: u32) -> bool
+    uses { }
+{ if 0 < len(t.cells) { t.cells[0].v = x; true } else { false } }
+fn put_c(c: &mut Cell, x: u32) -> bool uses { } { c.v = x; true }
+fn many_kids(c: &Cell) -> u32
+    ensures result <= 1000
+    uses { }
+{ if len(c.kids) <= 1000 { len(c.kids) } else { 0 } }
+fn small(n: u32) -> u32
+    ensures result <= 1000
+    uses { }
+{ if n <= 1000 { n } else { 1000 } }
+fn go(k: u32) -> u32
+    uses { }
+{
+    let a: list<N> = [N { n: 1 }, N { n: 2 }];
+    let t = Table { cells: [Cell { v: k, w: 5, kids: a }], many: 1 };
+    BODY
+}
+"""
+
+
+def _parts():
+    """None, where nothing reads a list: it is left out, so a copy is cheap."""
+    with _tf.TemporaryDirectory() as t:
+        for what, split, body in (
+                ("a field of what is looked up", None, "cell_at(t, 0).v"),
+                ("a field of what is not there", None, "cell_at(t, 9).w"),
+                ("a list of it", True, "small(len(cell_at(t, 0).kids))"),
+                ("a name read by its fields", True,
+                 "let c = cell_at(t, 0); small(c.v) + small(c.w) + small(len(c.kids))"),
+                ("as it was, not as it is after a write", None,
+                 "let c = cell_at(t, 0); put_v(t, 99); small(c.v)"),
+                ("a name used whole", False,
+                 "let c = cell_at(t, 0); small(c.v) + many_kids(c)"),
+                ("a name that is written", False,
+                 "let c = cell_at(t, 0); c.v = 3; small(c.v) + small(t.many)"),
+                ("a name lent to be written", False,
+                 "let c = cell_at(t, 0); put_c(c, 4); small(c.v)"),
+                ("a name bound twice", False,
+                 "let c = cell_at(t, 0); let n = small(c.v); let c = N { n: 6 }; n + small(c.n)")):
+            src, p = _LOOK.replace("BODY", body), os.path.join(t, "look.hew")
+            with open(p, "w") as f:
+                f.write(src)
+            want = Interp(parse(src, p), p).call("go", [12])
+            c = _hc.compile_c(p, "go")
+            with open(os.path.join(t, "look.c"), "w") as f:
+                f.write(c)
+            exe = os.path.join(t, "look")
+            _sp.run(["cc", "-O1", "-std=gnu11", "-o", exe, f.name, "-lm"],
+                    check=True, capture_output=True)
+            got = _sp.run([exe, "12"], text=True, capture_output=True).stdout
+            case(f"parts: {what}", got.strip() == f"go(12) = {want}"
+                 and split in (None, "cell_at_of_" in c), f"{got} {want}")
+
+
+_parts()

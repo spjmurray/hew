@@ -1992,6 +1992,12 @@ checked at run time, as are the widths.
   descend, and stops with an error when the stack runs out. A record that
   reaches itself through a list alone has no node to be, and is refused.
 - **`let was = s.f; s.f = e` moves** what `s.f` held, if `e` does not read `s`.
+- **What looks something up is asked for the part that is read.** A function
+  cannot give back a borrow, so `cell_at(t, i)` copies a cell and every list in
+  it. `hewpart.py` makes `cell_at(t, i).n` a call that gives only that, and
+  `let c = cell_at(t, i)`, where only fields of `c` are read, a `let` for each.
+  Only for a function that has no effect, writes nothing, and binds and loops
+  over nothing, so how often it is asked makes no difference.
 - **Memory is `malloc`'s, or with `-DHEW_ARENA` one block's**, of
   `HEW_MEMORY_MB` (all there is if not said). What is freed is kept by size and used
   again. Running out is an error and an exit status, as a deadline is: a

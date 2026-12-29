@@ -31,6 +31,10 @@ import tempfile
 from hewfloat import F32, F64
 
 KEEP = 4                           # provers whose proofs are kept
+WAYS = 4                           # proofs of one text, each having seen other things
+# What comes after a proof and has no part in one: the compiler can change and
+# no proof is asked for again.
+AFTER = {"hewc.py", "hewcore.py", "hewdead.py", "hewlock.py", "hewpart.py"}
 NAME = re.compile(r"[\w$.]+")
 
 
@@ -125,6 +129,8 @@ def prover():
     here = os.path.dirname(os.path.abspath(__file__))
     h = hashlib.sha256()
     for p in sorted(glob.glob(os.path.join(here, "*.py"))):
+        if os.path.basename(p) in AFTER:
+            continue
         with open(p, "rb") as f:
             h.update(hashlib.sha256(f.read()).digest())
     h.update(digest(z3.get_full_version(), sys.version, hewvc.RLIMIT,
@@ -188,23 +194,33 @@ class Proofs:
         return os.path.join(self.dir, digest(what, name, own))
 
     def holds(self, job):
-        """Whether it was proved, and all that the proof saw is the same."""
+        """Whether it was proved, and all that one proof saw is the same."""
+        try:
+            return any(all(self.content(w, tuple(k) if isinstance(k, list)
+                                        else k) == d for w, k, d in saw)
+                       for saw in self.kept(job))
+        except (ValueError, KeyError, TypeError):
+            return False                # not what this wrote
+
+    def kept(self, job):
+        """What each proof of it saw, the newest first. Two copies of a
+           program that differ in what this calls each have their own."""
         try:
             with open(self.place(job), encoding="utf-8") as f:
-                saw = json.load(f)
-            return all(self.content(w, tuple(k) if isinstance(k, list) else k)
-                       == d for w, k, d in saw)
-        except (OSError, ValueError, KeyError):
-            return False
+                return json.load(f)
+        except (OSError, ValueError):
+            return []
 
     def keep(self, job, log):
         """It is proved, having seen this."""
-        saw = [(w, k, self.content(w, k)) for w, k in sorted(log, key=repr)]
+        saw = json.loads(json.dumps(
+            [(w, k, self.content(w, k)) for w, k in sorted(log, key=repr)]))
+        all_ = [saw] + [s for s in self.kept(job) if s != saw]
         try:
             to = self.place(job)
             fd, new = tempfile.mkstemp(dir=self.dir)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(saw, f)
+                json.dump(all_[:WAYS], f)
             os.replace(new, to)
         except OSError:
             pass                        # it is only proved again

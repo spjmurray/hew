@@ -2097,26 +2097,27 @@ def verify(checker, only=None, numbers=(Integers, Bits), workers=None,
     jobs += [("fn", n) for n in sorted(checker.fns) if not only or n in only]
     if proofs is not None:
         jobs = [j for j in jobs if not proofs.holds(j)]
-    out = []
-    for job, (obs, saw) in zip(jobs, settled(
-            checker, jobs, numbers, workers, written)):
-        out += obs
+    done = {}
+    for job, obs, saw in settled(checker, jobs, numbers, workers, written):
+        done[job] = obs
         if proofs is not None and all(o.result.kind == "PROVED" for o in obs):
             proofs.keep(job, saw)
-    return out
+    return [o for job in jobs for o in done[job]]
 
 
 def settled(checker, jobs, numbers, workers, written):
-    """For each job in turn, what it owed and what it looked at."""
+    """Each job as it is finished, what it owed and what it looked at. Not in
+       turn: a proof that waited for a slower one would be lost with it, if
+       this were stopped."""
     workers = workers or min(os.cpu_count() or 1, len(jobs) // 4)
     if workers < 2 or "fork" not in multiprocessing.get_all_start_methods():
         render = Renderings(checker, numbers, written)
         for job in jobs:
-            yield settle(checker, render, *job), render.saw()
+            yield job, settle(checker, render, *job), render.saw()
         return
     with multiprocessing.get_context("fork").Pool(
             workers, starting, (checker, numbers, written)) as pool:
-        yield from pool.imap(started, jobs)
+        yield from pool.imap_unordered(started, jobs)
 
 
 def settle(checker, render, what, name):
@@ -2137,7 +2138,7 @@ def starting(*what):
 
 
 def started(job):
-    return settle(*WORKER, *job), WORKER[1].saw()
+    return job, settle(*WORKER, *job), WORKER[1].saw()
 
 
 class Renderings:

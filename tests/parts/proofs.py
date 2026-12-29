@@ -283,6 +283,8 @@ fn other(n: u32) -> u32
                 assert _CACHED.count(_a) == 1, _a
                 _got = _kept(_CACHED.replace(_a, _b))
                 case(f"kept proofs: {_why}", _got == (_bad, _again), f"{_got}")
+            case("kept proofs: two that differ in what they call keep both",
+                 _kept(_CACHED) == (set(), set()), "asked again")
             _twice = _CACHED.replace("n <= 20", "n <= 19")
             case("kept proofs: what is not proved is not kept",
                  _kept(_twice) == ({"uses_low"}, {"uses_low"}))
