@@ -947,6 +947,7 @@ costs you only where you actually write.
 | `a later argument of the same call writes` (static) | a borrow starts where its argument is evaluated, so the arguments after it are inside it | bind that argument first |
 | `branches of 'if' have types … and …` (static) | an `if` with an `else` whose arms end in assignments of different types | end both arms the same way |
 | ``cannot compile `==` on`` | it is of two sums, or of records of more than integers: it proves, but the backend has no code for it | `match` on it |
+| ``cannot compile `one` over`` | only `all` and `any`, over a list or a range, compile as a condition of the program's own, as in `if all i in xs :: i.n < n { … }` | write the loop |
 | `UNKNOWN` / `canceled` | the query exceeded the solver's step budget | see below |
 | `UNMODELLED` | the prover cannot express it | isolate it in a one-line `fn` |
 

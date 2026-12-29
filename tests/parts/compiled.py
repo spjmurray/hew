@@ -65,6 +65,36 @@ fn go(n: u32) -> H uses { }
 
     # Proved, then run both ways, compiled under the sanitisers.
     for _label, _src, _args in [
+        ("a quantifier as a condition", """type P = { a: u32, b: list<u32> }
+fn made(n: u32) -> list<P> uses { clock.deadline }
+{ let out: list<P> = [];
+  let i: u32 = 0;
+  while i < n && i < 9
+    invariant i <= 9, len(out) == i
+    decreases 9 - i
+  { out = append(out, P { a: i, b: [i, 3, 4] }); i = i + 1 };
+  out }
+fn below(xs: list<P>, n: u32) -> list<P>
+  requires all x in xs :: x.a < n
+  uses { clock.deadline } { xs }
+fn f(n: u32) -> u32 uses { clock.deadline }
+{ let xs = made(n);
+  let none: list<P> = [];
+  let some = if all x in xs :: x.a < 5 { below(xs, 5) } else { none };
+  let i: u32 = 0;
+  while i < 20 && !(any x in made(i) :: x.a == 6)
+    invariant i <= 20
+    decreases 20 - i
+  { i = i + 1 };
+  let b0: u32 = if len(some) > 0 { 1 } else { 0 };
+  let b1: u32 = if all k in 0 .. len(xs) :: xs[k].a == k { 2 } else { 0 };
+  let b2: u32 = if any x in xs :: any y in x.b :: y == 5 { 4 } else { 0 };
+  let b3: u32 = if i == 7 { 8 } else { 0 };
+  let b4: u32 = if all x in none :: false { 16 } else { 0 };
+  let b5: u32 = if any x in none :: true { 32 } else { 0 };
+  let b6: u32 = if any k in 2 .. n :: k == 3 { 64 } else { 0 };
+  b0 | b1 | b2 | b3 | b4 | b5 | b6 }
+""", [(0,), (3,), (7,)]),
         ("sums and `match`", """type C = { v: u32 }
 type In = | A(u32) | B(C, i32) | Z
 type S = | P(C, list<u32>, bool) | Q | R(In, list<In>)

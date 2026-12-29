@@ -40,7 +40,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from hewast import (Assign, Bin, Block, Call, FieldGet, FnDecl, Hold, Serve, Task, Within,     # noqa: E402
-                    If, Index, Let, Lit, Match, Name, RecordLit, Return,
+                    If, Index, Let, Lit, Match, Name, Quant, Range, RecordLit, Return,
                     Un, While, at)
 from hewcore import id_of, with_cores                                        # noqa: E402
 from hewdead import exactly, prune                                                   # noqa: E402
@@ -1108,6 +1108,8 @@ static inline void {name}_free({name} *a) {{
             return self.assign(n)
         if isinstance(n, Call):
             return self.call(n)
+        if isinstance(n, Quant):
+            return self.scoped(lambda: self.quant(n))
         self.refuse(f"`{type(n).__name__.lower()}`")
 
     def lit(self, v):
@@ -1785,6 +1787,48 @@ static inline void {name}_free({name} *a) {{
         fs = self.fields(t) if d is not None and not d.linear \
             and d.kind == "record" else ()
         return (fs[0][1] if len(fs) == 1 else t) == Prim("u8")
+
+    def quant(self, n):
+        """`all` and `any` as a condition of the program's own: a loop that
+           stops at the first element to settle it."""
+        if n.kind not in ("all", "any") or n.over_type:
+            self.refuse(f"`{n.kind}` over this")
+        # It is asked again for each element, so nothing in it is read last.
+        last, self.last = self.last, set()
+        try:
+            if isinstance(n.src, Range):
+                lo, hi = self.exprs([n.src.lo, n.src.hi])
+                ts = {str(self.norm(v.ty)): self.norm(v.ty)
+                      for v in (lo, hi) if v.lits is None}
+                if len(ts) != 1:
+                    self.refuse("a range whose ends are not of one type")
+                ty, = ts.values()
+                i, top = self.fresh(ty, n.var), self.fresh(ty, "top")
+                self.own(top, hi, ty)
+                self.own(i, lo, ty)
+                self.env[n.var] = Local(i, ty)
+            else:
+                o = self.expr(n.src)
+                ty = self.norm(o.ty)
+                if o.flat or not (isinstance(ty, App) and ty.name == "list"):
+                    self.refuse(f"`{n.kind}` over what is not a list")
+                if not o.place or o.temp:
+                    xs = self.fresh(o.ty)
+                    self.own(xs, o, o.ty)
+                    o = Val(xs, o.ty, place=True)
+                i, top = self.fresh(Prim("u32"), n.var), f"{o.c}.len"
+                self.emit(f"{i} = 0;")
+                self.env[n.var] = Local(f"{o.c}.at[{i}]", strip(ty.args[0]))
+            out = self.fresh(Prim("bool"))
+            self.emit(f"{out} = {'true' if n.kind == 'all' else 'false'};")
+            poll = "" if self.quiet else "HEW_SAFEPOINT(); "
+            self.emit(f"for (; {i} < {top}; {i}++) {{ {poll}")
+            p = self.expr(n.pred)
+            self.emit(f"if ({'!' if n.kind == 'all' else ''}({p.c})) "
+                      f"{{ {out} = !{out}; break; }} }}")
+            return Val(out, Prim("bool"))
+        finally:
+            self.last = last
 
     def while_(self, n):
         self.one_store(n)
