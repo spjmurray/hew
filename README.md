@@ -176,4 +176,6 @@ than quietly fixed.
 
 ## Licence
 
-Apache 2.0. See [`LICENSE`](LICENSE).
+Apache 2.0, see [`LICENSE`](LICENSE), but for `examples/duke`, which follows Ken
+Silverman's Build engine and 3D Realms' game and carries their terms: see
+[`examples/duke/LICENCE.md`](examples/duke/LICENCE.md).

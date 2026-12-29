@@ -1,3 +1,8 @@
+// "Build Engine & Tools" Copyright (c) 1993-1997 Ken Silverman
+// Ken Silverman's official web site: "http://www.advsys.net/ken"
+// See the included license file "BUILDLIC.TXT" for license info.
+// This file has been modified from Ken Silverman's original release
+
 // A level being played: the map, the things in it, and what each has on its
 // mind. The routines here are the ones everything else is made of, each the
 // original's to the last bit, with the shorts it kept things in kept short.

@@ -1,3 +1,8 @@
+// "Build Engine & Tools" Copyright (c) 1993-1997 Ken Silverman
+// Ken Silverman's official web site: "http://www.advsys.net/ken"
+// See the included license file "BUILDLIC.TXT" for license info.
+// This file has been modified from Ken Silverman's original release
+
 // The things in a level: 4096 places for them, and which are where. The
 // original keeps two sets of lists through them, by sector and by what sort
 // of thing they are, and goes round each newest first. What it does depends

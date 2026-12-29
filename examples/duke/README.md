@@ -8,6 +8,10 @@ any file.
 
 No game data is here. You need the shareware's `DUKE3D.GRP`.
 
+This directory is not Apache 2.0, as the rest of hew is. The engine is Ken
+Silverman's and the game 3D Realms', and their terms apply:
+[`LICENCE.md`](LICENCE.md).
+
 ## Playing it
 
 ```sh
