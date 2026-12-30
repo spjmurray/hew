@@ -63,7 +63,7 @@ TABLE = {
     "elementary": (6, 6),
     "zipped": (192, 71),
     "vorbis": (6, 11),
-    "compiled": (27, 34),
+    "compiled": (27, 37),
     "floats": (20, 39),
     "checker": (5, 163),
     "duke_wire": (4, 9),

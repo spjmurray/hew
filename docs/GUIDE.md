@@ -797,6 +797,12 @@ A record with no lists in it is cheap to bind.
 ten times. Where you know how long it will be, say `make_room(out, n)` before the
 loop. It proves nothing you need and you may ignore the answer.
 
+**A list grows where it is only when it is given back to itself**, as in
+`h.xs = append(h.xs, a)`. That copies nothing, and nor does
+`h.xs = append(append(h.xs, a), b)`. `let ys = append(h.xs, a)` copies all of it, and
+so does a function that is lent the list and answers with it longer: hand it over as
+`&mut` and grow it there.
+
 **A lookup by name in a loop** compares strings each time. Look once, keep the number.
 What does not change inside a loop is worked out before it.
 

@@ -65,6 +65,20 @@ fn go(n: u32) -> H uses { }
 
     # Proved, then run both ways, compiled under the sanitisers.
     for _label, _src, _args in [
+        # What goes in is of the list as it was, not as the first one left it.
+        ("an append inside an append", """type C = { v: u32 }
+type L = { ys: list<C>, k: u32 }
+type H = { xs: list<C>, ls: list<L>, ns: list<u32>, n: u32 }
+
+fn f(n: u32) -> H uses { }
+{
+    let h = H { xs: [C { v: n }], ls: [L { ys: [C { v: 5 }], k: 1 }], ns: [n], n: 0 };
+    h.xs = append(append(append(h.xs, C { v: len(h.xs) }), h.xs[0]), C { v: len(h.xs) });
+    h.ns = append(append(h.ns, len(h.ns)), 7);
+    h.ls = append(append(h.ls, h.ls[0]), L { ys: h.xs, k: len(h.ls) });
+    h.ls[0].ys = append(append(h.ls[0].ys, C { v: 8 }), h.ls[0].ys[0]);
+    h
+}""", [[3]]),
         ("a quantifier as a condition", """type P = { a: u32, b: list<u32> }
 fn made(n: u32) -> list<P> uses { clock.deadline }
 { let out: list<P> = [];
@@ -198,6 +212,19 @@ fn f(x: i64, y: i64, u: u32, w: u64) -> R
             case(f"compiled as interpreted: {_label} {_a}",
                  _g.stdout == _want and not _g.returncode,
                  f"want {_want}got  {_g.stdout}{_g.stderr[:900]}")
+
+    # A list that is a field is grown where it is, by one or by two.
+    for _add in ("append(h.xs, 1)", "append(append(h.xs, 1), len(h.xs))"):
+        with open(_p, "w") as _f:
+            _f.write("type H = { xs: list<u32> }\nfn on(h: &mut H) -> bool "
+                     "requires len(h.xs) < 9 uses { } "
+                     f"{{ h.xs = {_add}; true }}\nfn f(n: u32) -> u32 uses {{ }} "
+                     "{ let h = H { xs: [n] }; on(h); len(h.xs) }")
+        _gd, _gc = hewc.program(_p)
+        _c = hewc.emit(_gd, _gc, _p, "f")
+        _c = _c[_c.index("_on("):]
+        case(f"compiled: no copy for `h.xs = {_add}`",
+             not re.search(r"\w+_copy\(", _c), _c)
 
     # What is copied, by the C. `on` may take what `f` gives it, and must not
     # take what `f` still wants.

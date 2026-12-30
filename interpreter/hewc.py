@@ -1888,16 +1888,35 @@ static inline void {name}_free({name} *a) {{
         return Val(dst.c, dst.ty)
 
     def append_in_place(self, n):
-        """`xs = append(xs, e)`: the old list is dead, so it is reused."""
-        v = n.value
-        if not (isinstance(v, Call) and isinstance(v.fn, Name)
-                and v.fn.id == "append" and same_place(n.target, v.args[0])):
+        """`xs = append(xs, e)`: the old list is dead, so it is reused. So is
+           that of `append(append(xs, a), b)`."""
+        v, es = n.value, []
+        while isinstance(v, Call) and isinstance(v.fn, Name) \
+                and v.fn.id == "append":
+            es.insert(0, v.args[1])
+            v = v.args[0]
+        if not es or not same_place(n.target, v):
             return None
-        if self.impure(v.args[1]):
+        if any(self.impure(e) for e in es):
+            if len(es) > 1:
+                return None
             self.refuse("an `append` whose element has side effects")
-        e = self.expr(v.args[1])
-        dst = self.expr(n.target)
-        self.push(dst, e)
+        if len(es) == 1:
+            vs = [self.expr(es[0])]
+            dst = self.expr(n.target)
+        else:
+            dst = self.expr(n.target)
+            # Each is of the list as it was, so all come before any goes in.
+            ty, vs = self.norm(dst.ty).args[0], []
+            for e in es:
+                e = self.expr(e)
+                if not (e.temp and self.owning(e.ty)):
+                    t = self.fresh(ty)
+                    self.own(t, e, ty)
+                    e = Val(t, ty, True)
+                vs.append(e)
+        for e in vs:
+            self.push(dst, e)
         return dst
 
     # ── maps: what core/ is asked, and what is made of its answers
