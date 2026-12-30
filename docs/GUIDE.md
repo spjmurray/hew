@@ -766,6 +766,47 @@ hold that invariant in its type — so arrange not to be in such a state.
 A heap sifted by moving a *hole* satisfies its ordering at every write;
 sifted by *swapping*, it does not.
 
+### What is slow
+
+A proof says nothing of speed. Nearly all that has been slow in a big hew program
+was one of these, and none of it shows in the source as work:
+
+**Binding a record copies all of it, lists and all.** `let f = fonts[i];` to read
+`f.scale` copies every glyph, and so does a function whose answer is the record. One
+such line, asked 420 times a frame, was half of all the memory a game copied.
+Sometimes the compiler sees that you want one field and copies that alone, but do
+not lean on it. Read a field where it is, pass the record to a function as it is,
+which copies nothing, or answer with a small record of what is wanted:
+
+```hew
+type Glyph = { wide: f32 }
+type Font = { glyphs: list<Glyph>, scale: f32 }
+
+fn width(fonts: list<Font>, i: u32, c: u32) -> f32
+    uses { }
+{
+    if i < len(fonts) {
+        if c < len(fonts[i].glyphs) { fonts[i].glyphs[c].wide * fonts[i].scale } else { 0.0f }
+    } else { 0.0f }
+}
+```
+
+A record with no lists in it is cheap to bind.
+
+**A list grows by doubling, from room for one.** Filling one of 512 asks for memory
+ten times. Where you know how long it will be, say `make_room(out, n)` before the
+loop. It proves nothing you need and you may ignore the answer.
+
+**A lookup by name in a loop** compares strings each time. Look once, keep the number.
+What does not change inside a loop is worked out before it.
+
+To find them, use a profiler on the C, and count **cycles**, not instructions:
+copying is few instructions and much time. `-fno-omit-frame-pointer` gives it the
+callers, and a function's name in the C is its name in hew with a number before.
+A copy is charged to `memmove`, so look at who called it. When you time two builds,
+do each several times by turns and look at the spread before the difference, and
+leave out what your own harness does, such as reading a picture back.
+
 ---
 
 ## 7. Quantifiers
