@@ -579,6 +579,32 @@ def mips():
                          for i, (n, c) in enumerate(want)]
 
 
+def many():
+    """More textures and meshes than a list has room for by doubling each time
+    it is given one: it is to grow when it is full, and not before."""
+    s = Scene(4, 4, "texture")
+    at = s.give(b"".join(flat(i, 200, 3, 1) for i in range(80)))
+    s.do(f"""let n: u32 = 0;
+        while n < 80
+            invariant n <= 80, c.width == 4, c.height == 4, c.kept.programs == 1,
+                      len(c.kept.textures) == n, len(c.kept.meshes) == n,
+                      len(xs) == {at + 320}
+            decreases 80 - n
+        {{
+            texture(c, Texture {{ width: 1, height: 1, levels: 1, form: Rgba,
+                                 cube: false }}, false, false);
+            mesh(c, square(-1.0f, -1.0f, 1.0f, 1.0f, 0.0f, 0), facing());
+            send(c, n, 0, 0, Side(1), Side(1), xs, {at} + n * 4);
+            draw(c, n, 0, 6, 0, plain(), none, [Index {{ n: n }}]);
+            out(c);
+            n = n + 1
+        }};""")
+    s.frames = 80
+    return s, lambda f: [(f"texture and mesh {i} of 80",
+                          differs(f[i], lambda x, y: (i, 200, 3, 255)))
+                         for i in range(80)]
+
+
 FACES = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)]
 
 
@@ -911,7 +937,7 @@ def largest():
 
 
 SCENES = [triangle, blending, depths, slopes, same_depth, culling, scissor, shadows,
-          forms, mips, cubes, sampling, aslant, grabbing, distances, moving, values,
+          forms, mips, cubes, many, sampling, aslant, grabbing, distances, moving, values,
           hostile, largest]
 
 

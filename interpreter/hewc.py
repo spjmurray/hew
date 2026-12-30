@@ -4781,8 +4781,9 @@ HOST = {
     hew_canvas_texture(t.m_width, t.m_height, t.m_levels, t.m_form.tag, t.m_cube,
         repeats, smooth);
     uint32_t n = c->m_kept.m_textures.len;
-    c->m_kept.m_textures.at = hew_grow(c->m_kept.m_textures.at,
-        &c->m_kept.m_textures.cap, n + 1, sizeof t, 0);
+    if (n == c->m_kept.m_textures.cap)    // `hew_grow` doubles each time
+        c->m_kept.m_textures.at = hew_grow(c->m_kept.m_textures.at,
+            &c->m_kept.m_textures.cap, n + 1, sizeof t, 0);
     c->m_kept.m_textures.at[n] = t;
     c->m_kept.m_textures.len = n + 1;
     return n;
@@ -4803,8 +4804,9 @@ HOST = {
     _Static_assert(sizeof *a->at == 64 && sizeof *b->at == 4, "as GL is told");
     hew_canvas_mesh(a->at, a->len, b->at, b->len);
     uint32_t n = c->m_kept.m_meshes.len;
-    c->m_kept.m_meshes.at = hew_grow(c->m_kept.m_meshes.at,
-        &c->m_kept.m_meshes.cap, n + 1, sizeof *c->m_kept.m_meshes.at, 0);
+    if (n == c->m_kept.m_meshes.cap)    // `hew_grow` doubles each time
+        c->m_kept.m_meshes.at = hew_grow(c->m_kept.m_meshes.at,
+            &c->m_kept.m_meshes.cap, n + 1, sizeof *c->m_kept.m_meshes.at, 0);
     c->m_kept.m_meshes.at[n].m_corners = a->len;
     c->m_kept.m_meshes.at[n].m_indices = b->len;
     c->m_kept.m_meshes.len = n + 1;

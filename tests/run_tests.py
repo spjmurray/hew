@@ -59,7 +59,7 @@ TABLE = {
     "compiled_maps": (57, 33),
     "duke_readers": (53, 38),
     "duke_std": (51, 14),
-    "canvased": (100, 180),
+    "canvased": (100, 260),
     "elementary": (6, 6),
     "zipped": (192, 71),
     "vorbis": (6, 11),
